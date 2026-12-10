@@ -9,18 +9,18 @@ it saw with the script that did it. It observes only: it never blocks, alters or
 
 ## What it detects
 
-| Finding                     | Triggered by                                                                                                                                                                                  | Severity |
-| --------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------- |
-| `audio.hidden-context`      | A live `AudioContext` that ran with every path to the speakers through a zero-gain `GainNode` fed by a signal the page made, silent once settled and never set audible (the AliExpress graph) | high     |
-| `audio.oscillator-readback` | An oscillator analysed and read back (`AnalyserNode` data, `ScriptProcessorNode` callback) in a live context                                                                                  | medium   |
-| `audio.offline-render`      | An `OfflineAudioContext` rendering an oscillator graph, such as the classic triangle 10 kHz + `DynamicsCompressorNode` fingerprint                                                            | medium   |
-| `canvas.readback`           | `toDataURL`, `toBlob`, `getImageData` or `convertToBlob` on a canvas of at least 16×16 in a lossless format; confidence rises with drawn text and off-screen canvases                         | medium   |
-| `webgl.parameters`          | Reads of `UNMASKED_VENDOR_WEBGL` / `UNMASKED_RENDERER_WEBGL`, bulk extension and shader-precision queries, WebGPU adapter info                                                                | medium   |
-| `webgl.readback`            | `readPixels` or image export of a WebGL canvas                                                                                                                                                | medium   |
-| `fonts.probing`             | At least 20 distinct font families measured (canvas `measureText`, element styles, `document.fonts.check`), or `queryLocalFonts()`                                                            | medium   |
-| `webrtc.ice-probe`          | A peer connection that gathers ICE candidates without audio or video, with its STUN/TURN servers                                                                                              | medium   |
-| `local-network.request`     | Requests from a public page to loopback, private, link-local or `.local` addresses (fetch, XHR, WebSocket, beacons, elements from scripts or markup, STUN/TURN)                               | high     |
-| `server-side.upload`        | A request carrying data sent by a script after its own fingerprinting calls                                                                                                                   | low      |
+| Finding                     | Triggered by                                                                                                                                                                    | Severity |
+| --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------- |
+| `audio.hidden-context`      | A live `AudioContext` in which the page reads a signal it made, with every path to the speakers through a zero-gain `GainNode`, and which is never heard (the AliExpress graph) | high     |
+| `audio.oscillator-readback` | An oscillator analysed and read back (`AnalyserNode` data, `ScriptProcessorNode` callback) in a live context                                                                    | medium   |
+| `audio.offline-render`      | An `OfflineAudioContext` rendering an oscillator graph, such as the classic triangle 10 kHz + `DynamicsCompressorNode` fingerprint                                              | medium   |
+| `canvas.readback`           | `toDataURL`, `toBlob`, `getImageData` or `convertToBlob` on a canvas of at least 16×16 in a lossless format; confidence rises with drawn text and off-screen canvases           | medium   |
+| `webgl.parameters`          | Reads of `UNMASKED_VENDOR_WEBGL` / `UNMASKED_RENDERER_WEBGL`, bulk extension and shader-precision queries, WebGPU adapter info                                                  | medium   |
+| `webgl.readback`            | `readPixels` or image export of a WebGL canvas                                                                                                                                  | medium   |
+| `fonts.probing`             | At least 20 distinct font families measured (canvas `measureText`, element styles, `document.fonts.check`), or `queryLocalFonts()`                                              | medium   |
+| `webrtc.ice-probe`          | A peer connection that gathers ICE candidates without audio or video, with its STUN/TURN servers                                                                                | medium   |
+| `local-network.request`     | Requests from a public page to loopback, private, link-local or `.local` addresses (fetch, XHR, WebSocket, beacons, elements from scripts or markup, STUN/TURN)                 | high     |
+| `server-side.upload`        | A request carrying data sent by a script after its own fingerprinting calls                                                                                                     | low      |
 
 The AliExpress case (August 2026, [research note](../../docs/research/aliexpress-webaudio-2026.md))
 is the reference test: a sawtooth `OscillatorNode` → `AnalyserNode` → `ScriptProcessorNode(4096)` →
@@ -28,24 +28,24 @@ is the reference test: a sawtooth `OscillatorNode` → `AnalyserNode` → `Scrip
 shows it as a hidden audio context with that exact chain, whether the context is still running and
 which script built it.
 
-A context is reported as hidden only when it ran, when a snapshot taken once the graph settled (1, 5
-and 30 s after the first connection to the speakers, 1 s after the context starts running, and when
-it is closed) shows a source behind a zero gain, and when none of those snapshots shows an audible
-path, counting each gain at the largest value the page ever asked for: a ding whose gain rises and
-falls between two snapshots is not reported. What comes after a gain that was always zero is silent
-too, and nodes the browser has collected since an earlier snapshot prove nothing. Gains read while the page builds the graph do not
-count either way, since right after an automation call the getter can still return the previous
-value. A gain driven by a signal connected to its parameter (an envelope, as Tone.js builds one)
-is never taken as silent. Only a signal the page made itself can be a fingerprint: an oscillator, or
-a buffer or constant source. What it reached counts over the context's whole life, so disconnecting
-the oscillator after reading its result hides nothing. A graph whose only sources are live or media
-input (microphone, camera, media elements) is not reported, whatever handler or zero gain it ends
-in, since recording apps mute their processor that way; nor is a processor or worklet without an
-input, which may be a recorder that is paused or waits for the microphone, so a page that computes
-its signal in one is missed. A graph with both is judged by the part the page's own signal
-reaches, readbacks and handlers included. Without a readback or
-an audio-processing handler the finding has medium confidence, and a bare source behind a zero gain
-has low confidence (listed apart in the popup, with no badge or notification).
+A context is reported as hidden when the page reads what it does (through an analyser, or a
+processor with a handler) while a signal the page made reaches both that node and the speakers, but
+the speakers only through gains at zero; when the context runs; and when it is not heard within a
+second of that. The graph is judged at the moment it is read, so disconnecting the oscillator
+afterwards hides nothing, and neither does the browser collecting the nodes. A context is heard
+once a connection, the start of a source or a change of a gain (automation included) gives a source
+an open path to the speakers, or a processor or worklet without an input, which may play a signal of
+its own. That holds for good, so a sound withdraws the finding however short it is and whenever it
+comes. A gain that is open when its node is connected counts as heard only if it stays so for 0.1 s,
+since pages connect first and mute after. A gain driven by a signal connected to its parameter (an
+envelope, as Tone.js builds one) counts as open, and so does a context with more than 128 nodes or
+256 connections, beyond which its graph is not followed.
+
+Only a signal the page made itself can be a fingerprint: an oscillator, or a buffer or constant
+source. A graph that reads live or media input alone (microphone, camera, media elements) is not
+reported, whatever zero gain it ends in, since recording apps mute their processor that way; nor is
+a silent one that nobody reads, which keeps a context alive; nor is a processor without an input,
+so a page that computes its signal in one is missed.
 
 The toolbar badge shows how many techniques the page used (red when a high-severity finding is
 present). Notifications are shown for high-severity findings by default; the options page turns
@@ -103,8 +103,8 @@ calls with the calling script  ────channel────▶            ─
   the channel again with everything kept. Batches are split to stay within the relay's limits. The
   observer sends what it has every 200 ms and when the browser hides the document (`pagehide`).
   Reopening a document erases that listener, so it is added again after `document.open()`,
-  `document.write()` and `document.writeln()`; a call that reopens it also sends what is queued
-  before it, at most once per 200 ms. An event that cannot be read on the page's stack is tried again in
+  `document.write()` and `document.writeln()`, which also send what is queued before they run, at
+  most once per 200 ms. An event that cannot be read on the page's stack is tried again in
   the next scheduled flush, and counted as lost if it fails there too.
 - The page shares the built-in objects with the observer and can change them while it runs: add
   `toJSON`, getters or setters to `Object.prototype`, replace array, string, collection or regular
@@ -141,8 +141,9 @@ calls with the calling script  ────channel────▶            ─
   (`webNavigation.getFrame`, see [Permissions](#permissions)). The cross-site frames of a page that
   was prerendered load when it is activated, and can report before its top-level document, whose
   main thread may be busy, announces itself; they then wait for it, and what they observe is kept
-  for up to 20 s. Where Chromium does not know the frame, it goes to the page shown when it
-  announced itself.
+  for up to 20 s. Where Chromium does not know the frame (it is gone, or a `blob:` or `javascript:`
+  one), it goes to the page shown when it announced itself; if the tab was at another URL than that
+  page's by then, the tab's top-level document is asked who it is first, for up to 20 s.
 
 - `src/main-world/`: the observer. Wrappers are Proxies that call the original with the same
   arguments and return its result or rethrow its error; observation runs around the call and can
@@ -198,8 +199,7 @@ Not covered:
   it shares with the page, and the page can cancel them.
 - **Busy prerendered pages.** When the top-level document of a page that was prerendered stays busy
   for more than 20 s after its activation, what its frames report until it announces itself is
-  counted as lost. And a `blob:` frame of such a page, or a frame inside one, which Chromium's
-  `webNavigation` knows nothing about, is put on the page shown before when it reports first.
+  counted as lost.
 
 ## Install (unpacked)
 
@@ -241,12 +241,12 @@ TypeScript support (Node 22.18+ or 24).
   for the tab, which is the previous page if the new one's announcements were lost as well.
 - Workers and service workers are not observed, and neither are `audioprocess` listeners added with
   `addEventListener`.
-- Audio gains are judged from what the page asked for. A gain left at its starting value for less
-  than 100 ms before the page first changes it counts as never heard, a gain set to an audible
-  value counts as heard even when nothing played through it, and a gain with a signal connected to
-  its parameter counts as heard even when that signal is zero. Graphs fed only by microphones,
-  cameras or media elements are not reported, so a page that plays its synthesized signal through
-  a media element is not either.
+- Audio gains are judged from what the page asked for. A gain the page sets counts as heard when a
+  source plays into it, even when that source is silent itself; one scheduled to drift to zero
+  (`setTargetAtTime`) counts as open from then on. A source whose end the page did not ask for (a
+  buffer that played out) counts as playing. Graphs fed only by microphones, cameras or media
+  elements are not reported, so a page that plays its synthesized signal through a media element is
+  not either.
 - Chromium does not prerender while a test driver is attached, so one browser test, of where a
   prerendered page's frames are placed, drives the browser without one; how such a page's requests
   wait is covered by unit tests only.

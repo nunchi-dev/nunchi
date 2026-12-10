@@ -84,7 +84,22 @@ const PAGES: Record<string, (port: number) => string> = {
   };
   setTimeout(busy, 0);
 </script>`,
-  '/frame.html': () => `<script src="/canvas-probe.js"></script>`,
+  // Chromium's webNavigation says nothing of a javascript: or a blob: frame.
+  '/frame.html': () => `<script src="/canvas-probe.js"></script>
+<iframe id="js" src="javascript:''"></iframe>
+<script>
+  const probe = (document) => {
+    const canvas = document.createElement('canvas');
+    canvas.width = 220;
+    canvas.getContext('2d').fillText('Cwm fjordbank', 2, 15);
+    canvas.toDataURL();
+  };
+  setTimeout(() => probe(document.getElementById('js').contentDocument), 100);
+  const blob = document.createElement('iframe');
+  const code = '<script src="' + location.origin + '/canvas-probe.js"></' + 'script>';
+  blob.src = URL.createObjectURL(new Blob([code], { type: 'text/html' }));
+  document.body.append(blob);
+</script>`,
 };
 
 interface Seen {
@@ -98,6 +113,7 @@ interface Stored {
   dropped: number;
   frames: string[];
   findings: { id: string }[];
+  events: { doc: number }[];
 }
 
 describe('prerendering in Chromium', () => {
@@ -187,7 +203,7 @@ describe('prerendering in Chromium', () => {
     if (profile) await rm(profile, { recursive: true, force: true, maxRetries: 10 });
   });
 
-  it('puts the cross-site frame of an activated page on that page', async () => {
+  it('puts the cross-site frames of an activated page on that page', async () => {
     const { evaluate } = worker;
     const site = `http://localhost:${port}`;
     await evaluate(`globalThis.seen = []; chrome.runtime.onMessage.addListener((message, sender) => {
@@ -203,7 +219,7 @@ describe('prerendering in Chromium', () => {
       );
     const b = await until('the findings of the frame', async () => {
       const state = (await page('page')) as Stored | undefined;
-      return state?.url === `${site}/b.html` && state.findings.length > 0 ? state : undefined;
+      return state?.url === `${site}/b.html` && (state?.events.length ?? 0) > 2 ? state : undefined;
     });
     // What makes this the case it is: the page was prerendered, and its frame announced itself
     // first.
@@ -215,14 +231,20 @@ describe('prerendering in Chromium', () => {
     const starts = (await evaluate<Seen[]>('globalThis.seen')).filter(
       (message) => message.type === 'nunchi:doc-start',
     );
-    expect(starts.map((message) => new URL(message.url ?? '').pathname)).toEqual([
-      '/a.html',
-      '/frame.html',
-      '/b.html',
-    ]);
+    const paths = starts.map(({ url = '' }) =>
+      url.startsWith('http') ? new URL(url).pathname : url,
+    );
+    expect(paths[0]).toBe('/a.html');
+    const top = paths.indexOf('/b.html');
+    for (const frame of ['/frame.html', 'about:blank']) {
+      expect(paths.indexOf(frame), frame).toBeGreaterThan(0);
+      expect(paths.indexOf(frame), frame).toBeLessThan(top);
+    }
+    expect(paths.findIndex((path) => path.startsWith('blob:'))).toBeGreaterThan(0);
 
     expect(b.findings.map((f) => f.id)).toContain('canvas.readback');
-    expect(b.frames).toHaveLength(1);
+    expect(b.frames).toHaveLength(3);
+    expect(new Set(b.events.map((event) => event.doc)).size).toBe(3);
     expect(b.dropped).toBe(0);
     const badge = await evaluate(`chrome.action.getBadgeText({ tabId: ${tabId} })`);
     expect(badge).toBe('1');

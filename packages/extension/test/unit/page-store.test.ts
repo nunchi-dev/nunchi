@@ -31,7 +31,7 @@ import {
   toView,
   WEB_REQUEST_DOC,
 } from '../../src/extension/page-store.ts';
-import { DOC, event, PAGE, silentGraph } from './builders.ts';
+import { DOC, event, hiddenAudio, PAGE } from './builders.ts';
 
 const batch = (events: ObserverBatch['events'], doc = DOC): ObserverBatch => ({
   v: 1,
@@ -39,10 +39,6 @@ const batch = (events: ObserverBatch['events'], doc = DOC): ObserverBatch => ({
   events,
 });
 const top = { relayDocId: 'relay-1', top: true };
-const hiddenAudio = () => [
-  event('audio.graph', silentGraph('connect-destination'), { t: 100 }),
-  event('audio.graph', silentGraph('timer'), { t: 1100, script: null }),
-];
 
 describe('page store', () => {
   it('derives findings, badge and view from batches', () => {
@@ -55,7 +51,7 @@ describe('page store', () => {
     expect(badgeFor(state)).toEqual({ text: '1', color: '#B91C1C', count: 1 });
     const view = toView(state);
     expect(view.techniques).toEqual(['audio']);
-    expect(Object.keys(view.evidence)).toEqual(['0', '1']);
+    expect(Object.keys(view.evidence)).toEqual(['0', '1', '2', '3', '4']);
     expect(view.documents).toBe(1);
   });
 

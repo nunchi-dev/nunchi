@@ -25,6 +25,7 @@ export { type AnalyzeOptions, DEFAULT_OPTIONS, MAX_EVIDENCE } from './detectors/
 export {
   type AudioGraphData,
   type AudioNodeInfo,
+  type AudioOutputData,
   type CanvasContextType,
   type CanvasReadbackData,
   type DocRef,

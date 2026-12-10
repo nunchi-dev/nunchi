@@ -49,6 +49,7 @@ export const EVENT_KINDS = [
   'audio.handler',
   'audio.render',
   'audio.close',
+  'audio.output',
   'font.family',
   'font.local-access',
   'rtc.peer',
@@ -133,19 +134,14 @@ export interface AudioNodeInfo {
   oscillatorType?: string;
   frequency?: number;
   /**
-   * `GainNode.gain.value` when the snapshot was taken. Right after the page wrote the gain this
-   * can still be the previous value: the getter follows the audio thread.
+   * What the page asked of a `GainNode` by then: 0 when it lets nothing through, else the value
+   * last asked for, or the one it was created with. Not read from the getter, which follows the
+   * audio thread and can still return the value from before a write.
    */
   gain?: number;
   /**
-   * Largest absolute gain the page has asked for on this node so far: values written or scheduled,
-   * and the value a ramp starts from. Absent while the page never wrote the gain, which then
-   * still has the value the node was created with.
-   */
-  gainMax?: number;
-  /**
    * A signal is connected to the gain parameter (an envelope or LFO driving it), so the gain is
-   * whatever that signal makes it, which neither `gain` nor `gainMax` shows.
+   * whatever that signal makes it, which `gain` does not show.
    */
   gainModulated?: true;
   fftSize?: number;
@@ -158,12 +154,26 @@ export interface AudioGraphData {
   offline: boolean;
   state: string;
   sampleRate: number;
-  /** Why the snapshot was taken: `connect-destination`, `readback`, `handler`, `render`, `timer`, ... */
+  /**
+   * Why the snapshot was taken: `connect-destination`, `readback`, `handler`, `render`, or
+   * `hidden` when the page read a signal of its own that reaches the speakers through gains at
+   * zero only.
+   */
   reason: string;
   nodes: AudioNodeInfo[];
   /** Directed connections `[from, to]` between node ids. */
   edges: [number, number][];
   destination?: number;
+}
+
+/**
+ * Whether a context with a `hidden` snapshot is heard: `audible` false a moment after the page read
+ * the graph, when it runs or was closed, and true if it ever is heard after that.
+ */
+export interface AudioOutputData {
+  ctx: number;
+  audible: boolean;
+  state: string;
 }
 
 export type FontVia = 'canvas' | 'css' | 'fontfaceset';

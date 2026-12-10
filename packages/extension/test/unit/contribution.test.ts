@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { analyze } from '../../src/core/analyze.ts';
 import { disabledSink, toAnonymousContribution } from '../../src/core/contribution.ts';
 import { DETECTOR_VERSION } from '../../src/core/version.ts';
-import { event, silentGraph } from './builders.ts';
+import { event, hiddenAudio } from './builders.ts';
 
 const PAGE = 'https://www.shop.example.co.uk/cart?session=secret#pay';
 
@@ -10,8 +10,7 @@ function findings() {
   return analyze({
     pageUrl: PAGE,
     events: [
-      event('audio.graph', silentGraph('connect-destination'), { t: 100 }),
-      event('audio.graph', silentGraph('timer'), { t: 1100, script: null }),
+      ...hiddenAudio(),
       event('net.request', { url: 'http://192.168.1.20:8080/admin' }, { api: 'fetch' }),
       event('font.local-access', {}),
       event('rtc.peer', { pc: 1, servers: ['stun:stun.tracker.example:3478'] }),

@@ -30,13 +30,11 @@ export function node(id: number, type: string, extra: Partial<AudioNodeInfo> = {
 }
 
 /** The AliExpress graph: sawtooth → analyser → script processor (4096) → gain 0 → destination. */
-/** The AliExpress graph. `gainMax` is the largest gain the page asked for (absent: never written). */
 export function silentGraph(
   reason: string,
   state = 'running',
   gain = 0,
-  gainMax?: number,
-): Record<string, unknown> {
+): Record<string, unknown> & { nodes: AudioNodeInfo[]; edges: [number, number][] } {
   return {
     ctx: 1,
     offline: false,
@@ -47,7 +45,7 @@ export function silentGraph(
       node(2, 'OscillatorNode', { oscillatorType: 'sawtooth', frequency: 440 }),
       node(3, 'AnalyserNode', { fftSize: 2048 }),
       node(4, 'ScriptProcessorNode', { bufferSize: 4096 }),
-      node(5, 'GainNode', gainMax === undefined ? { gain } : { gain, gainMax }),
+      node(5, 'GainNode', { gain }),
       node(6, 'AudioDestinationNode'),
     ],
     edges: [
@@ -58,4 +56,20 @@ export function silentGraph(
     ],
     destination: 6,
   };
+}
+
+/** What the observer says of a context a moment after a hidden graph was read, or later. */
+export function audioOutput(audible: boolean, t: number, ctx = 1, state = 'running'): PageEvent {
+  return event('audio.output', { ctx, audible, state }, { t, script: null });
+}
+
+/** A page that reads that graph, and is silent a second later. */
+export function hiddenAudio(t = 100): PageEvent[] {
+  return [
+    event('audio.graph', silentGraph('connect-destination'), { t }),
+    event('audio.handler', { ctx: 1, node: 4 }, { api: 'ScriptProcessorNode.onaudioprocess', t }),
+    event('audio.graph', silentGraph('hidden'), { t }),
+    event('audio.readback', { ctx: 1, node: 3 }, { api: 'AnalyserNode.getFloatFrequencyData', t }),
+    audioOutput(false, t + 1000),
+  ];
 }

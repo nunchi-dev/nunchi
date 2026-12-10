@@ -94,6 +94,6 @@ maintainer's approval.
 ## Offers to other tracks
 
 - W2 (SDK render, audio, media): the observer's `audio.hidden-context` detector reports any live
-  `AudioContext` left connected to the output at zero gain, which is the failure the plan's
+  `AudioContext` that a script reads while it is connected to the output at zero gain, which is the failure the plan's
   Bluetooth multipoint regression test (§10.4) guards against. The SDK's browser tests could run
   with `@nunchi/extension/observer-radar` injected and assert that no such finding appears.
