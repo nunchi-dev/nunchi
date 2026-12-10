@@ -199,6 +199,51 @@ func splitLines(b []byte) [][]byte {
 	return out
 }
 
+// Both recorders refuse what the evidence store's ObserveNonceSeries refuses (#41), so that a call
+// the store would not take fails in the tests too: a fetch without a distinct value still needs
+// a maxDistinct of at least 1.
+func TestRecordersRefuseWhatTheStoreRefuses(t *testing.T) {
+	ctx := context.Background()
+	mem := NewMemoryRecorder()
+	mem.AddNonce("n_a", "sid")
+	dir := &DirRecorder{Root: t.TempDir()}
+	dirNonce, err := dir.IssueNonce("sid")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ok := json.RawMessage(`{"type":"query"}`)
+	for name, c := range map[string]struct {
+		series, distinct string
+		max              int
+		data             json.RawMessage
+	}{
+		"series name":            {"Dns", "", 8, ok},
+		"maxDistinct 0":          {"dns", "", 0, ok},
+		"maxDistinct 65":         {"dns", "net", 65, ok},
+		"long distinct value":    {"dns", strings.Repeat("x", 257), 8, ok},
+		"empty data":             {"dns", "", 8, json.RawMessage(`{}`)},
+		"data that is no object": {"dns", "", 8, json.RawMessage(`[1]`)},
+		"data with seq":          {"dns", "", 8, json.RawMessage(`{"seq":3,"type":"query"}`)},
+	} {
+		obs := store.Observation{Kind: KindDNS, Data: c.data}
+		for rec, err := range map[string]error{
+			"MemoryRecorder": mem.ObserveNonceSeries(ctx, "n_a", obs, c.series, c.distinct, c.max),
+			"DirRecorder":    dir.ObserveNonceSeries(ctx, dirNonce, obs, c.series, c.distinct, c.max),
+		} {
+			if err == nil || errors.Is(err, ErrSeriesFull) {
+				t.Errorf("%s, %s: err = %v", rec, name, err)
+			}
+		}
+	}
+	obs := store.Observation{Kind: KindDNS, Data: ok}
+	if err := mem.ObserveNonceSeries(ctx, "n_a", obs, "dns", "", maxSeriesDistinct); err != nil {
+		t.Errorf("64 distinct values: %v", err)
+	}
+	if n := len(mem.ByNonce("n_a")); n != 1 {
+		t.Errorf("%d observations stored, want 1", n)
+	}
+}
+
 // The gate hands an observation of a series to ObserveNonceSeries after its own checks, counts a
 // value too many as a refusal, and fails without a SeriesRecorder.
 func TestGateRecordsInSeries(t *testing.T) {

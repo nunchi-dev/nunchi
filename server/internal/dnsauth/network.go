@@ -13,6 +13,10 @@ import (
 // neither a restart nor a table making room resets them, and every instance shares them.
 const seriesDNS = "dns"
 
+// fetchSeries is the series a fetch joins: the queries', without a distinct value, since the fetch
+// comes from the browser. The store wants a MaxDistinct even so.
+var fetchSeries = probe.Series{Name: seriesDNS, MaxDistinct: maxResolverNetworks}
+
 // maxResolverNetworks is how many resolver networks (the /24 of an IPv4 source, the /48 of an IPv6
 // one) a nonce's queries are recorded from, at all instances together. A resolver service asks for
 // a name from a few egress networks; queries from further networks are answered but not recorded,

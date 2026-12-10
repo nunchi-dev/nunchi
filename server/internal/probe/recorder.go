@@ -217,6 +217,9 @@ func (m *MemoryRecorder) takes(nonce string, obs store.Observation, now time.Tim
 // ObserveNonceSeries implements SeriesRecorder as the evidence store does: when ObserveNonce would
 // take obs and distinct fits, it numbers obs in the nonce's series and stores it, in one step.
 func (m *MemoryRecorder) ObserveNonceSeries(_ context.Context, nonce string, obs store.Observation, series, distinct string, maxDistinct int) error {
+	if err := checkSeriesArgs(obs.Data, series, distinct, maxDistinct); err != nil {
+		return err
+	}
 	if len(obs.Data) > MaxObservationBytes {
 		return errObservationTooLarge
 	}
@@ -489,8 +492,8 @@ func (d *DirRecorder) ObserveNonceSeries(ctx context.Context, nonce string, obs 
 	if err := safeID(nonce); err != nil {
 		return err
 	}
-	if !kindPattern.MatchString(series) {
-		return fmt.Errorf("probe: series %q", series)
+	if err := checkSeriesArgs(obs.Data, series, distinct, maxDistinct); err != nil {
+		return err
 	}
 	sid, ok, err := d.NonceSession(ctx, nonce)
 	if err != nil {

@@ -118,7 +118,7 @@ func (s *Server) FetchHandler() http.Handler {
 		rec.Host = rec.Cut.String("host", r.Host, maxFetchHost)
 		rec.Path = rec.Cut.String("path", r.URL.EscapedPath(), maxFetchPath)
 		rec.UserAgent = rec.Cut.String("userAgent", r.UserAgent(), maxFetchUserAgent)
-		s.record(r.Context(), s.fetchGate, nonce, s.cfg.Now(), connID, rec, probe.Series{Name: seriesDNS})
+		s.record(r.Context(), s.fetchGate, nonce, s.cfg.Now(), connID, rec, fetchSeries)
 		h := w.Header()
 		h.Set("Content-Type", "image/gif")
 		h.Set("Cache-Control", "no-store")

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strconv"
 
 	"github.com/nunchi-dev/nunchi/server/internal/store"
@@ -41,6 +42,35 @@ var ErrSeriesFull = errors.New("probe: the series takes no further distinct valu
 // ErrNoSeries is returned for a Recorder without ObserveNonceSeries: a probe that needs the
 // store's numbering refuses to run rather than number its observations itself.
 var ErrNoSeries = errors.New("probe: the store.Recorder does not implement ObserveNonceSeries")
+
+// Limits of the evidence store's ObserveNonceSeries (W3, #41).
+const (
+	maxSeriesDistinct = 64  // maxDistinct
+	maxDistinctBytes  = 256 // a distinct value
+)
+
+// checkSeriesArgs refuses what the evidence store's ObserveNonceSeries refuses: a series name that is
+// no observation kind, a maxDistinct outside 1 to 64 (also for an observation without a distinct
+// value), a distinct value over 256 bytes, and data that is no non-empty JSON object or already
+// holds "seq", which the store writes.
+func checkSeriesArgs(data json.RawMessage, series, distinct string, maxDistinct int) error {
+	switch {
+	case !kindPattern.MatchString(series):
+		return fmt.Errorf("probe: invalid series name %q", series)
+	case maxDistinct < 1 || maxDistinct > maxSeriesDistinct:
+		return fmt.Errorf("probe: a series takes 1 to %d distinct values, not %d", maxSeriesDistinct, maxDistinct)
+	case len(distinct) > maxDistinctBytes:
+		return fmt.Errorf("probe: a distinct value of %d bytes, more than %d", len(distinct), maxDistinctBytes)
+	}
+	var members map[string]json.RawMessage
+	if err := json.Unmarshal(data, &members); err != nil || len(members) == 0 {
+		return errors.New("probe: the data of a series observation must be a non-empty JSON object")
+	}
+	if _, ok := members["seq"]; ok {
+		return errors.New("probe: the data of a series observation must not hold seq: the store writes it")
+	}
+	return nil
+}
 
 // withSeq writes n into the JSON object data as its first member, "seq", as the evidence store
 // does when it stores an observation of a series.
