@@ -17,6 +17,7 @@ import (
 	"regexp"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -331,6 +332,12 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 	w.Write(buf.Bytes())
 }
 
+// ownOrigin reports whether a request comes from a page of the API's own origin.
+func ownOrigin(r *http.Request) bool {
+	u, err := url.Parse(r.Header.Get("Origin"))
+	return err == nil && u.Host != "" && strings.EqualFold(u.Host, r.Host)
+}
+
 // writeError answers with an RFC 9457 problem document, as every API of the server does
 // (docs/specs/server-api.md, "Errors"): type, title, status, detail and the stable code.
 func writeError(w http.ResponseWriter, status int, code, detail string) {
@@ -527,12 +534,38 @@ func (s *Service) bindConn(ctx context.Context, sid string) bool {
 		return false
 	}
 	s.boundMu.Lock()
+	defer s.boundMu.Unlock()
+	if bound := s.bound[connID]; bound != nil {
+		if len(bound) >= maxTrackedSessions {
+			clear(bound) // binding again is harmless
+		}
+		bound[sid] = true
+	}
+	return true
+}
+
+// bindLive is bindConn for a request that does not hold the session lock: it takes the lock and
+// binds only to a session that still exists, so a deletion that came first is not undone.
+func (s *Service) bindLive(ctx context.Context, sid string) {
+	unlock := s.lockSession(sid)
+	defer unlock()
+	if exists, err := s.sessionExists(ctx, sid); err == nil && exists {
+		s.bindConn(ctx, sid)
+	}
+}
+
+// maxTrackedSessions bounds the sessions that are remembered for one open connection.
+const maxTrackedSessions = 256
+
+// TrackConn starts to remember which sessions an open connection is bound to; the front server
+// calls it when the connection opens, and ForgetConn when it closed. Nothing is remembered for
+// any other connection: a request may outlive its own, and what it remembered would stay for good.
+func (s *Service) TrackConn(connID string) {
+	s.boundMu.Lock()
+	defer s.boundMu.Unlock()
 	if s.bound[connID] == nil {
 		s.bound[connID] = map[string]bool{}
 	}
-	s.bound[connID][sid] = true
-	s.boundMu.Unlock()
-	return true
 }
 
 // ForgetConn drops the cached bindings of a closed connection; the front server calls it.

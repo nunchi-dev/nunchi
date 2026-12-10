@@ -166,17 +166,69 @@ func cutFrames(entry map[string]any) (keep func(n int) map[string]any, most int)
 	}, max(len(fields), len(reps))
 }
 
-// cutHeaders cuts the header list of a net.http.headers entry: keep(n) holds its first n headers,
-// counts the others in headersOmitted, and is then not complete.
+// cutHeaders cuts the header list of a net.http.headers entry, its cookies first: they are what
+// makes it large, and no reader hashes them, while browsers send other headers after them. Over
+// HTTP/2, where each cookie is a field of its own, the last cookies go, and over HTTP/1 the end of
+// the Cookie header's value (cookieBytesOmitted). Only when no cookie is left do headers go, from
+// the end of the list. headersOmitted counts the headers left out, and the entry is then not
+// complete. keep(n) cuts the entry to n steps of most.
 func cutHeaders(entry map[string]any) (keep func(n int) map[string]any, most int) {
 	headers, _ := entry["headers"].([]any)
+	isCookie := func(h any) bool {
+		pair, _ := h.([]any)
+		name, _ := pair[0].(string)
+		return strings.EqualFold(name, "cookie")
+	}
+	fields := entry["protocol"] == "h2" // a cookie is a step as a field, or with each byte
+	cookies, others := 0, len(headers)
+	for _, h := range headers {
+		if !isCookie(h) {
+			continue
+		}
+		if fields {
+			cookies, others = cookies+1, others-1
+		} else {
+			value, _ := h.([]any)[1].(string)
+			cookies += len(value)
+		}
+	}
 	return func(n int) map[string]any {
+		drop := cookies + others - n
+		cut, rest := min(drop, cookies), max(drop-cookies, 0)
+		left := make([]any, 0, len(headers))
+		shortened := 0 // bytes of Cookie values
+		for _, h := range slices.Backward(headers) {
+			if cut == 0 || !isCookie(h) {
+				left = append(left, h)
+				continue
+			}
+			if fields {
+				cut--
+				continue
+			}
+			pair := h.([]any)
+			value, _ := pair[1].(string)
+			end := max(len(value)-cut, 0)
+			for end > 0 && !utf8.RuneStart(value[end]) {
+				end--
+			}
+			cut -= min(cut, len(value)-end)
+			shortened += len(value) - end
+			left = append(left, []any{pair[0], value[:end]})
+		}
+		slices.Reverse(left)
+		left = left[:len(left)-min(rest, len(left))]
 		out := maps.Clone(entry)
-		if cutList(out, "headers", "headersOmitted", headers, n) {
-			out["complete"] = false
+		out["headers"], out["complete"] = left, false
+		if gone := len(headers) - len(left); gone > 0 {
+			before, _ := num(entry, "headersOmitted")
+			out["headersOmitted"] = int(before) + gone
+		}
+		if shortened > 0 {
+			out["cookieBytesOmitted"] = shortened
 		}
 		return out
-	}, len(headers)
+	}, cookies + others
 }
 
 // cutList sets a member of obj to the first n items of list and adds the others to the count

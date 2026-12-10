@@ -524,7 +524,13 @@ func inWindow(sk contract.Skipped) bool { return sk.Ctx == "" || sk.Ctx == "wind
 // updateCollected records which signals a session has collected (dedup layer 1 state).
 func (s *Service) updateCollected(ctx context.Context, p *contract.CollectPayload, at time.Time) error {
 	states := map[string]store.SignalState{}
+	window := map[string]bool{} // signals that the page itself delivered: its outcome decides
 	for _, sig := range p.Signals {
+		if sig.Ctx == "window" {
+			window[sig.ID] = true
+		} else if window[sig.ID] {
+			continue
+		}
 		// A failed or timed-out result is recorded, but it does not make the signal fresh: decide
 		// asks for it again on the next plan.
 		outcome := "ok"

@@ -47,7 +47,7 @@ func start(t *testing.T, opts ...func(*front.Config)) *env {
 		t.Fatal(err)
 	}
 	cfg := front.Config{
-		TLSConfig: &tls.Config{Certificates: []tls.Certificate{cert}}, Handler: mux, Recorder: st, OnClose: svc.ForgetConn,
+		TLSConfig: &tls.Config{Certificates: []tls.Certificate{cert}}, Handler: mux, Recorder: st, OnOpen: svc.TrackConn, OnClose: svc.ForgetConn,
 	}
 	for _, o := range opts {
 		o(&cfg)

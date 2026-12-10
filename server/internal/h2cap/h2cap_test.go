@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -178,6 +179,63 @@ func TestDecodedHeaderFieldsAreBounded(t *testing.T) {
 	}
 	if view, _ := json.Marshal(p); len(view) > 64<<10 {
 		t.Errorf("the decoded view takes %d bytes", len(view))
+	}
+}
+
+// The last cookies are left out before any other field, and what is kept stays in wire order
+// (contracts-bundle-r5-1).
+func TestCookiesAreLeftOutFirst(t *testing.T) {
+	field := func(name, value string) h2test.Header { return h2test.Header{Name: name, Value: value} }
+	decode := func(fields ...h2test.Header) *h2cap.HeaderBlock {
+		t.Helper()
+		p, err := h2cap.ParsePreface(h2test.Preface(h2test.Settings(), h2test.Headers(1, true, nil, 16384, fields...)))
+		if err != nil || len(p.Errors) != 0 {
+			t.Fatal(err, p.Errors)
+		}
+		return p.Headers
+	}
+	for _, size := range []int{10, 95, 400} { // past the number of fields, or past their size
+		fields := []h2test.Header{field(":method", "GET"), field("accept", "*/*")}
+		for i := range 300 {
+			if i == 100 {
+				fields = append(fields, field("sec-gpc", "1"))
+			}
+			fields = append(fields, field("cookie", fmt.Sprintf("c%03d=%s", i, strings.Repeat("x", size))))
+		}
+		fields = append(fields, field("priority", "u=0, i"))
+		h := decode(fields...)
+		var others []string
+		last, total := -1, 0
+		for _, f := range h.Fields {
+			total += len(f.Name) + len(f.Value) + 32
+			if f.Name != "cookie" {
+				others = append(others, f.Name)
+				continue
+			}
+			var i int
+			if _, err := fmt.Sscanf(f.Value, "c%03d=", &i); err != nil || i != last+1 {
+				t.Fatalf("cookie %q after number %d", f.Value[:4], last)
+			}
+			last = i
+		}
+		if got := strings.Join(others, " "); got != ":method accept sec-gpc priority" && size != 400 {
+			t.Errorf("cookies of %d bytes: the other fields are %s", size, got)
+		}
+		if !slices.Contains(others, "priority") || len(h.Fields)+h.FieldsOmitted != len(fields) || len(h.Fields) > h2cap.MaxHeaderFields || total > h2cap.MaxHeaderListSize {
+			t.Errorf("cookies of %d bytes: %d fields of %d bytes, %d omitted", size, len(h.Fields), total, h.FieldsOmitted)
+		}
+		if room := h2cap.MaxHeaderListSize - total; len(h.Fields) < h2cap.MaxHeaderFields && room > size+50 {
+			t.Errorf("cookies of %d bytes: room for another is left, %d bytes", size, room)
+		}
+	}
+	// Without cookies, the list is cut from its end.
+	var fields []h2test.Header
+	for i := range 300 {
+		fields = append(fields, field(fmt.Sprintf("x-%03d", i), "v"))
+	}
+	h := decode(fields...)
+	if n := len(h.Fields); n != h2cap.MaxHeaderFields || h.Fields[n-1].Name != "x-255" || h.FieldsOmitted != 300-n {
+		t.Errorf("%d fields, %d omitted", n, h.FieldsOmitted)
 	}
 }
 

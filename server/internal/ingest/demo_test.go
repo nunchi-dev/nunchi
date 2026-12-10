@@ -352,7 +352,7 @@ func TestDemoCrossOrigin(t *testing.T) {
 	}
 	rec := send(http.MethodGet, "/v1/report", demoOrigin, "", "")
 	h2 := rec.Header()
-	if h2.Get("Access-Control-Allow-Origin") != demoOrigin || h2.Get("Access-Control-Allow-Credentials") != "true" ||
+	if h2.Get("Access-Control-Allow-Origin") != demoOrigin || h2.Get("Access-Control-Allow-Credentials") != "true" || h2.Get("Access-Control-Expose-Headers") != "Retry-After" ||
 		h2.Get("Vary") != "Origin" || h2.Get("Cache-Control") != "no-store" || h2.Get("X-Content-Type-Options") != "nosniff" ||
 		!strings.HasPrefix(h2.Get("Content-Security-Policy"), "default-src 'none'") || h2.Get("Content-Type") != "application/json; charset=utf-8" {
 		t.Errorf("report headers = %v", h2)

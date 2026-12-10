@@ -55,7 +55,10 @@ type Config struct {
 	SYN SYNSource
 	// IPIntel is optional; without it net.ip.intel holds only the fields of the address itself.
 	IPIntel IPIntel
-	// OnClose is called with the id of every finished connection (ingest.Service.ForgetConn).
+	// OnOpen and OnClose are called with the id of every accepted connection, once when it opens
+	// and once when it is finished (ingest.Service.TrackConn and ForgetConn). A request may outlive
+	// its connection, so one may still be answered after OnClose.
+	OnOpen  func(connID string)
 	OnClose func(connID string)
 
 	MaxClientHello   int
@@ -202,6 +205,9 @@ func (s *Server) ServeConn(ctx context.Context, c net.Conn, useTLS bool) {
 		log.Error("open connection", "err", err)
 		c.Close()
 		return
+	}
+	if s.cfg.OnOpen != nil {
+		s.cfg.OnOpen(id)
 	}
 	handedOff := false
 	defer func() {

@@ -558,6 +558,17 @@ func TestCookiesCutOnlyTheHeaderLists(t *testing.T) {
 		if n == 150 && left == 0 {
 			t.Error("150 cookies of 100 bytes: net.http.headers claims to be complete")
 		}
+		// Only cookies are left out: the headers that fingerprints read, those after the cookies
+		// among them, stay in order (contracts-bundle-r5-1).
+		var names []string
+		for _, pair := range list(headers, "headers") {
+			if name := pair.([]any)[0].(string); name != "cookie" {
+				names = append(names, name)
+			}
+		}
+		if got := strings.Join(names, " "); got != ":method :authority :scheme :path priority" {
+			t.Errorf("%d cookies: headers besides them: %s", n, got)
+		}
 	}
 }
 

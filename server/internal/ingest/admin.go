@@ -122,16 +122,19 @@ func (s *Service) RegisterAdmin(mux *http.ServeMux) {
 	mux.HandleFunc("GET /v1/anomalies", s.handleAnomalies)
 }
 
+// analysisFiles are the files besides client/ that the analysis worker reads.
+var analysisFiles = []string{"network/signals.jsonl", "network/css-probes.jsonl", DroppedPath, NetworkDerivedPath}
+
 // AnalysisInputs returns the digest of what the analysis worker reads from a bundle: every client/
-// file, network/signals.jsonl and derived/network.json (as [path, sha256] pairs sorted by path),
-// the manifest segments, and missingBlobs when there are any. Sealing the worker's own documents
+// file and the network files in analysisFiles (as [path, sha256] pairs sorted by path), the manifest
+// segments, and missingBlobs when there are any. Sealing the worker's own documents
 // leaves it unchanged.
 func AnalysisInputs(m *contract.BundleManifest) (string, error) {
 	files := []any{}
 	paths := make([]string, 0, len(m.Files))
 	digests := map[string]string{}
 	for _, f := range m.Files {
-		if strings.HasPrefix(f.Path, "client/") || f.Path == "network/signals.jsonl" || f.Path == NetworkDerivedPath {
+		if strings.HasPrefix(f.Path, "client/") || slices.Contains(analysisFiles, f.Path) {
 			paths = append(paths, f.Path)
 			digests[f.Path] = f.SHA256
 		}

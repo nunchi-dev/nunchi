@@ -78,6 +78,12 @@ type visitorNote struct {
 // hour starts a new visit.
 func (s *Service) handleSession(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
+	// The answer sets the session cookie, so a page of another site must not call it: it would
+	// replace the visitor's session, which nothing then reaches for an early deletion.
+	if r.Header.Get("Origin") != "" && !s.originAllowed(r) && !ownOrigin(r) {
+		s.respondErr(w, r, fail(http.StatusForbidden, "origin-not-allowed", "a page of this origin may not start a session"))
+		return
+	}
 	if !s.allow(ctx, "session-prefix", clientPrefix(r), s.cfg.Rates.SessionPerPrefix) {
 		s.respondErr(w, r, fail(http.StatusTooManyRequests, "rate-limited", "too many sessions from this network"))
 		return

@@ -1,0 +1,331 @@
+package ingest
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/nunchi-dev/nunchi/server/internal/contract"
+	"github.com/nunchi-dev/nunchi/server/internal/store"
+)
+
+// Regression tests for the fifth review round of the ingest service.
+
+// Opting out of a session that never contributed changes nothing, and so costs nothing. A real
+// withdrawal takes effect at once; only its reseal waits for the storage budget
+// (server-ingest-api-4).
+func TestOptOutWritesNoBundleInVain(t *testing.T) {
+	ctx := context.Background()
+	var cb *writeCountingBlobs
+	h := newHarnessOver(t, func(c *Config) {
+		c.Origin, c.Env, c.AllowedOrigins = "visitor", nil, []string{demoOrigin}
+		c.Rates = DefaultRates()
+	}, func(mem *store.MemoryBlobs, _ func() time.Time) store.Blobs {
+		cb = &writeCountingBlobs{Blobs: mem}
+		return cb
+	})
+	start := h.now
+	h.openConn(0x0a0a)
+	sess := h.session()
+	optOut := func() {
+		t.Helper()
+		if rec := h.demoCall(http.MethodPut, "/v1/report/contribution", sess.SID, `{"contribute":false}`); rec.Code != http.StatusOK {
+			t.Fatalf("opt-out = %d %s", rec.Code, rec.Body)
+		}
+	}
+	items := func() (n int) {
+		list, _, _ := h.st.Feed(ctx, "", 1000)
+		for _, it := range list {
+			if it.Type == store.FeedContribution {
+				n++
+			}
+		}
+		return n
+	}
+	written := cb.written
+	for range 5 {
+		h.openConn(0x0a0a)
+		h.sessionAfter(sess.SID, "") // binds the connection; the reseal waits for the sweep
+		optOut()
+	}
+	if cb.written != written || items() != 0 {
+		t.Errorf("opting out without a contribution wrote %d bytes and %d feed items", cb.written-written, items())
+	}
+
+	vid := optIn(h, sess.SID, "")
+	if until, _, _ := h.st.RetainUntil(ctx, sess.SID); !until.Equal(start.Add(30 * 24 * time.Hour)) {
+		t.Fatalf("contributed until %v", until)
+	}
+	h.svc.cfg.Rates.StoredPerPrefix = 1 // spent
+	manifests := cb.manifests
+	optOut()
+	if c, _ := h.st.Contribution(ctx, sess.SID); c {
+		t.Error("the contribution stands")
+	}
+	if until, _, _ := h.st.RetainUntil(ctx, sess.SID); !until.Equal(start.Add(time.Hour)) {
+		t.Errorf("after the opt-out it is kept until %v", until)
+	}
+	if cb.manifests != manifests || items() != 2 {
+		t.Errorf("%d bundles and %d feed items; want none past the budget, and 2", cb.manifests-manifests, items())
+	}
+	if got := h.manifest(sess.SID).RetainUntil; got != formatTime(start.Add(30*24*time.Hour)) {
+		t.Errorf("the bundle was resealed: retainUntil %s", got)
+	}
+	h.svc.cfg.Rates.StoredPerPrefix = 1 << 30
+	h.now = h.now.Truncate(time.Hour).Add(time.Hour - time.Second)
+	h.sealPending()
+	if got := h.manifest(sess.SID).RetainUntil; got != formatTime(start.Add(time.Hour)) {
+		t.Errorf("after the budget's window the bundle says retainUntil %s", got)
+	}
+	_ = vid
+
+	// An opt-out that failed before the retention changed is completed by the next one.
+	h2 := demoHarness(t)
+	sid := h2.visitBrowser(1)
+	kept := h2.now.Add(time.Hour)
+	optIn(h2, sid, "")
+	if err := h2.st.SetContribution(ctx, sid, false); err != nil {
+		t.Fatal(err)
+	}
+	if rec := h2.demoCall(http.MethodPut, "/v1/report/contribution", sid, `{"contribute":false}`); rec.Code != http.StatusOK {
+		t.Fatalf("opt-out again = %d %s", rec.Code, rec.Body)
+	}
+	if until, _, _ := h2.st.RetainUntil(ctx, sid); !until.Equal(kept) {
+		t.Errorf("after the repeated opt-out it is kept until %v, want %v", until, kept)
+	}
+}
+
+// A request that outlives its connection leaves nothing in memory for it (server-ingest-api-r5-1).
+func TestClosedConnectionIsForgotten(t *testing.T) {
+	h := newHarness(t, nil)
+	id := h.openConn(0x0a0a)
+	first := h.session()
+	if !h.svc.bound[id][first.SID] {
+		t.Error("an open connection's binding is not remembered")
+	}
+	for range maxTrackedSessions + 10 {
+		h.session()
+	}
+	if n := len(h.svc.bound[id]); n > maxTrackedSessions {
+		t.Errorf("%d sessions are remembered for one connection", n)
+	}
+	h.svc.ForgetConn(id)
+	late := h.session() // its handler ends after the connection closed
+	if len(h.svc.bound) != 0 {
+		t.Errorf("after the connection closed %v is remembered", h.svc.bound)
+	}
+	if got := h.connIDs(late.SID); !slices.Equal(got, []string{id}) {
+		t.Errorf("the late session's connections = %v", got)
+	}
+}
+
+// An upload that ends after its session was deleted binds nothing to it (server-ingest-api-r5-2).
+func TestUploadAfterDeletionBindsNothing(t *testing.T) {
+	ctx := context.Background()
+	var lb *leavingBlobs
+	h := newHarnessOver(t, nil, func(mem *store.MemoryBlobs, _ func() time.Time) store.Blobs {
+		lb = &leavingBlobs{Blobs: mem}
+		return lb
+	})
+	h.openConn(0x0a0a)
+	sess := h.session()
+	conn := h.openConn(0x1a1a) // the upload's own
+	lb.leave = func() {
+		lb.leave = nil
+		if err := h.svc.DeleteSession(ctx, sess.SID); err != nil {
+			t.Error(err)
+		}
+	}
+	blob := []byte("on its way while the visitor deletes")
+	if r := h.do(http.MethodPut, "/blobs/"+store.Digest(blob), blob, h.cookie(sess.SID)); r.status != http.StatusCreated {
+		t.Errorf("upload = %d %s", r.status, r.body)
+	}
+	if ids := h.connIDs(sess.SID); len(ids) != 0 {
+		t.Errorf("the deleted session has connections %v", ids)
+	}
+	if rec, ok, _ := h.st.ConnRecord(ctx, conn); !ok || len(rec.Sessions) != 0 {
+		t.Errorf("the connection serves %v", rec.Sessions)
+	}
+	h.now = h.now.Add(11 * time.Minute)
+	if _, ok, _ := h.st.ConnRecord(ctx, conn); ok {
+		t.Error("the connection is kept for the deleted session")
+	}
+}
+
+// What the analysis worker reads is its input: a first refused observation, or a CSS probe load,
+// puts an analysed session back on the list (server-ingest-api-r5-3, contracts-api-r5-1).
+func TestNetworkFilesAreAnalysisInputs(t *testing.T) {
+	ctx := context.Background()
+	h := newHarness(t, nil)
+	h.openConn(0x0a0a)
+	sess := h.session()
+	inputs := func() string {
+		t.Helper()
+		if _, err := h.svc.RebuildBundle(ctx, sess.SID); err != nil {
+			t.Fatal(err)
+		}
+		digest, err := AnalysisInputs(h.manifest(sess.SID))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return digest
+	}
+	seen := []string{inputs()}
+	big := store.Observation{Kind: store.ObservationDNS, Data: []byte(`{"pad":"` + strings.Repeat("p", store.MaxObservationBytes) + `"}`)}
+	if err := h.st.ObserveSession(ctx, sess.SID, big); err == nil {
+		t.Fatal("the observation was stored")
+	}
+	seen = append(seen, inputs())
+	if seen[0] == seen[1] {
+		t.Error("a dropped observation changes no input")
+	}
+	m := h.manifest(sess.SID)
+	for _, path := range []string{"network/css-probes.jsonl", "network/tls.jsonl"} {
+		changed := *m
+		changed.Files = slices.Clone(m.Files)
+		i := slices.IndexFunc(changed.Files, func(f contract.FileEntry) bool { return f.Path == path })
+		if i < 0 {
+			changed.Files = append(changed.Files, contract.FileEntry{Path: path, SHA256: store.Digest(nil)})
+		} else {
+			changed.Files[i].SHA256 = store.Digest(nil)
+		}
+		digest, _ := AnalysisInputs(&changed)
+		if (digest != seen[1]) != (path == "network/css-probes.jsonl") {
+			t.Errorf("%s: the inputs changed: %v", path, digest != seen[1])
+		}
+	}
+}
+
+// A session that the server replaced did not clear the browser's storage (server-ingest-api-r5-4).
+func TestReplacedSessionIsTheSameStorage(t *testing.T) {
+	ctx := context.Background()
+	h, full := fullVisit(t)
+	if err := h.st.SetSessionNotes(ctx, full.SID, map[string]string{noteFull: fullRefused}); err != nil {
+		t.Fatal(err)
+	}
+	next := h.sessionAfter(full.SID, "")
+	saved := store.RevisitTest{SessionDigest: digestOf(full.SID)}
+	for sid, same := range map[string]bool{full.SID: true, next.SID: true, h.session().SID: false} {
+		changed, _ := h.svc.compareRevisit(ctx, saved, printOf{}, sid)["changed"].(object)
+		if changed["storageCleared"] != !same {
+			t.Errorf("session %s: storageCleared %v", sid, changed["storageCleared"])
+		}
+	}
+}
+
+// The window's outcome of a signal decides when there is one, whatever a worker reports after it
+// (server-ingest-api-r5-5).
+func TestWindowOutcomeDecides(t *testing.T) {
+	for _, tc := range []struct {
+		window, worker bool // whether each record succeeded
+		only           string
+		due            bool
+	}{
+		{true, false, "", false}, {false, true, "", true},
+		{false, false, "worker", true}, {true, true, "worker", false},
+	} {
+		for _, workerFirst := range []bool{false, true} {
+			h := newHarness(t, nil)
+			h.openConn(0x0a0a)
+			sess := h.session()
+			first := h.plan(sess.SID, sess.Nonce, "", exampleEnv)
+			var records []map[string]any
+			add := func(ctx string, ok bool) {
+				if tc.only != "" && tc.only != ctx {
+					return
+				}
+				r := record("render.canvas2d", map[string]any{"x": 1})
+				r["ctx"] = ctx
+				for _, m := range h.svc.eligible {
+					if m.ID == "render.canvas2d" {
+						r["v"] = m.Version
+					}
+				}
+				if !ok {
+					r["ok"], r["raw"], r["err"] = false, nil, map[string]any{"name": "Error", "message": "boom"}
+				}
+				records = append(records, r)
+			}
+			if workerFirst {
+				add("worker", tc.worker)
+				add("window", tc.window)
+			} else {
+				add("window", tc.window)
+				add("worker", tc.worker)
+			}
+			_, stored, raw := h.collect(payloadWith(sess.SID, sess.Nonce, uuid(1), records), nil)
+			if stored.Status != "stored" {
+				t.Fatalf("payload = %s", raw)
+			}
+			next := h.plan(sess.SID, stored.Nonce, first.PlanID, exampleEnv)
+			if got := slices.Contains(next.Collect, "render.canvas2d"); got != tc.due {
+				t.Errorf("%+v, worker first %v: due %v", tc, workerFirst, got)
+			}
+		}
+	}
+}
+
+// POST /session sets the session cookie, so a page of a site that is not allowed gets none: it
+// would replace the visitor's session (contracts-api-r5-2).
+func TestSessionNeedsAnAllowedOrigin(t *testing.T) {
+	h := demoHarness(t)
+	h.openConn(0x0a0a)
+	for origin, allowed := range map[string]bool{
+		"": true, demoOrigin: true, "https://api.example": true, "http://API.example": true,
+		"null": false, "https://evil.example": false, "https://api.example.evil.example": false, "https://evil.example/https://api.example": false,
+	} {
+		req := httptest.NewRequest(http.MethodPost, "https://api.example/session", bytes.NewReader(nil))
+		req.RemoteAddr = "192.0.2.10:51000"
+		if origin != "" {
+			req.Header.Set("Origin", origin)
+		}
+		rec := httptest.NewRecorder()
+		h.mux.ServeHTTP(rec, req)
+		cookies := len(rec.Result().Cookies())
+		if allowed && (rec.Code != http.StatusOK || cookies != 1) || !allowed && (rec.Code != http.StatusForbidden || cookies != 0 || !strings.Contains(rec.Body.String(), "origin-not-allowed")) {
+			t.Errorf("from %q = %d, %d cookies, %s", origin, rec.Code, cookies, rec.Body)
+		}
+	}
+}
+
+// Over HTTP/1 the Cookie header is shortened before any other header goes, and only when that is
+// not enough do headers go from the end of the list (contracts-bundle-r5-1).
+func TestLongCookieHeaderIsShortened(t *testing.T) {
+	entry := func(cookie string, others int) map[string]any {
+		headers := []any{[]any{"Host", "lab.example"}, []any{"Cookie", cookie}}
+		for i := range others {
+			headers = append(headers, []any{fmt.Sprintf("X-%03d", i), strings.Repeat("v", 90)})
+		}
+		return map[string]any{"connId": "c_1", "protocol": "HTTP/1.1", "complete": true, "headers": append(headers, []any{"Priority", "u=0"})}
+	}
+	size := func(e map[string]any) int { data, _ := json.Marshal(e); return len(data) }
+
+	got := boundEntry("net.http.headers", entry(strings.Repeat("a=é; ", 5000), 3))
+	headers := got["headers"].([]any)
+	cookie := headers[1].([]any)[1].(string)
+	if len(headers) != 6 || headers[5].([]any)[0] != "Priority" || got["headersOmitted"] != nil || got["complete"] != false {
+		t.Errorf("%d headers, omitted %v, complete %v", len(headers), got["headersOmitted"], got["complete"])
+	}
+	if cut := got["cookieBytesOmitted"]; cut != len(strings.Repeat("a=é; ", 5000))-len(cookie) || cookie != strings.ToValidUTF8(cookie, "") || !strings.HasPrefix(cookie, "a=é; a=é") {
+		t.Errorf("the cookie has %d bytes, %v omitted", len(cookie), cut)
+	}
+	if n := size(got); n > MaxConnEntryBytes || n < MaxConnEntryBytes-8 {
+		t.Errorf("the entry takes %d bytes", n)
+	}
+
+	got = boundEntry("net.http.headers", entry("a=1", 300))
+	headers = got["headers"].([]any)
+	if c := headers[1].([]any); c[0] != "Cookie" || c[1] != "" || got["cookieBytesOmitted"] != 3 || got["headersOmitted"] != 303-len(headers) {
+		t.Errorf("cookie %v, %v bytes and %v headers omitted of %d", c, got["cookieBytesOmitted"], got["headersOmitted"], len(headers))
+	}
+	if last := headers[len(headers)-1].([]any)[0]; last != fmt.Sprintf("X-%03d", len(headers)-3) || size(got) > MaxConnEntryBytes {
+		t.Errorf("the last header is %v, the entry takes %d bytes", last, size(got))
+	}
+}

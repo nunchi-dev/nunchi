@@ -73,7 +73,7 @@ func (s *Service) handlePlan(w http.ResponseWriter, r *http.Request) {
 		consent = defaultConsent
 	}
 	plan := s.decide(req.EnvDigest, consent, state, known)
-	s.bindConn(ctx, req.SID)
+	s.bindLive(ctx, req.SID)
 	writeJSON(w, http.StatusOK, plan)
 }
 

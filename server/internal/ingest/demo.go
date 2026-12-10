@@ -66,6 +66,7 @@ func (s *Service) demoHeaders(w http.ResponseWriter, r *http.Request) bool {
 	if allowed {
 		h.Set("Access-Control-Allow-Origin", r.Header.Get("Origin"))
 		h.Set("Access-Control-Allow-Credentials", "true")
+		h.Set("Access-Control-Expose-Headers", "Retry-After")
 	}
 	return allowed
 }
@@ -187,7 +188,7 @@ func (s *Service) handleContribution(w http.ResponseWriter, r *http.Request, sid
 		return
 	}
 	// An opt-in reseals the bundle, so one that went back and forth would store copies without
-	// end. Opting out is never refused: it takes an opt-in first.
+	// end. Opting out is never refused: its reseal waits instead (withdrawn).
 	if wait := s.budgetWait(ctx, sid); wait > 0 {
 		w.Header().Set("Retry-After", retryAfter(wait))
 		writeProblem(w, http.StatusTooManyRequests, "rate-limited", "too much data stored from this network; retry later")
@@ -254,15 +255,13 @@ func (s *Service) withdraw(w http.ResponseWriter, r *http.Request, sid, vid stri
 		return
 	}
 	for _, t := range targets {
-		if t != sid {
-			// A replaced session that never contributed has nothing to withdraw: it goes at the
-			// end of its visit's hour like the current one.
-			if was, err := s.st.Contribution(ctx, t); err != nil {
-				s.adminErr(w, r, err)
-				return
-			} else if !was {
-				continue
-			}
+		// A session that is not contributed has nothing to withdraw: it goes at the end of its
+		// visit's hour anyway, and its bundle stays as it is.
+		if is, err := s.contributed(ctx, t); err != nil {
+			s.adminErr(w, r, err)
+			return
+		} else if !is {
+			continue
 		}
 		if err := s.setContribution(ctx, t, false, ""); errors.Is(err, errNoSession) {
 			continue // already deleted
@@ -292,6 +291,56 @@ func (s *Service) withdraw(w http.ResponseWriter, r *http.Request, sid, vid stri
 		return
 	}
 	writeDemoJSON(w, http.StatusOK, state)
+}
+
+// contributed reports whether a session is in the research dataset, or is still kept as if it
+// were: an opt-out that failed halfway.
+func (s *Service) contributed(ctx context.Context, sid string) (bool, error) {
+	if is, err := s.st.Contribution(ctx, sid); err != nil || is {
+		return is, err
+	}
+	until, kept, err := s.st.RetainUntil(ctx, sid)
+	if err != nil || !kept {
+		return false, err
+	}
+	sess, known, err := s.st.Session(ctx, sid)
+	if err != nil || !known {
+		return false, err
+	}
+	from, err := s.retainedFrom(ctx, sess)
+	return err == nil && until.After(s.retainUntil(from, false)), err
+}
+
+// withdrawn completes an opt-out, which takes effect at once: the retention goes back to the
+// visit's hour and the bundle feed gets its item. Only the reseal, which writes the new
+// retainUntil into the bundle, waits when the storage budget of the session's network is spent,
+// or when it fails. The caller holds the session lock.
+func (s *Service) withdrawn(ctx context.Context, sid string, sess store.Session) error {
+	if !sess.CreatedAt.IsZero() {
+		if err := s.scheduleRetention(ctx, sess); err != nil {
+			return err
+		}
+	}
+	later := func(at time.Time) {
+		if err := s.st.ScheduleReseal(ctx, sid, at); err != nil {
+			s.log.Error("schedule a reseal", "sid", sid, "err", err)
+		}
+	}
+	if wait := s.budgetWait(ctx, sid); wait > 0 {
+		later(s.now().Add(wait))
+	} else if _, _, err := s.rebuild(ctx, sid); err != nil {
+		s.log.Error("rebuild bundle after an opt-out", "sid", sid, "err", err)
+		later(s.now())
+	}
+	item := store.FeedItem{SID: sid, Type: store.FeedContribution}
+	if digest, ok, err := s.st.BundleOf(ctx, sid); err == nil && ok {
+		item.Manifest = &digest
+	}
+	if err := s.st.AppendFeed(ctx, item); err != nil {
+		s.log.Error("append a contribution item to the bundle feed", "sid", sid, "err", err)
+	}
+	s.changes.broadcast()
+	return nil
 }
 
 // setContribution records the visitor's opt-in or opt-out: the retention follows it (30 days, or
@@ -336,11 +385,11 @@ func (s *Service) setContribution(ctx context.Context, sid string, contributes b
 	if err := s.st.SetContribution(ctx, sid, contributes); err != nil {
 		return err
 	}
+	if !contributes {
+		return s.withdrawn(ctx, sid, sess)
+	}
 	recorded := false
 	undo := func(cause error) error {
-		if !contributes {
-			return cause
-		}
 		if now, _, err := s.st.BundleOf(ctx, sid); err != nil || now != sealed {
 			// The reseal took effect, or that cannot be told: the bundle holds the opt-in and
 			// its id, so both stand, and a retry completes what failed after it.
@@ -358,7 +407,7 @@ func (s *Service) setContribution(ctx context.Context, sid string, contributes b
 		}
 		return cause
 	}
-	if contributes && vid != "" {
+	if vid != "" {
 		if recorded, err = s.noteVisitor(ctx, sid, vid); err != nil {
 			return undo(err)
 		}
@@ -372,7 +421,7 @@ func (s *Service) setContribution(ctx context.Context, sid string, contributes b
 			return undo(err)
 		}
 	}
-	item := store.FeedItem{SID: sid, Type: store.FeedContribution, Contributes: contributes}
+	item := store.FeedItem{SID: sid, Type: store.FeedContribution, Contributes: true}
 	if digest != "" {
 		item.Manifest = &digest
 	}
@@ -653,6 +702,16 @@ func (s *Service) handleRevisitResult(w http.ResponseWriter, r *http.Request, si
 	writeDemoJSON(w, http.StatusOK, s.compareRevisit(ctx, saved, current, sid))
 }
 
+// sameStorage reports whether the browser of session sid still holds the cookie that it had when
+// it saved a re-visit test: the test's session is sid, or one that sid replaced in that cookie.
+func (s *Service) sameStorage(ctx context.Context, saved store.RevisitTest, sid string) bool {
+	replaced, err := s.replacedSessions(ctx, sid)
+	if err != nil {
+		s.log.Warn("read the replaced sessions", "sid", sid, "err", err)
+	}
+	return slices.ContainsFunc(append(replaced, sid), func(sid string) bool { return saved.SessionDigest == digestOf(sid) })
+}
+
 // compareRevisit is revisit-layers-v1 (W5): each layer is same or different when both visits used
 // the same algorithm and lack the same components, else unknown; the outcome follows browserFP,
 // then deviceFP.
@@ -704,7 +763,7 @@ func (s *Service) compareRevisit(ctx context.Context, saved store.RevisitTest, c
 		"score": nil, "thresholds": nil, "elapsedSeconds": max(0, s.now().Sub(saved.CreatedAt).Seconds()),
 		"changed": object{
 			"ip": saved.IPDigest != digestOf(current.ip), "ipPrefix": saved.PrefixDigest != digestOf(current.prefix),
-			"storageCleared": saved.SessionDigest != digestOf(sid), "privateMode": nil,
+			"storageCleared": !s.sameStorage(ctx, saved, sid), "privateMode": nil,
 			"userAgent": saved.UADigest != digestOf(current.userAgent),
 		},
 		"matchedSignals": matched, "differingSignals": differing,

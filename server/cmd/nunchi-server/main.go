@@ -266,7 +266,7 @@ func serve(args []string) error {
 	if err != nil {
 		return err
 	}
-	fcfg := front.Config{TLSConfig: tlsCfg, Handler: mux, Recorder: st, OnClose: svc.ForgetConn, Logger: log}
+	fcfg := front.Config{TLSConfig: tlsCfg, Handler: mux, Recorder: st, OnOpen: svc.TrackConn, OnClose: svc.ForgetConn, Logger: log}
 	if ipIntel != nil {
 		fcfg.IPIntel = ipIntel
 	}

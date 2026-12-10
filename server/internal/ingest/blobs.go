@@ -170,7 +170,7 @@ func (s *Service) handleBlob(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if byCookie && !replay {
-		s.bindConn(ctx, sid)
+		s.bindLive(ctx, sid)
 		segs, err := s.st.Segments(ctx, sid)
 		reseal = reseal || (err == nil && len(segs) > 0)
 	}

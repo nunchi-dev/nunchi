@@ -89,6 +89,7 @@ func (h *harness) openConn(grease uint16) string {
 	if err := h.st.OpenConn(ctx, store.Conn{ID: id, Transport: "tcp", Listener: "tls", Local: "198.51.100.1:443", Remote: "192.0.2.10:51000", AcceptedAt: h.now}); err != nil {
 		h.t.Fatal(err)
 	}
+	h.svc.TrackConn(id)
 	syn := syntest.LinuxSYN(netip.MustParseAddrPort("192.0.2.10:51000"), netip.MustParseAddrPort("198.51.100.1:443"))
 	h.capture(id, store.CaptureSYN, syn.Bytes(), nil)
 	msg := tlstest.ChromeLike(grease, 0x1a1a, nil).Message()
@@ -906,11 +907,14 @@ func TestCollectionCORS(t *testing.T) {
 		}
 	}
 	sess := h.session() // the one session a minute that the rate allows
-	for from, exposed := range map[string]string{origin: "Retry-After", other: ""} {
+	for from, exposed := range map[string]string{origin: "Retry-After", "": ""} {
 		r := h.do(http.MethodPost, "/session", nil, map[string]string{"Origin": from})
 		if r.status != http.StatusTooManyRequests || r.header.Get("Retry-After") == "" || r.header.Get("Access-Control-Expose-Headers") != exposed {
-			t.Errorf("429 to %s = %d %v", from, r.status, r.header)
+			t.Errorf("429 to %q = %d %v", from, r.status, r.header)
 		}
+	}
+	if r := h.do(http.MethodPost, "/collect", nil, map[string]string{"Origin": other}); r.header.Get("Access-Control-Allow-Origin")+r.header.Get("Access-Control-Expose-Headers") != "" {
+		t.Errorf("an answer to %s = %v", other, r.header)
 	}
 	body := payload(sess.SID, sess.Nonce, payloadOpts{payloadID: uuid(1), signals: []string{"env.navigator"}})
 	r := h.do(http.MethodPost, "/collect", body, map[string]string{"Origin": origin, "Content-Type": "text/plain"})
