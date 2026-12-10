@@ -11,7 +11,7 @@
 
 import type { FontVia } from '../../core/events.ts';
 import { probedFamily, probedFamilyFromShorthand } from '../../core/fonts.ts';
-import { getterOf, hookAccessor, hookMethod, methodOf, protoOf, type Win } from '../hooks.ts';
+import { arg, getterOf, hookAccessor, hookMethod, methodOf, protoOf, type Win } from '../hooks.ts';
 import type { Recorder } from '../recorder.ts';
 import { lowerOf, SafeMap, sliceOf } from '../safe.ts';
 
@@ -122,8 +122,8 @@ export function instrumentFonts(win: Win, rec: Recorder): void {
   }
   hookMethod(protoOf(win, 'CSSStyleDeclaration'), 'setProperty', (_self, args) => {
     // Not destructured: that goes through the array iterator, which the page can replace.
-    const property = args[0];
-    const value = args[1];
+    const property = arg(args, 0);
+    const value = arg(args, 1);
     if (typeof property !== 'string' || typeof value !== 'string') return;
     if (property === 'font-family') {
       report('css', fromFamilyList(value), 'CSSStyleDeclaration.setProperty');
@@ -133,8 +133,8 @@ export function instrumentFonts(win: Win, rec: Recorder): void {
   });
 
   hookMethod(protoOf(win, 'FontFaceSet'), 'check', (_self, args) => {
-    if (typeof args[0] === 'string')
-      report('fontfaceset', fromShorthand(args[0]), 'FontFaceSet.check');
+    const font = arg(args, 0);
+    if (typeof font === 'string') report('fontfaceset', fromShorthand(font), 'FontFaceSet.check');
   });
 
   const onLocalFonts = () =>

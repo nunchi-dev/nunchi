@@ -70,10 +70,10 @@ const NOTIFY_INTERVAL_MS = 4000;
  */
 const WHO_TIMEOUT_MS = 300;
 /**
- * How long a frame waits for the top-level document that contains it to announce itself: when a
- * prerendered page is activated, its cross-site frames load at once while its own main thread may
- * be busy. After this, what the frame observes is counted as lost. Less than the 30 s after which
- * the browser stops a background without events.
+ * How long the batches of a frame wait for the top-level document that contains it to announce
+ * itself: when a prerendered page is activated, its cross-site frames load at once while its own
+ * main thread may be busy. After this, what the frame observes until then is counted as lost. Less
+ * than the 30 s after which the browser stops a background without events.
  */
 const ANNOUNCE_TIMEOUT_MS = 20_000;
 /** Frames nested deeper than this are not looked up. */
@@ -364,7 +364,7 @@ async function onDocument(
   const relayDocId = String(message.relayDocId);
   if (frameId !== 0) {
     // Its batches wait until it is placed.
-    const placed = placeFrame(tabId, documentId, relayDocId, type === 'nunchi:doc-show');
+    const placed = placeFrame(tabId, frameId, documentId, relayDocId, type === 'nunchi:doc-show');
     placing.set(relayDocId, placed);
     try {
       await placed;
@@ -389,16 +389,26 @@ async function onDocument(
 
 /**
  * The browser's id of the top-level document that contains a frame document; undefined where the
- * browser does not tell (Firefox, which has no prerendering) or the frame is gone.
+ * browser does not tell: Firefox (which has no prerendering), a frame that is gone, a blob:
+ * document, which Chromium knows nothing about. A document that is gone can have left its frame
+ * with another one, whose containers are the same.
  */
-async function topDocumentOf(documentId: string | undefined): Promise<string | undefined> {
+async function topDocumentOf(
+  tabId: number,
+  frameId: number,
+  documentId: string | undefined,
+): Promise<string | undefined> {
   const navigation = ext.webNavigation as typeof ext.webNavigation | undefined;
   let id = documentId;
+  let at = frameId;
   for (let depth = 0; id && navigation && depth < MAX_FRAME_DEPTH; depth++) {
-    const frame = await navigation.getFrame({ documentId: id }).catch(() => undefined);
+    const frame =
+      (await navigation.getFrame({ documentId: id }).catch(() => undefined)) ??
+      (await navigation.getFrame({ tabId, frameId: at }).catch(() => undefined));
     if (!frame) return undefined;
     if (frame.parentFrameId === -1) return frame.frameType === 'outermost_frame' ? id : undefined;
     id = frame.parentDocumentId;
+    at = frame.parentFrameId;
   }
   return undefined;
 }
@@ -406,19 +416,23 @@ async function topDocumentOf(documentId: string | undefined): Promise<string | u
 /**
  * Puts a frame document that announced itself on the page of the top-level document that contains
  * it. When that one has not announced itself yet, the frame waits: after an activation, the page
- * the background knows may still be the one before (review finding extension-docs-1).
+ * the background knows may still be the one before (review finding extension-docs-1). Where the
+ * browser does not tell which one it is, the frame goes to the page shown when it announced itself
+ * (extension-docs-r6-3).
  */
 async function placeFrame(
   tabId: number,
+  frameId: number,
   documentId: string | undefined,
   relayDocId: string,
   shownAgain: boolean,
 ): Promise<void> {
-  const top = await topDocumentOf(documentId);
-  const deadline = Date.now() + ANNOUNCE_TIMEOUT_MS;
-  for (let left = ANNOUNCE_TIMEOUT_MS; left > 0; left = deadline - Date.now()) {
-    const next = pageShown(tabId);
-    const placed = await serialize(tabId, async () => {
+  // Queued now, behind the announcements that came before this one and ahead of any after it.
+  const shownThen = serialize(tabId, async () => (await load(tabId))?.topDoc);
+  const top = await topDocumentOf(tabId, frameId, documentId);
+  const then = await shownThen;
+  const place = () =>
+    serialize(tabId, async () => {
       const tab = tabOf(tabId);
       const before = await load(tabId);
       let state = before;
@@ -431,16 +445,20 @@ async function placeFrame(
         // even though its top-level document did not say so.
         state = showDocument(tab, tabId, kept.url, kept.topDoc, Date.now());
         await switched(state, before);
-      } else if (top !== undefined && state?.topDocumentId !== top) {
-        const page = tab.previous.find((p) => p.topDocumentId === top);
+      } else if (top === undefined ? state?.topDoc !== then : state?.topDocumentId !== top) {
+        const page = tab.previous.find((p) =>
+          top === undefined ? p.topDoc === then : p.topDocumentId === top,
+        );
         if (page) {
           registerFrame(page, relayDocId, documentId);
           await storePrevious(tabId);
           return true;
         }
-        if (!state || state.topDocumentId !== undefined) return false;
+        // Its page was shown before, and is not kept any more.
+        if (top === undefined && then) return true;
+        if (top !== undefined && (!state || state.topDocumentId !== undefined)) return false;
       }
-      // Without a better answer, a frame document belongs to the page shown when it starts.
+      // Without a better answer, a frame document belongs to the page shown.
       if (state) {
         registerFrame(state, relayDocId, documentId);
         await attachPending(state, documentId);
@@ -448,9 +466,19 @@ async function placeFrame(
       }
       return true;
     });
-    if (placed) return;
-    await Promise.race([next, new Promise<void>((resolve) => setTimeout(resolve, left))]);
-  }
+  let next = pageShown(tabId);
+  if (await place()) return;
+  // Its batches wait for a while; the frame itself until its page announces itself after all.
+  const later = async () => {
+    do {
+      await next;
+      next = pageShown(tabId);
+    } while (!(await place()));
+  };
+  await Promise.race([
+    later(),
+    new Promise<void>((resolve) => setTimeout(resolve, ANNOUNCE_TIMEOUT_MS)),
+  ]);
 }
 
 /**

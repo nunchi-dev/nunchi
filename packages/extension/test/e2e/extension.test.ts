@@ -380,6 +380,25 @@ describe('extension in Chromium (English)', () => {
     }
   });
 
+  // Review finding extension-docs-2, sixth round: a script written into a finished frame removes it.
+  it('sends what a frame recorded before a script written into it removes it', async () => {
+    for (const name of ['write-remove', 'writeln-remove', 'write-remove-srcdoc']) {
+      const page = await loaded.context.newPage();
+      await page.goto(pageUrl(name));
+      const tabId = await tabIdOf(loaded.worker, pageUrl(name));
+      expect(await waitForBadge(loaded.worker, tabId, '1'), name).toBe('1');
+      await page.close();
+    }
+  });
+
+  it('reports a readback whatever the page put in the place of its missing arguments', async () => {
+    const page = await loaded.context.newPage();
+    await page.goto(pageUrl('pollute-arguments'));
+    const tabId = await tabIdOf(loaded.worker, pageUrl('pollute-arguments'));
+    expect(await waitForBadge(loaded.worker, tabId, '1')).toBe('1');
+    await page.close();
+  });
+
   // Review findings extension-docs-r5-2 and -r5-4.
   it('reports pages that change what promises and prototypes look like', async () => {
     const page = await loaded.context.newPage();

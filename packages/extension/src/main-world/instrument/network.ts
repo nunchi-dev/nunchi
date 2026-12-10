@@ -6,6 +6,7 @@
 
 import { classifyUrl, isLocalTarget } from '../../core/address.ts';
 import {
+  arg,
   bare,
   getterOf,
   hookAccessor,
@@ -99,8 +100,8 @@ export function instrumentNetwork(win: Win, rec: Recorder): void {
   const fetchOwner = P.getOwnPropertyDescriptor(win, 'fetch') ? win : protoOf(win, 'Window');
   hookMethod(fetchOwner, 'fetch', (_self, args) => {
     // Not destructured: that goes through the array iterator, which the page can replace.
-    const input = args[0];
-    const init = args[1];
+    const input = arg(args, 0);
+    const init = arg(args, 1);
     let url: unknown = input;
     let method: unknown;
     const requested = requestUrl(input);
@@ -121,26 +122,27 @@ export function instrumentNetwork(win: Win, rec: Recorder): void {
   const opened = new SafeWeakMap<object, { method: string | undefined; url: unknown }>();
   hookMethod(xhrProto, 'open', (self, args, _result, threw) => {
     if (threw || typeof self !== 'object' || self === null) return;
+    const method = arg(args, 0);
     opened.set(self, {
-      method: typeof args[0] === 'string' ? args[0] : undefined,
-      url: urlString(args[1]),
+      method: typeof method === 'string' ? method : undefined,
+      url: urlString(arg(args, 1)),
     });
   });
   hookMethod(xhrProto, 'send', (self, args, _result, threw) => {
     if (threw || typeof self !== 'object' || self === null) return;
     const request = opened.get(self);
-    if (request) note('XMLHttpRequest.send', request.url, request.method, bodyBytes(args[0]));
+    if (request) note('XMLHttpRequest.send', request.url, request.method, bodyBytes(arg(args, 0)));
   });
 
   // Indexed loops: child frames are instrumented while page scripts run (see safe.ts).
   const sockets = ['WebSocket', 'EventSource'];
   for (let i = 0; i < sockets.length; i++) {
     const name = sockets[i] as string;
-    hookConstructor(win, name, (_instance, args) => note(name, args[0], undefined, undefined));
+    hookConstructor(win, name, (_instance, args) => note(name, arg(args, 0), undefined, undefined));
   }
 
   hookMethod(protoOf(win, 'Navigator'), 'sendBeacon', (_self, args) => {
-    note('Navigator.sendBeacon', args[0], 'POST', bodyBytes(args[1]));
+    note('Navigator.sendBeacon', arg(args, 0), 'POST', bodyBytes(arg(args, 1)));
   });
 
   for (let i = 0; i < ELEMENT_URL_PROPERTIES.length; i++) {

@@ -10,7 +10,7 @@ import type { Win } from '../../src/main-world/hooks.ts';
 import { instrumentDocuments } from '../../src/main-world/instrument/documents.ts';
 import { Recorder } from '../../src/main-world/recorder.ts';
 
-function setup() {
+function setup(readyState = 'complete') {
   const log: string[] = [];
   class FakeDocument {
     readonly view: object;
@@ -19,6 +19,9 @@ function setup() {
     }
     get defaultView(): object {
       return this.view;
+    }
+    get readyState(): string {
+      return readyState;
     }
     open(): FakeDocument {
       log.push('open');
@@ -72,9 +75,23 @@ describe('document.open() and document.write()', () => {
     expect(log.lastIndexOf('listen pagehide')).toBeGreaterThan(log.indexOf('open'));
   });
 
-  it('only arms the flush again after a write', () => {
+  // Review finding extension-docs-2, sixth round: a script it writes can remove the frame.
+  it('sends what was recorded before a write that reopens the document', () => {
     for (const method of ['write', 'writeln'] as const) {
-      const { log, recorder, document } = setup();
+      for (const state of ['interactive', 'complete']) {
+        const { log, recorder, document } = setup(state);
+        recorder.record('canvas.readback', 'HTMLCanvasElement.toDataURL', { canvas: 1 });
+        log.length = 0;
+        document[method]();
+        expect(log.indexOf('send 1'), `${method} ${state}`).toBeGreaterThanOrEqual(0);
+        expect(log.indexOf('send 1')).toBeLessThan(log.indexOf(method));
+      }
+    }
+  });
+
+  it('only arms the flush again after a write while the document is parsed', () => {
+    for (const method of ['write', 'writeln'] as const) {
+      const { log, recorder, document } = setup('loading');
       recorder.record('canvas.readback', 'HTMLCanvasElement.toDataURL', { canvas: 1 });
       log.length = 0;
       document[method]();

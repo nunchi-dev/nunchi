@@ -63,7 +63,11 @@ function fakeBrowser(quota = Number.MAX_SAFE_INTEGER) {
     notifications: { create: quiet, clear: quiet, onClicked: event('clicked') },
     webRequest: { onBeforeRequest: event('request') },
     webNavigation: {
-      getFrame: async ({ documentId }: { documentId: string }) => frames.get(documentId) ?? null,
+      getFrame: async (asked: { documentId?: string; tabId?: number; frameId?: number }) => {
+        // The browser takes its time to answer.
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        return frames.get(asked.documentId ?? `${asked.tabId}:${asked.frameId}`) ?? null;
+      },
     },
     windows: { update: quiet },
     i18n: { getMessage: (key: string) => key, getUILanguage: () => 'en' },
@@ -72,6 +76,8 @@ function fakeBrowser(quota = Number.MAX_SAFE_INTEGER) {
     chrome,
     items,
     removed,
+    /** What the browser answers about a frame, by document id or `tab:frame`. */
+    frame: (key: string, details: Record<string, unknown>) => frames.set(key, details),
     /** The documents of these relays, outermost first, each in a frame of the one before. */
     nest: (...relays: string[]) => {
       relays.forEach((relay, depth) => {
@@ -207,6 +213,54 @@ describe('background', () => {
     expect(shown).toMatchObject({ url: B, frames: [], events: [] });
   });
 
+  // Review finding extension-docs-r6-3: the background wakes to all of this at once.
+  it('puts a frame that is gone on the page shown when it announced itself', async () => {
+    const browser = fakeBrowser();
+    await start(browser);
+    browser.nest('a');
+    browser.nest('b');
+    browser.send(start7('a', A), 7);
+    browser.send(start7('f', FRAME, false), 7, 5);
+    browser.send(probe('f', FRAME), 7, 5);
+    browser.send(start7('b', B), 7);
+    const previous = () => browser.items.get('previous:7') as StoredPage[] | undefined;
+    for (let i = 0; i < 60 && !previous()?.[0]?.events.length; i++) await pause(50);
+    expect(previous()?.map((p) => [p.url, p.frames, p.events.length])).toEqual([[A, ['f'], 1]]);
+    const shown = await stored(browser, 7, (p) => p?.url === B);
+    expect(shown).toMatchObject({ url: B, frames: [], events: [], dropped: 0 });
+  });
+
+  it('finds the page of a document that is gone by the frame that held it', async () => {
+    const browser = fakeBrowser();
+    await start(browser);
+    browser.nest('a');
+    browser.nest('b', 'f');
+    browser.frame('7:6', {
+      parentFrameId: 5,
+      frameType: 'sub_frame',
+      parentDocumentId: 'document-f',
+    });
+    // One inside a document that is gone.
+    browser.frame('document-g', {
+      parentFrameId: 6,
+      frameType: 'sub_frame',
+      parentDocumentId: 'document-gone',
+    });
+    browser.send(start7('a', A), 7);
+    await stored(browser, 7, (page) => page?.topDoc === 'a');
+    for (const [relay, frameId] of [
+      ['gone', 6],
+      ['g', 8],
+    ] as const) {
+      browser.send(start7(relay, FRAME, false), 7, frameId);
+      browser.send(probe(relay, FRAME), 7, frameId);
+    }
+    await pause(200);
+    browser.send(start7('b', B), 7);
+    const page = await stored(browser, 7, (p) => p?.topDoc === 'b' && p.events.length > 1);
+    expect([...(page?.frames ?? [])].sort()).toEqual(['g', 'gone']);
+  });
+
   it('puts a frame the browser does not know on the page shown', async () => {
     const browser = fakeBrowser();
     await start(browser);
@@ -238,6 +292,12 @@ describe('background', () => {
         frames: [],
         dropped: 1,
       });
+      // The page announces itself after all: from then on the frame is its.
+      browser.send(start7('b', B), 7);
+      await vi.advanceTimersByTimeAsync(1000);
+      browser.send(probe('f', FRAME), 7, 5);
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(browser.items.get('page:7')).toMatchObject({ url: B, frames: ['f'], dropped: 0 });
     } finally {
       vi.useRealTimers();
     }

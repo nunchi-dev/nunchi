@@ -301,6 +301,75 @@ describe('audio.hidden-context', () => {
     ]);
   });
 
+  // Review finding extension-docs-r6-1: what comes after a gain that was always zero got silence.
+  it('reports a silent graph with nodes after the muted gain', () => {
+    const behind = (type: string, extra = {}) => ({
+      ...silentGraph('timer'),
+      nodes: [...(silentGraph('timer').nodes as ReturnType<typeof node>[]), node(7, type, extra)],
+      edges: [
+        [2, 3],
+        [3, 4],
+        [4, 5],
+        [5, 7],
+        [7, 6],
+      ],
+    });
+    for (const [type, extra] of [
+      ['ScriptProcessorNode', { bufferSize: 4096 }],
+      ['DynamicsCompressorNode', {}],
+      ['GainNode', { gain: 1 }],
+      ['GainNode', { gain: 1, gainMax: 1 }],
+    ] as const) {
+      const found = run([
+        event('audio.graph', { ...behind(type, extra), reason: 'connect-destination' }, { t: 100 }),
+        event('audio.readback', { ctx: 1, node: 3 }, { api: 'AnalyserNode.getFloatFrequencyData' }),
+        event('audio.graph', behind(type, extra), { t: 1100, script: null }),
+      ]);
+      expect(
+        found.map((f) => `${f.id}/${f.confidence}`),
+        type,
+      ).toEqual(['audio.hidden-context/high']);
+    }
+  });
+
+  // Review finding extension-docs-r6-2: the browser collects the nodes of a graph whose source is
+  // gone, and the connections between them stay in the snapshots.
+  it('keeps a finding whose nodes the browser collected later', () => {
+    const left = (ids: number[]) => ({
+      ...silentGraph('timer'),
+      nodes: (silentGraph('timer').nodes as ReturnType<typeof node>[]).filter((n) =>
+        ids.includes(n.id),
+      ),
+      edges: [
+        [3, 4],
+        [4, 5],
+        [5, 6],
+      ],
+    });
+    for (const ids of [[6], [3, 6], [4, 6], [3, 4, 6], [5, 6]]) {
+      const [found, ...others] = run([
+        event('audio.graph', silentGraph('connect-destination'), { t: 100 }),
+        event('audio.readback', { ctx: 1, node: 3 }, { api: 'AnalyserNode.getFloatFrequencyData' }),
+        event('audio.graph', silentGraph('timer'), { t: 1100, script: null }),
+        event('audio.graph', left(ids), { t: 30_100, script: null }),
+      ]);
+      expect(others).toEqual([]);
+      expect([found?.id, found?.confidence], `${ids}`).toEqual(['audio.hidden-context', 'high']);
+      expect(found?.facts.chain).toHaveLength(5);
+    }
+    // A path the page opened later still withdraws it, also when its nodes were collected.
+    for (const nodes of [[6], [5, 6]]) {
+      const opened = { ...left(nodes), edges: [[3, 6]] };
+      expect(
+        ids([
+          event('audio.graph', silentGraph('connect-destination'), { t: 100 }),
+          event('audio.graph', silentGraph('timer'), { t: 1100, script: null }),
+          event('audio.graph', opened, { t: 30_100, script: null }),
+        ]),
+      ).toEqual([]);
+    }
+  });
+
   it('does not report a sound that ended before its output was muted', () => {
     // Oscillator → master gain 1 → destination; the sound ends, and later the page mutes.
     const game = (reason: string, gain: number, playing: boolean) => ({

@@ -5,7 +5,7 @@
  */
 
 import type { CanvasContextType, CanvasReadbackData } from '../../core/events.ts';
-import { bare, getterOf, hookMethod, protoOf, type Win } from '../hooks.ts';
+import { arg, bare, getterOf, hookMethod, protoOf, type Win } from '../hooks.ts';
 import { P } from '../pristine.ts';
 import type { Recorder } from '../recorder.ts';
 import { lowerOf, SafeWeakMap, sliceOf } from '../safe.ts';
@@ -75,20 +75,21 @@ export function instrumentCanvas(win: Win, rec: Recorder): void {
     const proto = (canvases[i] as [string, object | undefined])[1];
     hookMethod(proto, 'getContext', (self, args, result) => {
       if (result && typeof self === 'object' && self !== null) {
-        infoOf(self).context = contextType(args[0]);
+        infoOf(self).context = contextType(arg(args, 0));
       }
     });
     if (name === 'HTMLCanvasElement') {
       hookMethod(proto, 'toDataURL', (self, args, _result, threw) => {
-        if (!threw) readback(self, `${name}.toDataURL`, 'toDataURL', { mime: mimeOf(args[0]) });
+        if (!threw)
+          readback(self, `${name}.toDataURL`, 'toDataURL', { mime: mimeOf(arg(args, 0)) });
       });
       hookMethod(proto, 'toBlob', (self, args, _result, threw) => {
-        if (!threw) readback(self, `${name}.toBlob`, 'toBlob', { mime: mimeOf(args[1]) });
+        if (!threw) readback(self, `${name}.toBlob`, 'toBlob', { mime: mimeOf(arg(args, 1)) });
       });
     } else {
       hookMethod(proto, 'convertToBlob', (self, args, _result, threw) => {
         if (threw) return;
-        const options = args[0];
+        const options = arg(args, 0);
         const type =
           typeof options === 'object' && options !== null
             ? (options as { type?: unknown }).type
@@ -111,7 +112,12 @@ export function instrumentCanvas(win: Win, rec: Recorder): void {
     }
     hookMethod(proto, 'getImageData', (self, args, _result, threw) => {
       if (threw) return;
-      readback(canvasOf(self), `${name}.getImageData`, 'getImageData', region(args[2], args[3]));
+      readback(
+        canvasOf(self),
+        `${name}.getImageData`,
+        'getImageData',
+        region(arg(args, 2), arg(args, 3)),
+      );
     });
   }
 
@@ -121,7 +127,12 @@ export function instrumentCanvas(win: Win, rec: Recorder): void {
     const canvasOf = getterOf(proto, 'canvas');
     hookMethod(proto, 'readPixels', (self, args, _result, threw) => {
       if (threw) return;
-      readback(canvasOf(self), `${name}.readPixels`, 'readPixels', region(args[2], args[3]));
+      readback(
+        canvasOf(self),
+        `${name}.readPixels`,
+        'readPixels',
+        region(arg(args, 2), arg(args, 3)),
+      );
     });
   }
 }
