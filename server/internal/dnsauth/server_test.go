@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"net/netip"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -41,11 +42,16 @@ type fixture struct {
 	tcp   string
 	nonce string
 	label string
+	// clockShift is how far the recorder's clock is ahead, in nanoseconds.
+	clockShift *atomic.Int64
 }
 
 func start(t *testing.T) *fixture {
 	t.Helper()
 	rec := probe.NewMemoryRecorder()
+	// The server's goroutines read the clock, so a test moves it rather than replace it.
+	shift := new(atomic.Int64)
+	rec.Now = func() time.Time { return time.Now().Add(time.Duration(shift.Load())) }
 	nonce := store.NewID("n")
 	rec.AddNonce(nonce, "sid-1")
 	srv, err := New(Config{
@@ -79,7 +85,7 @@ func start(t *testing.T) *fixture {
 		}
 	})
 	label := probeLabel(t, srv, nonce)
-	return &fixture{srv: srv, rec: rec, udp: pc.LocalAddr().String(), tcp: ln.Addr().String(), nonce: nonce, label: label}
+	return &fixture{srv: srv, rec: rec, udp: pc.LocalAddr().String(), tcp: ln.Addr().String(), nonce: nonce, label: label, clockShift: shift}
 }
 
 func (f *fixture) query(t *testing.T, net string, name string, qtype uint16, edit func(*dns.Msg)) *dns.Msg {
