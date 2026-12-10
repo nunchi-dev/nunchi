@@ -1,0 +1,257 @@
+{
+ "fingerprintjs": {
+  "version": "5.3.0",
+  "visitorId": "3f9286a42a93f066d9ba41d70f5e887b",
+  "components": {
+   "userAgentData": {
+    "json": "{\"brands\":[\"HeadlessChrome\"],\"mobile\":false,\"platform\":\"Linux\",\"architecture\":\"x86\",\"bitness\":\"64\",\"model\":\"\",\"platformVersion\":\"\"}"
+   },
+   "fonts": {
+    "json": "[]"
+   },
+   "domBlockers": {
+    "undefined": true
+   },
+   "fontPreferences": {
+    "json": "{\"default\":149.312,\"apple\":149.312,\"serif\":149.312,\"sans\":144.015,\"mono\":110.5,\"min\":9.343,\"system\":140.656}"
+   },
+   "audio": {
+    "json": "124.04347776696522"
+   },
+   "screenFrame": {
+    "json": "[0,0,0,0]"
+   },
+   "canvas": {
+    "jsonSha256": "b449d0ec87b1727f162622c686519f381ab69c14049aa3307a73efb68c0c0622",
+    "jsonLength": 21300
+   },
+   "osCpu": {
+    "undefined": true
+   },
+   "languages": {
+    "json": "[[\"en-US\"]]"
+   },
+   "colorDepth": {
+    "json": "24"
+   },
+   "deviceMemory": {
+    "json": "16"
+   },
+   "screenResolution": {
+    "json": "[1920,1080]"
+   },
+   "hardwareConcurrency": {
+    "json": "4"
+   },
+   "timezone": {
+    "json": "\"UTC\""
+   },
+   "sessionStorage": {
+    "json": "true"
+   },
+   "localStorage": {
+    "json": "true"
+   },
+   "indexedDB": {
+    "json": "true"
+   },
+   "openDatabase": {
+    "json": "false"
+   },
+   "cpuClass": {
+    "undefined": true
+   },
+   "platform": {
+    "json": "\"Linux x86_64\""
+   },
+   "plugins": {
+    "json": "[]"
+   },
+   "touchSupport": {
+    "json": "{\"maxTouchPoints\":0,\"touchEvent\":false,\"touchStart\":false}"
+   },
+   "vendor": {
+    "json": "\"Google Inc.\""
+   },
+   "vendorFlavors": {
+    "json": "[]"
+   },
+   "cookiesEnabled": {
+    "json": "true"
+   },
+   "colorGamut": {
+    "json": "\"srgb\""
+   },
+   "invertedColors": {
+    "undefined": true
+   },
+   "forcedColors": {
+    "json": "false"
+   },
+   "monochrome": {
+    "json": "0"
+   },
+   "contrast": {
+    "json": "0"
+   },
+   "reducedMotion": {
+    "json": "false"
+   },
+   "reducedTransparency": {
+    "json": "false"
+   },
+   "hdr": {
+    "json": "false"
+   },
+   "math": {
+    "json": "{\"acos\":1.4473588658278522,\"acosh\":709.889355822726,\"acoshPf\":355.291251501643,\"asin\":0.12343746096704435,\"asinh\":0.881373587019543,\"asinhPf\":0.8813735870195429,\"atanh\":0.5493061443340549,\"atanhPf\":0.5493061443340549,\"atan\":0.4636476090008061,\"sin\":0.8178819121159085,\"sinh\":1.1752011936438014,\"sinhPf\":2.534342107873324,\"cos\":-0.8390715290095377,\"cosh\":1.5430806348152437,\"coshPf\":1.5430806348152437,\"tan\":-1.4214488238747245,\"tanh\":0.7615941559557649,\"tanhPf\":0.7615941559557649,\"exp\":2.718281828459045,\"expm1\":1.7182818284590453,\"expm1Pf\":1.718281828459045,\"log1p\":2.3978952727983707,\"log1pPf\":2.3978952727983707,\"powPI\":1.9275814160560206e-50}"
+   },
+   "pdfViewerEnabled": {
+    "json": "false"
+   },
+   "architecture": {
+    "json": "255"
+   },
+   "applePay": {
+    "json": "-1"
+   },
+   "privateClickMeasurement": {
+    "undefined": true
+   },
+   "audioBaseLatency": {
+    "json": "-2"
+   },
+   "dateTimeLocale": {
+    "json": "\"en-US\""
+   },
+   "webGlBasics": {
+    "json": "{\"version\":\"WebGL 1.0 (OpenGL ES 2.0 Chromium)\",\"vendor\":\"WebKit\",\"vendorUnmasked\":\"Google Inc. (Google)\",\"renderer\":\"WebKit WebGL\",\"rendererUnmasked\":\"ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero) (0x0000C0DE)), SwiftShader driver)\",\"shadingLanguageVersion\":\"WebGL GLSL ES 1.0 (OpenGL ES GLSL ES 1.0 Chromium)\"}"
+   },
+   "webGlExtensions": {
+    "jsonSha256": "52219b640f2338530264836db54d4d4cd8317492a22b1bac4a4d635841cbbe0a",
+    "jsonLength": 13436
+   }
+  }
+ },
+ "thumbmarkjs": {
+  "version": "1.13.0",
+  "thumbmark": "5d7fee98c955eb0107fc341d2798f9d6",
+  "components": {
+   "audio": {
+    "sampleHash": 1168.9068443028132,
+    "maxChannels": 1,
+    "channelCountMode": "max"
+   },
+   "canvas": {
+    "commonPixelsHash": "adf18c0931f9719a11f591e4a2d89ed7"
+   },
+   "fonts": {
+    "Courier": 432.0703125,
+    "Courier New": 432.0703125
+   },
+   "hardware": {
+    "videocard": {
+     "vendor": "WebKit",
+     "renderer": "WebKit WebGL",
+     "version": "WebGL 1.0 (OpenGL ES 2.0 Chromium)",
+     "shadingLanguageVersion": "WebGL GLSL ES 1.0 (OpenGL ES GLSL ES 1.0 Chromium)"
+    },
+    "architecture": 255,
+    "deviceMemory": "16",
+    "jsHeapSizeLimit": 3760000000
+   },
+   "locales": {
+    "languages": "en-US",
+    "timezone": "UTC"
+   },
+   "math": {
+    "acos": 1.0471975511965979,
+    "asin": -1.0072126408970492e-16,
+    "cos": -4.854249971455313e-16,
+    "largeCos": 0.7639704044417283,
+    "largeSin": -0.6452512852657808,
+    "largeTan": -0.8446024630198843,
+    "sin": -1.9461946644816207e-16,
+    "tan": 6.980860926542689e-14
+   },
+   "plugins": {
+    "plugins": []
+   },
+   "screen": {
+    "is_touchscreen": false,
+    "maxTouchPoints": 0,
+    "colorDepth": 24,
+    "mediaMatches": [
+     "prefers-contrast: no-preference",
+     "any-hover: hover",
+     "any-pointer: fine",
+     "pointer: fine",
+     "hover: hover",
+     "update: fast",
+     "prefers-reduced-motion: no-preference",
+     "prefers-reduced-transparency: no-preference",
+     "scripting: enabled",
+     "forced-colors: none"
+    ]
+   },
+   "system": {
+    "platform": "Linux x86_64",
+    "productSub": "20030107",
+    "product": "Gecko",
+    "useragent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/159.0.8154.6 Safari/537.36",
+    "hardwareConcurrency": 4,
+    "browser": {
+     "name": "Chrome",
+     "version": "159.0.8154.6"
+    },
+    "mobile": false,
+    "applePayVersion": 0,
+    "cookieEnabled": true
+   },
+   "webgl": {
+    "commonPixelsHash": "bf39a9ee67b904831c85c51f028df7af"
+   },
+   "webrtc": {
+    "details": {
+     "supported": true,
+     "audio": {
+      "count": 8,
+      "hash": "85f0a52aa9c1d7b03460cd76ea36d922"
+     },
+     "video": {
+      "count": 34,
+      "hash": "85646fe0c81c33bc0d76610446f619d7"
+     },
+     "extensionsHash": "84c8cd8c79828547f1b35b1c512313e6",
+     "candidateType": "host"
+    },
+    "hash": "10e275dffd7e8f9a6b966f0348730654"
+   },
+   "speech": {
+    "details": {
+     "voiceCount": 0,
+     "voicesHash": "ee1da132c449b100c449b100c449b100"
+    },
+    "hash": "7f999754cc92098c110357aa8b996920"
+   }
+  },
+  "stringified": "{\"audio\":{\"channelCountMode\":\"max\",\"maxChannels\":1,\"sampleHash\":1168.9068443028132},\"canvas\":{\"commonPixelsHash\":\"adf18c0931f9719a11f591e4a2d89ed7\"},\"fonts\":{\"Courier\":432.0703125,\"Courier New\":432.0703125},\"hardware\":{\"architecture\":255,\"deviceMemory\":\"16\",\"jsHeapSizeLimit\":3760000000,\"videocard\":{\"renderer\":\"WebKit WebGL\",\"shadingLanguageVersion\":\"WebGL GLSL ES 1.0 (OpenGL ES GLSL ES 1.0 Chromium)\",\"vendor\":\"WebKit\",\"version\":\"WebGL 1.0 (OpenGL ES 2.0 Chromium)\"}},\"locales\":{\"languages\":\"en-US\",\"timezone\":\"UTC\"},\"math\":{\"acos\":1.0471975511965979,\"asin\":-1.0072126408970492e-16,\"cos\":-4.854249971455313e-16,\"largeCos\":0.7639704044417283,\"largeSin\":-0.6452512852657808,\"largeTan\":-0.8446024630198843,\"sin\":-1.9461946644816207e-16,\"tan\":6.980860926542689e-14},\"plugins\":{\"plugins\":[]},\"screen\":{\"colorDepth\":24,\"is_touchscreen\":false,\"maxTouchPoints\":0,\"mediaMatches\":[\"prefers-contrast: no-preference\",\"any-hover: hover\",\"any-pointer: fine\",\"pointer: fine\",\"hover: hover\",\"update: fast\",\"prefers-reduced-motion: no-preference\",\"prefers-reduced-transparency: no-preference\",\"scripting: enabled\",\"forced-colors: none\"]},\"speech\":{\"details\":{\"voiceCount\":0,\"voicesHash\":\"ee1da132c449b100c449b100c449b100\"},\"hash\":\"7f999754cc92098c110357aa8b996920\"},\"system\":{\"applePayVersion\":0,\"browser\":{\"name\":\"Chrome\",\"version\":\"159.0.8154.6\"},\"cookieEnabled\":true,\"hardwareConcurrency\":4,\"mobile\":false,\"platform\":\"Linux x86_64\",\"product\":\"Gecko\",\"productSub\":\"20030107\",\"useragent\":\"Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/159.0.8154.6 Safari/537.36\"},\"webgl\":{\"commonPixelsHash\":\"bf39a9ee67b904831c85c51f028df7af\"},\"webrtc\":{\"details\":{\"audio\":{\"count\":8,\"hash\":\"85f0a52aa9c1d7b03460cd76ea36d922\"},\"candidateType\":\"host\",\"extensionsHash\":\"84c8cd8c79828547f1b35b1c512313e6\",\"supported\":true,\"video\":{\"count\":34,\"hash\":\"85646fe0c81c33bc0d76610446f619d7\"}},\"hash\":\"10e275dffd7e8f9a6b966f0348730654\"}}",
+  "error": null
+ },
+ "clientjs": {
+  "fingerprint": 1389323755,
+  "parts": {
+   "userAgent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/159.0.8154.6 Safari/537.36",
+   "screenPrint": "Current Resolution: 1920x1080, Available Resolution: 1920x1080, Color Depth: 24, Device XDPI: undefined, Device YDPI: undefined",
+   "plugins": "",
+   "fonts": "Arial, Bauhaus 93, Courier New, Loma, Times New Roman, ",
+   "localStorage": true,
+   "sessionStorage": true,
+   "timeZone": "+00",
+   "language": "en-US",
+   "systemLanguage": "en-US",
+   "cookies": true,
+   "canvasPrintSha256": "95d51229702776c6023080383a9ac680b3f450d4f6f384b66dba4530d912f731"
+  }
+ }
+}
