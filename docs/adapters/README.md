@@ -117,9 +117,10 @@ libraries, then network fingerprints, then models. Each entry is
   `{"$digest": <32 hex>, "bytes": n}` (canvas data URLs, WebGL parameter lists);
 - grade D does not exist in the package, so it can never appear.
 
-The analysis pipeline seals the client and model entries as `derived/adapters.json`
-(`adapters_document(evidence, suite=...)`, or `adapters_file` for the exact bytes: canonical JSON
-and one line feed), and the capture server inserts the network entries when it builds the report
+The analysis pipeline seals the client and model entries as `derived/adapters.json`: W5's
+`recompute()` writes it with the adapters its suite pins, from `derive-v2` on
+(`adapters_document(evidence, suite=..., adapters=...)`, or `adapters_file` for the exact bytes:
+canonical JSON and one line feed), and the capture server inserts the network entries when it builds the report
 ([W9-contract.md §6](../proposals/W9-contract.md#6-visitor-report-adapters-decision-for-w7)).
 
 ## Fidelity grades

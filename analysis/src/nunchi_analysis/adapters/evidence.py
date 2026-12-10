@@ -200,6 +200,12 @@ def _load_blob_dir(root: Path, directory: Path) -> dict[str, bytes]:
     return blobs
 
 
+def load_blobs(root: Path) -> dict[str, bytes]:
+    """A bundle's blobs by SHA-256, from ``client/blobs/<sha256>.<ext>``, each checked against its
+    digest only. A file with another name or content raises :class:`BundleFormatError`."""
+    return _load_blob_dir(root, root / "client" / "blobs")
+
+
 def _network_document(root: Path) -> dict[str, Any]:
     """``derived/network.json`` whole: ``load_bundle`` keeps only its ``values``."""
     path = root / NETWORK_VALUES_FILE
@@ -352,8 +358,7 @@ class RawEvidence:
         """
         root = Path(directory)
         evidence = load_bundle(root)
-        blobs = _load_blob_dir(root, root / "client" / "blobs")
-        return cls.from_evidence(evidence, blobs, _network_document(root))
+        return cls.from_evidence(evidence, load_blobs(root), _network_document(root))
 
     @classmethod
     def from_evidence(

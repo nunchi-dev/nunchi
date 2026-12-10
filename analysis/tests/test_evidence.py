@@ -31,7 +31,7 @@ from nunchi_analysis.evidence import (
     read_json,
 )
 from nunchi_analysis.normalize import normalize_evidence
-from nunchi_analysis.recompute import recompute, verify
+from nunchi_analysis.recompute import ADAPTERS_FILE, recompute, verify
 from nunchi_analysis.versioning import UnknownAlgorithmError
 
 EXAMPLES = Path(__file__).resolve().parents[2] / "schemas" / "examples"
@@ -471,8 +471,14 @@ def test_a_server_record_kept_as_a_digest_is_no_observation_by_merge_v2(
     v2 = recompute(evidence, suite="derive-v2")
     assert tuple(v2.fingerprints["signals"]) == ("env.intl",)
     assert v2.algorithms()["evidenceMerge"] == EVIDENCE_MERGE_V2
-    for document in v2.documents.values():
+    assert v2.anomalies is not None and v2.adapters is not None
+    for document in (v2.fingerprints, v2.anomalies):
         assert document["algorithms"]["evidenceMerge"] == EVIDENCE_MERGE_V2
+    # The adapter ids are frozen by evidence-merge-v1: a field of the record is missing.
+    assert "evidenceMerge" not in v2.adapters["algorithms"]
+    gaps = [gap for entry in v2.adapters["adapters"] for gap in entry["missing"]]
+    headers = {gap["detail"] for gap in gaps if gap["signal"] == "net.http.headers"}
+    assert headers == {"field-missing"}
     assert tuple(normalize_evidence(evidence, suite="derive-v2").signals) == ("env.intl",)
     read: list[Evidence] = []
     original = rules_module.RuleContext
@@ -641,8 +647,10 @@ def test_malformed_skipped_entries_never_fail_a_bundle(tmp_path: Path) -> None:
     assert evidence_from_payloads([payload]).skips == ()
 
 
-def test_envelopes_do_not_change_derived_output(tmp_path: Path) -> None:
+def test_envelopes_change_the_adapters_document_only(tmp_path: Path) -> None:
     records = chrome_windows_session()
     plain = recompute(write_bundle(tmp_path / "a", records)).files()
     with_envelopes = recompute(write_bundle(tmp_path / "b", records, envelopes=SEGMENTS)).files()
+    # Only the adapters say why an input is absent.
+    assert plain.pop(ADAPTERS_FILE) != with_envelopes.pop(ADAPTERS_FILE)
     assert plain == with_envelopes

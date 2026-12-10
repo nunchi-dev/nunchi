@@ -38,6 +38,7 @@ from nunchi_analysis.adapters.base import Adapter, AdapterResult, Fidelity, Miss
 from nunchi_analysis.adapters.evidence import RawEvidence
 from nunchi_analysis.adapters.jsvalue import encode_js
 from nunchi_analysis.adapters.normalize import CANONICAL_JSON, canonical_bytes, digest
+from nunchi_analysis.versioning import adapter_slot
 
 __all__ = [
     "ADAPTERS_FILE",
@@ -228,13 +229,6 @@ def adapters_report(
     return client + _network_entries(evidence.network) + models
 
 
-def _algorithm_key(adapter_id: str) -> str:
-    """``fingerprint-pro-model-v1`` -> ``fingerprintProModel``, the camelCase key style of
-    ``derived/network.json`` (``akamaiH2``) and the report's ``algorithms``."""
-    first, *rest = adapter_id.rpartition("-v")[0].split("-")
-    return first + "".join(part[:1].upper() + part[1:] for part in rest)
-
-
 def adapters_document(
     evidence: RawEvidence,
     *,
@@ -251,13 +245,13 @@ def adapters_document(
     of one upload; ``sessionId`` is the bundle's.
     """
     sid = session_id if session_id is not None else evidence.session_id
-    if not sid:
+    if sid is None:
         raise ValueError("adapters_document needs the bundle's sessionId")
     if not suite:
         raise ValueError("adapters_document needs the analysis suite name")
     entries = adapter_entries(evidence, adapters)
     algorithms = {"canonical": CANONICAL_JSON}
-    algorithms.update((_algorithm_key(entry["id"]), entry["id"]) for entry in entries)
+    algorithms.update((adapter_slot(entry["id"]), entry["id"]) for entry in entries)
     return {
         "adapters": entries,
         "algorithms": dict(sorted(algorithms.items())),

@@ -37,6 +37,7 @@ from nunchi_analysis.evidence import (
     merge_skip_reasons,
     read_json,
 )
+from nunchi_analysis.recompute import recompute, verify
 
 Chromium = tuple[RawEvidence, dict[str, Any]]
 GOLDEN = Path(__file__).parent / "fixtures" / "golden"
@@ -255,6 +256,70 @@ def test_the_sealed_document_holds_client_and_model_entries(
     with pytest.raises(ValueError, match="sessionId"):
         adapters_document(golden, suite="derive-v1")
     assert adapters_document(golden, suite="derive-v1", session_id="s_x")["sessionId"] == "s_x"
+
+
+SEALED = {  # SHA-256 of derived/adapters.json under derive-v2, frozen once on main
+    "chromium": "8153386ff45814f2fe40cc8543ade442a29d78eb3974f2ef3acc3b164f9b4a23",
+    "firefox": "2cb8b55ffe579b53266192f89459f3354eabab6a139fa9b44a3aa7197331dec8",
+    "webkit": "c0a0ed1371dcc43d3343362a6769be19a56e6c0dabc545ea865b613be4700d53",
+}
+
+
+@pytest.mark.parametrize("engine", sorted(SEALED))
+def test_recompute_seals_the_adapters_document(engine: str, tmp_path: Path) -> None:
+    _bundle_from_golden(engine, tmp_path)
+    raw = RawEvidence.from_bundle(tmp_path)
+    derived = recompute(tmp_path, suite="derive-v2")
+    sealed = derived.files()["derived/adapters.json"]
+    assert sealed == adapters_file(raw, suite="derive-v2")
+    assert hashlib.sha256(sealed).hexdigest() == SEALED[engine]
+    assert derived.adapters is not None
+    values = {entry["id"]: entry["value"] for entry in derived.adapters["adapters"]}
+    expected = json.loads((GOLDEN / engine / "expected.json").read_text(encoding="utf-8"))
+    assert values["fingerprintjs-v1"] == expected["fingerprintjs"]["visitorId"]
+    assert values["thumbmarkjs-v1"] == expected["thumbmarkjs"]["thumbmark"]
+    # An Evidence in memory keeps no blob bytes: they come separately.
+    session = w5.load_bundle(tmp_path)
+    assert recompute(session, suite="derive-v2", blobs=raw.blobs).files() == derived.files()
+    bare = recompute(session, suite="derive-v2").adapters
+    assert bare is not None
+    details = {gap["detail"] for entry in bare["adapters"] for gap in entry["missing"]}
+    assert "blob-missing" in details
+    with pytest.raises(ValueError, match="in-memory"):
+        recompute(tmp_path, suite="derive-v2", blobs=raw.blobs)
+
+
+def test_verify_checks_the_adapters_document_by_the_suite_it_was_sealed_under(
+    tmp_path: Path,
+) -> None:
+    _bundle_from_golden("chromium", tmp_path)
+    for name, data in recompute(tmp_path, suite="derive-v2").files().items():
+        (tmp_path / name).write_bytes(data)
+    assert verify(tmp_path) == []
+    sealed = json.loads((tmp_path / "derived" / "adapters.json").read_text(encoding="utf-8"))
+    sealed["adapters"][0]["value"] = "0" * 32
+    (tmp_path / "derived" / "adapters.json").write_bytes(canonical_bytes(sealed) + b"\n")
+    assert [(m.file, m.pointer) for m in verify(tmp_path)] == [
+        ("derived/adapters.json", "/adapters/0/value")
+    ]
+    (tmp_path / "derived" / "adapters.json").unlink()
+    assert [(m.file, m.pointer) for m in verify(tmp_path)] == [("derived/adapters.json", "")]
+
+
+def test_derive_v1_neither_writes_the_adapters_document_nor_reads_the_blobs(
+    tmp_path: Path,
+) -> None:
+    # derive-v1 is frozen without adapters: a bundle sealed under it still verifies, whatever
+    # its blobs hold.
+    _bundle_from_golden("chromium", tmp_path)
+    derived = recompute(tmp_path, suite="derive-v1")
+    assert set(derived.documents) == {"derived/fingerprints.json"} and derived.adapters is None
+    for name, data in derived.files().items():
+        (tmp_path / name).write_bytes(data)
+    (tmp_path / "client" / "blobs" / f"{'0' * 64}.png").write_bytes(b"not its content")
+    assert verify(tmp_path) == []
+    with pytest.raises(BundleFormatError, match="content hash"):
+        recompute(tmp_path, suite="derive-v2")
 
 
 LONE_SURROGATE = {"$js": "string", "v": [0xD800]}  # how the SDK sends a lone surrogate

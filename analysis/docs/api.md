@@ -16,10 +16,10 @@ may change without notice.
    reads such a record may change in place, as long as its output for every bundle without one
    stays byte-identical.
 3. **Suites.** A suite (`derive-v<N>`) pins one id per slot: the normalizer of every signal, the
-   signal hash, the identifier layers, the registry-declared derivations, the rule set and the
-   rules that merge a session's records.
-   Adding or changing a slot creates a new suite; `LATEST_SUITE` names the newest. Suites are
-   frozen like ids.
+   signal hash, the identifier layers, the registry-declared derivations, the rule set, the rules
+   that merge a session's records and the service adapters. Adding or changing a slot creates a
+   new suite, so a new adapter needs one too; `LATEST_SUITE` names the newest. Suites are frozen
+   like ids.
 4. **Records carry their versions.** Derived documents record `suite` and an `algorithms` map
    (slot → id); `evidenceMerge` appears from `evidence-merge-v2` on, since `derive-v1` was frozen
    without it. Normalizers declare which registry versions (`SignalResult.v`) of a raw shape they
@@ -151,8 +151,8 @@ gap of every field they read.
   archives first.
 - `evidence_from_payloads` takes envelopes and `skipped` entries from payloads given as JSON
   objects; `CollectPayload` objects contribute their records only.
-- No derivation of `derive-v1` or `derive-v2` reads `skips` or `envelopes`; a derivation that uses
-  absence reasons ships as a new version.
+- Of `derive-v1` and `derive-v2`, only the adapters read `skips` or `envelopes` (why an input is
+  absent, the page); another derivation that uses them ships as a new version.
 - JSON is parsed strictly (I-JSON): `NaN`, `Infinity`, numbers beyond the range of a double,
   unpaired surrogates and nesting deeper than `MAX_JSON_DEPTH` (64 levels, `[]` is one) are
   rejected. `load_bundle` raises `BundleFormatError`, `evidence_from_payloads` `ContractError`.
@@ -213,14 +213,16 @@ GENERIC_NORMALIZER = "norm-generic-v1"
 ## Recompute — `nunchi_analysis.recompute` (used by W6)
 
 ```python
-def recompute(source: Evidence | str | PathLike, *, suite: str | None = None) -> Derived
+def recompute(source: Evidence | str | PathLike, *, suite: str | None = None,
+              blobs: Mapping[str, bytes] | None = None) -> Derived
 
 @dataclass(frozen=True)
 class Derived:
     suite: str
-    documents: Mapping[str, Mapping]   # "derived/fingerprints.json", "derived/anomalies.json"
+    documents: Mapping[str, Mapping]   # by path: "derived/fingerprints.json", …
     fingerprints: Mapping              # property
     anomalies: Mapping | None          # property; None when the suite runs no rules
+    adapters: Mapping | None           # property; None when the suite pins no adapters
     def files(self) -> dict[str, bytes]        # canonical JSON + "\n", byte-exact
     def algorithms(self) -> dict[str, str]     # for the manifest's `algorithms` map
 
@@ -236,6 +238,10 @@ from nunchi_analysis.versioning import SUITES, LATEST_SUITE, get_suite, Suite, A
 
 - A recompute CLI (`nunchi recompute --bundle <path> --algo <suite>`) wraps `recompute` and
   `verify`; `--algo` is a suite name such as `derive-v1`.
+- The adapters also read blobs. A bundle directory has its own (`client/blobs/`, each checked
+  against its digest: a wrong one is a `BundleFormatError`), read only when the suite pins
+  adapters. An `Evidence` holds none, so pass them by SHA-256 as `blobs`; one that is not given
+  is a gap in `derived/adapters.json` (`blob-missing`).
 - `verify` uses the suite recorded in the stored `derived/fingerprints.json`, else the manifest's
   `algorithms.suite`, else the latest, unless one is given; a stored file that is not JSON is a
   mismatch (`stored` `"<not JSON>"`), never an exception.
@@ -256,7 +262,7 @@ from nunchi_analysis.versioning import SUITES, LATEST_SUITE, get_suite, Suite, A
 | Suite       | Contents                                                                 |
 | ----------- | ------------------------------------------------------------------------ |
 | `derive-v1` | normalizers, L1 hashes, registry derivations, L2–L4 layers ([derivations.md](derivations.md)) |
-| `derive-v2` | `derive-v1` plus rule set `rules-v1` → `derived/anomalies.json` ([rules.md](rules.md)); latest |
+| `derive-v2` | `derive-v1` plus rule set `rules-v1` → `derived/anomalies.json` ([rules.md](rules.md)) and the service adapters → `derived/adapters.json` ([adapters](../../docs/adapters/README.md)); latest |
 
 ### `derived/fingerprints.json` (`derivedVersion` 1)
 

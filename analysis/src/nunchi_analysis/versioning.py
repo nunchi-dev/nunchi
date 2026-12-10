@@ -5,8 +5,9 @@ an id never changes once it is on ``main``: a behaviour change ships as ``<name>
 old implementation stays registered, so stored evidence can always be recomputed bit for bit.
 
 A *suite* pins one algorithm id per slot (normalizer per signal, signal hash, identifier layers,
-registry-declared derivations, rule set). ``recompute`` runs a whole suite; documents record the
-suite and the ids they used. Suites are frozen the same way as algorithm ids.
+registry-declared derivations, rule set) and the service adapters. ``recompute`` runs a whole
+suite; documents record the suite and the ids they used. Suites are frozen the same way as
+algorithm ids.
 """
 
 from __future__ import annotations
@@ -25,6 +26,7 @@ __all__ = [
     "AlgorithmId",
     "Suite",
     "UnknownAlgorithmError",
+    "adapter_slot",
     "get_suite",
 ]
 
@@ -59,6 +61,13 @@ def _frozen(mapping: Mapping[str, str]) -> Mapping[str, str]:
     return MappingProxyType(dict(sorted(mapping.items())))
 
 
+def adapter_slot(adapter_id: str) -> str:
+    """An adapter's slot in ``algorithms``, the camelCase key style of ``derived/network.json``:
+    ``fingerprint-pro-model-v1`` -> ``fingerprintProModel``."""
+    first, *rest = adapter_id.rpartition("-v")[0].split("-")
+    return first + "".join(part[:1].upper() + part[1:] for part in rest)
+
+
 @dataclass(frozen=True, slots=True)
 class Suite:
     """The algorithm ids one ``recompute`` run uses.
@@ -70,6 +79,8 @@ class Suite:
     - ``rules``: consistency rule-set id, or ``None`` when the suite runs no rules.
     - ``verdicts``: verdict algorithm over the rule results, or ``None``.
     - ``merge``: the rules that merge a session's records (``nunchi_analysis.evidence``).
+    - ``adapters``: the service adapters of ``derived/adapters.json``, or none when the suite
+      does not write it.
     """
 
     name: str
@@ -82,10 +93,12 @@ class Suite:
     verdicts: str | None = None
     canonical: str = CANONICAL_JSON
     merge: str = "evidence-merge-v1"
+    adapters: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         AlgorithmId.parse(self.name)
-        for single in (self.signal_hash, self.default_normalizer, self.canonical, self.merge):
+        singles = (self.signal_hash, self.default_normalizer, self.canonical, self.merge)
+        for single in (*singles, *self.adapters):
             AlgorithmId.parse(single)
         for optional in (self.rules, self.verdicts):
             if optional is not None:
@@ -119,6 +132,7 @@ class Suite:
             slots["rules"] = self.rules
         if self.verdicts is not None:
             slots["verdicts"] = self.verdicts
+        slots.update((adapter_slot(adapter), adapter) for adapter in self.adapters)
         return dict(sorted(slots.items()))
 
 
@@ -171,10 +185,22 @@ _DERIVE_V2: Final = replace(
     merge="evidence-merge-v2",
     rules="rules-v1",
     verdicts="verdicts-v1",
+    adapters=(
+        "fingerprintjs-v1",
+        "thumbmarkjs-v1",
+        "clientjs-v1",
+        "fingerprint-pro-model-v1",
+        "signifyd-model-v1",
+        "akamai-bot-manager-model-v1",
+        "human-security-model-v1",
+        "sift-science-model-v1",
+        "fingerprint-pro-matching-v1",
+    ),
 )
 """derive-v1 plus the 25 consistency rules, the three indicators and the bot, spoofing and
-privacy verdicts (``derived/anomalies.json``). A server record kept as a digest only is no
-observation of its signal (``evidence-merge-v2``)."""
+privacy verdicts (``derived/anomalies.json``), and the service adapters
+(``derived/adapters.json``). A server record kept as a digest only is no observation of its
+signal (``evidence-merge-v2``)."""
 
 SUITES: Final[Mapping[str, Suite]] = MappingProxyType(
     {suite.name: suite for suite in (_DERIVE_V1, _DERIVE_V2)}

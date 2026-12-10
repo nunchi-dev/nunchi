@@ -5,7 +5,8 @@ that belong under ``derived/`` as canonical JSON, so a stored bundle can be chec
 
 - ``derived/fingerprints.json``: normalizer and L1 signal hash per record, registry-declared
   derivations, and the identifier layers (L2 browserFP, L3 deviceFP, L4 networkFP);
-- ``derived/anomalies.json``: consistency-rule results, for suites that include a rule set.
+- ``derived/anomalies.json``: consistency-rule results, for suites that include a rule set;
+- ``derived/adapters.json``: service fingerprints, for suites that pin adapters.
 
 A value from a record that a document embeds is written in its digest form when its canonical
 form is larger than ``MAX_INLINE_BYTES`` (``embedded``).
@@ -24,6 +25,9 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Any, Final
 
+from nunchi_analysis.adapters.evidence import RawEvidence, load_blobs
+from nunchi_analysis.adapters.registry import get_adapter
+from nunchi_analysis.adapters.report import ADAPTERS_FILE, adapters_document
 from nunchi_analysis.canonical import canonical_bytes
 from nunchi_analysis.derive import compute_derivation
 from nunchi_analysis.evidence import (
@@ -41,6 +45,7 @@ from nunchi_analysis.rules import SEVERITIES, VERDICTS, evaluate, rule_reference
 from nunchi_analysis.versioning import Suite, UnknownAlgorithmError, get_suite
 
 __all__ = [
+    "ADAPTERS_FILE",
     "ANOMALIES_FILE",
     "DERIVED_VERSION",
     "DIGEST_MEMBER",
@@ -253,6 +258,21 @@ def _anomalies(evidence: Evidence, suite: Suite) -> dict[str, Any]:
     }
 
 
+def _adapters(evidence: Evidence, suite: Suite, blobs: Mapping[str, bytes]) -> dict[str, Any]:
+    """``derived/adapters.json``. ``evidence`` is the session by ``evidence-merge-v1``, whatever
+    the suite's ``merge`` is: the adapter ids are frozen reading it that way."""
+    try:
+        adapters = [get_adapter(adapter_id) for adapter_id in suite.adapters]
+    except KeyError as error:
+        raise UnknownAlgorithmError(*error.args) from None
+    return adapters_document(
+        RawEvidence.from_evidence(evidence, blobs),
+        suite=suite.name,
+        session_id=evidence.session_id,
+        adapters=adapters,
+    )
+
+
 @dataclass(frozen=True, slots=True)
 class Derived:
     """Recomputed ``derived/`` documents of one bundle, keyed by bundle-relative path."""
@@ -271,6 +291,10 @@ class Derived:
     def anomalies(self) -> Mapping[str, Any] | None:
         return self.documents.get(ANOMALIES_FILE)
 
+    @property
+    def adapters(self) -> Mapping[str, Any] | None:
+        return self.documents.get(ADAPTERS_FILE)
+
     def files(self) -> dict[str, bytes]:
         """Exact file contents: canonical JSON plus a trailing newline."""
         return {path: canonical_bytes(doc) + b"\n" for path, doc in sorted(self.documents.items())}
@@ -283,18 +307,36 @@ class Derived:
         return dict(sorted(merged.items()))
 
 
-def recompute(source: Evidence | str | os.PathLike[str], *, suite: str | None = None) -> Derived:
+def recompute(
+    source: Evidence | str | os.PathLike[str],
+    *,
+    suite: str | None = None,
+    blobs: Mapping[str, bytes] | None = None,
+) -> Derived:
     """Recompute the derived documents of a bundle directory or an in-memory ``Evidence``.
 
     ``suite`` defaults to the latest suite. To check a stored bundle, pass the suite recorded in
     its ``derived/fingerprints.json`` (``verify`` does this).
+
+    ``blobs`` gives an ``Evidence`` its blob bytes by SHA-256, which only the adapters read; one
+    that is not given is a gap there (``blob-missing``). A bundle directory has its own, read
+    when the suite pins adapters.
     """
-    loaded = source if isinstance(source, Evidence) else load_bundle(source)
+    if isinstance(source, Evidence):
+        loaded = source
+    elif blobs is not None:
+        raise ValueError("blobs are for an in-memory Evidence; a bundle directory has its own")
+    else:
+        loaded = load_bundle(source)
     chosen = get_suite(suite)
     evidence = merged(loaded, chosen.merge)
     documents: dict[str, Mapping[str, Any]] = {FINGERPRINTS_FILE: _fingerprints(evidence, chosen)}
     if chosen.rules is not None:
         documents[ANOMALIES_FILE] = _anomalies(evidence, chosen)
+    if chosen.adapters:
+        if not isinstance(source, Evidence):
+            blobs = load_blobs(Path(source))
+        documents[ADAPTERS_FILE] = _adapters(loaded, chosen, blobs or {})
     return Derived(suite=chosen.name, documents=documents)
 
 

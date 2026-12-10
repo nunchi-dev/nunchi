@@ -16,6 +16,7 @@ from synthetic import (
 from nunchi_analysis.canonical import canonical_bytes, digest
 from nunchi_analysis.evidence import load_bundle, read_json
 from nunchi_analysis.recompute import (
+    ADAPTERS_FILE,
     ANOMALIES_FILE,
     FINGERPRINTS_FILE,
     MAX_INLINE_BYTES,
@@ -25,7 +26,7 @@ from nunchi_analysis.recompute import (
     verify,
 )
 from nunchi_analysis.rules.engine import PARAM_ITEMS_MAX, PARAM_TEXT_MAX, hit, ok
-from nunchi_analysis.versioning import LATEST_SUITE
+from nunchi_analysis.versioning import LATEST_SUITE, SUITES
 
 
 def shuffled_keys(value: object, rng: random.Random) -> object:
@@ -90,6 +91,32 @@ def test_documents_record_suite_and_algorithms() -> None:
     assert algorithms["canonical"] == "canonical-json-v1"
 
 
+@pytest.mark.parametrize("suite", sorted(SUITES))
+def test_documents_use_the_slots_of_their_suite(suite: str) -> None:
+    derived = recompute(evidence(chrome_windows_session()), suite=suite)
+    assert (derived.adapters is None, derived.anomalies is None) == (
+        not SUITES[suite].adapters,
+        SUITES[suite].rules is None,
+    )
+    slots = SUITES[suite].algorithms()
+    for slot, algo in derived.algorithms().items():
+        assert slots.get(slot, algo) == algo, slot
+    if derived.adapters is not None:
+        ids = [entry["id"] for entry in derived.adapters["adapters"]]
+        assert ids == list(SUITES[suite].adapters)
+        assert set(ids) <= set(slots.values()) and set(derived.adapters["algorithms"]) <= set(slots)
+
+
+def test_a_directory_named_by_no_session_still_recomputes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = write_bundle(tmp_path / "bundle", chrome_windows_session())
+    (root / "manifest.json").unlink()
+    monkeypatch.chdir(root)
+    derived = recompute(".")  # not sealed yet, and "." has no name
+    assert {document["sessionId"] for document in derived.documents.values()} == {""}
+
+
 def test_hash_vectors_are_frozen() -> None:
     """signal-hash-v1 is frozen: these vectors may only change together with a new id."""
     records = [
@@ -120,6 +147,7 @@ def test_verify_reports_missing_and_reformatted_files(tmp_path: Path) -> None:
     root = write_bundle(tmp_path / "bundle", chrome_windows_session())
     missing = verify(root)
     assert [(m.file, m.pointer) for m in missing] == [
+        (ADAPTERS_FILE, ""),
         (ANOMALIES_FILE, ""),
         (FINGERPRINTS_FILE, ""),
     ]
