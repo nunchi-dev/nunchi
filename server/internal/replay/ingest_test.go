@@ -216,7 +216,7 @@ func TestUploadedBlobsFollowTheirPayload(t *testing.T) {
 			blobs = append(blobs, result.Blob)
 		}
 	}
-	if !slices.Equal(blobs, []string{digest, missing}) || results[2].Status != 0 || !strings.Contains(results[2].Body, "never uploaded") {
+	if !slices.Equal(blobs, []string{digest, missing}) || results[2].Status != 0 || results[2].Body != "neither in the bundle nor in its missingBlobs: not sent" {
 		t.Fatalf("blob results %+v", results)
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -102,8 +103,36 @@ func TestReplaySendsARefusedUploadForARejectedBlob(t *testing.T) {
 	if err != nil || len(sizes()[missing]) != 0 {
 		t.Fatalf("a not-received blob was sent: %v %v", sizes(), err)
 	}
-	if i := slices.IndexFunc(results, func(r IngestResult) bool { return r.Blob == missing }); i < 0 || !results[i].OK || !strings.Contains(results[i].Body, "not sent") {
+	if i := slices.IndexFunc(results, func(r IngestResult) bool { return r.Blob == missing }); i < 0 || !results[i].OK || results[i].Body != "not in the bundle: never uploaded, not sent" {
 		t.Fatalf("%+v", results)
+	}
+}
+
+func TestARefusedUploadIsNeverPastTheBlobLimit(t *testing.T) {
+	// repro-replay-sim-net-r7-1: the size of a refused upload comes from the manifest, so any
+	// 64-bit number of bytes must give one that is sent, and refused for its length.
+	for bytes, want := range map[int64]int{
+		math.MaxInt64:    MaxBlobBytes + 1,
+		MaxBlobBytes + 1: MaxBlobBytes + 1,
+		MaxBlobBytes:     MaxBlobBytes + 1,
+		0:                1,
+		-1:               1,
+		math.MinInt64:    1,
+	} {
+		bundle, missing := missingBundle(t, contract.MissingRejected)
+		bundle.Manifest.MissingBlobs[0].Bytes = bytes
+		server, sizes := blobServer(missing, http.StatusRequestEntityTooLarge)
+		results, err := ReplayPayloads(context.Background(), bundle, IngestOptions{URL: server.URL + "/collect"})
+		server.Close()
+		if err != nil {
+			t.Fatalf("%d bytes: %v", bytes, err)
+		}
+		if got := sizes()[missing]; !slices.Equal(got, []int{want}) {
+			t.Errorf("%d bytes: uploads of %v bytes, want %d", bytes, got, want)
+		}
+		if slices.ContainsFunc(results, func(r IngestResult) bool { return !r.OK }) {
+			t.Errorf("%d bytes: %+v", bytes, results)
+		}
 	}
 }
 
@@ -197,5 +226,53 @@ func TestReadFileReadsTheListedSizeOnly(t *testing.T) {
 	})
 	if _, err := large.ReadFile(path); err == nil || !strings.Contains(err.Error(), "more than the 16777216 a client blob may hold") {
 		t.Fatalf("a blob listed past the limit: %v", err)
+	}
+}
+
+func TestEveryListedFileIsReadUpToALimit(t *testing.T) {
+	// repro-core-r7-1, in Go too: the role is the bundle's own word, so a client blob is told by its
+	// path as well, and a file that is none has a limit too.
+	blob, signals := BlobsDir+digestOf([]byte("blob"))+".bin", "client/signals.jsonl"
+	for _, c := range []struct {
+		path, role string
+		bytes      int64
+		want       string
+	}{
+		{blob, "client-raw", MaxBlobBytes + 1, "more than the 16777216 a client blob may hold"},
+		{blob, "network-raw", MaxBlobBytes + 1, "more than the 16777216 a client blob may hold"},
+		{signals, "client-blob", MaxBlobBytes + 1, "more than the 16777216 a client blob may hold"},
+		{signals, "client-raw", MaxJSONFileBytes + 1, "more than the 67108864 a file of a bundle may hold"},
+		// Within its limit, the file is opened, and its size differs from the listed one.
+		{blob, "client-raw", MaxBlobBytes, "4 bytes, manifest 16777216"},
+		{signals, "client-raw", MaxJSONFileBytes, "3 bytes, manifest 67108864"},
+	} {
+		files := map[string][]byte{signals: []byte("{}" + string(rune(10))), blob: []byte("blob")}
+		bundle := writeBundle(t, files, nil, func(m *contract.BundleManifest) {
+			for i := range m.Files {
+				if m.Files[i].Path == c.path {
+					m.Files[i].Role, m.Files[i].Bytes = c.role, c.bytes
+				}
+			}
+		})
+		if _, err := bundle.ReadFile(c.path); err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s as %s, %d bytes: %v", c.path, c.role, c.bytes, err)
+		}
+	}
+}
+
+func TestABlobIsFoundByItsDigest(t *testing.T) {
+	digest, other := digestOf([]byte("blob")), digestOf([]byte("other"))
+	bundle := writeBundle(t, map[string][]byte{
+		BlobsDir + digest + ".png": []byte("blob"),
+		BlobsDir + digest + ".bin": []byte("blob"),
+		BlobsDir + "noextension":   []byte("x"),
+	}, nil, nil)
+	if path, ok := blobFile(bundle, digest); !ok || path != BlobsDir+digest+".bin" {
+		t.Errorf("%q %v, want the first in byte-wise order", path, ok)
+	}
+	for _, absent := range []string{other, ""} {
+		if path, ok := blobFile(bundle, absent); ok {
+			t.Errorf("%q: found %q", absent, path)
+		}
 	}
 }

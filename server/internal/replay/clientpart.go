@@ -19,14 +19,14 @@ import (
 	"github.com/nunchi-dev/nunchi/server/internal/contract"
 )
 
-// ClientPart is what replaying a bundle's payload envelopes through ingest rebuilds
-// (docs/specs/evidence-bundle.md, "Ingest replay mode"): the files under client/, byte for byte,
-// and the manifest's segments. Nothing else is part of it. The network files record the
-// connections of the original session, which the envelopes do not carry; the other half of a
-// replay feeds them back through the capture parsers, and the storage.session-correlation record
-// it rebuilds also needs the payload nonces of these envelopes. Derived files are rebuilt by
-// recompute, and createdAt may precede the first payload. The Merkle root covers every file, so
-// it is not compared either.
+// ClientPart is what replaying a bundle's payload envelopes and client blobs through ingest
+// rebuilds (docs/specs/evidence-bundle.md, "Ingest replay mode"): the files under client/, byte
+// for byte, and the manifest's segments and missingBlobs. Nothing else is part of it. The network
+// files record the connections of the original session, which the envelopes do not carry; the
+// other half of a replay feeds them back through the capture parsers, and the
+// storage.session-correlation record it rebuilds also needs the payload nonces of these
+// envelopes. Derived files are rebuilt by recompute, and createdAt may precede the first payload.
+// The Merkle root covers every file, so it is not compared either.
 type ClientPart struct {
 	Files    map[string]ClientFile `json:"files"`
 	Segments []contract.Segment    `json:"segments"`

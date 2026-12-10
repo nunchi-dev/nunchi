@@ -82,15 +82,8 @@ func StoredPayloads(b *Bundle) ([]map[string]any, error) {
 
 // blobFile returns the path of the blob with this SHA-256 under client/blobs/.
 func blobFile(b *Bundle, digest string) (string, bool) {
-	if digest == "" {
-		return "", false
-	}
-	for _, p := range b.Paths() {
-		if strings.HasPrefix(p, BlobsDir+digest+".") {
-			return p, true
-		}
-	}
-	return "", false
+	path, ok := b.blobs[digest]
+	return path, ok && digest != ""
 }
 
 // uploadedBlobs returns the SHA-256 of every blob the payload sent with encoding "upload".
@@ -202,9 +195,9 @@ func blobsEndpoint(collect *url.URL, explicit string, allow []string) (*url.URL,
 // ReplayPayloads sends the bundle's payloads to the collect endpoint in segment order, keeping
 // payloadId and attempt, so that ingest rebuilds the same segments. A blob that a payload sent
 // with encoding "upload" is sent to the blob endpoint right after its payload, authorised by the
-// payload's sid and nonce; a blob the bundle does not hold was never uploaded and stays so. With
-// Duplicates, each payload is sent a second time and must be acknowledged as a duplicate
-// (docs/specs/dedup.md, layer 3).
+// payload's sid and nonce. A blob that the bundle lacks is sent again only when its upload was
+// refused, so that it is refused again. With Duplicates, each payload is sent a second time and must
+// be acknowledged as a duplicate (docs/specs/dedup.md, layer 3).
 func ReplayPayloads(ctx context.Context, b *Bundle, opts IngestOptions) ([]IngestResult, error) {
 	if err := CheckSendable(b); err != nil {
 		return nil, err
@@ -275,13 +268,18 @@ func upload(ctx context.Context, client *http.Client, b *Bundle, blobs *url.URL,
 	file, ok := blobFile(b, digest)
 	if !ok {
 		missing, listed := b.missingBlob(digest)
-		if !listed || missing.Reason != contract.MissingRejected {
+		if !listed {
+			// A gap of the records that refer to the blob, which is no reason to reject the bundle
+			// (nunchi-dev/nunchi#46). The rebuilt bundle lists the blob as not-received.
+			return IngestResult{Blob: digest, OK: true, Body: "neither in the bundle nor in its missingBlobs: not sent"}, nil
+		}
+		if missing.Reason != contract.MissingRejected {
 			return IngestResult{Blob: digest, OK: true, Body: "not in the bundle: never uploaded, not sent"}, nil
 		}
 		// The server refused this upload: send one it refuses again, a byte longer than declared,
 		// so that the rebuilt bundle lists the blob as rejected too (docs/specs/server-api.md, "Replay
 		// mode"). Past the blob limit any length is refused, so no more than that is sent.
-		size := min(max(missing.Bytes, 0)+1, MaxBlobBytes+1)
+		size := min(max(missing.Bytes, 0), MaxBlobBytes) + 1
 		result, err := put(ctx, client, blobs, payload, digest, make([]byte, size))
 		result.Blob = digest
 		result.OK = err == nil && (result.Status == http.StatusBadRequest || result.Status == http.StatusRequestEntityTooLarge)

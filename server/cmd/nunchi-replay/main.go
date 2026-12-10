@@ -13,7 +13,7 @@
 // ingest replays a bundle's payload envelopes, and the blobs they uploaded, through a local ingest
 // in replay mode; with -bundles-url it fetches the rebuilt bundle from the admin API and compares
 // its client part, which is what envelope replay rebuilds (docs/specs/evidence-bundle.md, "Ingest
-// replay mode"): the files under client/ and the segments.
+// replay mode"): the files under client/, the segments and the missing blobs.
 //
 // Exit status: 0 when everything matches, 1 when a check failed, 2 for usage and input errors.
 // Replay targets Nunchi's own endpoints only: ingest refuses non-loopback hosts unless allowed, and

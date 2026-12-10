@@ -74,6 +74,9 @@ type Bundle struct {
 	Root     string
 	Manifest contract.BundleManifest
 	files    map[string]contract.FileEntry
+	// blobs is the path of each blob under client/blobs/ by its SHA-256, the first in byte-wise
+	// order when the manifest lists several.
+	blobs map[string]string
 	// fields is manifest.json as written, the input of the Merkle metadata leaf.
 	fields map[string]any
 }
@@ -89,9 +92,15 @@ func OpenBundle(root string) (*Bundle, error) {
 	if err != nil {
 		return nil, err
 	}
-	b := &Bundle{Root: root, Manifest: *manifest, files: make(map[string]contract.FileEntry), fields: fields}
+	b := &Bundle{Root: root, Manifest: *manifest, files: make(map[string]contract.FileEntry), blobs: make(map[string]string), fields: fields}
 	for _, entry := range manifest.Files {
 		b.files[entry.Path] = entry
+		if name, ok := strings.CutPrefix(entry.Path, BlobsDir); ok {
+			digest, _, _ := strings.Cut(name, ".")
+			if first, listed := b.blobs[digest]; !listed || entry.Path < first {
+				b.blobs[digest] = entry.Path
+			}
+		}
 	}
 	return b, nil
 }
@@ -132,18 +141,29 @@ func (b *Bundle) Paths() []string {
 	return paths
 }
 
-// ReadFile reads a listed file: a regular file of the size its manifest entry gives, and for a
-// client blob at most MaxBlobBytes. No more than that size and one byte is read, so a file that
-// reports size 0 and keeps returning data (procfs), or a large sparse file, cannot exhaust
-// memory. Unlisted paths are refused: the manifest is the bundle.
+// sizeLimit is the most bytes a listed file may hold to be read: what a client blob may hold,
+// whether the path or the role says it is one (a manifest can pair them freely), and for any other
+// file what the largest of them, a JSON file, may hold.
+func sizeLimit(entry contract.FileEntry) (limit int64, kind string) {
+	if entry.Role == "client-blob" || strings.HasPrefix(entry.Path, BlobsDir) {
+		return MaxBlobBytes, "client blob"
+	}
+	return MaxJSONFileBytes, "file of a bundle"
+}
+
+// ReadFile reads a listed file: a regular file of the size its manifest entry gives, which is at
+// most MaxBlobBytes for a client blob and MaxJSONFileBytes for any other file. No more than that
+// size and one byte is read, so a file that reports size 0 and keeps returning data (procfs), or a
+// large sparse file, cannot exhaust memory. Unlisted paths are refused: the manifest is the
+// bundle.
 func (b *Bundle) ReadFile(path string) ([]byte, error) {
 	target, err := b.listed(path)
 	if err != nil {
 		return nil, err
 	}
 	entry := b.files[path]
-	if entry.Role == "client-blob" && entry.Bytes > MaxBlobBytes {
-		return nil, fmt.Errorf("%s: %d bytes, more than the %d a client blob may hold", path, entry.Bytes, MaxBlobBytes)
+	if limit, kind := sizeLimit(entry); entry.Bytes > limit {
+		return nil, fmt.Errorf("%s: %d bytes, more than the %d a %s may hold", path, entry.Bytes, limit, kind)
 	}
 	f, size, err := openRegular(target)
 	if err != nil {
