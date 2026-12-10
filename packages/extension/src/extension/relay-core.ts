@@ -6,11 +6,14 @@
  *   channel is not a node, so `document.open()` cannot strip it of its listeners. The relay
  *   acknowledges every event on it, and an offer of the channel it already holds; once it has,
  *   the observer never offers the channel to anyone (see `OBSERVER_CHANNEL_EVENT`).
- * - Lifecycle: a document that is prerendering announces itself and sends its batches only once it
- *   is activated, so its events never land on the page the user is looking at. A document restored
- *   from the back/forward cache announces itself again (`nunchi:doc-show`); content scripts do not
- *   run again then. `document.open()` erases the listeners these depend on, so they are added again
- *   whenever the document's content is replaced and whenever the observer reports.
+ * - Lifecycle: a document that is prerendering announces itself (as prerendered) and sends its
+ *   batches only once it is activated, so its events never land on the page the user is looking at.
+ *   The page cannot keep the activation from the relay: its listener on the window, in the capture
+ *   phase, is there before any of the page's, and any message from the observer or the background
+ *   checks as well. A document restored from the back/forward cache announces itself again
+ *   (`nunchi:doc-show`); content scripts do not run again then. `document.open()` erases the
+ *   listeners these depend on, so they are added again whenever the document's content is replaced
+ *   and whenever the observer reports.
  * - Rate: at most `MAX_MESSAGES_PER_SECOND` batches go out; the rest wait in a bounded queue, and
  *   events in batches that do not fit are counted in the next batch's `dropped`. Announcements go
  *   out ahead of the queue: without one the background rejects the document's batches.
@@ -23,7 +26,7 @@ import {
   OBSERVER_DOM_EVENT,
   OBSERVER_HELLO_EVENT,
 } from '../core/events.ts';
-import type { BatchMessage, RelayMessage } from './messages.ts';
+import type { BatchMessage, DocShowMessage, DocStartMessage, RelayMessage } from './messages.ts';
 
 /** Batches per second forwarded to the background; a page flooding the channel waits. */
 export const MAX_MESSAGES_PER_SECOND = 20;
@@ -56,7 +59,12 @@ export interface RelayOptions {
   post(message: RelayMessage): void;
 }
 
-export function startRelay(host: RelayHost, options: RelayOptions): void {
+export interface Relay {
+  /** Sends what waited for the document's activation, if it is no longer prerendering. */
+  wake(): void;
+}
+
+export function startRelay(host: RelayHost, options: RelayOptions): Relay {
   const { relayDocId, top } = options;
   const queue: RelayMessage[] = [];
   let windowStart = Number.NEGATIVE_INFINITY;
@@ -128,7 +136,15 @@ export function startRelay(host: RelayHost, options: RelayOptions): void {
     while (at < queue.length && queue[at]?.type !== 'nunchi:batch') at += 1;
     // One announcement of a kind is enough while the previous one is still waiting.
     if (queue[at - 1]?.type !== type) {
-      queue.splice(at, 0, { type, url: host.location.href, top, relayDocId });
+      const url = host.location.href;
+      const message: DocStartMessage | DocShowMessage =
+        // Held until the document is activated, and then possibly sent before its top-level
+        // document announces itself: the background asks which page the tab shows (review finding
+        // extension-docs-1).
+        held && type === 'nunchi:doc-start'
+          ? { type, url, top, relayDocId, prerendered: true }
+          : { type, url, top, relayDocId };
+      queue.splice(at, 0, message);
     }
     pump();
   };
@@ -143,8 +159,10 @@ export function startRelay(host: RelayHost, options: RelayOptions): void {
     else host.setTimeout(() => announce('nunchi:doc-show'), FRAME_ACTIVATION_DELAY_MS);
   };
   // `document.open()` erases both listeners; adding the same listener again is a no-op otherwise.
+  // The activation is fired at the document: a window listener in the capture phase hears it
+  // first, and this one before any the page adds, which could stop the event.
   const arm = () => {
-    host.document.addEventListener('prerenderingchange', onActivation);
+    host.window.addEventListener('prerenderingchange', onActivation, true);
     host.window.addEventListener('pageshow', onPageshow);
   };
   arm();
@@ -158,6 +176,7 @@ export function startRelay(host: RelayHost, options: RelayOptions): void {
     arm();
     const batch = parseBatch((event as CustomEvent<unknown>).detail);
     if (batch) enqueue({ type: 'nunchi:batch', batch, relayDocId, top });
+    else pump();
   };
   // The first channel offered is the observer's: both run before any page script.
   host.document.addEventListener(
@@ -180,4 +199,5 @@ export function startRelay(host: RelayHost, options: RelayOptions): void {
   );
   // In case the observer started first and its offer went unheard.
   host.document.dispatchEvent(new host.Event(OBSERVER_HELLO_EVENT));
+  return { wake: pump };
 }

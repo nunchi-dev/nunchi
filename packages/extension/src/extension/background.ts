@@ -8,8 +8,9 @@
  *
  * Which page a tab shows is learned from the relay's announcements (`nunchi:doc-start`,
  * `nunchi:doc-show`). A page can keep the second from being sent, so the background also asks the
- * tab's top-level document who it is when the tab's URL changes or the popup opens, and takes an
- * active top-level document that reports (Chromium tells the lifecycle) as the one shown.
+ * tab's top-level document who it is when the tab's URL changes or the popup opens, before it
+ * places a frame of a page that was prerendered, and takes an active top-level document that
+ * reports (Chromium tells the lifecycle) as the one shown.
  *
  * Nothing here talks to the network. The pages of each tab, and the requests waiting for their
  * document, live in `storage.session` (memory only, cleared when the browser closes) so they
@@ -25,7 +26,14 @@ import { hostOf } from '../core/url.ts';
 import { ext } from './api.ts';
 import { describeFinding } from './describe.ts';
 import { t } from './i18n.ts';
-import type { ExtensionMessage, PageView, RelayMessage, WhoAnswer } from './messages.ts';
+import type {
+  ExtensionMessage,
+  PageView,
+  RelayMessage,
+  WakeMessage,
+  WhoAnswer,
+  WhoMessage,
+} from './messages.ts';
 import {
   addBatch,
   addEvents,
@@ -62,6 +70,12 @@ const NOTIFY_INTERVAL_MS = 4000;
  */
 const WHO_TIMEOUT_MS = 300;
 /**
+ * How long the frames of a prerendered page wait, when it is activated, for its top-level document
+ * to say which page the tab shows. Its main thread may be busy; after this they go with the page
+ * the tab's state is about, which may be the one before.
+ */
+const ACTIVATION_TIMEOUT_MS = 5000;
+/**
  * Requests watched with webRequest, to catch loads the observer cannot see (elements from markup,
  * `setAttribute` or `innerHTML`, workers). The URL is classified like the observer's.
  */
@@ -79,6 +93,10 @@ const persistTimers = new Map<number, ReturnType<typeof setTimeout>>();
 const lastBadge = new Map<number, string>();
 const lastNotified = new Map<number, number>();
 const pendingRequests = new Map<number, LocalRequest[]>();
+/** Tabs whose top-level document is being asked after an activation. */
+const asking = new Map<number, Promise<void>>();
+/** Documents being placed on the page shown after an activation, by relay id. */
+const placing = new Map<string, Promise<void>>();
 let settings: Settings = DEFAULT_SETTINGS;
 
 const storageKey = (tabId: number) => `page:${tabId}`;
@@ -298,6 +316,33 @@ async function onDocument(
   message: RelayMessage,
 ) {
   if (message.type === 'nunchi:batch' || typeof message.url !== 'string') return;
+  if (frameId !== 0 && message.type === 'nunchi:doc-start' && message.prerendered === true) {
+    // A frame of a page that was prerendered. Its top-level document may not have announced
+    // itself yet (its main thread may be busy), so the tab's state can be about another page:
+    // the frame waits until the tab's top-level document says who it is (review finding
+    // extension-docs-1).
+    const relayDocId = String(message.relayDocId);
+    const placed = confirmActivated(tabId).then(() =>
+      placeDocument(tabId, frameId, documentId, message),
+    );
+    placing.set(relayDocId, placed);
+    try {
+      await placed;
+    } finally {
+      if (placing.get(relayDocId) === placed) placing.delete(relayDocId);
+    }
+    return;
+  }
+  await placeDocument(tabId, frameId, documentId, message);
+}
+
+/** Puts a document that announced itself on a page of its tab. */
+async function placeDocument(
+  tabId: number,
+  frameId: number,
+  documentId: string | undefined,
+  message: Exclude<RelayMessage, { type: 'nunchi:batch' }>,
+) {
   const relayDocId = String(message.relayDocId);
   await serialize(tabId, async () => {
     const tab = tabOf(tabId);
@@ -333,6 +378,19 @@ async function onDocument(
   });
 }
 
+/** Waits, though not for long, for the tab's state to be about the page shown after an activation. */
+function confirmActivated(tabId: number): Promise<void> {
+  let asked = asking.get(tabId);
+  if (!asked) {
+    asked = Promise.race([
+      confirmShown(tabId).catch(() => {}),
+      new Promise<void>((resolve) => setTimeout(resolve, ACTIVATION_TIMEOUT_MS)),
+    ]).finally(() => asking.delete(tabId));
+    asking.set(tabId, asked);
+  }
+  return asked;
+}
+
 /**
  * Asks the tab's top-level document who it is and shows its page if the tab's state is about
  * another one. The answer does not depend on DOM events, which a page can erase or stop.
@@ -341,9 +399,8 @@ async function confirmShown(tabId: number): Promise<void> {
   const asked = pageChanges.get(tabId) ?? 0;
   let answer: WhoAnswer | undefined;
   try {
-    answer = (await ext.tabs.sendMessage(tabId, { type: 'nunchi:who' }, { frameId: 0 })) as
-      | WhoAnswer
-      | undefined;
+    const question: WhoMessage = { type: 'nunchi:who' };
+    answer = (await ext.tabs.sendMessage(tabId, question, { frameId: 0 })) as WhoAnswer | undefined;
   } catch {
     // No relay there: not a web page, or its document has not started yet.
     return;
@@ -413,6 +470,8 @@ async function onBatch(
   const batch = validateBatch(message.batch);
   if (!batch) return;
   const documentId = sender.documentId;
+  // Its document is still being placed.
+  await placing.get(String(message.relayDocId))?.catch(() => {});
   await serialize(tabId, async () => {
     const tab = tabOf(tabId);
     let state = await load(tabId);
@@ -559,10 +618,14 @@ try {
   // webRequest unavailable: the observer's own network hooks still cover script requests.
 }
 
-// A URL change is a new document, a return from the back/forward cache, or a same-document
-// navigation; the first two normally announce themselves, and this covers the ones that cannot.
+// A URL change is a new document, a return from the back/forward cache, the activation of a
+// prerendered page, or a same-document navigation; the first three normally announce themselves,
+// and this covers the ones that cannot.
 ext.tabs.onUpdated.addListener((tabId, changeInfo) => {
-  if (changeInfo.url !== undefined) void confirmShown(tabId);
+  if (changeInfo.url === undefined) return;
+  const wake: WakeMessage = { type: 'nunchi:wake' };
+  ext.tabs.sendMessage(tabId, wake).catch(() => {});
+  void confirmShown(tabId);
 });
 
 ext.tabs.onRemoved.addListener((tabId) => {

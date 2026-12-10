@@ -36,6 +36,20 @@ class FakeWindow {
   erase(): void {
     this.listeners.clear();
   }
+  /** The activation of a prerendered document, which listeners added first hear first. */
+  activated(): void {
+    let stopped = false;
+    const event = {
+      type: 'prerenderingchange',
+      isTrusted: true,
+      stopImmediatePropagation: () => {
+        stopped = true;
+      },
+    } as unknown as Event;
+    for (const listener of this.listeners.get('prerenderingchange') ?? []) {
+      if (!stopped) listener(event);
+    }
+  }
   /** `pageshow` as the browser fires it (`trusted`) or as a page script dispatches it. */
   pageshow(persisted: boolean, trusted = true): void {
     const event = { type: 'pageshow', persisted, isTrusted: trusted } as unknown as Event;
@@ -53,7 +67,7 @@ function setup(options: { prerendering?: boolean; top?: boolean } = {}) {
   let now = 0;
   let timers: { fn: () => void; at: number }[] = [];
   let replaced = () => {};
-  startRelay(
+  const relay = startRelay(
     {
       window: window as unknown as Pick<EventTarget, 'addEventListener'>,
       document,
@@ -80,7 +94,9 @@ function setup(options: { prerendering?: boolean; top?: boolean } = {}) {
     window.erase();
     if (mutation) replaced();
   };
-  return { document, window, posted, hello, advance, documentOpen };
+  /** What the relay's mutation observer hears of, later than anything the page does at once. */
+  const mutation = () => replaced();
+  return { relay, document, window, posted, hello, advance, documentOpen, mutation };
 }
 
 /** The observer's side of the handshake: offers a channel, the way a MouseEvent would. */
@@ -157,22 +173,60 @@ describe('relay', () => {
   });
 
   it('holds a prerendering document until it is activated', () => {
-    const { document, posted } = setup({ prerendering: true });
+    const { document, window, posted } = setup({ prerendering: true });
     const { channel } = offerChannel(document);
     sendBatch(channel);
     expect(posted).toEqual([]);
     document.prerendering = false;
-    document.dispatchEvent(new Event('prerenderingchange'));
+    window.activated();
     expect(posted.map((m) => m.type)).toEqual(['nunchi:doc-start', 'nunchi:batch']);
+    // The background asks which page the tab shows before it places the document.
+    expect(posted[0]).toMatchObject({ prerendered: true });
+  });
+
+  it('says a document was prerendered only when it was', () => {
+    const { window, posted } = setup();
+    window.pageshow(true);
+    expect(posted.map((m) => 'prerendered' in m)).toEqual([false, false]);
   });
 
   it('lets the frames of an activated page announce themselves after its top document', () => {
-    const { document, posted, advance } = setup({ prerendering: true, top: false });
+    const { document, window, posted, advance } = setup({ prerendering: true, top: false });
     document.prerendering = false;
-    document.dispatchEvent(new Event('prerenderingchange'));
+    window.activated();
     expect(posted).toEqual([]);
     advance(FRAME_ACTIVATION_DELAY_MS);
     expect(posted.map((m) => m.type)).toEqual(['nunchi:doc-start']);
+  });
+
+  // Review finding extension-docs-1, fourth round: the page keeps the activation from the relay.
+  it('hears of the activation before any listener the page adds', () => {
+    const { document, window, posted } = setup({ prerendering: true });
+    window.addEventListener('prerenderingchange', (event) => event.stopImmediatePropagation());
+    document.prerendering = false;
+    window.activated();
+    expect(posted.map((m) => m.type)).toEqual(['nunchi:doc-start']);
+  });
+
+  it('finds the document activated with the next message when the page stopped the event', () => {
+    const { document, window, posted, documentOpen, mutation } = setup({ prerendering: true });
+    const { channel } = offerChannel(document);
+    // document.open() erases the relay's listener, and the page adds its own before the relay
+    // hears that the document was replaced.
+    documentOpen(false);
+    window.addEventListener('prerenderingchange', (event) => event.stopImmediatePropagation());
+    mutation();
+    document.prerendering = false;
+    window.activated();
+    expect(posted).toEqual([]);
+    // A ping of the observer.
+    channel.dispatchEvent(new CustomEvent(OBSERVER_DOM_EVENT, { detail: '' }));
+    expect(posted.map((m) => m.type)).toEqual(['nunchi:doc-start']);
+    // The background's question or wake-up call, from another document.
+    const other = setup({ prerendering: true });
+    other.document.prerendering = false;
+    other.relay.wake();
+    expect(other.posted.map((m) => m.type)).toEqual(['nunchi:doc-start']);
   });
 
   it('announces a document shown again from the back/forward cache', () => {

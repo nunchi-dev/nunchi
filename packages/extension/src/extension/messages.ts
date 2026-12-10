@@ -10,6 +10,8 @@ export interface DocStartMessage {
   url: string;
   top: boolean;
   relayDocId: string;
+  /** The document was prerendered and has just been activated. */
+  prerendered?: true;
 }
 
 /** Sent by the relay when its document is shown again from the back/forward cache. */
@@ -40,6 +42,14 @@ export type RelayMessage = DocStartMessage | DocShowMessage | BatchMessage;
 /** Asked by the background of a tab's top-level document: which document is shown there? */
 export interface WhoMessage {
   type: 'nunchi:who';
+}
+
+/**
+ * Sent by the background to every document of a tab whose URL changed: one that was prerendering
+ * may have been activated, and a page can stop the event that says so.
+ */
+export interface WakeMessage {
+  type: 'nunchi:wake';
 }
 
 /** The top-level relay's answer to `WhoMessage`. */
