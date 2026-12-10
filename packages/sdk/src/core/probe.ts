@@ -13,7 +13,8 @@ import type { SignalError } from './types.js';
  * - undefined: `{ $js: 'undefined' }`
  * - typed arrays: `{ $js: '<TypedArrayName>', v: [numbers] }`, special elements as the strings
  *   above (for example the Float32Array that `getParameter(ALIASED_LINE_WIDTH_RANGE)` returns)
- * - host objects: `{ $js: 'object', v: '<constructor name>' }`
+ * - host objects, and objects `encodeJs` does not write out: `{ $js: 'object', v: '<constructor
+ *   name, or the type>' }`
  * - strings that are not well-formed UTF-16 (an unpaired surrogate, which I-JSON forbids):
  *   `{ $js: 'string', v: [UTF-16 code units] }`
  *
@@ -87,8 +88,35 @@ function constructorName(value: object): string | undefined {
   }
 }
 
-/** Encodes a JavaScript value losslessly for JSON (mirrors W9's reference collector `js()`). */
+/** How deep `encodeJs` follows nested arrays and objects; ingest allows 56 levels in a payload. */
+const MAX_ENCODED_DEPTH = 32;
+/** How many array elements and object members `encodeJs` writes for one value. */
+const MAX_ENCODED_MEMBERS = 10_000;
+
+/** What `encodeJs` is in the middle of: the containers around a value, and the room left. */
+interface Encoding {
+  readonly around: object[];
+  room: number;
+}
+
+/** A value that is not written out: its constructor's name, or its type. */
+function opaque(value: unknown): JsValue {
+  const name = typeof value === 'object' && value !== null ? constructorName(value) : undefined;
+  return { $js: 'object', v: toWellFormedString(name || typeof value) };
+}
+
+/**
+ * Encodes a JavaScript value losslessly for JSON (mirrors W9's reference collector `js()`). It
+ * never throws and always ends: pages can put anything behind a property (review
+ * sdk-env-css-r5-4). An object inside itself, one that throws when it is read (a Proxy), one
+ * nested or grown past any real value, and one that uses the member `$js` itself becomes
+ * `{ $js: 'object' }`, like a host object, and the values around it stay.
+ */
 export function encodeJs(value: unknown): JsValue {
+  return encodeWithin(value, { around: [], room: MAX_ENCODED_MEMBERS });
+}
+
+function encodeWithin(value: unknown, encoding: Encoding): JsValue {
   if (value === undefined) return { $js: 'undefined' };
   if (typeof value === 'number') {
     const special = specialNumber(value);
@@ -96,28 +124,50 @@ export function encodeJs(value: unknown): JsValue {
   }
   if (typeof value === 'string') return encodeString(value);
   if (value === null || typeof value === 'boolean') return value;
+  if (typeof value !== 'object') return opaque(value);
+  const { around } = encoding;
+  if (around.length >= MAX_ENCODED_DEPTH || around.includes(value)) return opaque(value);
+  around.push(value);
+  try {
+    return encodeObject(value, encoding);
+  } catch {
+    return opaque(value);
+  } finally {
+    around.pop();
+  }
+}
+
+function encodeObject(value: object, encoding: Encoding): JsValue {
+  const fits = (members: number): boolean => {
+    if (!(members <= encoding.room)) return false;
+    encoding.room -= members;
+    return true;
+  };
   if (ArrayBuffer.isView(value) && !(value instanceof DataView)) {
+    const list = value as unknown as ArrayLike<unknown>;
+    if (!fits(list.length)) return opaque(value);
     const element = (x: unknown): JsValue => {
-      const tagged = encodeJs(x);
+      const tagged = encodeWithin(x, encoding);
       return tagged !== null && typeof tagged === 'object' && 'v' in tagged
         ? (tagged as { v: JsValue }).v
         : tagged;
     };
     const name = constructorName(value) ?? 'TypedArray';
-    return { $js: name, v: Array.from(value as unknown as ArrayLike<unknown>, element) };
+    return { $js: name, v: Array.from(list, element) };
   }
-  if (Array.isArray(value)) return value.map(encodeJs);
-  if (typeof value === 'object') {
-    const name = constructorName(value);
-    if (name !== undefined && name !== '' && name !== 'Object') {
-      return { $js: 'object', v: toWellFormedString(name) };
-    }
-    const out: Record<string, JsValue> = {};
-    for (const key of Object.keys(value))
-      out[toWellFormedString(key)] = encodeJs(readProp(value, key));
-    return out;
+  if (Array.isArray(value)) {
+    if (!fits(value.length)) return opaque(value);
+    return value.map((item) => encodeWithin(item, encoding));
   }
-  return { $js: 'object', v: typeof value };
+  const name = constructorName(value);
+  if (name !== undefined && name !== '' && name !== 'Object') return opaque(value);
+  const keys = Object.keys(value);
+  if (!fits(keys.length) || keys.includes('$js')) return opaque(value);
+  const out: Record<string, JsValue> = {};
+  for (const key of keys) {
+    out[toWellFormedString(key)] = encodeWithin(readProp(value, key), encoding);
+  }
+  return out;
 }
 
 /** A number as a JsValue (tagged when JSON cannot hold it), or `null` when it is not a number. */

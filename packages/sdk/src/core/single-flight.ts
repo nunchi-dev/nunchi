@@ -323,11 +323,14 @@ export async function singleFlight<T>(
 
   try {
     const locks = locksOf(scope);
-    if (locks) return await viaWebLocks(locks);
-    if (storage) return await viaLease(storage);
-    return await runOwned(); // no coordination available: layer 3 still deduplicates
+    return await (locks ? viaWebLocks(locks) : withoutLocks());
   } finally {
     listener.close();
+  }
+
+  /** The localStorage lease, or no coordination at all: layer 3 still deduplicates. */
+  function withoutLocks(): Promise<FlightOutcome<T>> {
+    return storage ? viaLease(storage) : runOwned();
   }
 
   /**
@@ -358,10 +361,19 @@ export async function singleFlight<T>(
       const recent = recentCompletion(scope, sid, ttl, now);
       return recent ? { role: 'follower', completion: recent } : runOwned();
     };
-    const first = await hold(locks, { ifAvailable: true }, async (lock) =>
-      lock ? collectHere() : null,
-    );
-    if (first) return first;
+    let answered = false;
+    try {
+      const first = await hold(locks, { ifAvailable: true }, async (lock) => {
+        answered = true;
+        return lock ? collectHere() : null;
+      });
+      if (first) return first;
+    } catch (error) {
+      // With site data blocked, browsers still expose Web Locks but refuse every request
+      // (SecurityError; review sdk-core-r5-1). An error of the run itself is not a refusal.
+      if (answered) throw error;
+      return withoutLocks();
+    }
 
     // Another tab is collecting: wait for its completion, or for the lock to come free.
     return new Promise<FlightOutcome<T>>((resolve, reject) => {
@@ -379,13 +391,18 @@ export async function singleFlight<T>(
         controller.abort();
         resolve({ role: 'follower', completion });
       });
+      let leaseSeen = storage !== null && readLease(storage, sid) !== null;
       const takeOver = () => {
         if (!waiting || !storage) return;
         // The owner renews its lease while it makes progress, with the plan's TTL once it has
         // one, which this tab does not know: wait for the lease to run out before breaking in.
-        const left = leaseLeft(readLease(storage, sid), now());
-        if (left > 0) {
-          timer = setTimeout(takeOver, left);
+        // An owner that could not write one (a full localStorage; review sdk-core-r5-3) is not a
+        // dead owner: without a lease to run out, only the Web Lock tells that it went away.
+        const lease = readLease(storage, sid);
+        leaseSeen ||= lease !== null;
+        const left = leaseLeft(lease, now());
+        if (left > 0 || !leaseSeen) {
+          timer = setTimeout(takeOver, left > 0 ? left : ttl);
           return;
         }
         stopWaiting();
@@ -410,8 +427,11 @@ export async function singleFlight<T>(
           }
         })
         // AbortError once we stopped waiting, or when a later tab steals the lock from the run
-        // in the callback, which goes on and settles us itself.
-        .catch(() => undefined);
+        // in the callback, which goes on and settles us itself. Still waiting, the request was
+        // refused, and nothing would wake this tab.
+        .catch(() => {
+          if (stopWaiting()) withoutLocks().then(resolve, reject);
+        });
     });
   }
 

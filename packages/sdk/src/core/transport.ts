@@ -16,6 +16,12 @@ import { toWire } from './wire.js';
 export const KEEPALIVE_MAX_BYTES = 60 * 1024;
 const RETRY_DELAYS_MS = [1000, 3000];
 /**
+ * The longest `Retry-After` of a 429 or 503 that a page waits for before it sends a payload again
+ * (docs/specs/collect-payload.md, "Answer"). After a longer one the page leaves the payload to a
+ * later page rather than asking again sooner than the server said.
+ */
+export const MAX_RETRY_AFTER_MS = 60_000;
+/**
  * A collect request that has not answered by then counts as a network failure and is retried. An
  * unbounded fetch would hold the follow-up payloads of the page. The limit grows with the body,
  * so a large payload on a slow uplink still arrives: FETCH_TIMEOUT_MS plus FETCH_MS_PER_KIB per
@@ -125,6 +131,8 @@ export interface Ack {
   readonly nonce?: string;
   /** The stable id of an error answer (problem details `code`), such as `session-full`. */
   readonly code?: string;
+  /** How long a 429 or 503 asks to wait before the payload is sent again (`Retry-After`). */
+  readonly retryAfterMs?: number;
 }
 
 /**
@@ -133,6 +141,14 @@ export interface Ack {
  */
 export function isSessionFull(ack: Ack | null): boolean {
   return ack?.status === 413 && ack.code === 'session-full';
+}
+
+/** The `Retry-After` of a 429 or 503, which the API gives in seconds. */
+function retryAfterMs(response: Response): number | undefined {
+  if (response.status !== 429 && response.status !== 503) return undefined;
+  // Readable across origins only when the API exposes it; without it the fixed delays apply.
+  const value = response.headers.get('Retry-After');
+  return value !== null && /^[0-9]+$/.test(value) ? Number(value) * 1000 : undefined;
 }
 
 export async function sendWithFetch(
@@ -162,6 +178,7 @@ export async function sendWithFetch(
     }
     const nonce = typeof parsed.nonce === 'string' ? parsed.nonce : undefined;
     const code = !response.ok && typeof parsed.code === 'string' ? parsed.code : undefined;
+    const retryAfter = retryAfterMs(response);
     return {
       ok: response.ok,
       status: response.status,
@@ -169,6 +186,7 @@ export async function sendWithFetch(
       retryable: !response.ok && (response.status === 429 || response.status >= 500),
       ...(nonce ? { nonce } : {}),
       ...(code ? { code } : {}),
+      ...(retryAfter !== undefined ? { retryAfterMs: retryAfter } : {}),
     };
   } catch {
     return { ok: false, status: 0, duplicate: false, retryable: true };
@@ -266,7 +284,10 @@ export class PayloadSender {
     return true;
   }
 
-  /** Sends with fetch, retrying retryable failures; resolves with the last answer. */
+  /**
+   * Sends with fetch, retrying retryable failures after a while, and after the `Retry-After` of a
+   * 429 or 503; resolves with the last answer.
+   */
   async send(): Promise<Ack | null> {
     this.#fixed = true;
     this.#listen();
@@ -293,7 +314,10 @@ export class PayloadSender {
         return last;
       }
       const delay = delays[i];
-      if (delay !== undefined) await new Promise((resolve) => setTimeout(resolve, delay));
+      if (delay === undefined) break;
+      const retryAfter = last.retryAfterMs ?? 0;
+      if (retryAfter > MAX_RETRY_AFTER_MS) break;
+      await new Promise((resolve) => setTimeout(resolve, Math.max(delay, retryAfter)));
     }
     return last;
   }

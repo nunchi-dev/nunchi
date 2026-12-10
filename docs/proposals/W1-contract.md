@@ -73,6 +73,10 @@ and `jsNumber` (the encoder W2 also uses); W1 collectors use it for `env.network
   `env.navigator` are the exception (W9's decision on ADR 0002): they hold exactly what was read,
   a string as is, `{"$js": "undefined"}` for an absent property (or a getter that throws), `null`
   for `null`, and any other value through `encodeJs`.
+- An object `encodeJs` does not write out is tagged like a host object,
+  `{"$js": "object", "v": "<constructor name, or the type>"}`, and the values around it stay: one
+  that contains itself, throws when it is read, uses the member name `$js`, or is nested more than
+  32 levels or grown past 10,000 members.
 - Strings that are not well-formed (an unpaired surrogate; ingest rejects bodies that are not
   I-JSON with 400) are written as `{"$js": "string", "v": [UTF-16 code units]}` in raw values.
   `core/wire.ts` `toWire` applies this to every raw value of a payload before it is serialised;
