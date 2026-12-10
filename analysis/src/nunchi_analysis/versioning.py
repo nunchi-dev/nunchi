@@ -69,6 +69,7 @@ class Suite:
     - ``layers``: identifier layer (``browserFP``, ``deviceFP``, ``networkFP``) → id.
     - ``rules``: consistency rule-set id, or ``None`` when the suite runs no rules.
     - ``verdicts``: verdict algorithm over the rule results, or ``None``.
+    - ``merge``: the rules that merge a session's records (``nunchi_analysis.evidence``).
     """
 
     name: str
@@ -80,10 +81,11 @@ class Suite:
     rules: str | None = None
     verdicts: str | None = None
     canonical: str = CANONICAL_JSON
+    merge: str = "evidence-merge-v1"
 
     def __post_init__(self) -> None:
         AlgorithmId.parse(self.name)
-        for single in (self.signal_hash, self.default_normalizer, self.canonical):
+        for single in (self.signal_hash, self.default_normalizer, self.canonical, self.merge):
             AlgorithmId.parse(single)
         for optional in (self.rules, self.verdicts):
             if optional is not None:
@@ -97,6 +99,11 @@ class Suite:
     def normalizer_for(self, signal_id: str) -> str:
         return self.normalizers.get(signal_id, self.default_normalizer)
 
+    def merge_slot(self) -> dict[str, str]:
+        """The ``evidenceMerge`` slot of a document's ``algorithms``. ``derive-v1`` is frozen
+        without it, so ``evidence-merge-v1`` is not recorded."""
+        return {} if self.merge == "evidence-merge-v1" else {"evidenceMerge": self.merge}
+
     def algorithms(self) -> dict[str, str]:
         """Every slot of the suite as a flat ``slot → algorithm id`` map."""
         slots = {
@@ -107,6 +114,7 @@ class Suite:
         slots.update({f"norm:{signal_id}": algo for signal_id, algo in self.normalizers.items()})
         slots.update(self.derivations)
         slots.update(self.layers)
+        slots.update(self.merge_slot())
         if self.rules is not None:
             slots["rules"] = self.rules
         if self.verdicts is not None:
@@ -157,9 +165,16 @@ _DERIVE_V1: Final = Suite(
     },
 )
 
-_DERIVE_V2: Final = replace(_DERIVE_V1, name="derive-v2", rules="rules-v1", verdicts="verdicts-v1")
-"""derive-v1 plus the 25 consistency rules, the two IP indicators and the bot, spoofing and
-privacy verdicts (``derived/anomalies.json``)."""
+_DERIVE_V2: Final = replace(
+    _DERIVE_V1,
+    name="derive-v2",
+    merge="evidence-merge-v2",
+    rules="rules-v1",
+    verdicts="verdicts-v1",
+)
+"""derive-v1 plus the 25 consistency rules, the three indicators and the bot, spoofing and
+privacy verdicts (``derived/anomalies.json``). A server record kept as a digest only is no
+observation of its signal (``evidence-merge-v2``)."""
 
 SUITES: Final[Mapping[str, Suite]] = MappingProxyType(
     {suite.name: suite for suite in (_DERIVE_V1, _DERIVE_V2)}

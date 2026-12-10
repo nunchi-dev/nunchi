@@ -46,6 +46,9 @@ adapters use the same rules through this module.
    this package. A record whose id the registry does not know goes to ``Evidence.unknown`` (kept as
    stored, used by nothing); a ``skipped`` entry for such an id stays in ``Evidence.skips`` but
    gives no absence reason. Neither makes the bundle unreadable.
+
+``evidence-merge-v2``, which ``merged`` applies, adds one rule:
+
 5. **Fields kept as a digest**: the capture server replaces a connection's fields that are too
    large for a record, which only a crafted capture is, by ``{connId, $digest, bytes}``. A server
    record whose raw value has that form tells nothing about the signal, so it is set aside too.
@@ -60,7 +63,7 @@ import os
 import re
 import stat
 from collections.abc import Iterable, Iterator, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from types import MappingProxyType
 from typing import Any, Final
@@ -72,10 +75,12 @@ from nunchi_analysis.contract import (
     ContractError,
     SignalResult,
 )
+from nunchi_analysis.versioning import UnknownAlgorithmError
 
 __all__ = [
     "CONTEXT_PREFERENCE",
     "EVIDENCE_MERGE",
+    "EVIDENCE_MERGE_V2",
     "MAX_BUNDLE_FILE_BYTES",
     "MAX_JSON_DEPTH",
     "PLAN_REASON",
@@ -87,6 +92,7 @@ __all__ = [
     "evidence_from_payloads",
     "load_bundle",
     "merge_skip_reasons",
+    "merged",
     "read_bundle_file",
     "read_json",
     "record_context",
@@ -109,7 +115,10 @@ SERVER: Final = "server"
 SHARED_WORKER: Final = "sharedworker"
 
 EVIDENCE_MERGE: Final = "evidence-merge-v1"
-"""Id of the segment-merging rules in the module docstring."""
+"""Id of the segment-merging rules 1 to 4 in the module docstring, which ``Evidence`` follows."""
+
+EVIDENCE_MERGE_V2: Final = "evidence-merge-v2"
+"""Rules 1 to 5, which ``merged`` applies to an ``Evidence``."""
 
 PLAN_REASON: Final = "plan"
 
@@ -311,8 +320,7 @@ class Evidence:
     the payload envelopes (without their ``signals``), when the source provided them.
     ``set_aside`` holds the records rule 3 refuses: those the source refused (a client record
     claiming the ``server`` context) and, moved out of ``signals``, records of a server-captured
-    signal in a context the registry does not list for it; and the records of rule 5, moved out
-    of ``signals`` as well. ``unknown`` holds, as stored, the
+    signal in a context the registry does not list for it. ``unknown`` holds, as stored, the
     records whose signal id the registry does not know (rule 4). ``dropped`` counts, by kind,
     the probe observations the session's budgets refused, which no record or file holds
     (``network/dropped.json``). ``record_nonces`` gives the page nonce of the payload that holds
@@ -338,10 +346,10 @@ class Evidence:
     _absent: Mapping[str, str] = field(init=False, repr=False, compare=False, hash=False)
 
     def __post_init__(self) -> None:
-        refused = tuple(r for r in self.signals if _misplaced(r) or _digest_only(r))
-        accepted = tuple(r for r in self.signals if not (_misplaced(r) or _digest_only(r)))
+        accepted = tuple(record for record in self.signals if not _misplaced(record))
+        misplaced = tuple(record for record in self.signals if _misplaced(record))
         object.__setattr__(self, "signals", accepted)
-        object.__setattr__(self, "set_aside", (*tuple(self.set_aside), *refused))
+        object.__setattr__(self, "set_aside", (*tuple(self.set_aside), *misplaced))
         object.__setattr__(
             self, "unknown", tuple(MappingProxyType(dict(item)) for item in self.unknown)
         )
@@ -410,6 +418,19 @@ class Evidence:
     def absent(self) -> Mapping[str, str]:
         """Every signal without records that a segment explained: ``{signal id: reason}``."""
         return self._absent
+
+
+def merged(evidence: Evidence, algo: str) -> Evidence:
+    """The session by the merge rules ``algo``: ``evidence`` itself for ``evidence-merge-v1``."""
+    if algo == EVIDENCE_MERGE:
+        return evidence
+    if algo != EVIDENCE_MERGE_V2:
+        raise UnknownAlgorithmError(f"unknown evidence merge {algo!r}")
+    cut = tuple(record for record in evidence.signals if _digest_only(record))
+    if not cut:
+        return evidence
+    kept = tuple(record for record in evidence.signals if not _digest_only(record))
+    return replace(evidence, signals=kept, set_aside=(*evidence.set_aside, *cut))
 
 
 def _envelope(payload: Mapping[str, Any]) -> dict[str, Any]:

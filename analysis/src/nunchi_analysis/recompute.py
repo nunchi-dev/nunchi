@@ -31,6 +31,7 @@ from nunchi_analysis.evidence import (
     BundleFormatError,
     Evidence,
     load_bundle,
+    merged,
     read_bundle_file,
     read_json,
 )
@@ -190,7 +191,7 @@ def _derived_entries(evidence: Evidence, suite: Suite, used: dict[str, str]) -> 
 
 def _fingerprints(evidence: Evidence, suite: Suite) -> dict[str, Any]:
     normalized = normalize_evidence(evidence, suite=suite.name)
-    used: dict[str, str] = {"canonical": suite.canonical}
+    used: dict[str, str] = {"canonical": suite.canonical, **suite.merge_slot()}
     signals = _signal_entries(evidence, normalized, suite, used)
     derived = _derived_entries(evidence, suite, used)
     layers: dict[str, Any] = {}
@@ -220,7 +221,7 @@ def _anomalies(evidence: Evidence, suite: Suite) -> dict[str, Any]:
     assert suite.rules is not None
     results = evaluate(evidence, rule_set=suite.rules)
     hits = [result for result in results if result.status == "hit"]
-    algorithms = {"canonical": suite.canonical, "rules": suite.rules}
+    algorithms = {"canonical": suite.canonical, "rules": suite.rules, **suite.merge_slot()}
     algorithms["rulesReference"] = rule_reference(suite.rules)
     algorithms.update({f"rule:{result.rule.id}": result.rule.algo for result in results})
     rows = [result.as_dict() for result in results]
@@ -288,8 +289,9 @@ def recompute(source: Evidence | str | os.PathLike[str], *, suite: str | None = 
     ``suite`` defaults to the latest suite. To check a stored bundle, pass the suite recorded in
     its ``derived/fingerprints.json`` (``verify`` does this).
     """
-    evidence = source if isinstance(source, Evidence) else load_bundle(source)
+    loaded = source if isinstance(source, Evidence) else load_bundle(source)
     chosen = get_suite(suite)
+    evidence = merged(loaded, chosen.merge)
     documents: dict[str, Mapping[str, Any]] = {FINGERPRINTS_FILE: _fingerprints(evidence, chosen)}
     if chosen.rules is not None:
         documents[ANOMALIES_FILE] = _anomalies(evidence, chosen)

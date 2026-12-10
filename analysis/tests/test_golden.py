@@ -23,6 +23,7 @@ from synthetic import (
     page_payload,
     resolver_network,
     server_records,
+    signal,
     uach_raw,
     write_bundle,
 )
@@ -39,6 +40,19 @@ def build_chrome_windows(root: Path) -> None:
         server=server_records(),
         network=NETWORK_VALUES,
         session_id="s_golden_chrome_windows",
+    )
+
+
+def build_digest_record(root: Path) -> None:
+    """A server record kept as a digest only (#46), which derive-v1 hashes like any other."""
+    entry = {"connId": "c_golden", "$digest": "5" * 64, "bytes": 20211}
+    cut = signal("net.http.headers", {**entry, "connections": [entry]}, ctx="server")
+    write_bundle(
+        root,
+        chrome_windows_session(),
+        server=[*(r for r in server_records() if r["id"] != cut["id"]), cut],
+        network=NETWORK_VALUES,
+        session_id="s_golden_digest_record",
     )
 
 
@@ -87,6 +101,7 @@ def build_spoofed(root: Path) -> None:
 
 BUNDLES = {
     "derive-v1/chrome-windows": ("derive-v1", build_chrome_windows),
+    "derive-v1/digest-record": ("derive-v1", build_digest_record),
     "derive-v2/consistent": ("derive-v2", build_consistent),
     "derive-v2/spoofed": ("derive-v2", build_spoofed),
 }

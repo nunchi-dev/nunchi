@@ -11,7 +11,7 @@ from collections.abc import Mapping
 from types import MappingProxyType
 from typing import Final
 
-from nunchi_analysis.evidence import Evidence
+from nunchi_analysis.evidence import EVIDENCE_MERGE_V2, Evidence, merged
 from nunchi_analysis.rules.catalog import RULES_V1
 from nunchi_analysis.rules.engine import (
     SEVERITIES,
@@ -66,6 +66,7 @@ RULE_SETS: Final[Mapping[str, tuple[Rule, ...]]] = MappingProxyType(
     {"rules-v1": tuple(sorted(RULES_V1, key=lambda r: (not r.ref.startswith("R"), r.ref)))}
 )
 _REFERENCES: Final[Mapping[str, Reference]] = MappingProxyType({"rules-v1": REFERENCE_V1})
+_MERGES: Final[Mapping[str, str]] = MappingProxyType({"rules-v1": EVIDENCE_MERGE_V2})
 
 
 def rule_reference(name: str) -> str:
@@ -87,11 +88,11 @@ def evaluate(
     rule_set: str = "rules-v1",
     reference: Reference | None = None,
 ) -> tuple[RuleResult, ...]:
-    """Run every rule of ``rule_set`` on one session.
+    """Run every rule of ``rule_set`` on one session, after the merge rules it is pinned to.
 
     ``reference`` replaces the rule set's pinned reference data; derived documents always use the
     pinned data, so only analyses and tests pass another one.
     """
     rules = get_rule_set(rule_set)
-    context = RuleContext(evidence, reference or _REFERENCES[rule_set])
+    context = RuleContext(merged(evidence, _MERGES[rule_set]), reference or _REFERENCES[rule_set])
     return tuple(rule.evaluate(context) for rule in rules)

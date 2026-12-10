@@ -15,17 +15,24 @@ from synthetic import (
 )
 
 from nunchi_analysis import evidence as evidence_module
+from nunchi_analysis import rules as rules_module
 from nunchi_analysis.contract import ContractError
 from nunchi_analysis.evidence import (
+    EVIDENCE_MERGE,
+    EVIDENCE_MERGE_V2,
     MAX_JSON_DEPTH,
     BundleFormatError,
+    Evidence,
     evidence_from_payloads,
     load_bundle,
     merge_skip_reasons,
+    merged,
     read_bundle_file,
     read_json,
 )
+from nunchi_analysis.normalize import normalize_evidence
 from nunchi_analysis.recompute import recompute, verify
+from nunchi_analysis.versioning import UnknownAlgorithmError
 
 EXAMPLES = Path(__file__).resolve().parents[2] / "schemas" / "examples"
 
@@ -436,9 +443,12 @@ def test_payloads_in_memory_tell_the_page_behind_each_record() -> None:
     assert evidence_from_payloads(payloads).record_nonces == {("env.intl", "window"): "n_second"}
 
 
-def test_a_server_record_kept_as_a_digest_is_no_observation(tmp_path: Path) -> None:
+def test_a_server_record_kept_as_a_digest_is_no_observation_by_merge_v2(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """A connection's fields too large for a record are replaced by {connId, $digest, bytes}
-    (#46): nothing of the signal was observed, so it has no hash and no absence is guessed."""
+    (#46): nothing of the signal was observed. evidence-merge-v1 and derive-v1 are frozen on main
+    without that rule, and evidence-merge-v2 has it, which derive-v2 and rules-v1 pin."""
     cut = signal(
         "net.http.headers",
         {"connId": "c1", "$digest": "0" * 64, "bytes": 20000, "connections": [{"connId": "c1"}]},
@@ -446,11 +456,33 @@ def test_a_server_record_kept_as_a_digest_is_no_observation(tmp_path: Path) -> N
     )
     own = signal("env.intl", {"$digest": "0" * 64, "bytes": 1})  # a client's own member
     evidence = load_bundle(write_bundle(tmp_path / "b", [own], server=[cut]))
-    assert evidence.signal_ids() == ("env.intl",)
-    assert evidence.raw("net.http.headers") is None and evidence.absent() == {}
-    assert [record.id for record in evidence.set_aside] == ["net.http.headers"]
-    for suite in ("derive-v1", "derive-v2"):
-        assert list(recompute(evidence, suite=suite).fingerprints["signals"]) == ["env.intl"]
+    both = ("env.intl", "net.http.headers")
+    assert evidence.signal_ids() == both and merged(evidence, EVIDENCE_MERGE) is evidence
+    v1 = recompute(evidence, suite="derive-v1")
+    assert tuple(v1.fingerprints["signals"]) == both
+    assert "hash" in v1.fingerprints["signals"]["net.http.headers"]["server"]
+    assert "evidenceMerge" not in v1.algorithms()
+    assert tuple(normalize_evidence(evidence, suite="derive-v1").signals) == both
+
+    later = merged(evidence, EVIDENCE_MERGE_V2)
+    assert later.signal_ids() == ("env.intl",) and later.absent() == {}
+    assert [record.id for record in later.set_aside] == ["net.http.headers"]
+    assert merged(later, EVIDENCE_MERGE_V2) is later
+    v2 = recompute(evidence, suite="derive-v2")
+    assert tuple(v2.fingerprints["signals"]) == ("env.intl",)
+    assert v2.algorithms()["evidenceMerge"] == EVIDENCE_MERGE_V2
+    for document in v2.documents.values():
+        assert document["algorithms"]["evidenceMerge"] == EVIDENCE_MERGE_V2
+    assert tuple(normalize_evidence(evidence, suite="derive-v2").signals) == ("env.intl",)
+    read: list[Evidence] = []
+    original = rules_module.RuleContext
+    monkeypatch.setattr(
+        rules_module, "RuleContext", lambda e, reference: read.append(e) or original(e, reference)
+    )
+    rules_module.evaluate(evidence)
+    assert [e.signal_ids() for e in read] == [("env.intl",)]
+    with pytest.raises(UnknownAlgorithmError):
+        merged(evidence, "evidence-merge-v3")
 
 
 def test_a_directory_without_manifest_or_client_records_is_not_a_bundle(tmp_path: Path) -> None:

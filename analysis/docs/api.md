@@ -13,11 +13,13 @@ may change without notice.
    changes. A behaviour change ships as `<name>-v<N+1>`; the old implementation stays registered so
    stored bundles still recompute bit for bit. Bug fixes are behaviour changes.
 3. **Suites.** A suite (`derive-v<N>`) pins one id per slot: the normalizer of every signal, the
-   signal hash, the identifier layers, the registry-declared derivations and the rule set.
+   signal hash, the identifier layers, the registry-declared derivations, the rule set and the
+   rules that merge a session's records.
    Adding or changing a slot creates a new suite; `LATEST_SUITE` names the newest. Suites are
    frozen like ids.
 4. **Records carry their versions.** Derived documents record `suite` and an `algorithms` map
-   (slot → id). Normalizers declare which registry versions (`SignalResult.v`) of a raw shape they
+   (slot → id); `evidenceMerge` appears from `evidence-merge-v2` on, since `derive-v1` was frozen
+   without it. Normalizers declare which registry versions (`SignalResult.v`) of a raw shape they
    understand; other versions fall back to `norm-generic-v1`.
 5. **Python API.** Module paths, names and signatures below follow Semantic Versioning of the
    `nunchi-analysis` package (before 1.0 a breaking change bumps the minor version and is announced
@@ -75,7 +77,9 @@ def evidence_from_payloads(payloads, *, session_id=None, server_signals=(), netw
 def merge_skip_reasons(skips, recorded=()) -> dict[str, str]   # rule 2 below, for other tools
 def skips_from_envelope(envelope) -> list[Skip]
 def read_bundle_file(root, path) -> bytes | None   # regular file inside root, size-capped
-EVIDENCE_MERGE = "evidence-merge-v1"
+def merged(evidence, algo) -> Evidence   # the session by the merge rules `algo`
+EVIDENCE_MERGE = "evidence-merge-v1"     # what Evidence itself follows; pinned by derive-v1
+EVIDENCE_MERGE_V2 = "evidence-merge-v2"  # pinned by derive-v2 and rules-v1
 MAX_JSON_DEPTH = 64                      # nesting levels a bundle file or payload may hold
 MAX_BUNDLE_FILE_BYTES = 64 * 2**20       # one bundle file
 ```
@@ -103,6 +107,11 @@ use these rules through this module:
    SDK can be newer than this package). Their records go to `unknown`, as stored; their `skipped`
    entries stay in `skips` but give no absence reason. A `skipped` entry without a string id and
    a non-empty string reason is ignored (the empty id is kept, as unregistered).
+
+`evidence-merge-v2` adds one rule. `recompute`, `normalize_evidence` and the rules apply it where
+their suite or rule set pins it; the adapters stay on `evidence-merge-v1`, where such a record is a
+gap of every field they read.
+
 5. **Fields kept as a digest**: a server record whose raw value is `{connId, $digest, bytes}`, the
    form the capture server gives a connection's fields that are too large for a record, tells
    nothing about its signal. It goes to `set_aside`, so the signal has no hash.

@@ -273,7 +273,8 @@ written to `derived/anomalies.json` under `verdicts`. Each verdict has `outcome`
 
 ```json
 {
-  "algorithms": { "rules": "rules-v1", "rulesReference": "reference-v1", "verdicts": "verdicts-v1",
+  "algorithms": { "evidenceMerge": "evidence-merge-v2", "rules": "rules-v1",
+                  "rulesReference": "reference-v1", "verdicts": "verdicts-v1",
                   "rule:ua-vs-platform": "rule-ua-vs-platform-v1", "…": "…" },
   "derivedVersion": 1,
   "results": [
