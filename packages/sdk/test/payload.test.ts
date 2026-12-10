@@ -15,6 +15,7 @@ describe('PAYLOAD_LIMITS', () => {
   const MIRRORS: Readonly<Record<string, readonly (keyof typeof PAYLOAD_LIMITS)[]>> = {
     'Compressed request body': ['maxCompressedBodyBytes'],
     'Decompressed request body': ['maxBodyBytes'],
+    'JSON values in the body': ['maxValues'],
     'Payloads stored for one session': ['maxSessionPayloads'],
     'Their bodies together': ['maxSessionBodyBytes'],
     '`signals`, `skipped`': ['maxSignals', 'maxSkipped'],
