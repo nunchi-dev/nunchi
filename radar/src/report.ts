@@ -9,6 +9,7 @@ import { readFile } from 'node:fs/promises';
 import {
   analyze,
   type Confidence,
+  DETECTOR_VERSION,
   type Facts,
   type Finding,
   type FindingId,
@@ -148,6 +149,8 @@ export interface ReportSummary {
 export interface Report {
   schema: string;
   generatedAt: string;
+  /** The detectors this report's findings come from; `run` names those installed at crawl time. */
+  detectorVersion: string;
   run: RunInfo;
   /**
    * Network rules of each list evaluated and ignored (unsupported options, rules that do not
@@ -270,6 +273,7 @@ export async function buildReport(store: RunStore): Promise<Report> {
   const report: Report = {
     schema: REPORT_SCHEMA,
     generatedAt: new Date().toISOString(),
+    detectorVersion: DETECTOR_VERSION,
     run,
     blocklists: (blocklist?.sources ?? []).map((b) => ({
       file: b.name,

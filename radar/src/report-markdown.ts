@@ -60,9 +60,14 @@ export function renderMarkdown(report: Report): string {
   const percent = (n: number) =>
     summary.completed === 0 ? '–' : `${((n / summary.completed) * 100).toFixed(1)}%`;
 
+  // A rebuilt report has the findings of the detectors that rebuilt it (review finding radar-r5-5).
+  const crawledWith =
+    run.detectorVersion === report.detectorVersion
+      ? ''
+      : ` (crawled with detectors ${run.detectorVersion})`;
   out.push('# Nunchi Radar report', '');
   out.push(
-    `Run of ${run.startedAt}${run.finishedAt ? ` to ${run.finishedAt}` : ''}: Radar ${run.radarVersion}, detectors ${run.detectorVersion}, Chromium ${run.browser.version}, observer \`${run.observerSha256.slice(0, 12)}\`.`,
+    `Run of ${run.startedAt}${run.finishedAt ? ` to ${run.finishedAt}` : ''}: Radar ${run.radarVersion}, detectors ${report.detectorVersion}${crawledWith}, Chromium ${run.browser.version}, observer \`${run.observerSha256.slice(0, 12)}\`.`,
     `Site list: ${run.list.id ?? run.list.path ?? 'unspecified'}${run.list.sha256 ? ` (\`${run.list.sha256.slice(0, 12)}\`)` : ''}, ${run.targets} targets.`,
     '',
   );

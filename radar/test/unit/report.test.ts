@@ -6,7 +6,7 @@
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { PageEvent } from '@nunchi/extension/core';
+import { DETECTOR_VERSION, type PageEvent } from '@nunchi/extension/core';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { RunInfo } from '../../src/crawl.ts';
 import type { FrameRecord } from '../../src/frames.ts';
@@ -776,6 +776,23 @@ describe('buildReport', () => {
       sha256: sha,
       bytes: 22,
     });
+  });
+
+  // Review finding radar-r5-5: a rebuilt report has the installed detectors' findings.
+  it('names the detectors its findings come from, and those of the crawl when they differ', async () => {
+    await writeRun(undefined);
+    const report = await buildReport(store);
+    expect(report.run.detectorVersion).toBe('0.1.0');
+    expect(report.detectorVersion).toBe(DETECTOR_VERSION);
+    const stored = JSON.parse(await readFile(join(dir, 'report.json'), 'utf8'));
+    expect(stored.detectorVersion).toBe(DETECTOR_VERSION);
+    const header = `detectors ${DETECTOR_VERSION}`;
+    expect(await readFile(join(dir, 'report.md'), 'utf8')).toContain(
+      `${header} (crawled with detectors 0.1.0), Chromium`,
+    );
+    await store.writeJson('run.json', { ...report.run, detectorVersion: DETECTOR_VERSION });
+    await buildReport(store);
+    expect(await readFile(join(dir, 'report.md'), 'utf8')).toContain(`${header}, Chromium`);
   });
 
   it("keeps the target's inline code its own after the page navigated to another site (radar-r2-5)", async () => {
