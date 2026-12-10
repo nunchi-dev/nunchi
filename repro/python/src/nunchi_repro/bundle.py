@@ -415,8 +415,7 @@ _SIGNATURE_MEMBERS = ("alg", "keyId", "value")
 # integer written with a fraction or an exponent, past 64 bits or below 0 (each is a version, a
 # count or a size), and a required member left out are refused, as encoding/json and
 # nunchi-replay's checks refuse them. env is the environment spec, which neither verifier reads
-# member by member. missingBlobs is the member of nunchi-dev/nunchi#46, not yet in the schema on
-# main.
+# member by member.
 _STRING, _ANY = "a string", "any value"
 _INTEGER = "an integer of at most 64 bits that is not negative"
 
@@ -513,7 +512,7 @@ _MANIFEST = _object(
     "files",
     "merkleRoot",
 )
-# missingBlobs[].reason (nunchi-dev/nunchi#46): the upload never arrived, or the server refused it.
+# missingBlobs[].reason: the upload never arrived, or the server refused it.
 MISSING_REASONS = ("not-received", "rejected")
 
 

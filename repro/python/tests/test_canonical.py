@@ -107,7 +107,6 @@ def test_env_digest_of_the_schema_example_matches() -> None:
 VECTORS = REPO_ROOT / "schemas" / "examples" / "canonical-json.vectors.json"
 
 
-@pytest.mark.skipif(not VECTORS.is_file(), reason="shared vectors come with the contract change")
 def test_shared_contract_vectors() -> None:
     # The same file is checked by scripts/validate-registry.mjs (JavaScript), the Go replay
     # harness and the analysis package.
