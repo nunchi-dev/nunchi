@@ -417,6 +417,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     except (BundleError, EnvSpecError, GoldenError, ProbeError, ValueError) as error:
         print(f"nunchi: error: {printable(str(error))}", file=sys.stderr)
         return EXIT_ERROR
+    except MemoryError:
+        print("nunchi: error: not enough memory", file=sys.stderr)
+        return EXIT_ERROR
 
 
 if __name__ == "__main__":

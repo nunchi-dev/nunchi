@@ -164,6 +164,28 @@ def variant_hash(name: str, variant: str, key: str = "pngSha256") -> Measurement
     )
 
 
+_FONT_MEMBERS = ("keyword", "family", "size", "weight", "style")
+
+
+def _system_fonts(r: Reader) -> Any:
+    """The computed font of every ``font`` keyword, as css.system-fonts records it in ``keywords``.
+
+    The rest of the record is Nunchi's own: the rendered sizes, the generic families, and what
+    tells whether two records may be compared (the probe box, whether the page is framed). It
+    differs between pages in one browser, so it must not enter the value. A vendor's script reads
+    a font size that page zoom changed too, so no such condition applies to ``size``."""
+    keywords = r.get(SYSFONTS, "keywords")
+    if not isinstance(keywords, list):
+        raise MissingInput([r.missing(SYSFONTS, "malformed", "keywords")])
+    return [{member: entry[member] for member in _FONT_MEMBERS} for entry in keywords]
+
+
+SYSTEM_FONTS = Measurement(
+    "CSS System Fonts",
+    (Requirement(SYSFONTS, tuple(f"keywords[].{member}" for member in _FONT_MEMBERS)),),
+    _system_fonts,
+)
+
 _WEBGPU_DEFAULT = "adapters[default]"
 _ADAPTER_MEMBERS = ("info", "isFallbackAdapter", "features", "limits")
 
@@ -470,7 +492,7 @@ class FingerprintProModel(MeasurementSetModel):
         variant_hash("FPJS Canvas Image 1", "fpjs-text"),
         variant_hash("FPJS Canvas Image 2", "fpjs-geometry"),
         raw_field("CSS System Colors", COLORS),
-        raw_field("CSS System Fonts", SYSFONTS),
+        SYSTEM_FONTS,
         Measurement("Math Operations", (Requirement(MATH, ("results",)),), _fpjs_math),
         raw_field("MathML", MATHML),
         raw_field("Media Capabilities", CODECS),
@@ -570,7 +592,7 @@ class SignifydModel(MeasurementSetModel):
                       "SVG Computed Text Length", "SVG Emoji Set", "SVG Extent Of Char",
                       "SVG Substring Length")),
         raw_field("CSS System Colors", COLORS),
-        raw_field("CSS System Fonts", SYSFONTS),
+        SYSTEM_FONTS,
         raw_field("Probed fonts", FONTS, "probeSets",
                   note="Signifyd's font lists are not public; all Nunchi font probes",
                   covers=tuple(f"Probed Fonts (Variant {v})" for v in "FGHI")),

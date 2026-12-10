@@ -230,11 +230,21 @@ def open_regular(path: Path, source: str) -> Iterator[tuple[BinaryIO, int]]:
         yield file, info.st_size
 
 
+@contextmanager
+def _within_memory(source: str) -> Iterator[None]:
+    """Reports that ``source`` cannot be read when there is not enough memory for it. The limits
+    bound a file, but not what the machine has left, and JSON takes many times its size."""
+    try:
+        yield
+    except MemoryError as error:
+        raise BundleError(f"{source}: not enough memory to read it") from error
+
+
 def _read_document(path: Path, source: str) -> bytes:
     """A bundle JSON or JSON Lines file: a regular file of at most 64 MiB. It is measured before
     it is read, and no more than one byte past the limit is read even if it grows meanwhile."""
     try:
-        with open_regular(path, source) as (file, size):
+        with _within_memory(source), open_regular(path, source) as (file, size):
             check_json_size(size, source)
             data = file.read(MAX_JSON_FILE_BYTES + 1)
     except (FileNotFoundError, NotADirectoryError):
@@ -275,16 +285,17 @@ def parse_json(data: bytes | str, source: str) -> Any:
         check_json_size(len(data), source)
     else:
         check_json_size(len(data.encode("utf-8", "surrogatepass")), source)
-    try:
-        text = data.decode("utf-8") if isinstance(data, bytes) else data
-    except UnicodeDecodeError as error:
-        raise BundleError(f"{source}: {error}") from error
-    if not json_depth_ok(text):
-        raise BundleError(f"{source}: JSON nested deeper than {MAX_JSON_DEPTH} levels")
-    try:
-        return json.loads(text, object_pairs_hook=_unique_members)
-    except ValueError as error:  # a JSONDecodeError, or a repeated member name
-        raise BundleError(f"{source}: {error}") from error
+    with _within_memory(source):
+        try:
+            text = data.decode("utf-8") if isinstance(data, bytes) else data
+        except UnicodeDecodeError as error:
+            raise BundleError(f"{source}: {error}") from error
+        if not json_depth_ok(text):
+            raise BundleError(f"{source}: JSON nested deeper than {MAX_JSON_DEPTH} levels")
+        try:
+            return json.loads(text, object_pairs_hook=_unique_members)
+        except ValueError as error:  # a JSONDecodeError, or a repeated member name
+            raise BundleError(f"{source}: {error}") from error
 
 
 def is_payload_id(value: object) -> bool:
@@ -313,7 +324,8 @@ def _declared_blobs(envelope: bytes, source: str) -> list[str]:
     """The SHA-256 of every blob that a payload envelope declares, each once. An envelope that is
     no payload, or has no canonical form (an unpaired surrogate), is a ValueError."""
     payload = parse_json(envelope, source)
-    canonical_bytes(payload)
+    with _within_memory(source):
+        canonical_bytes(payload)
     blobs = payload.get("blobs", []) if isinstance(payload, dict) else None
     if not isinstance(blobs, list):
         raise BundleError(f"{source}: not a payload envelope")
@@ -383,11 +395,13 @@ _SIGNATURE_MEMBERS = ("alg", "keyId", "value")
 # schemas/evidence-bundle.schema.json), so that both verifiers judge one text alike. An object
 # names its members by exact spelling, with their JSON types, and the ones it requires. A member
 # that is not listed or is spelled in another letter case, a null, a value of another type, an
-# integer written with a fraction or an exponent or past 64 bits, and a required member left out
-# are refused, as encoding/json and nunchi-replay's checks refuse them. env is the environment
-# spec, which neither verifier reads member by member. missingBlobs is the member of
-# nunchi-dev/nunchi#46, not yet in the schema on main.
-_STRING, _INTEGER, _ANY = "a string", "an integer of at most 64 bits", "any value"
+# integer written with a fraction or an exponent, past 64 bits or below 0 (each is a version, a
+# count or a size), and a required member left out are refused, as encoding/json and
+# nunchi-replay's checks refuse them. env is the environment spec, which neither verifier reads
+# member by member. missingBlobs is the member of nunchi-dev/nunchi#46, not yet in the schema on
+# main.
+_STRING, _ANY = "a string", "any value"
+_INTEGER = "an integer of at most 64 bits that is not negative"
 
 
 @dataclass(frozen=True)
@@ -495,7 +509,7 @@ def _check_shape(value: Any, shape: Any, where: str) -> None:
         if not isinstance(value, str):
             raise BundleError(f"{where} must be {_STRING}")
     elif shape is _INTEGER:
-        if isinstance(value, bool) or not isinstance(value, int) or not -(2**63) <= value < 2**63:
+        if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value < 2**63:
             raise BundleError(f"{where} must be {_INTEGER}")
     elif isinstance(shape, _Array):
         if not isinstance(value, list):
@@ -663,7 +677,8 @@ class Bundle:
 
     def read(self, path: str) -> bytes:
         """Reads a listed file whole, as :meth:`chunks` yields it."""
-        return b"".join(self.chunks(path))
+        with _within_memory(path):
+            return b"".join(self.chunks(path))
 
     def chunks(self, path: str) -> Iterator[bytes]:
         """Yields a listed file in pieces of at most 1 MiB: a regular file of the size its manifest
