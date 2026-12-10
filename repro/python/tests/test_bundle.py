@@ -713,7 +713,7 @@ MISSING_BLOBS_46 = {
         "required": ["sha256", "bytes", "mediaType", "reason"],
         "properties": {
             "sha256": {"type": "string"},
-            "bytes": {"type": "integer"},
+            "bytes": {"type": "integer", "minimum": 0},
             "mediaType": {"type": "string"},
             "reason": {"enum": ["not-received", "rejected"]},
         },
@@ -735,6 +735,7 @@ def schema_shape(definition: dict, schema: dict) -> object:
     if definition.get("type") == "array":
         return bundle_module._Array(schema_shape(definition["items"], schema))
     if definition.get("type") == "integer" or isinstance(definition.get("const"), int):
+        assert definition.get("minimum", definition.get("const")) >= 0  # as _INTEGER requires
         return bundle_module._INTEGER
     strings = definition.get("enum", [definition.get("const", 0)])
     if definition.get("type") == "string" or all(isinstance(value, str) for value in strings):
@@ -870,6 +871,37 @@ def test_read_returns_a_listed_file_of_its_listed_size_only(write_bundle) -> Non
     large = reopened(bundle, path, bytes=bundle_module.MAX_BLOB_BYTES + 1)
     with pytest.raises(BundleError, match="more than the 16777216 a client blob may hold"):
         large.read(path)
+
+
+def test_running_out_of_memory_is_reported(write_bundle, monkeypatch) -> None:
+    # repro-core-r6-4: a file within its limit can still be more than the machine has left for
+    # it, or for what its JSON decodes to. That is an error of the file, not a traceback.
+    bundle = write_bundle([make_payload([navigator_result()], payload_id=PAYLOAD_ID)])
+    signals, envelope = "client/signals.jsonl", f"client/payloads/{PAYLOAD_ID}.json"
+
+    def exhausted(*_: object, **__: object) -> None:
+        raise MemoryError
+
+    with monkeypatch.context() as patch:
+        patch.setattr(bundle_module.json, "loads", exhausted)
+        with pytest.raises(BundleError, match=f"{signals}:1: not enough memory to read it"):
+            bundle.signal_records()
+        with pytest.raises(BundleError, match=f"{envelope}: not enough memory to read it"):
+            bundle.payloads()
+        (problem,) = bundle.verify().problems
+        assert str(problem) == f"bad-payload: {envelope}: not enough memory to read it"
+    with monkeypatch.context() as patch:
+        patch.setattr(Bundle, "chunks", exhausted)
+        with pytest.raises(BundleError, match=f"{signals}: not enough memory to read it"):
+            bundle.read(signals)
+    with monkeypatch.context() as patch:
+        patch.setattr(bundle_module, "canonical_bytes", exhausted)
+        with pytest.raises(BundleError, match="x: not enough memory to read it"):
+            bundle_module._declared_blobs(b"{}", "x")
+    with monkeypatch.context() as patch:
+        patch.setattr(bundle_module, "check_json_size", exhausted)
+        with pytest.raises(BundleError, match=f"{signals}: not enough memory to read it"):
+            bundle.read_document(signals)
 
 
 def test_every_listed_file_is_read_up_to_a_limit(write_bundle, monkeypatch) -> None:
