@@ -35,8 +35,8 @@ adapter.compute(evidence) -> AdapterResult(value, components, missing, notes)
   never does. A signal the server captures takes its `server` record first, and a client record
   claiming `server` (or a server-captured signal in a context the registry does not list) is set
   aside, unread; a record or skip of an id the registry does not know is kept apart and gives no
-  gap. Bundle files are strict I-JSON, JSON
-  lines end at `\n` only, and a bundle sealed before the first payload loads without records.
+  gap. Bundle files are strict I-JSON (no object repeats a member name), JSON lines end at `\n`
+  only, and a bundle sealed before the first payload loads without records.
   Each JSON or JSON Lines file may nest 64 levels and hold 64 MiB (evidence-bundle.md, limits on
   bundle files): a file past either limit is malformed, and no tighter limit is set. Blobs are
   opaque bytes, read when an adapter asks for one and checked against their digest only; one the

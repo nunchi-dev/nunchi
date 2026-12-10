@@ -1,11 +1,13 @@
 import json
 import os
+import re
 import tracemalloc
 from pathlib import Path
 from typing import Any
 
 import pytest
 from synthetic import (
+    NETWORK_VALUES,
     chrome_windows_session,
     css_probe,
     navigator_raw,
@@ -143,6 +145,47 @@ def test_non_standard_json_constants_are_rejected(tmp_path: Path) -> None:
         load_bundle(root)
 
 
+@pytest.mark.parametrize(
+    ("name", "member", "repeat"),
+    [
+        ("manifest.json", '"sessionId":', '"sessionId":"s_other",'),
+        ("client/signals.jsonl", '"locale":', '"locale":"de",'),
+        # The same name, written with an escape.
+        ("client/signals.jsonl", '"locale":', '"' + chr(92) + 'u006cocale":"de",'),
+        ("client/payloads/p_one.json", '"payloadId":', '"payloadId":"p_two",'),
+        ("network/signals.jsonl", '"ctx":', '"ctx":"window",'),
+        ("network/dropped.json", '"dns":', '"dns":0,'),
+        ("network/css-probes.jsonl", '"nonce":', '"nonce":"n_other",'),
+        ("derived/network.json", '"ja4":', '"ja4":"other",'),
+    ],
+)
+def test_a_file_that_repeats_a_member_name_is_malformed(
+    tmp_path: Path, name: str, member: str, repeat: str
+) -> None:
+    """The canonical form never does (evidence-bundle.md), and decoders disagree on it."""
+    client = [signal("env.intl", {"locale": "ko-KR"}), signal("env.hardware", {"locale": "ko-KR"})]
+    root = write_bundle(
+        tmp_path / "b",
+        client,
+        server=[signal("net.http.headers", {"headers": []}, ctx="server")],
+        network=NETWORK_VALUES,
+        envelopes=[page_payload("p_one", "n_one", client)],
+        dropped={"dns": 1},
+        css_probes=[css_probe("n_one")],
+    )
+    load_bundle(root)
+    path = root / name
+    text = re.sub('": +', '":', path.read_text(encoding="utf-8"))
+    path.write_text(text, encoding="utf-8", newline=chr(10))
+    load_bundle(root)  # one name in several objects is no repeat
+    assert member in text
+    path.write_text(text.replace(member, repeat + member, 1), encoding="utf-8", newline=chr(10))
+    for read in (load_bundle, lambda bundle: recompute(bundle, suite="derive-v1")):
+        with pytest.raises(BundleFormatError, match="appears twice") as raised:
+            read(root)
+        assert path.name in str(raised.value)
+
+
 def test_records_of_unregistered_ids_are_kept_aside(tmp_path: Path) -> None:
     """Review analysis-core-4: one unknown id must not make the whole bundle unreadable."""
     unknown = {"id": "made.up", "v": 1, "ctx": "window", "ok": True, "err": None, "ms": 1}
@@ -236,7 +279,7 @@ def test_nesting_up_to_the_limit_loads(tmp_path: Path) -> None:
     assert load_bundle(root).raw("env.hardware") == {"n": _nested(MAX_JSON_DEPTH - 2)}
 
 
-@pytest.mark.parametrize("stored", [b"not json", b"[]", b'"x"'])
+@pytest.mark.parametrize("stored", [b"not json", b"[]", b'"x"', b'{"suite":"x","suite":"y"}'])
 def test_verify_reports_a_stored_file_that_is_not_json(tmp_path: Path, stored: bytes) -> None:
     """Review round 2, analysis-core-r2-2: also when verify reads the suite from that file."""
     root = write_bundle(tmp_path / "b", chrome_windows_session())
@@ -251,7 +294,7 @@ def test_verify_reports_a_stored_file_that_is_not_json(tmp_path: Path, stored: b
     for suite in ("derive-v1", None):  # None: the suite named by the manifest
         mismatches = verify(root, suite=suite)
         assert {(m.file, m.pointer) for m in mismatches} == {("derived/fingerprints.json", "")}
-        if stored == b"not json":
+        if stored in (b"not json", b'{"suite":"x","suite":"y"}'):
             assert [m.stored for m in mismatches] == ["<not JSON>"]
 
 

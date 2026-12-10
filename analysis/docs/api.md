@@ -158,8 +158,8 @@ gap of every field they read.
 - Of `derive-v1` and `derive-v2`, only the adapters read `skips` or `envelopes` (why an input is
   absent, the page); another derivation that uses them ships as a new version.
 - JSON is parsed strictly (I-JSON): `NaN`, `Infinity`, numbers beyond the range of a double,
-  unpaired surrogates and nesting deeper than `MAX_JSON_DEPTH` (64 levels, `[]` is one) are
-  rejected. `load_bundle` raises `BundleFormatError`, `evidence_from_payloads` `ContractError`.
+  unpaired surrogates, a member name an object repeats and nesting deeper than `MAX_JSON_DEPTH`
+  (64 levels, `[]` is one) are rejected. `load_bundle` raises `BundleFormatError`, `evidence_from_payloads` `ContractError`.
   Ingest refuses a payload deeper than 56 levels
   ([collect-payload.md](../../docs/specs/collect-payload.md#limits)).
 

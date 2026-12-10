@@ -155,6 +155,17 @@ class BundleFormatError(ContractError):
     """Raised when a bundle file is missing, unreadable or malformed."""
 
 
+def _unique_members(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    """A JSON object, whose canonical form repeats no member name. Decoders disagree on one that
+    does: ``json.loads`` would keep the last value, and others merge or refuse them."""
+    members = dict(pairs)
+    if len(members) < len(pairs):
+        seen: set[str] = set()
+        name = next(name for name, _ in pairs if name in seen or seen.add(name))
+        raise ValueError(f"member {name[:40]!r} appears twice in an object")
+    return members
+
+
 def _reject_constant(name: str) -> Any:
     raise ValueError(f"non-standard JSON constant {name}")
 
@@ -210,13 +221,15 @@ def _check_value(value: Any) -> None:
 def read_json(text: str | bytes) -> Any:
     """Strict I-JSON parsing (RFC 7493), as every bundle file is written.
 
-    ``NaN`` and ``Infinity``, numbers beyond the range of a double, unpaired surrogates and
-    nesting deeper than ``MAX_JSON_DEPTH`` raise ``ValueError``, like any other invalid input.
+    ``NaN`` and ``Infinity``, numbers beyond the range of a double, unpaired surrogates, a
+    member name an object repeats and nesting deeper than ``MAX_JSON_DEPTH`` raise
+    ``ValueError``, like any other invalid input.
     No other limit applies, on elements or string length (``MAX_BUNDLE_FILE_BYTES``).
     """
     try:
         value = json.loads(
             text,
+            object_pairs_hook=_unique_members,
             parse_constant=_reject_constant,
             parse_float=_parse_float,
             parse_int=_parse_int,
