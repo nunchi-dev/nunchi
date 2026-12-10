@@ -239,14 +239,10 @@ func (s *Store) DeleteSession(ctx context.Context, sid string) error {
 		}
 	}
 	// A nonce's records go in the same step as the rest (one Del below): an observation written
-	// while the session is deleted finds its nonce gone and removes itself (ObserveNonce).
+	// while the session is deleted finds its nonce gone and removes itself (ObserveNonce). Its
+	// series go after that step.
 	for _, n := range nonces {
 		keys = append(keys, nonceKey(n, ""), nonceKey(n, ":obs"), nonceKey(n, ":use"), nonceKey(n, ":late"), nonceKey(n, ":obscount"), nonceKey(n, ":obsbytes"))
-		series, err := s.seriesKeys(ctx, n)
-		if err != nil {
-			return err
-		}
-		keys = append(keys, series...)
 	}
 	for _, id := range plans {
 		keys = append(keys, "plan:"+part(id))
@@ -278,6 +274,22 @@ func (s *Store) DeleteSession(ctx context.Context, sid string) error {
 	}
 	if err := s.b.Del(ctx, keys...); err != nil {
 		return err
+	}
+	// A series has keys that only its names tell. They are read now that the nonces are gone, when
+	// an observation that is stored later removes itself and its series: read before, they could
+	// miss those of an observation stored in between.
+	var series []string
+	for _, n := range nonces {
+		list, err := s.seriesKeys(ctx, n)
+		if err != nil {
+			return err
+		}
+		series = append(series, list...)
+	}
+	if len(series) > 0 {
+		if err := s.b.Del(ctx, series...); err != nil {
+			return err
+		}
 	}
 	return errors.Join(s.ClearPending(ctx, sid), s.ForgetAnomalySession(ctx, sid), s.ForgetLiveBundle(ctx, sid))
 }

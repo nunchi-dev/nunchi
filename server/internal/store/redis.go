@@ -275,12 +275,14 @@ func (b *RedisBackend) IncrAppend(ctx context.Context, counter, list string, lis
 	return n, wrongType(err)
 }
 
-// incrAppendAtScript: KEYS = counter, list; ARGV = list ttl ms, item, offset of the count.
+// incrAppendAtScript: KEYS = counter, list; ARGV = ttl ms of both, item, offset of the count.
 var incrAppendAtScript = redis.NewScript(`
 local n = redis.call('INCR', KEYS[1])
 local at = tonumber(ARGV[3])
 redis.call('RPUSH', KEYS[2], string.sub(ARGV[2], 1, at) .. '"seq":' .. n .. ',' .. string.sub(ARGV[2], at + 1))
-if tonumber(ARGV[1]) > 0 then redis.call('PEXPIRE', KEYS[2], ARGV[1]) else redis.call('PERSIST', KEYS[2]) end
+for i = 1, 2 do
+  if tonumber(ARGV[1]) > 0 then redis.call('PEXPIRE', KEYS[i], ARGV[1]) else redis.call('PERSIST', KEYS[i]) end
+end
 return n`)
 
 // IncrAppendAt implements Backend.

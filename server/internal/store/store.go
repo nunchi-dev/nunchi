@@ -149,7 +149,10 @@ func part(v string) string {
 // atomic steps over several keys of one session (CommitSegment) stay in one slot.
 func sessKey(sid, suffix string) string { return "sess:{" + part(sid) + "}" + suffix }
 func connKey(id, suffix string) string  { return "conn:" + part(id) + suffix }
-func nonceKey(n, suffix string) string  { return "nonce:" + part(n) + suffix }
+
+// nonceKey names a key of a nonce. The nonce is a hash tag, as the session id is in sessKey: its
+// series number observations in one atomic step over two of its keys (appendNumbered).
+func nonceKey(n, suffix string) string { return "nonce:{" + part(n) + "}" + suffix }
 
 func getJSON[T any](ctx context.Context, b Backend, key string) (T, bool, error) {
 	var v T
@@ -854,7 +857,12 @@ var ErrConnGone = errors.New("store: the connection record expired before it was
 
 // BindConn implements Recorder. It is idempotent; the front server calls it once per connection
 // and session. The connection's keys then live as long as the longest-kept session it serves.
+//
+// The session lists the connection only once its keys are kept that long, and a client that goes
+// away does not stop it halfway: a session that lists a connection whose record expired could
+// never be sealed again (SessionConns).
 func (s *Store) BindConn(ctx context.Context, connID, sid string) error {
+	ctx = context.WithoutCancel(ctx)
 	ttl, err := s.sessionTTL(ctx, sid)
 	if err != nil {
 		return err
@@ -880,10 +888,10 @@ func (s *Store) BindConn(ctx context.Context, connID, sid string) error {
 	} else if len(missing) > 0 {
 		return fmt.Errorf("%w: its capture %s is gone", ErrConnGone, missing[0])
 	}
-	if err := s.b.AddMembers(ctx, sessKey(sid, ":conns"), ttl, connID); err != nil {
+	if err := s.keepConn(ctx, connID, s.now().Add(ttl), sid); err != nil {
 		return err
 	}
-	return s.keepConn(ctx, connID, s.now().Add(ttl), sid)
+	return s.b.AddMembers(ctx, sessKey(sid, ":conns"), ttl, connID)
 }
 
 // keepConn extends a connection's keys to deadline (never shortening them) and, when sid is not
