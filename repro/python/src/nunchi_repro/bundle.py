@@ -309,6 +309,20 @@ def _envelope_problem(path: str) -> str | None:
     return "an envelope is named <payloadId>.json, the payloadId being a lowercase UUID"
 
 
+def _declared_blobs(envelope: bytes, source: str) -> list[str]:
+    """The SHA-256 of every blob that a payload envelope declares, each once. An envelope that is
+    no payload, or has no canonical form (an unpaired surrogate), is a ValueError."""
+    payload = parse_json(envelope, source)
+    canonical_bytes(payload)
+    blobs = payload.get("blobs", []) if isinstance(payload, dict) else None
+    if not isinstance(blobs, list):
+        raise BundleError(f"{source}: not a payload envelope")
+    digests = [blob.get("sha256") if isinstance(blob, dict) else None for blob in blobs]
+    if not all(isinstance(digest, str) for digest in digests):
+        raise BundleError(f"{source}: declares a blob without a sha256")
+    return list(dict.fromkeys(digests))
+
+
 def client_part(manifest: Mapping[str, Any]) -> dict[str, Any]:
     """The part of a bundle that replaying its payload envelopes through ingest rebuilds.
 
@@ -748,13 +762,18 @@ class Bundle:
         it. Without a key the signature is optional, as the spec has it.
 
         Also checks what keeps a bundle storable as a directory on any file system: payload ids
-        in their canonical lowercase form and no two paths that differ only in letter case.
+        in their canonical lowercase form and no two paths that differ only in letter case. And
+        every blob that a stored payload declares is a file or in ``missingBlobs``: ingest sees to
+        that, so a bundle that does not account for one was altered or written wrongly
+        (nunchi-dev/nunchi#46). A record's ``blobRef`` that its payload does not declare is the
+        client's own, and no problem of the bundle.
         """
         problems: list[Problem] = []
         entries = self.manifest["files"]
         seen: set[str] = set()
         folded: dict[str, str] = {}
         digests: list[tuple[str, str]] = []
+        envelopes: list[str] = []  # those that are as they are listed
         for segment in self.manifest.get("segments", ()):
             if not is_payload_id(segment["payloadId"]):
                 problems.append(
@@ -810,6 +829,9 @@ class Bundle:
                 problems.append(
                     Problem("digest-mismatch", path, f"sha256 {actual}, manifest {entry['sha256']}")
                 )
+            elif path.startswith(PAYLOADS_DIR):
+                envelopes.append(path)
+        problems.extend(self._blob_problems(envelopes))
         for path in self.iter_disk_files():
             if path not in seen:
                 problems.append(Problem("unlisted-file", path, "present but not in the manifest"))
@@ -835,6 +857,25 @@ class Bundle:
             signature=status,
             key_id=(signature["keyId"] or None) if signature else None,
         )
+
+    def _blob_problems(self, envelopes: Iterable[str]) -> Iterator[Problem]:
+        """The blobs that the ``envelopes`` declare and the manifest does not account for."""
+        accounted = {
+            path.removeprefix(BLOBS_DIR).partition(".")[0]
+            for path in self.file_entries
+            if path.startswith(BLOBS_DIR)
+        }
+        accounted.update(blob["sha256"] for blob in self.manifest.get("missingBlobs", ()))
+        for path in envelopes:
+            try:
+                declared = _declared_blobs(self.read_document(path), path)
+            except ValueError as error:
+                yield Problem("bad-payload", path, str(error).removeprefix(f"{path}: "))
+                continue
+            for digest in declared:
+                if digest not in accounted:
+                    detail = f"declares blob {digest}, neither a file nor in missingBlobs"
+                    yield Problem("missing-blob", path, detail)
 
 
 @dataclass

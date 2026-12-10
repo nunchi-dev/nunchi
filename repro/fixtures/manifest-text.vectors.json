@@ -1,5 +1,5 @@
 {
-  "description": "Edits of one sealed manifest that nunchi verify (repro/python) and nunchi-replay verify (server/internal/replay) must judge alike; written by repro/python/tests/manifest_text.py. Write files and the edited manifest into a directory; accept says whether it must open and verify. An edit applies to the first occurrence of find in manifest: replace is text, replaceBytes hexadecimal bytes; append and prepend are text. With omitFiles, write only the manifest. With merkleRoot, the case is re-sealed: after the edit, the manifest's merkleRoot value is replaced with this one.",
+  "description": "Edits of one sealed manifest, and bundles with a payload envelope, that nunchi verify (repro/python) and nunchi-replay verify (server/internal/replay) must judge alike; written by repro/python/tests/manifest_text.py. Write files and the edited manifest into a directory; accept says whether it must open and verify. An edit applies to the first occurrence of find in manifest: replace is text, replaceBytes hexadecimal bytes; append and prepend are text. With omitFiles, write only the manifest. With merkleRoot, the case is re-sealed: after the edit, the manifest's merkleRoot value is replaced with this one. A case with files and manifest of its own has those instead, and no edit.",
   "files": {
     "client/signals.jsonl": "{\"ctx\":\"window\",\"id\":\"env.navigator\",\"ok\":true,\"raw\":{\"platform\":\"Linux x86_64\"},\"v\":1}\n"
   },
@@ -356,6 +356,226 @@
       "find": "\"segments\":[{\"mode\":\"full\",\"payloadId\":\"0192f4a1-0000-7000-8000-000000000001\",\"receivedAt\":\"2026-12-02T09:15:00.000Z\"}]",
       "replace": "\"segments\":[{\"mode\":\"full\",\"payloadId\":\"0192f4a1-0000-7000-8000-000000000001\",\"receivedAt\":\"2026-12-02T09:15:00.000Z\"},{\"mode\":\"full\",\"payloadId\":\"0192f4a1-0000-7000-8000-000000000001\",\"receivedAt\":\"2026-12-02T09:15:00.000Z\"}]",
       "merkleRoot": "ab3c8df2f1462209fc7baead71410daca97e0a10a773b956d2274ed691d07086",
+      "accept": false
+    },
+    {
+      "name": "an envelope without blobs",
+      "files": {
+        "client/signals.jsonl": "{\"ctx\":\"window\",\"id\":\"env.navigator\",\"ok\":true,\"raw\":{\"platform\":\"Linux x86_64\"},\"v\":1}\n",
+        "client/payloads/0192f4a1-0000-7000-8000-000000000001.json": "{}",
+        "client/blobs/5fcda7f707b412ab952bd45b1f36379e122036f971452c1a02c23b61d2d4f527.txt": "a blob of the bundle"
+      },
+      "manifest": "{\"bundleVersion\":1,\"collectors\":[{\"id\":\"env.navigator\",\"version\":1}],\"consentLevel\":\"T1\",\"createdAt\":\"2026-12-02T09:15:00.000Z\",\"env\":{\"userAgent\":\"ua \ufffd \ud83d\ude00\"},\"files\":[{\"bytes\":20,\"mediaType\":\"text/plain\",\"path\":\"client/blobs/5fcda7f707b412ab952bd45b1f36379e122036f971452c1a02c23b61d2d4f527.txt\",\"role\":\"client-blob\",\"sha256\":\"5fcda7f707b412ab952bd45b1f36379e122036f971452c1a02c23b61d2d4f527\"},{\"bytes\":2,\"mediaType\":\"text/plain\",\"path\":\"client/payloads/0192f4a1-0000-7000-8000-000000000001.json\",\"role\":\"client-raw\",\"sha256\":\"44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a\"},{\"bytes\":88,\"mediaType\":\"application/x-ndjson\",\"path\":\"client/signals.jsonl\",\"role\":\"client-raw\",\"sha256\":\"85fe0edc01fda5db8b7593bfb57a4ea95638b446e3f3dd64a16e11fdcab1493f\"}],\"merkleRoot\":\"a5ab4761405026fbad40b46bf7a9528f3e95a922cb4d4e8f9e2156949c2b8b39\",\"origin\":\"lab\",\"registryVersion\":\"0.2.0\",\"sdk\":{\"buildHash\":\"dev\",\"version\":\"0.0.0\"},\"segments\":[{\"mode\":\"full\",\"payloadId\":\"0192f4a1-0000-7000-8000-000000000001\",\"receivedAt\":\"2026-12-02T09:15:00.000Z\"}],\"server\":{\"buildHash\":\"test\",\"version\":\"test\"},\"sessionId\":\"lab_0123456789abcdef\"}\n",
+      "accept": true
+    },
+    {
+      "name": "an upload that the bundle holds",
+      "files": {
+        "client/signals.jsonl": "{\"ctx\":\"window\",\"id\":\"env.navigator\",\"ok\":true,\"raw\":{\"platform\":\"Linux x86_64\"},\"v\":1}\n",
+        "client/payloads/0192f4a1-0000-7000-8000-000000000001.json": "{\"blobs\":[{\"bytes\":20,\"encoding\":\"upload\",\"mediaType\":\"text/plain\",\"ref\":\"5fcda7f707b412ab952bd45b1f36379e122036f971452c1a02c23b61d2d4f527\",\"sha256\":\"5fcda7f707b412ab952bd45b1f36379e122036f971452c1a02c23b61d2d4f527\"}]}",
+        "client/blobs/5fcda7f707b412ab952bd45b1f36379e122036f971452c1a02c23b61d2d4f527.txt": "a blob of the bundle"
+      },
+      "manifest": "{\"bundleVersion\":1,\"collectors\":[{\"id\":\"env.navigator\",\"version\":1}],\"consentLevel\":\"T1\",\"createdAt\":\"2026-12-02T09:15:00.000Z\",\"env\":{\"userAgent\":\"ua \ufffd \ud83d\ude00\"},\"files\":[{\"bytes\":20,\"mediaType\":\"text/plain\",\"path\":\"client/blobs/5fcda7f707b412ab952bd45b1f36379e122036f971452c1a02c23b61d2d4f527.txt\",\"role\":\"client-blob\",\"sha256\":\"5fcda7f707b412ab952bd45b1f36379e122036f971452c1a02c23b61d2d4f527\"},{\"bytes\":218,\"mediaType\":\"text/plain\",\"path\":\"client/payloads/0192f4a1-0000-7000-8000-000000000001.json\",\"role\":\"client-raw\",\"sha256\":\"119736e1dbec5e41cafc575bba44ca548c6235b9363a47b04e96d4de932a2b52\"},{\"bytes\":88,\"mediaType\":\"application/x-ndjson\",\"path\":\"client/signals.jsonl\",\"role\":\"client-raw\",\"sha256\":\"85fe0edc01fda5db8b7593bfb57a4ea95638b446e3f3dd64a16e11fdcab1493f\"}],\"merkleRoot\":\"db614134eb6d66e8ee5b0aa1fdc4ca788094ea99f3269c766255723e6af249b1\",\"origin\":\"lab\",\"registryVersion\":\"0.2.0\",\"sdk\":{\"buildHash\":\"dev\",\"version\":\"0.0.0\"},\"segments\":[{\"mode\":\"full\",\"payloadId\":\"0192f4a1-0000-7000-8000-000000000001\",\"receivedAt\":\"2026-12-02T09:15:00.000Z\"}],\"server\":{\"buildHash\":\"test\",\"version\":\"test\"},\"sessionId\":\"lab_0123456789abcdef\"}\n",
+      "accept": true
+    },
+    {
+      "name": "an inline blob that the bundle holds",
+      "files": {
+        "client/signals.jsonl": "{\"ctx\":\"window\",\"id\":\"env.navigator\",\"ok\":true,\"raw\":{\"platform\":\"Linux x86_64\"},\"v\":1}\n",
+        "client/payloads/0192f4a1-0000-7000-8000-000000000001.json": "{\"blobs\":[{\"bytes\":20,\"encoding\":\"base64\",\"mediaType\":\"text/plain\",\"ref\":\"5fcda7f707b412ab952bd45b1f36379e122036f971452c1a02c23b61d2d4f527\",\"sha256\":\"5fcda7f707b412ab952bd45b1f36379e122036f971452c1a02c23b61d2d4f527\"}]}",
+        "client/blobs/5fcda7f707b412ab952bd45b1f36379e122036f971452c1a02c23b61d2d4f527.txt": "a blob of the bundle"
+      },
+      "manifest": "{\"bundleVersion\":1,\"collectors\":[{\"id\":\"env.navigator\",\"version\":1}],\"consentLevel\":\"T1\",\"createdAt\":\"2026-12-02T09:15:00.000Z\",\"env\":{\"userAgent\":\"ua \ufffd \ud83d\ude00\"},\"files\":[{\"bytes\":20,\"mediaType\":\"text/plain\",\"path\":\"client/blobs/5fcda7f707b412ab952bd45b1f36379e122036f971452c1a02c23b61d2d4f527.txt\",\"role\":\"client-blob\",\"sha256\":\"5fcda7f707b412ab952bd45b1f36379e122036f971452c1a02c23b61d2d4f527\"},{\"bytes\":218,\"mediaType\":\"text/plain\",\"path\":\"client/payloads/0192f4a1-0000-7000-8000-000000000001.json\",\"role\":\"client-raw\",\"sha256\":\"76a3659d24b4282ff0f31825b390d1d9323981d13b0a49e166c9dabc92af92f7\"},{\"bytes\":88,\"mediaType\":\"application/x-ndjson\",\"path\":\"client/signals.jsonl\",\"role\":\"client-raw\",\"sha256\":\"85fe0edc01fda5db8b7593bfb57a4ea95638b446e3f3dd64a16e11fdcab1493f\"}],\"merkleRoot\":\"b0254085f187ca32a79b0f583da4bc611967695fd1a26183d98a94aeecb33ae9\",\"origin\":\"lab\",\"registryVersion\":\"0.2.0\",\"sdk\":{\"buildHash\":\"dev\",\"version\":\"0.0.0\"},\"segments\":[{\"mode\":\"full\",\"payloadId\":\"0192f4a1-0000-7000-8000-000000000001\",\"receivedAt\":\"2026-12-02T09:15:00.000Z\"}],\"server\":{\"buildHash\":\"test\",\"version\":\"test\"},\"sessionId\":\"lab_0123456789abcdef\"}\n",
+      "accept": true
+    },
+    {
+      "name": "an upload listed in missingBlobs",
+      "files": {
+        "client/signals.jsonl": "{\"ctx\":\"window\",\"id\":\"env.navigator\",\"ok\":true,\"raw\":{\"platform\":\"Linux x86_64\"},\"v\":1}\n",
+        "client/payloads/0192f4a1-0000-7000-8000-000000000001.json": "{\"blobs\":[{\"bytes\":15,\"encoding\":\"upload\",\"mediaType\":\"text/plain\",\"ref\":\"cdb5dce00b427fbbda3f8ab6c6c0f3affd39483b0a2f12566430e95700a802ba\",\"sha256\":\"cdb5dce00b427fbbda3f8ab6c6c0f3affd39483b0a2f12566430e95700a802ba\"}]}",
+        "client/blobs/5fcda7f707b412ab952bd45b1f36379e122036f971452c1a02c23b61d2d4f527.txt": "a blob of the bundle"
+      },
+      "manifest": "{\"bundleVersion\":1,\"collectors\":[{\"id\":\"env.navigator\",\"version\":1}],\"consentLevel\":\"T1\",\"createdAt\":\"2026-12-02T09:15:00.000Z\",\"env\":{\"userAgent\":\"ua \ufffd \ud83d\ude00\"},\"files\":[{\"bytes\":20,\"mediaType\":\"text/plain\",\"path\":\"client/blobs/5fcda7f707b412ab952bd45b1f36379e122036f971452c1a02c23b61d2d4f527.txt\",\"role\":\"client-blob\",\"sha256\":\"5fcda7f707b412ab952bd45b1f36379e122036f971452c1a02c23b61d2d4f527\"},{\"bytes\":218,\"mediaType\":\"text/plain\",\"path\":\"client/payloads/0192f4a1-0000-7000-8000-000000000001.json\",\"role\":\"client-raw\",\"sha256\":\"cca9046e8dcd529b09e55c6415a578f5190467a2cca4dd3a5c8f60971ce869ec\"},{\"bytes\":88,\"mediaType\":\"application/x-ndjson\",\"path\":\"client/signals.jsonl\",\"role\":\"client-raw\",\"sha256\":\"85fe0edc01fda5db8b7593bfb57a4ea95638b446e3f3dd64a16e11fdcab1493f\"}],\"merkleRoot\":\"6a7306309109d44ad8dddb3b11254097516dda2751bd8abf7e4cf98b1b27893d\",\"missingBlobs\":[{\"bytes\":15,\"mediaType\":\"text/plain\",\"reason\":\"not-received\",\"sha256\":\"cdb5dce00b427fbbda3f8ab6c6c0f3affd39483b0a2f12566430e95700a802ba\"}],\"origin\":\"lab\",\"registryVersion\":\"0.2.0\",\"sdk\":{\"buildHash\":\"dev\",\"version\":\"0.0.0\"},\"segments\":[{\"mode\":\"full\",\"payloadId\":\"0192f4a1-0000-7000-8000-000000000001\",\"receivedAt\":\"2026-12-02T09:15:00.000Z\"}],\"server\":{\"buildHash\":\"test\",\"version\":\"test\"},\"sessionId\":\"lab_0123456789abcdef\"}\n",
+      "accept": true
+    },
+    {
+      "name": "an upload that the bundle does not account for",
+      "files": {
+        "client/signals.jsonl": "{\"ctx\":\"window\",\"id\":\"env.navigator\",\"ok\":true,\"raw\":{\"platform\":\"Linux x86_64\"},\"v\":1}\n",
+        "client/payloads/0192f4a1-0000-7000-8000-000000000001.json": "{\"blobs\":[{\"bytes\":15,\"encoding\":\"upload\",\"mediaType\":\"text/plain\",\"ref\":\"cdb5dce00b427fbbda3f8ab6c6c0f3affd39483b0a2f12566430e95700a802ba\",\"sha256\":\"cdb5dce00b427fbbda3f8ab6c6c0f3affd39483b0a2f12566430e95700a802ba\"}]}",
+        "client/blobs/5fcda7f707b412ab952bd45b1f36379e122036f971452c1a02c23b61d2d4f527.txt": "a blob of the bundle"
+      },
+      "manifest": "{\"bundleVersion\":1,\"collectors\":[{\"id\":\"env.navigator\",\"version\":1}],\"consentLevel\":\"T1\",\"createdAt\":\"2026-12-02T09:15:00.000Z\",\"env\":{\"userAgent\":\"ua \ufffd \ud83d\ude00\"},\"files\":[{\"bytes\":20,\"mediaType\":\"text/plain\",\"path\":\"client/blobs/5fcda7f707b412ab952bd45b1f36379e122036f971452c1a02c23b61d2d4f527.txt\",\"role\":\"client-blob\",\"sha256\":\"5fcda7f707b412ab952bd45b1f36379e122036f971452c1a02c23b61d2d4f527\"},{\"bytes\":218,\"mediaType\":\"text/plain\",\"path\":\"client/payloads/0192f4a1-0000-7000-8000-000000000001.json\",\"role\":\"client-raw\",\"sha256\":\"cca9046e8dcd529b09e55c6415a578f5190467a2cca4dd3a5c8f60971ce869ec\"},{\"bytes\":88,\"mediaType\":\"application/x-ndjson\",\"path\":\"client/signals.jsonl\",\"role\":\"client-raw\",\"sha256\":\"85fe0edc01fda5db8b7593bfb57a4ea95638b446e3f3dd64a16e11fdcab1493f\"}],\"merkleRoot\":\"d4a5474ac9e13af2e3e1926960b2b09215f482d16c9c89e6f59687f48e5b5a3d\",\"origin\":\"lab\",\"registryVersion\":\"0.2.0\",\"sdk\":{\"buildHash\":\"dev\",\"version\":\"0.0.0\"},\"segments\":[{\"mode\":\"full\",\"payloadId\":\"0192f4a1-0000-7000-8000-000000000001\",\"receivedAt\":\"2026-12-02T09:15:00.000Z\"}],\"server\":{\"buildHash\":\"test\",\"version\":\"test\"},\"sessionId\":\"lab_0123456789abcdef\"}\n",
+      "accept": false
+    },
+    {
+      "name": "an inline blob that the bundle does not account for",
+      "files": {
+        "client/signals.jsonl": "{\"ctx\":\"window\",\"id\":\"env.navigator\",\"ok\":true,\"raw\":{\"platform\":\"Linux x86_64\"},\"v\":1}\n",
+        "client/payloads/0192f4a1-0000-7000-8000-000000000001.json": "{\"blobs\":[{\"bytes\":15,\"encoding\":\"base64\",\"mediaType\":\"text/plain\",\"ref\":\"cdb5dce00b427fbbda3f8ab6c6c0f3affd39483b0a2f12566430e95700a802ba\",\"sha256\":\"cdb5dce00b427fbbda3f8ab6c6c0f3affd39483b0a2f12566430e95700a802ba\"}]}",
+        "client/blobs/5fcda7f707b412ab952bd45b1f36379e122036f971452c1a02c23b61d2d4f527.txt": "a blob of the bundle"
+      },
+      "manifest": "{\"bundleVersion\":1,\"collectors\":[{\"id\":\"env.navigator\",\"version\":1}],\"consentLevel\":\"T1\",\"createdAt\":\"2026-12-02T09:15:00.000Z\",\"env\":{\"userAgent\":\"ua \ufffd \ud83d\ude00\"},\"files\":[{\"bytes\":20,\"mediaType\":\"text/plain\",\"path\":\"client/blobs/5fcda7f707b412ab952bd45b1f36379e122036f971452c1a02c23b61d2d4f527.txt\",\"role\":\"client-blob\",\"sha256\":\"5fcda7f707b412ab952bd45b1f36379e122036f971452c1a02c23b61d2d4f527\"},{\"bytes\":218,\"mediaType\":\"text/plain\",\"path\":\"client/payloads/0192f4a1-0000-7000-8000-000000000001.json\",\"role\":\"client-raw\",\"sha256\":\"d42484e62519570db467103f03f2d3fce02da708171f4d1442880ab4a5527a94\"},{\"bytes\":88,\"mediaType\":\"application/x-ndjson\",\"path\":\"client/signals.jsonl\",\"role\":\"client-raw\",\"sha256\":\"85fe0edc01fda5db8b7593bfb57a4ea95638b446e3f3dd64a16e11fdcab1493f\"}],\"merkleRoot\":\"df9b18d06949022afb9447e8cc629353f180ce941b9017a9e5075560fb84e429\",\"origin\":\"lab\",\"registryVersion\":\"0.2.0\",\"sdk\":{\"buildHash\":\"dev\",\"version\":\"0.0.0\"},\"segments\":[{\"mode\":\"full\",\"payloadId\":\"0192f4a1-0000-7000-8000-000000000001\",\"receivedAt\":\"2026-12-02T09:15:00.000Z\"}],\"server\":{\"buildHash\":\"test\",\"version\":\"test\"},\"sessionId\":\"lab_0123456789abcdef\"}\n",
+      "accept": false
+    },
+    {
+      "name": "a blobRef that the payload does not declare",
+      "files": {
+        "client/signals.jsonl": "{\"ctx\":\"window\",\"id\":\"env.navigator\",\"ok\":true,\"raw\":{\"platform\":\"Linux x86_64\"},\"v\":1}\n",
+        "client/payloads/0192f4a1-0000-7000-8000-000000000001.json": "{\"signals\":[{\"blobRefs\":[\"cdb5dce00b427fbbda3f8ab6c6c0f3affd39483b0a2f12566430e95700a802ba\"],\"id\":\"render.canvas2d\"}]}",
+        "client/blobs/5fcda7f707b412ab952bd45b1f36379e122036f971452c1a02c23b61d2d4f527.txt": "a blob of the bundle"
+      },
+      "manifest": "{\"bundleVersion\":1,\"collectors\":[{\"id\":\"env.navigator\",\"version\":1}],\"consentLevel\":\"T1\",\"createdAt\":\"2026-12-02T09:15:00.000Z\",\"env\":{\"userAgent\":\"ua \ufffd \ud83d\ude00\"},\"files\":[{\"bytes\":20,\"mediaType\":\"text/plain\",\"path\":\"client/blobs/5fcda7f707b412ab952bd45b1f36379e122036f971452c1a02c23b61d2d4f527.txt\",\"role\":\"client-blob\",\"sha256\":\"5fcda7f707b412ab952bd45b1f36379e122036f971452c1a02c23b61d2d4f527\"},{\"bytes\":118,\"mediaType\":\"text/plain\",\"path\":\"client/payloads/0192f4a1-0000-7000-8000-000000000001.json\",\"role\":\"client-raw\",\"sha256\":\"cec7db8504cf29c0b95e4bd80e1e9b4f46338b86010a0a15ad0a5941218bf06d\"},{\"bytes\":88,\"mediaType\":\"application/x-ndjson\",\"path\":\"client/signals.jsonl\",\"role\":\"client-raw\",\"sha256\":\"85fe0edc01fda5db8b7593bfb57a4ea95638b446e3f3dd64a16e11fdcab1493f\"}],\"merkleRoot\":\"c033d719ac7e826e1671a25207188ef482b9cc48ec16c80ecc5fa04b78603032\",\"origin\":\"lab\",\"registryVersion\":\"0.2.0\",\"sdk\":{\"buildHash\":\"dev\",\"version\":\"0.0.0\"},\"segments\":[{\"mode\":\"full\",\"payloadId\":\"0192f4a1-0000-7000-8000-000000000001\",\"receivedAt\":\"2026-12-02T09:15:00.000Z\"}],\"server\":{\"buildHash\":\"test\",\"version\":\"test\"},\"sessionId\":\"lab_0123456789abcdef\"}\n",
+      "accept": true
+    },
+    {
+      "name": "an envelope in no canonical form",
+      "files": {
+        "client/signals.jsonl": "{\"ctx\":\"window\",\"id\":\"env.navigator\",\"ok\":true,\"raw\":{\"platform\":\"Linux x86_64\"},\"v\":1}\n",
+        "client/payloads/0192f4a1-0000-7000-8000-000000000001.json": " { \"x\" : 1.0, \"a\" : [ ] }\n",
+        "client/blobs/5fcda7f707b412ab952bd45b1f36379e122036f971452c1a02c23b61d2d4f527.txt": "a blob of the bundle"
+      },
+      "manifest": "{\"bundleVersion\":1,\"collectors\":[{\"id\":\"env.navigator\",\"version\":1}],\"consentLevel\":\"T1\",\"createdAt\":\"2026-12-02T09:15:00.000Z\",\"env\":{\"userAgent\":\"ua \ufffd \ud83d\ude00\"},\"files\":[{\"bytes\":20,\"mediaType\":\"text/plain\",\"path\":\"client/blobs/5fcda7f707b412ab952bd45b1f36379e122036f971452c1a02c23b61d2d4f527.txt\",\"role\":\"client-blob\",\"sha256\":\"5fcda7f707b412ab952bd45b1f36379e122036f971452c1a02c23b61d2d4f527\"},{\"bytes\":26,\"mediaType\":\"text/plain\",\"path\":\"client/payloads/0192f4a1-0000-7000-8000-000000000001.json\",\"role\":\"client-raw\",\"sha256\":\"3e5519bcf7163d029db2162e9011b07dd9ea89639e9b7028ba44dda7f52397e4\"},{\"bytes\":88,\"mediaType\":\"application/x-ndjson\",\"path\":\"client/signals.jsonl\",\"role\":\"client-raw\",\"sha256\":\"85fe0edc01fda5db8b7593bfb57a4ea95638b446e3f3dd64a16e11fdcab1493f\"}],\"merkleRoot\":\"8dbd7d5836d709dbc8c10c1cb6ea95c05793068f097f109726c202d152d760df\",\"origin\":\"lab\",\"registryVersion\":\"0.2.0\",\"sdk\":{\"buildHash\":\"dev\",\"version\":\"0.0.0\"},\"segments\":[{\"mode\":\"full\",\"payloadId\":\"0192f4a1-0000-7000-8000-000000000001\",\"receivedAt\":\"2026-12-02T09:15:00.000Z\"}],\"server\":{\"buildHash\":\"test\",\"version\":\"test\"},\"sessionId\":\"lab_0123456789abcdef\"}\n",
+      "accept": true
+    },
+    {
+      "name": "an envelope that is empty",
+      "files": {
+        "client/signals.jsonl": "{\"ctx\":\"window\",\"id\":\"env.navigator\",\"ok\":true,\"raw\":{\"platform\":\"Linux x86_64\"},\"v\":1}\n",
+        "client/payloads/0192f4a1-0000-7000-8000-000000000001.json": "",
+        "client/blobs/5fcda7f707b412ab952bd45b1f36379e122036f971452c1a02c23b61d2d4f527.txt": "a blob of the bundle"
+      },
+      "manifest": "{\"bundleVersion\":1,\"collectors\":[{\"id\":\"env.navigator\",\"version\":1}],\"consentLevel\":\"T1\",\"createdAt\":\"2026-12-02T09:15:00.000Z\",\"env\":{\"userAgent\":\"ua \ufffd \ud83d\ude00\"},\"files\":[{\"bytes\":20,\"mediaType\":\"text/plain\",\"path\":\"client/blobs/5fcda7f707b412ab952bd45b1f36379e122036f971452c1a02c23b61d2d4f527.txt\",\"role\":\"client-blob\",\"sha256\":\"5fcda7f707b412ab952bd45b1f36379e122036f971452c1a02c23b61d2d4f527\"},{\"bytes\":0,\"mediaType\":\"text/plain\",\"path\":\"client/payloads/0192f4a1-0000-7000-8000-000000000001.json\",\"role\":\"client-raw\",\"sha256\":\"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\"},{\"bytes\":88,\"mediaType\":\"application/x-ndjson\",\"path\":\"client/signals.jsonl\",\"role\":\"client-raw\",\"sha256\":\"85fe0edc01fda5db8b7593bfb57a4ea95638b446e3f3dd64a16e11fdcab1493f\"}],\"merkleRoot\":\"783af231f86211087e8b21294a7e6e2654212814870f31680306225bc3e6d9ea\",\"origin\":\"lab\",\"registryVersion\":\"0.2.0\",\"sdk\":{\"buildHash\":\"dev\",\"version\":\"0.0.0\"},\"segments\":[{\"mode\":\"full\",\"payloadId\":\"0192f4a1-0000-7000-8000-000000000001\",\"receivedAt\":\"2026-12-02T09:15:00.000Z\"}],\"server\":{\"buildHash\":\"test\",\"version\":\"test\"},\"sessionId\":\"lab_0123456789abcdef\"}\n",
+      "accept": false
+    },
+    {
+      "name": "an envelope that is not JSON",
+      "files": {
+        "client/signals.jsonl": "{\"ctx\":\"window\",\"id\":\"env.navigator\",\"ok\":true,\"raw\":{\"platform\":\"Linux x86_64\"},\"v\":1}\n",
+        "client/payloads/0192f4a1-0000-7000-8000-000000000001.json": "{\"blobs\":",
+        "client/blobs/5fcda7f707b412ab952bd45b1f36379e122036f971452c1a02c23b61d2d4f527.txt": "a blob of the bundle"
+      },
+      "manifest": "{\"bundleVersion\":1,\"collectors\":[{\"id\":\"env.navigator\",\"version\":1}],\"consentLevel\":\"T1\",\"createdAt\":\"2026-12-02T09:15:00.000Z\",\"env\":{\"userAgent\":\"ua \ufffd \ud83d\ude00\"},\"files\":[{\"bytes\":20,\"mediaType\":\"text/plain\",\"path\":\"client/blobs/5fcda7f707b412ab952bd45b1f36379e122036f971452c1a02c23b61d2d4f527.txt\",\"role\":\"client-blob\",\"sha256\":\"5fcda7f707b412ab952bd45b1f36379e122036f971452c1a02c23b61d2d4f527\"},{\"bytes\":9,\"mediaType\":\"text/plain\",\"path\":\"client/payloads/0192f4a1-0000-7000-8000-000000000001.json\",\"role\":\"client-raw\",\"sha256\":\"e7782558b075531c79ee44ed276b7a6f9d7b8c70742466821248b2032bfc33ce\"},{\"bytes\":88,\"mediaType\":\"application/x-ndjson\",\"path\":\"client/signals.jsonl\",\"role\":\"client-raw\",\"sha256\":\"85fe0edc01fda5db8b7593bfb57a4ea95638b446e3f3dd64a16e11fdcab1493f\"}],\"merkleRoot\":\"b8a5a800268b62f6b3b8b38a7d84a5ab8db04bb74805c9fd66449f0598bd7136\",\"origin\":\"lab\",\"registryVersion\":\"0.2.0\",\"sdk\":{\"buildHash\":\"dev\",\"version\":\"0.0.0\"},\"segments\":[{\"mode\":\"full\",\"payloadId\":\"0192f4a1-0000-7000-8000-000000000001\",\"receivedAt\":\"2026-12-02T09:15:00.000Z\"}],\"server\":{\"buildHash\":\"test\",\"version\":\"test\"},\"sessionId\":\"lab_0123456789abcdef\"}\n",
+      "accept": false
+    },
+    {
+      "name": "an envelope of two JSON values",
+      "files": {
+        "client/signals.jsonl": "{\"ctx\":\"window\",\"id\":\"env.navigator\",\"ok\":true,\"raw\":{\"platform\":\"Linux x86_64\"},\"v\":1}\n",
+        "client/payloads/0192f4a1-0000-7000-8000-000000000001.json": "{}{}",
+        "client/blobs/5fcda7f707b412ab952bd45b1f36379e122036f971452c1a02c23b61d2d4f527.txt": "a blob of the bundle"
+      },
+      "manifest": "{\"bundleVersion\":1,\"collectors\":[{\"id\":\"env.navigator\",\"version\":1}],\"consentLevel\":\"T1\",\"createdAt\":\"2026-12-02T09:15:00.000Z\",\"env\":{\"userAgent\":\"ua \ufffd \ud83d\ude00\"},\"files\":[{\"bytes\":20,\"mediaType\":\"text/plain\",\"path\":\"client/blobs/5fcda7f707b412ab952bd45b1f36379e122036f971452c1a02c23b61d2d4f527.txt\",\"role\":\"client-blob\",\"sha256\":\"5fcda7f707b412ab952bd45b1f36379e122036f971452c1a02c23b61d2d4f527\"},{\"bytes\":4,\"mediaType\":\"text/plain\",\"path\":\"client/payloads/0192f4a1-0000-7000-8000-000000000001.json\",\"role\":\"client-raw\",\"sha256\":\"b51f08b698d88d8027a935d9db649774949f5fb41a0c559bfee6a9a13225c72d\"},{\"bytes\":88,\"mediaType\":\"application/x-ndjson\",\"path\":\"client/signals.jsonl\",\"role\":\"client-raw\",\"sha256\":\"85fe0edc01fda5db8b7593bfb57a4ea95638b446e3f3dd64a16e11fdcab1493f\"}],\"merkleRoot\":\"1c87119ec8c7f5bf9a343a106825e66dbeed2cf9de48fc0c3a294321e2231abc\",\"origin\":\"lab\",\"registryVersion\":\"0.2.0\",\"sdk\":{\"buildHash\":\"dev\",\"version\":\"0.0.0\"},\"segments\":[{\"mode\":\"full\",\"payloadId\":\"0192f4a1-0000-7000-8000-000000000001\",\"receivedAt\":\"2026-12-02T09:15:00.000Z\"}],\"server\":{\"buildHash\":\"test\",\"version\":\"test\"},\"sessionId\":\"lab_0123456789abcdef\"}\n",
+      "accept": false
+    },
+    {
+      "name": "an envelope that is null",
+      "files": {
+        "client/signals.jsonl": "{\"ctx\":\"window\",\"id\":\"env.navigator\",\"ok\":true,\"raw\":{\"platform\":\"Linux x86_64\"},\"v\":1}\n",
+        "client/payloads/0192f4a1-0000-7000-8000-000000000001.json": "null",
+        "client/blobs/5fcda7f707b412ab952bd45b1f36379e122036f971452c1a02c23b61d2d4f527.txt": "a blob of the bundle"
+      },
+      "manifest": "{\"bundleVersion\":1,\"collectors\":[{\"id\":\"env.navigator\",\"version\":1}],\"consentLevel\":\"T1\",\"createdAt\":\"2026-12-02T09:15:00.000Z\",\"env\":{\"userAgent\":\"ua \ufffd \ud83d\ude00\"},\"files\":[{\"bytes\":20,\"mediaType\":\"text/plain\",\"path\":\"client/blobs/5fcda7f707b412ab952bd45b1f36379e122036f971452c1a02c23b61d2d4f527.txt\",\"role\":\"client-blob\",\"sha256\":\"5fcda7f707b412ab952bd45b1f36379e122036f971452c1a02c23b61d2d4f527\"},{\"bytes\":4,\"mediaType\":\"text/plain\",\"path\":\"client/payloads/0192f4a1-0000-7000-8000-000000000001.json\",\"role\":\"client-raw\",\"sha256\":\"74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b\"},{\"bytes\":88,\"mediaType\":\"application/x-ndjson\",\"path\":\"client/signals.jsonl\",\"role\":\"client-raw\",\"sha256\":\"85fe0edc01fda5db8b7593bfb57a4ea95638b446e3f3dd64a16e11fdcab1493f\"}],\"merkleRoot\":\"e12304830a18f19770c094b05be56eb0640d767b96fe3397a34912e0e2e3aefd\",\"origin\":\"lab\",\"registryVersion\":\"0.2.0\",\"sdk\":{\"buildHash\":\"dev\",\"version\":\"0.0.0\"},\"segments\":[{\"mode\":\"full\",\"payloadId\":\"0192f4a1-0000-7000-8000-000000000001\",\"receivedAt\":\"2026-12-02T09:15:00.000Z\"}],\"server\":{\"buildHash\":\"test\",\"version\":\"test\"},\"sessionId\":\"lab_0123456789abcdef\"}\n",
+      "accept": false
+    },
+    {
+      "name": "an envelope that is an array",
+      "files": {
+        "client/signals.jsonl": "{\"ctx\":\"window\",\"id\":\"env.navigator\",\"ok\":true,\"raw\":{\"platform\":\"Linux x86_64\"},\"v\":1}\n",
+        "client/payloads/0192f4a1-0000-7000-8000-000000000001.json": "[]",
+        "client/blobs/5fcda7f707b412ab952bd45b1f36379e122036f971452c1a02c23b61d2d4f527.txt": "a blob of the bundle"
+      },
+      "manifest": "{\"bundleVersion\":1,\"collectors\":[{\"id\":\"env.navigator\",\"version\":1}],\"consentLevel\":\"T1\",\"createdAt\":\"2026-12-02T09:15:00.000Z\",\"env\":{\"userAgent\":\"ua \ufffd \ud83d\ude00\"},\"files\":[{\"bytes\":20,\"mediaType\":\"text/plain\",\"path\":\"client/blobs/5fcda7f707b412ab952bd45b1f36379e122036f971452c1a02c23b61d2d4f527.txt\",\"role\":\"client-blob\",\"sha256\":\"5fcda7f707b412ab952bd45b1f36379e122036f971452c1a02c23b61d2d4f527\"},{\"bytes\":2,\"mediaType\":\"text/plain\",\"path\":\"client/payloads/0192f4a1-0000-7000-8000-000000000001.json\",\"role\":\"client-raw\",\"sha256\":\"4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945\"},{\"bytes\":88,\"mediaType\":\"application/x-ndjson\",\"path\":\"client/signals.jsonl\",\"role\":\"client-raw\",\"sha256\":\"85fe0edc01fda5db8b7593bfb57a4ea95638b446e3f3dd64a16e11fdcab1493f\"}],\"merkleRoot\":\"59f31561807ca2c4cfd0c7d9c8a4de988cbdd8409f5405b53f949831695b9342\",\"origin\":\"lab\",\"registryVersion\":\"0.2.0\",\"sdk\":{\"buildHash\":\"dev\",\"version\":\"0.0.0\"},\"segments\":[{\"mode\":\"full\",\"payloadId\":\"0192f4a1-0000-7000-8000-000000000001\",\"receivedAt\":\"2026-12-02T09:15:00.000Z\"}],\"server\":{\"buildHash\":\"test\",\"version\":\"test\"},\"sessionId\":\"lab_0123456789abcdef\"}\n",
+      "accept": false
+    },
+    {
+      "name": "blobs that are null",
+      "files": {
+        "client/signals.jsonl": "{\"ctx\":\"window\",\"id\":\"env.navigator\",\"ok\":true,\"raw\":{\"platform\":\"Linux x86_64\"},\"v\":1}\n",
+        "client/payloads/0192f4a1-0000-7000-8000-000000000001.json": "{\"blobs\":null}",
+        "client/blobs/5fcda7f707b412ab952bd45b1f36379e122036f971452c1a02c23b61d2d4f527.txt": "a blob of the bundle"
+      },
+      "manifest": "{\"bundleVersion\":1,\"collectors\":[{\"id\":\"env.navigator\",\"version\":1}],\"consentLevel\":\"T1\",\"createdAt\":\"2026-12-02T09:15:00.000Z\",\"env\":{\"userAgent\":\"ua \ufffd \ud83d\ude00\"},\"files\":[{\"bytes\":20,\"mediaType\":\"text/plain\",\"path\":\"client/blobs/5fcda7f707b412ab952bd45b1f36379e122036f971452c1a02c23b61d2d4f527.txt\",\"role\":\"client-blob\",\"sha256\":\"5fcda7f707b412ab952bd45b1f36379e122036f971452c1a02c23b61d2d4f527\"},{\"bytes\":14,\"mediaType\":\"text/plain\",\"path\":\"client/payloads/0192f4a1-0000-7000-8000-000000000001.json\",\"role\":\"client-raw\",\"sha256\":\"e94396a427f09a8bc177500bbf8828bc7fe809a895fe34ac226d6b9f48fbfe14\"},{\"bytes\":88,\"mediaType\":\"application/x-ndjson\",\"path\":\"client/signals.jsonl\",\"role\":\"client-raw\",\"sha256\":\"85fe0edc01fda5db8b7593bfb57a4ea95638b446e3f3dd64a16e11fdcab1493f\"}],\"merkleRoot\":\"d3ec45da32e6446cacb7bb486b846d8291067d7833c8c3acd59a282f873f7c25\",\"origin\":\"lab\",\"registryVersion\":\"0.2.0\",\"sdk\":{\"buildHash\":\"dev\",\"version\":\"0.0.0\"},\"segments\":[{\"mode\":\"full\",\"payloadId\":\"0192f4a1-0000-7000-8000-000000000001\",\"receivedAt\":\"2026-12-02T09:15:00.000Z\"}],\"server\":{\"buildHash\":\"test\",\"version\":\"test\"},\"sessionId\":\"lab_0123456789abcdef\"}\n",
+      "accept": false
+    },
+    {
+      "name": "blobs that are an object",
+      "files": {
+        "client/signals.jsonl": "{\"ctx\":\"window\",\"id\":\"env.navigator\",\"ok\":true,\"raw\":{\"platform\":\"Linux x86_64\"},\"v\":1}\n",
+        "client/payloads/0192f4a1-0000-7000-8000-000000000001.json": "{\"blobs\":{}}",
+        "client/blobs/5fcda7f707b412ab952bd45b1f36379e122036f971452c1a02c23b61d2d4f527.txt": "a blob of the bundle"
+      },
+      "manifest": "{\"bundleVersion\":1,\"collectors\":[{\"id\":\"env.navigator\",\"version\":1}],\"consentLevel\":\"T1\",\"createdAt\":\"2026-12-02T09:15:00.000Z\",\"env\":{\"userAgent\":\"ua \ufffd \ud83d\ude00\"},\"files\":[{\"bytes\":20,\"mediaType\":\"text/plain\",\"path\":\"client/blobs/5fcda7f707b412ab952bd45b1f36379e122036f971452c1a02c23b61d2d4f527.txt\",\"role\":\"client-blob\",\"sha256\":\"5fcda7f707b412ab952bd45b1f36379e122036f971452c1a02c23b61d2d4f527\"},{\"bytes\":12,\"mediaType\":\"text/plain\",\"path\":\"client/payloads/0192f4a1-0000-7000-8000-000000000001.json\",\"role\":\"client-raw\",\"sha256\":\"42c4a08ce34f6f0d49c1c04bf1ceb5ed15e0e731567ca852738e7abcac439d1d\"},{\"bytes\":88,\"mediaType\":\"application/x-ndjson\",\"path\":\"client/signals.jsonl\",\"role\":\"client-raw\",\"sha256\":\"85fe0edc01fda5db8b7593bfb57a4ea95638b446e3f3dd64a16e11fdcab1493f\"}],\"merkleRoot\":\"bf501a5e008ff245ed5b2b2db1e569e5cb3032f15d87b0e6f70f436095d1ad11\",\"origin\":\"lab\",\"registryVersion\":\"0.2.0\",\"sdk\":{\"buildHash\":\"dev\",\"version\":\"0.0.0\"},\"segments\":[{\"mode\":\"full\",\"payloadId\":\"0192f4a1-0000-7000-8000-000000000001\",\"receivedAt\":\"2026-12-02T09:15:00.000Z\"}],\"server\":{\"buildHash\":\"test\",\"version\":\"test\"},\"sessionId\":\"lab_0123456789abcdef\"}\n",
+      "accept": false
+    },
+    {
+      "name": "a blob that is a string",
+      "files": {
+        "client/signals.jsonl": "{\"ctx\":\"window\",\"id\":\"env.navigator\",\"ok\":true,\"raw\":{\"platform\":\"Linux x86_64\"},\"v\":1}\n",
+        "client/payloads/0192f4a1-0000-7000-8000-000000000001.json": "{\"blobs\":[\"5fcda7f707b412ab952bd45b1f36379e122036f971452c1a02c23b61d2d4f527\"]}",
+        "client/blobs/5fcda7f707b412ab952bd45b1f36379e122036f971452c1a02c23b61d2d4f527.txt": "a blob of the bundle"
+      },
+      "manifest": "{\"bundleVersion\":1,\"collectors\":[{\"id\":\"env.navigator\",\"version\":1}],\"consentLevel\":\"T1\",\"createdAt\":\"2026-12-02T09:15:00.000Z\",\"env\":{\"userAgent\":\"ua \ufffd \ud83d\ude00\"},\"files\":[{\"bytes\":20,\"mediaType\":\"text/plain\",\"path\":\"client/blobs/5fcda7f707b412ab952bd45b1f36379e122036f971452c1a02c23b61d2d4f527.txt\",\"role\":\"client-blob\",\"sha256\":\"5fcda7f707b412ab952bd45b1f36379e122036f971452c1a02c23b61d2d4f527\"},{\"bytes\":78,\"mediaType\":\"text/plain\",\"path\":\"client/payloads/0192f4a1-0000-7000-8000-000000000001.json\",\"role\":\"client-raw\",\"sha256\":\"8ed7ee6fb1b9111041db63ef837114644ff938aaefc0545f68740bee34e07438\"},{\"bytes\":88,\"mediaType\":\"application/x-ndjson\",\"path\":\"client/signals.jsonl\",\"role\":\"client-raw\",\"sha256\":\"85fe0edc01fda5db8b7593bfb57a4ea95638b446e3f3dd64a16e11fdcab1493f\"}],\"merkleRoot\":\"468aec023b975c00bad748e60f9c23ad6c0776d5c8d0f569790a33da1e6269a6\",\"origin\":\"lab\",\"registryVersion\":\"0.2.0\",\"sdk\":{\"buildHash\":\"dev\",\"version\":\"0.0.0\"},\"segments\":[{\"mode\":\"full\",\"payloadId\":\"0192f4a1-0000-7000-8000-000000000001\",\"receivedAt\":\"2026-12-02T09:15:00.000Z\"}],\"server\":{\"buildHash\":\"test\",\"version\":\"test\"},\"sessionId\":\"lab_0123456789abcdef\"}\n",
+      "accept": false
+    },
+    {
+      "name": "a blob without a sha256",
+      "files": {
+        "client/signals.jsonl": "{\"ctx\":\"window\",\"id\":\"env.navigator\",\"ok\":true,\"raw\":{\"platform\":\"Linux x86_64\"},\"v\":1}\n",
+        "client/payloads/0192f4a1-0000-7000-8000-000000000001.json": "{\"blobs\":[{\"ref\":\"5fcda7f707b412ab952bd45b1f36379e122036f971452c1a02c23b61d2d4f527\"}]}",
+        "client/blobs/5fcda7f707b412ab952bd45b1f36379e122036f971452c1a02c23b61d2d4f527.txt": "a blob of the bundle"
+      },
+      "manifest": "{\"bundleVersion\":1,\"collectors\":[{\"id\":\"env.navigator\",\"version\":1}],\"consentLevel\":\"T1\",\"createdAt\":\"2026-12-02T09:15:00.000Z\",\"env\":{\"userAgent\":\"ua \ufffd \ud83d\ude00\"},\"files\":[{\"bytes\":20,\"mediaType\":\"text/plain\",\"path\":\"client/blobs/5fcda7f707b412ab952bd45b1f36379e122036f971452c1a02c23b61d2d4f527.txt\",\"role\":\"client-blob\",\"sha256\":\"5fcda7f707b412ab952bd45b1f36379e122036f971452c1a02c23b61d2d4f527\"},{\"bytes\":86,\"mediaType\":\"text/plain\",\"path\":\"client/payloads/0192f4a1-0000-7000-8000-000000000001.json\",\"role\":\"client-raw\",\"sha256\":\"8db0589ceb04a8bc2351f2d0c5927c49892b3886b3f7727f0c03af079cddb863\"},{\"bytes\":88,\"mediaType\":\"application/x-ndjson\",\"path\":\"client/signals.jsonl\",\"role\":\"client-raw\",\"sha256\":\"85fe0edc01fda5db8b7593bfb57a4ea95638b446e3f3dd64a16e11fdcab1493f\"}],\"merkleRoot\":\"ff64065ead2f16f7b1b74bc929914b5100ee6fb93f7bef1defcdbbf73d34526e\",\"origin\":\"lab\",\"registryVersion\":\"0.2.0\",\"sdk\":{\"buildHash\":\"dev\",\"version\":\"0.0.0\"},\"segments\":[{\"mode\":\"full\",\"payloadId\":\"0192f4a1-0000-7000-8000-000000000001\",\"receivedAt\":\"2026-12-02T09:15:00.000Z\"}],\"server\":{\"buildHash\":\"test\",\"version\":\"test\"},\"sessionId\":\"lab_0123456789abcdef\"}\n",
+      "accept": false
+    },
+    {
+      "name": "an envelope that names a member twice",
+      "files": {
+        "client/signals.jsonl": "{\"ctx\":\"window\",\"id\":\"env.navigator\",\"ok\":true,\"raw\":{\"platform\":\"Linux x86_64\"},\"v\":1}\n",
+        "client/payloads/0192f4a1-0000-7000-8000-000000000001.json": "{\"blobs\":[],\"blobs\":[]}",
+        "client/blobs/5fcda7f707b412ab952bd45b1f36379e122036f971452c1a02c23b61d2d4f527.txt": "a blob of the bundle"
+      },
+      "manifest": "{\"bundleVersion\":1,\"collectors\":[{\"id\":\"env.navigator\",\"version\":1}],\"consentLevel\":\"T1\",\"createdAt\":\"2026-12-02T09:15:00.000Z\",\"env\":{\"userAgent\":\"ua \ufffd \ud83d\ude00\"},\"files\":[{\"bytes\":20,\"mediaType\":\"text/plain\",\"path\":\"client/blobs/5fcda7f707b412ab952bd45b1f36379e122036f971452c1a02c23b61d2d4f527.txt\",\"role\":\"client-blob\",\"sha256\":\"5fcda7f707b412ab952bd45b1f36379e122036f971452c1a02c23b61d2d4f527\"},{\"bytes\":23,\"mediaType\":\"text/plain\",\"path\":\"client/payloads/0192f4a1-0000-7000-8000-000000000001.json\",\"role\":\"client-raw\",\"sha256\":\"ec80c8cc68dd594bb11aa203357651f8a6d52d10061157a3b574106b867b8313\"},{\"bytes\":88,\"mediaType\":\"application/x-ndjson\",\"path\":\"client/signals.jsonl\",\"role\":\"client-raw\",\"sha256\":\"85fe0edc01fda5db8b7593bfb57a4ea95638b446e3f3dd64a16e11fdcab1493f\"}],\"merkleRoot\":\"22b7bec67999193eb0ea28f5fbe32853b4a6223c16f327a808e139582cc849e8\",\"origin\":\"lab\",\"registryVersion\":\"0.2.0\",\"sdk\":{\"buildHash\":\"dev\",\"version\":\"0.0.0\"},\"segments\":[{\"mode\":\"full\",\"payloadId\":\"0192f4a1-0000-7000-8000-000000000001\",\"receivedAt\":\"2026-12-02T09:15:00.000Z\"}],\"server\":{\"buildHash\":\"test\",\"version\":\"test\"},\"sessionId\":\"lab_0123456789abcdef\"}\n",
+      "accept": false
+    },
+    {
+      "name": "an envelope with an unpaired surrogate",
+      "files": {
+        "client/signals.jsonl": "{\"ctx\":\"window\",\"id\":\"env.navigator\",\"ok\":true,\"raw\":{\"platform\":\"Linux x86_64\"},\"v\":1}\n",
+        "client/payloads/0192f4a1-0000-7000-8000-000000000001.json": "{\"x\":\"\\ud800\"}",
+        "client/blobs/5fcda7f707b412ab952bd45b1f36379e122036f971452c1a02c23b61d2d4f527.txt": "a blob of the bundle"
+      },
+      "manifest": "{\"bundleVersion\":1,\"collectors\":[{\"id\":\"env.navigator\",\"version\":1}],\"consentLevel\":\"T1\",\"createdAt\":\"2026-12-02T09:15:00.000Z\",\"env\":{\"userAgent\":\"ua \ufffd \ud83d\ude00\"},\"files\":[{\"bytes\":20,\"mediaType\":\"text/plain\",\"path\":\"client/blobs/5fcda7f707b412ab952bd45b1f36379e122036f971452c1a02c23b61d2d4f527.txt\",\"role\":\"client-blob\",\"sha256\":\"5fcda7f707b412ab952bd45b1f36379e122036f971452c1a02c23b61d2d4f527\"},{\"bytes\":14,\"mediaType\":\"text/plain\",\"path\":\"client/payloads/0192f4a1-0000-7000-8000-000000000001.json\",\"role\":\"client-raw\",\"sha256\":\"7f3c6b6b4a88409efe4d2fba1cb3cf2b79b682fe4387678cba2e6b9645b58221\"},{\"bytes\":88,\"mediaType\":\"application/x-ndjson\",\"path\":\"client/signals.jsonl\",\"role\":\"client-raw\",\"sha256\":\"85fe0edc01fda5db8b7593bfb57a4ea95638b446e3f3dd64a16e11fdcab1493f\"}],\"merkleRoot\":\"fe473f30f8c2077a03e56efe52cd7d81e2783cf8ae7a4328a0eca126e85e9995\",\"origin\":\"lab\",\"registryVersion\":\"0.2.0\",\"sdk\":{\"buildHash\":\"dev\",\"version\":\"0.0.0\"},\"segments\":[{\"mode\":\"full\",\"payloadId\":\"0192f4a1-0000-7000-8000-000000000001\",\"receivedAt\":\"2026-12-02T09:15:00.000Z\"}],\"server\":{\"buildHash\":\"test\",\"version\":\"test\"},\"sessionId\":\"lab_0123456789abcdef\"}\n",
+      "accept": false
+    },
+    {
+      "name": "an envelope with a number past a double",
+      "files": {
+        "client/signals.jsonl": "{\"ctx\":\"window\",\"id\":\"env.navigator\",\"ok\":true,\"raw\":{\"platform\":\"Linux x86_64\"},\"v\":1}\n",
+        "client/payloads/0192f4a1-0000-7000-8000-000000000001.json": "{\"x\":1e400}",
+        "client/blobs/5fcda7f707b412ab952bd45b1f36379e122036f971452c1a02c23b61d2d4f527.txt": "a blob of the bundle"
+      },
+      "manifest": "{\"bundleVersion\":1,\"collectors\":[{\"id\":\"env.navigator\",\"version\":1}],\"consentLevel\":\"T1\",\"createdAt\":\"2026-12-02T09:15:00.000Z\",\"env\":{\"userAgent\":\"ua \ufffd \ud83d\ude00\"},\"files\":[{\"bytes\":20,\"mediaType\":\"text/plain\",\"path\":\"client/blobs/5fcda7f707b412ab952bd45b1f36379e122036f971452c1a02c23b61d2d4f527.txt\",\"role\":\"client-blob\",\"sha256\":\"5fcda7f707b412ab952bd45b1f36379e122036f971452c1a02c23b61d2d4f527\"},{\"bytes\":11,\"mediaType\":\"text/plain\",\"path\":\"client/payloads/0192f4a1-0000-7000-8000-000000000001.json\",\"role\":\"client-raw\",\"sha256\":\"3340b7e2f8c6f8c8f84b3ac5eb1506dbc9a515a70a3745d5724874318190596b\"},{\"bytes\":88,\"mediaType\":\"application/x-ndjson\",\"path\":\"client/signals.jsonl\",\"role\":\"client-raw\",\"sha256\":\"85fe0edc01fda5db8b7593bfb57a4ea95638b446e3f3dd64a16e11fdcab1493f\"}],\"merkleRoot\":\"a509700dd9ad5a094235ee5ec1620c31c786781878905bb3c18e1cea7844d727\",\"origin\":\"lab\",\"registryVersion\":\"0.2.0\",\"sdk\":{\"buildHash\":\"dev\",\"version\":\"0.0.0\"},\"segments\":[{\"mode\":\"full\",\"payloadId\":\"0192f4a1-0000-7000-8000-000000000001\",\"receivedAt\":\"2026-12-02T09:15:00.000Z\"}],\"server\":{\"buildHash\":\"test\",\"version\":\"test\"},\"sessionId\":\"lab_0123456789abcdef\"}\n",
+      "accept": false
+    },
+    {
+      "name": "an envelope 64 levels deep",
+      "files": {
+        "client/signals.jsonl": "{\"ctx\":\"window\",\"id\":\"env.navigator\",\"ok\":true,\"raw\":{\"platform\":\"Linux x86_64\"},\"v\":1}\n",
+        "client/payloads/0192f4a1-0000-7000-8000-000000000001.json": "{\"x\":[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]}",
+        "client/blobs/5fcda7f707b412ab952bd45b1f36379e122036f971452c1a02c23b61d2d4f527.txt": "a blob of the bundle"
+      },
+      "manifest": "{\"bundleVersion\":1,\"collectors\":[{\"id\":\"env.navigator\",\"version\":1}],\"consentLevel\":\"T1\",\"createdAt\":\"2026-12-02T09:15:00.000Z\",\"env\":{\"userAgent\":\"ua \ufffd \ud83d\ude00\"},\"files\":[{\"bytes\":20,\"mediaType\":\"text/plain\",\"path\":\"client/blobs/5fcda7f707b412ab952bd45b1f36379e122036f971452c1a02c23b61d2d4f527.txt\",\"role\":\"client-blob\",\"sha256\":\"5fcda7f707b412ab952bd45b1f36379e122036f971452c1a02c23b61d2d4f527\"},{\"bytes\":132,\"mediaType\":\"text/plain\",\"path\":\"client/payloads/0192f4a1-0000-7000-8000-000000000001.json\",\"role\":\"client-raw\",\"sha256\":\"13ccd4109d697b9e3943b4c18c3bedae07b3904d274f8e75f42e271c01a87719\"},{\"bytes\":88,\"mediaType\":\"application/x-ndjson\",\"path\":\"client/signals.jsonl\",\"role\":\"client-raw\",\"sha256\":\"85fe0edc01fda5db8b7593bfb57a4ea95638b446e3f3dd64a16e11fdcab1493f\"}],\"merkleRoot\":\"b341e7c0353cc5c5c5fa77955dafa563da66e1acc73a94988a9f11d51a891dca\",\"origin\":\"lab\",\"registryVersion\":\"0.2.0\",\"sdk\":{\"buildHash\":\"dev\",\"version\":\"0.0.0\"},\"segments\":[{\"mode\":\"full\",\"payloadId\":\"0192f4a1-0000-7000-8000-000000000001\",\"receivedAt\":\"2026-12-02T09:15:00.000Z\"}],\"server\":{\"buildHash\":\"test\",\"version\":\"test\"},\"sessionId\":\"lab_0123456789abcdef\"}\n",
+      "accept": true
+    },
+    {
+      "name": "an envelope 65 levels deep",
+      "files": {
+        "client/signals.jsonl": "{\"ctx\":\"window\",\"id\":\"env.navigator\",\"ok\":true,\"raw\":{\"platform\":\"Linux x86_64\"},\"v\":1}\n",
+        "client/payloads/0192f4a1-0000-7000-8000-000000000001.json": "{\"x\":[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]}",
+        "client/blobs/5fcda7f707b412ab952bd45b1f36379e122036f971452c1a02c23b61d2d4f527.txt": "a blob of the bundle"
+      },
+      "manifest": "{\"bundleVersion\":1,\"collectors\":[{\"id\":\"env.navigator\",\"version\":1}],\"consentLevel\":\"T1\",\"createdAt\":\"2026-12-02T09:15:00.000Z\",\"env\":{\"userAgent\":\"ua \ufffd \ud83d\ude00\"},\"files\":[{\"bytes\":20,\"mediaType\":\"text/plain\",\"path\":\"client/blobs/5fcda7f707b412ab952bd45b1f36379e122036f971452c1a02c23b61d2d4f527.txt\",\"role\":\"client-blob\",\"sha256\":\"5fcda7f707b412ab952bd45b1f36379e122036f971452c1a02c23b61d2d4f527\"},{\"bytes\":134,\"mediaType\":\"text/plain\",\"path\":\"client/payloads/0192f4a1-0000-7000-8000-000000000001.json\",\"role\":\"client-raw\",\"sha256\":\"9f00ebefa3f31ac158c6fc6af68823f58c4423f20935ba278d6dc1c5b47967ac\"},{\"bytes\":88,\"mediaType\":\"application/x-ndjson\",\"path\":\"client/signals.jsonl\",\"role\":\"client-raw\",\"sha256\":\"85fe0edc01fda5db8b7593bfb57a4ea95638b446e3f3dd64a16e11fdcab1493f\"}],\"merkleRoot\":\"9df5fe4cee3e252598111e5233871bb77ced188afe523c3b9e204500c1c0c74b\",\"origin\":\"lab\",\"registryVersion\":\"0.2.0\",\"sdk\":{\"buildHash\":\"dev\",\"version\":\"0.0.0\"},\"segments\":[{\"mode\":\"full\",\"payloadId\":\"0192f4a1-0000-7000-8000-000000000001\",\"receivedAt\":\"2026-12-02T09:15:00.000Z\"}],\"server\":{\"buildHash\":\"test\",\"version\":\"test\"},\"sessionId\":\"lab_0123456789abcdef\"}\n",
       "accept": false
     }
   ]
