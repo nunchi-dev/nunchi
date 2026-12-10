@@ -5,6 +5,9 @@ import { defineConfig, devices } from '@playwright/test';
 const PORT = Number(process.env.NUNCHI_TEST_PORT ?? 4317);
 const CI = Boolean(process.env.CI);
 
+/** Measures how long a full run takes, so it runs with nothing beside it. */
+const TIMING = '**/core/timing.spec.ts';
+
 export default defineConfig({
   testDir: './test/browser',
   testMatch: '**/*.spec.ts',
@@ -22,10 +25,30 @@ export default defineConfig({
     baseURL: `http://localhost:${PORT}`,
     trace: 'retain-on-failure',
   },
+  // The timing projects run last and one after another: each waits for the one it depends on, and
+  // the first for every other test. To run only them, pass `--no-deps --workers=1`.
   projects: [
-    { name: 'chromium', use: { ...devices['Desktop Chrome'] } },
-    { name: 'firefox', use: { ...devices['Desktop Firefox'] } },
-    { name: 'webkit', use: { ...devices['Desktop Safari'] } },
+    { name: 'chromium', testIgnore: TIMING, use: { ...devices['Desktop Chrome'] } },
+    { name: 'firefox', testIgnore: TIMING, use: { ...devices['Desktop Firefox'] } },
+    { name: 'webkit', testIgnore: TIMING, use: { ...devices['Desktop Safari'] } },
+    {
+      name: 'timing-chromium',
+      testMatch: TIMING,
+      dependencies: ['chromium', 'firefox', 'webkit'],
+      use: { ...devices['Desktop Chrome'] },
+    },
+    {
+      name: 'timing-firefox',
+      testMatch: TIMING,
+      dependencies: ['timing-chromium'],
+      use: { ...devices['Desktop Firefox'] },
+    },
+    {
+      name: 'timing-webkit',
+      testMatch: TIMING,
+      dependencies: ['timing-firefox'],
+      use: { ...devices['Desktop Safari'] },
+    },
   ],
   webServer: {
     command: `node test/browser/server.mjs --port ${PORT}`,
