@@ -27,6 +27,8 @@ from nunchi_repro.simulate import (
 
 SPEC_PATH = REPO_ROOT / "repro" / "simulate" / "cohorts" / "illustrative-desktop.yaml"
 GOLDEN = REPO_ROOT / "repro" / "fixtures" / "golden" / "chromium-linux-swiftshader"
+# Records of the real engines (headless, on Linux).
+ENGINES = REPO_ROOT / "analysis" / "tests" / "adapters" / "fixtures" / "golden"
 
 
 @pytest.fixture(scope="module")
@@ -151,12 +153,13 @@ def test_cohorts_do_not_depend_on_the_local_time_zone() -> None:
 def test_templates_produce_consistent_navigator_values(spec: CohortSpec) -> None:
     for visit in generate(spec, browsers=200, seed=9):
         raw = visit.payload["signals"][0]["raw"]
-        assert raw["appVersion"] == raw["userAgent"].split("/", 1)[1]
         assert raw["language"] == raw["languages"][0]
         if "Firefox/" in raw["userAgent"]:
             assert raw["oscpu"] is not None and raw["vendor"] == ""
+            assert raw["appVersion"] in {"5.0 (Windows)", "5.0 (Macintosh)", "5.0 (X11)"}
         else:
             assert raw["oscpu"] == UNDEFINED
+            assert raw["appVersion"] == raw["userAgent"].split("/", 1)[1]
 
 
 def test_records_have_the_shape_the_sdk_writes(spec: CohortSpec) -> None:
@@ -164,7 +167,7 @@ def test_records_have_the_shape_the_sdk_writes(spec: CohortSpec) -> None:
     for signal_id, version in RAW_VERSIONS.items():
         assert version == SIGNALS[signal_id]["version"], signal_id
     golden = {}
-    for signal_id in ("env.navigator", "env.screen"):  # env.hardware has no golden fixture
+    for signal_id in ("env.navigator", "env.screen"):  # env.hardware depends on the machine
         fixture = json.loads((GOLDEN / signal_id / "window.json").read_text(encoding="utf-8"))
         golden[signal_id] = fixture["record"]
         assert fixture["record"]["v"] == RAW_VERSIONS[signal_id]
@@ -177,6 +180,28 @@ def test_records_have_the_shape_the_sdk_writes(spec: CohortSpec) -> None:
         assert raw(visit, "env.navigator")["plugins"] == plugins
         screen = raw(visit, "env.screen")
         assert 0 < screen["innerHeight"] < screen["outerHeight"] <= screen["height"]
+
+
+@pytest.mark.parametrize(
+    ("engine", "mark"), [("chromium", "Chrome/"), ("firefox", "Firefox/"), ("webkit", "Version/")]
+)
+def test_a_browser_lacks_what_its_engine_lacks(spec: CohortSpec, engine: str, mark: str) -> None:
+    payload = json.loads((ENGINES / engine / "payload.json").read_text(encoding="utf-8"))
+    real = {s["id"]: s["raw"] for s in payload["signals"] if s["ctx"] == "window"}
+    absent = (None, UNDEFINED)
+    visits = [
+        visit
+        for visit in generate(spec, browsers=100, seed=17)
+        if mark in raw(visit, "env.navigator")["userAgent"]
+    ]
+    assert visits
+    assert set(raw(visits[0], "env.hardware")) == set(real["env.hardware"])
+    for visit in visits:
+        for signal_id in RAW_VERSIONS:
+            simulated = raw(visit, signal_id)
+            assert {n: v for n, v in real[signal_id].items() if v in absent} == {
+                n: v for n, v in simulated.items() if n in real[signal_id] and v in absent
+            }, signal_id
 
 
 def test_a_jsvalue_in_a_template_is_a_value(spec: CohortSpec) -> None:
@@ -239,9 +264,10 @@ def test_simulate_and_linkage_commands(tmp_path: Path, capsys: pytest.CaptureFix
     # fields as raw records (never bytes), and p0f and JA4T need a SYN packet they cannot have.
     paths = {entry["path"] for root in bundles for entry in Bundle.open(root).manifest["files"]}
     assert all(path.startswith("client/") for path in paths)
-    # The adapters read the records: a record of another raw version would be a gap.
+    # The adapters read the records: neither another raw version nor a field that is left out.
     adapters = adapters_report(RawEvidence.from_bundle(bundles[0]))
-    assert adapters and "raw-version:" not in json.dumps(adapters)
+    gaps = [gap for entry in adapters for gap in entry.get("missing", [])]
+    assert adapters and not [gap for gap in gaps if gap["signal"] in RAW_VERSIONS]
     assert main([*args, str(tmp_path / "again")]) == 0
     assert (tmp_path / "again" / "payloads.jsonl").read_bytes() == (
         out / "payloads.jsonl"

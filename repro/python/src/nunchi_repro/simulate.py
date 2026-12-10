@@ -189,6 +189,20 @@ def _template(spec: Any, state: Mapping[str, str]) -> Any:
     return spec
 
 
+def _declared(spec: CohortSpec, signal_id: str, state: Mapping[str, str]) -> dict[str, Any]:
+    """The fields the spec's template sets for this browser."""
+    template = spec.templates.get(signal_id, {})
+    return {name: _template(value, state) for name, value in template.items()}
+
+
+def _app_version(user_agent: str) -> str:
+    tail = user_agent.split("/", 1)[1] if "/" in user_agent else user_agent
+    if "Firefox/" in user_agent:  # only the first word of the platform: "5.0 (Windows)"
+        version, _, platform = tail.partition(" (")
+        return f"{version} ({platform.split(';')[0].split(' ')[0]})"
+    return tail
+
+
 def _navigator(spec: CohortSpec, state: Mapping[str, str]) -> dict[str, Any]:
     fields: dict[str, Any] = {
         "javaEnabled": False,
@@ -198,13 +212,10 @@ def _navigator(spec: CohortSpec, state: Mapping[str, str]) -> dict[str, Any]:
         "systemLanguage": UNDEFINED,
         "cpuClass": UNDEFINED,
     }
-    fields |= {
-        name: _template(value, state) for name, value in spec.templates["env.navigator"].items()
-    }
+    fields |= _declared(spec, "env.navigator", state)
     languages = state["languages"].split(",")
-    user_agent = fields["userAgent"]
     return fields | {
-        "appVersion": user_agent.split("/", 1)[1] if "/" in user_agent else user_agent,
+        "appVersion": _app_version(fields["userAgent"]),
         "language": languages[0],
         "languages": languages,
     }
@@ -241,16 +252,19 @@ def _screen(spec: CohortSpec, state: Mapping[str, str]) -> dict[str, Any]:
         "deviceXDPI": None,
         "deviceYDPI": None,
     }
-    template = spec.templates.get("env.screen", {})
-    return fields | {name: _template(value, state) for name, value in template.items()}
+    return fields | _declared(spec, "env.screen", state)
 
 
-def _hardware(state: Mapping[str, str]) -> dict[str, Any]:
-    return {
+def _hardware(spec: CohortSpec, state: Mapping[str, str]) -> dict[str, Any]:
+    memory = state.get("deviceMemory")
+    fields = {
         "hardwareConcurrency": int(state.get("hardwareConcurrency", "8")),
-        "deviceMemory": int(state["deviceMemory"]) if "deviceMemory" in state else None,
+        "deviceMemory": int(memory) if memory else None,
         "maxTouchPoints": 0,
+        "msMaxTouchPoints": None,
+        "jsHeapSizeLimit": None,
     }
+    return fields | _declared(spec, "env.hardware", state)
 
 
 def _result(signal_id: str, raw: dict[str, Any]) -> dict[str, Any]:
@@ -290,7 +304,7 @@ class Visit:
 def _payload(spec: CohortSpec, rng: SplitMix64, state: Mapping[str, str], at: dt.datetime) -> dict:
     navigator = _navigator(spec, state)
     screen = _screen(spec, state)
-    hardware = _hardware(state)
+    hardware = _hardware(spec, state)
     summary = {
         "userAgent": navigator["userAgent"],
         "platform": navigator["platform"],

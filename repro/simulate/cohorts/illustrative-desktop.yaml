@@ -71,7 +71,12 @@ variables:
     windows: { "4": 15, "8": 40, "12": 20, "16": 25 }
     macos: { "8": 50, "10": 30, "12": 20 }
     linux: { "4": 20, "8": 40, "16": 40 }
-  deviceMemory: { "4": 15, "8": 85 }
+  deviceMemory: # "" where the browser does not have it
+    given: browser
+    chrome: { "4": 15, "8": 85 }
+    edge: { "4": 15, "8": 85 }
+    firefox: { "": 100 }
+    safari: { "": 100 }
 
 templates:
   env.navigator:
@@ -95,7 +100,7 @@ templates:
       firefox/linux: Linux x86_64
       "*": { $js: undefined }
     cookieEnabled: true
-    doNotTrack: { firefox: "unspecified", "*": null }
+    doNotTrack: { firefox: "unspecified", safari: { $js: undefined }, "*": null }
     globalPrivacyControl: { firefox: false, "*": null }
     webdriver: false
     pdfViewerEnabled: true
@@ -115,4 +120,7 @@ templates:
     onLine: true
   env.screen:
     isExtended: { chrome: false, edge: false, "*": null }
-    scrollbarWidth: { macos: 0, "*": 15 }
+    # Firefox lays its scrollbars over the page (Linux, Windows 11); its name is looked up first.
+    scrollbarWidth: { firefox: 0, macos: 0, "*": 15 }
+  env.hardware:
+    jsHeapSizeLimit: { chrome: 3760000000, edge: 3760000000, "*": null }

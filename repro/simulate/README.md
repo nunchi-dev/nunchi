@@ -41,7 +41,7 @@ are ever generated. The tests keep the bundles client-only until then.
 
 | Key                  | Meaning                                                                                                                                                                                        |
 | -------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `variables`          | Categorical variables sampled in order, with relative integer weights                                                                                                                          |
+| `variables`          | Categorical variables sampled in order, with relative integer weights; the value `""` of `deviceMemory` means the browser does not have it                                                     |
 | `variables.X.given`  | Condition X on an earlier variable: one weight table per value of that variable                                                                                                                |
 | `templates`          | Raw fields of a signal; mapping values are looked up as `<browser>/<os>`, `<browser>`, `<os>`, `*`; strings may use `{variable}`; `{ $js: undefined }` is a property the browser does not have |
 | `visits`, `gapHours` | Visits per browser and hours between them (uniform ranges)                                                                                                                                     |
