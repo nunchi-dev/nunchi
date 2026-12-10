@@ -344,33 +344,29 @@ func TestProbeObservationsJoinSessions(t *testing.T) {
 	})
 }
 
-func TestPlansAndBrowserState(t *testing.T) {
+func TestCollectionState(t *testing.T) {
 	ctx := context.Background()
 	eachBackend(t, func(t *testing.T, s *Store, _ func(time.Duration)) {
-		sid, key := NewID("s"), NewID("b")
-		if _, ok, _ := s.Browser(ctx, key); ok {
-			t.Fatal("unknown browser found")
-		}
-		p := PlanRecord{PlanID: NewID("p"), SID: sid, BrowserKey: key, Mode: "full", Reason: "new-browser", Collect: []string{"env.navigator"}, IssuedAt: s.now()}
-		if err := s.SavePlan(ctx, p); err != nil {
-			t.Fatal(err)
-		}
-		if got, ok, _ := s.Plan(ctx, p.PlanID); !ok || got.BrowserKey != key || got.Collect[0] != "env.navigator" {
-			t.Errorf("plan = %+v", got)
-		}
-		_ = s.BindBrowser(ctx, sid, key)
-		if got, ok, _ := s.SessionBrowser(ctx, sid); !ok || got != key {
-			t.Errorf("session browser = %q", got)
+		sid, other := NewID("s"), NewID("s")
+		if _, ok, err := s.Collected(ctx, sid); ok || err != nil {
+			t.Fatalf("a new session has collected something: %v", err)
 		}
 		at := s.now()
-		_ = s.UpdateBrowser(ctx, key, strings.Repeat("a", 64), "T1", map[string]SignalState{"env.navigator": {CollectedAt: at, Version: 1, SID: sid, Outcome: "ok"}})
-		_ = s.UpdateBrowser(ctx, key, strings.Repeat("b", 64), "T2", map[string]SignalState{"env.screen": {CollectedAt: at, Version: 1, SID: sid, Outcome: "ok"}})
-		st, ok, err := s.Browser(ctx, key)
-		if err != nil || !ok {
-			t.Fatalf("browser: %v %v", ok, err)
+		for _, step := range []struct{ env, signal string }{{"a", "env.navigator"}, {"b", "env.screen"}, {"c", ""}} {
+			signals := map[string]SignalState{}
+			if step.signal != "" {
+				signals[step.signal] = SignalState{CollectedAt: at, Version: 1, Outcome: "ok"}
+			}
+			if err := s.UpdateCollected(ctx, sid, step.env, signals); err != nil {
+				t.Fatal(err)
+			}
 		}
-		if st.EnvDigest != strings.Repeat("b", 64) || st.ConsentLevel != "T2" || len(st.Signals) != 2 {
-			t.Errorf("browser state = %+v", st)
+		st, ok, err := s.Collected(ctx, sid)
+		if err != nil || !ok || st.EnvDigest != "c" || len(st.Signals) != 2 || st.Signals["env.screen"].Version != 1 {
+			t.Errorf("collected %+v, %v, %v", st, ok, err)
+		}
+		if _, ok, _ := s.Collected(ctx, other); ok {
+			t.Error("another session shares the state")
 		}
 	})
 }

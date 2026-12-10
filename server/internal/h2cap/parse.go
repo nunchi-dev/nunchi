@@ -62,8 +62,10 @@ type Representation struct {
 // MaxHeaderFields and MaxHeaderListSize bound the decoded fields of the captured header block.
 // HPACK lets one byte stand for a field of the dynamic table, so the fields of a 64 KiB capture
 // could otherwise take hundreds of megabytes once decoded. The size is that of RFC 7541, section
-// 4.1: name, value and 32 bytes per field. Fields lists the fields up to either limit, in wire
-// order, and FieldsOmitted counts the rest; Representations lists at most MaxHeaderFields, and
+// 4.1: name, value and 32 bytes per field. A browser sends each cookie as a field of its own, and
+// other fields after them, so the last cookies are left out first: Fields lists, in wire order,
+// the fields besides them up to either limit and as many cookies as then fit, and FieldsOmitted
+// counts the rest. Representations lists at most MaxHeaderFields, and
 // RepresentationsOmitted counts the rest. PseudoHeaderOrder has bounds of its own, so that a long
 // value, such as a request path, hides none of the order: it names at most maxPseudoHeaders
 // pseudo-headers, each up to maxPseudoHeaderName bytes.
@@ -226,17 +228,12 @@ func (p *Preface) decodeHeaderBlock(block []byte) {
 	h := p.Headers
 	h.Fields = []HeaderField{}
 	h.PseudoHeaderOrder = []string{}
-	size := 0
+	fields := fieldLists{}
 	dec := hpack.NewDecoder(4096, func(f hpack.HeaderField) {
 		if strings.HasPrefix(f.Name, ":") && len(h.PseudoHeaderOrder) < maxPseudoHeaders {
 			h.PseudoHeaderOrder = append(h.PseudoHeaderOrder, f.Name[:min(len(f.Name), maxPseudoHeaderName)])
 		}
-		size += len(f.Name) + len(f.Value) + 32
-		if len(h.Fields) >= MaxHeaderFields || size > MaxHeaderListSize {
-			h.FieldsOmitted++
-			return
-		}
-		h.Fields = append(h.Fields, HeaderField{Name: f.Name, Value: f.Value})
+		fields.add(HeaderField{Name: f.Name, Value: f.Value})
 	})
 	dec.SetEmitEnabled(true)
 	if _, err := dec.Write(block); err != nil {
@@ -246,11 +243,67 @@ func (p *Preface) decodeHeaderBlock(block []byte) {
 			p.Errors = append(p.Errors, "hpack: "+err.Error())
 		}
 	}
+	h.Fields, h.FieldsOmitted = fields.merge()
 	reps, omitted, err := representations(block)
 	if err != nil {
 		p.Errors = append(p.Errors, "hpack representations: "+err.Error())
 	}
 	h.Representations, h.RepresentationsOmitted = reps, omitted
+}
+
+// fieldLists collects the fields of a header block within MaxHeaderFields and MaxHeaderListSize:
+// its cookies, and the others.
+type fieldLists struct {
+	n       int // fields added
+	cookies fieldList
+	others  fieldList
+}
+
+// fieldList is the first fields of one kind, with their places in the block. Once one does not
+// fit, none after it is taken.
+type fieldList struct {
+	fields []HeaderField
+	at     []int
+	size   int // of every field offered
+}
+
+func fieldSize(f HeaderField) int { return len(f.Name) + len(f.Value) + 32 }
+
+func (l *fieldLists) add(f HeaderField) {
+	list := &l.others
+	if f.Name == "cookie" {
+		list = &l.cookies
+	}
+	list.size += fieldSize(f)
+	if len(list.fields) < MaxHeaderFields && list.size <= MaxHeaderListSize {
+		list.fields, list.at = append(list.fields, f), append(list.at, l.n)
+	}
+	l.n++
+}
+
+// merge returns the fields that are kept, in the block's order, and how many are not.
+func (l *fieldLists) merge() (kept []HeaderField, omitted int) {
+	size := 0
+	for _, f := range l.others.fields {
+		size += fieldSize(f)
+	}
+	kept = make([]HeaderField, 0, len(l.others.fields)+len(l.cookies.fields))
+	cookies := 0 // that fit beside the others
+	for _, f := range l.cookies.fields {
+		if size += fieldSize(f); size > MaxHeaderListSize || len(l.others.fields)+cookies >= MaxHeaderFields {
+			break
+		}
+		cookies++
+	}
+	next := 0 // of the others
+	for i, f := range l.cookies.fields[:cookies] {
+		for ; next < len(l.others.fields) && l.others.at[next] < l.cookies.at[i]; next++ {
+			kept = append(kept, l.others.fields[next])
+		}
+		kept = append(kept, f)
+	}
+	kept = append(kept, l.others.fields[next:]...)
+	return kept, l.n - len(kept)
 }
 
 // representations lists how the fields of an HPACK block are encoded, without decoding strings:

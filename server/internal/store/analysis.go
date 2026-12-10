@@ -156,8 +156,6 @@ func feedDay(t time.Time) time.Time { return t.UTC().Truncate(24 * time.Hour) }
 // per UTC day. The number is taken and the item appended in one atomic backend step, so processes
 // sharing a backend append in sequence order; Feed orders by sequence number in any case.
 func (s *Store) AppendFeed(ctx context.Context, item FeedItem) error {
-	s.feedMu.Lock()
-	defer s.feedMu.Unlock()
 	now := s.now()
 	if item.At.IsZero() {
 		item.At = now
@@ -181,8 +179,6 @@ func (s *Store) AppendFeed(ctx context.Context, item FeedItem) error {
 // appends in one step), and an item numbered later, which may land in a list already read, comes
 // with a later page instead of being passed over.
 func (s *Store) Feed(ctx context.Context, cursor string, limit int) ([]FeedItem, string, error) {
-	s.feedMu.Lock()
-	defer s.feedMu.Unlock()
 	high, err := s.feedCount(ctx)
 	if err != nil {
 		return nil, "", err

@@ -63,32 +63,16 @@ type Segment struct {
 	GrantedPermissions []string                `json:"grantedPermissions,omitempty"`
 }
 
-// PlanRecord is an issued collection plan.
-type PlanRecord struct {
-	PlanID     string    `json:"planId"`
-	SID        string    `json:"sid"`
-	BrowserKey string    `json:"browserKey"`
-	Mode       string    `json:"mode"`
-	Reason     string    `json:"reason"`
-	Collect    []string  `json:"collect"`
-	EnvDigest  string    `json:"envDigest"`
-	IssuedAt   time.Time `json:"issuedAt"`
-}
-
-// SignalState records when a browser last delivered a signal (dedup layer 1).
+// SignalState records when a session last delivered a signal (dedup layer 1).
 type SignalState struct {
 	CollectedAt time.Time `json:"collectedAt"`
 	Version     int       `json:"version"`
-	SID         string    `json:"sid"`
 	// Outcome is "ok", "error" or "skipped:<reason>".
 	Outcome string `json:"outcome"`
 }
 
-// BrowserState is the per-browser collection state that plans are computed from.
-type BrowserState struct {
-	Key          string                 `json:"key"`
-	EnvDigest    string                 `json:"envDigest"`
-	ConsentLevel string                 `json:"consentLevel"`
-	UpdatedAt    time.Time              `json:"updatedAt"`
-	Signals      map[string]SignalState `json:"signals"`
+// CollectionState is what a session has collected, which its plans are computed from.
+type CollectionState struct {
+	EnvDigest string                 `json:"envDigest"`
+	Signals   map[string]SignalState `json:"signals"`
 }

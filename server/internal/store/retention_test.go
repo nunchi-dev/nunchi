@@ -26,17 +26,14 @@ func TestDeleteSession(t *testing.T) {
 		}
 		_ = s.CommitSegment(ctx, sid, Segment{PayloadID: "0192f4a1-7b3c-7e2d-9a10-5c6d7e8f9a0b", PlanID: "p_plan_0001", Nonce: nonce})
 		_ = s.SetFollowUpNonce(ctx, sid, "0192f4a1-7b3c-7e2d-9a10-5c6d7e8f9a0b", "n_follow_up_01")
-		_ = s.SavePlan(ctx, PlanRecord{PlanID: "p_plan_0001", SID: sid})
-		_ = s.SavePlan(ctx, PlanRecord{PlanID: "p_plan_0002", SID: sid}) // issued, never used by a payload
 		for _, c := range []string{"c_exclusive_01", "c_shared_0001"} {
 			_ = s.OpenConn(ctx, Conn{ID: c, Transport: "tcp"})
 			_ = s.BindConn(ctx, c, sid)
 		}
 		_ = s.BindConn(ctx, "c_shared_0001", other)
-		_ = s.BindBrowser(ctx, sid, "b_browser_01")
-		_ = s.UpdateBrowser(ctx, "b_browser_01", "env", "T1", map[string]SignalState{
-			"env.navigator": {SID: sid}, "env.screen": {SID: other},
-		})
+		for _, id := range []string{sid, other} {
+			_ = s.UpdateCollected(ctx, id, "env", map[string]SignalState{"env.navigator": {Version: 1}})
+		}
 		_ = s.SetContribution(ctx, sid, true)
 		_ = s.SetBundle(ctx, sid, "aa")
 		_ = s.SetAnalysis(ctx, sid, Analysis{Inputs: "i", Anomalies: "dd"})
@@ -73,10 +70,8 @@ func TestDeleteSession(t *testing.T) {
 			"token":    func() bool { _, ok, _ := s.TokenSession(ctx, token); return !ok },
 			"nonce":    func() bool { _, ok, _ := s.NonceSession(ctx, nonce); return !ok },
 			"segments": func() bool { segs, _ := s.Segments(ctx, sid); return len(segs) == 0 },
-			"plans": func() bool {
-				_, a, _ := s.Plan(ctx, "p_plan_0001")
-				_, b, _ := s.Plan(ctx, "p_plan_0002")
-				return !a && !b
+			"collection state": func() bool {
+				return !keyExists(s.b, sessKey(sid, ":collected")) && !keyExists(s.b, sessKey(sid, ":collected-signals"))
 			},
 			"follow-up nonce": func() bool { _, ok, _ := s.FollowUpNonce(ctx, sid, "0192f4a1-7b3c-7e2d-9a10-5c6d7e8f9a0b"); return !ok },
 			"exclusive conn":  func() bool { _, ok, _ := s.ConnRecord(ctx, "c_exclusive_01"); return !ok },
@@ -98,8 +93,8 @@ func TestDeleteSession(t *testing.T) {
 		if rec, ok, _ := s.ConnRecord(ctx, "c_shared_0001"); !ok || slices.Contains(rec.Sessions, sid) || !slices.Contains(rec.Sessions, other) {
 			t.Errorf("shared connection = %+v, %v", rec, ok)
 		}
-		if st, ok, _ := s.Browser(ctx, "b_browser_01"); !ok || len(st.Signals) != 1 || st.Signals["env.screen"].SID != other {
-			t.Errorf("browser state = %+v, %v", st, ok)
+		if st, ok, _ := s.Collected(ctx, other); !ok || len(st.Signals) != 1 {
+			t.Errorf("the other session's collection state = %+v, %v", st, ok)
 		}
 		if _, ok, _ := s.Session(ctx, other); !ok {
 			t.Error("the other session was deleted")

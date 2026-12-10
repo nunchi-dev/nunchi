@@ -1,0 +1,79 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:nunchi:schema:plan-request:1",
+  "title": "Nunchi collection plan request (SDK to server)",
+  "description": "Sent before collecting so that the server can skip signals it already holds for this browser. See docs/specs/dedup.md.",
+  "type": "object",
+  "required": ["planRequestVersion", "sid", "nonce", "sdk", "registryVersion", "envDigest", "env"],
+  "additionalProperties": false,
+  "properties": {
+    "planRequestVersion": { "const": 1 },
+    "sid": { "type": "string", "minLength": 8, "maxLength": 128 },
+    "nonce": { "type": "string", "minLength": 8, "maxLength": 128 },
+    "sdk": { "$ref": "#/$defs/build" },
+    "registryVersion": { "type": "string", "pattern": "^\\d+\\.\\d+\\.\\d+$" },
+    "consentLevel": { "enum": ["T0", "T1", "T2", "T3", "T4"] },
+    "envDigest": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$",
+      "description": "Lowercase hex SHA-256 of the canonical JSON of env (sorted keys, no whitespace)."
+    },
+    "env": { "$ref": "#/$defs/envSummary" },
+    "lastPlanId": {
+      "type": "string",
+      "minLength": 8,
+      "maxLength": 128,
+      "description": "Plan this browser followed last, when the SDK remembers one."
+    }
+  },
+  "$defs": {
+    "build": {
+      "type": "object",
+      "required": ["version", "buildHash"],
+      "additionalProperties": false,
+      "properties": {
+        "version": { "type": "string" },
+        "buildHash": { "type": "string" }
+      }
+    },
+    "envSummary": {
+      "type": "object",
+      "description": "Low-cost environment summary that decides whether stored signals are still valid.",
+      "required": [
+        "userAgent",
+        "platform",
+        "languages",
+        "timeZone",
+        "screen",
+        "devicePixelRatio",
+        "hardwareConcurrency"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "userAgent": { "type": "string", "maxLength": 1024 },
+        "uaBrands": {
+          "type": "array",
+          "maxItems": 16,
+          "items": { "type": "string", "maxLength": 128 },
+          "description": "UA-CH brands as brand/majorVersion, in the reported order."
+        },
+        "platform": { "type": "string", "maxLength": 128 },
+        "languages": {
+          "type": "array",
+          "maxItems": 32,
+          "items": { "type": "string", "maxLength": 64 }
+        },
+        "timeZone": { "type": "string", "maxLength": 64 },
+        "screen": {
+          "type": "array",
+          "minItems": 3,
+          "maxItems": 3,
+          "items": { "type": "integer", "minimum": 0 },
+          "description": "[width, height, colorDepth] in CSS pixels and bits."
+        },
+        "devicePixelRatio": { "type": "number", "exclusiveMinimum": 0 },
+        "hardwareConcurrency": { "type": "integer", "minimum": 0 }
+      }
+    }
+  }
+}

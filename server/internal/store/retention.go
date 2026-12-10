@@ -2,7 +2,6 @@ package store
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -202,11 +201,10 @@ func (s *Store) ForgetLiveBundle(ctx context.Context, sid string) error {
 	return s.b.RemoveMembers(ctx, liveBundlesKey, sid)
 }
 
-// DeleteSession removes everything the store keeps for a session: its record and token, segments
-// and payload claims, plans, nonces and their observations, its analysis, bundle pointer and
-// retention record. A connection is deleted when no other session uses it, listed or not. The
-// session's entries leave the browser's collection state, so a later plan does not skip signals whose evidence is
-// gone. Blobs are content-addressed and shared; the ingest service collects the unreferenced ones.
+// DeleteSession removes everything the store keeps for a session: its record and tokens, segments
+// and payload claims, what it collected, nonces and their observations, its analysis, bundle
+// pointer and retention record. A connection is deleted when no other session uses it, listed or
+// not. Blobs are content-addressed and shared; the ingest service collects the unreferenced ones.
 //
 // The deletion files the session for the next retention sweep and then marks it (Deleting): from
 // the mark on, the session is gone for everything that stores. So a deletion that stops at any
@@ -241,17 +239,13 @@ func (s *Store) deleteMarked(ctx context.Context, sid string) error {
 	if err != nil {
 		return err
 	}
-	plans, err := s.b.Members(ctx, sessKey(sid, ":plans"))
-	if err != nil {
-		return err
-	}
 	var keys []string
 	revisit, err := s.deleteRevisit(ctx, sid)
 	if err != nil {
 		return err
 	}
 	keys = append(keys, revisit...)
-	for _, suffix := range []string{"", deletingSuffix, ":analysis", ":analysis:previous", ":binding", ":blobs-received", ":blobs-rejected", ":browser", ":bundle", ":conns", ":contributes", ":dropped-kinds", ":nonces", ":notes", ":obs", ":obsbytes", ":obscount", ":plans", ":replaced-by", ":retain", ":revisit", ":segments", ":tokens"} {
+	for _, suffix := range []string{"", deletingSuffix, ":analysis", ":analysis:previous", ":binding", ":blobs-received", ":blobs-rejected", ":bundle", ":collected", ":collected-signals", ":conns", ":contributes", ":dropped-kinds", ":nonces", ":notes", ":obs", ":obsbytes", ":obscount", ":replaced-by", ":retain", ":revisit", ":segments", ":tokens"} {
 		keys = append(keys, sessKey(sid, suffix))
 	}
 	dropped, err := s.b.Members(ctx, sessKey(sid, ":dropped-kinds"))
@@ -263,16 +257,10 @@ func (s *Store) deleteMarked(ctx context.Context, sid string) error {
 	}
 	for _, seg := range segs {
 		keys = append(keys, sessKey(sid, ":payload:"+part(seg.PayloadID)), sessKey(sid, ":next:"+part(seg.PayloadID)))
-		if seg.PlanID != "" {
-			plans = append(plans, seg.PlanID)
-		}
 	}
 	var records []string // of its nonces
 	for _, n := range nonces {
 		records = append(records, nonceKey(n, ""), nonceKey(n, ":obs"), nonceKey(n, ":use"), nonceKey(n, ":late"), nonceKey(n, ":obscount"), nonceKey(n, ":obsbytes"))
-	}
-	for _, id := range plans {
-		keys = append(keys, "plan:"+part(id))
 	}
 	tokens, err := s.b.Members(ctx, sessKey(sid, ":tokens"))
 	if err != nil {
@@ -314,7 +302,7 @@ func (s *Store) deleteMarked(ctx context.Context, sid string) error {
 	for _, id := range slices.Compact(conns) {
 		step(s.leaveConn(ctx, id, sid))
 	}
-	step(errors.Join(s.forgetBrowserSignals(ctx, sid), s.ClearPending(ctx, sid), s.ForgetAnomalySession(ctx, sid), s.ForgetLiveBundle(ctx, sid)))
+	step(errors.Join(s.ClearPending(ctx, sid), s.ForgetAnomalySession(ctx, sid), s.ForgetLiveBundle(ctx, sid)))
 	if len(errs) > 0 {
 		return errors.Join(errs...)
 	}
@@ -327,31 +315,6 @@ func (s *Store) del(ctx context.Context, keys []string) error {
 		return nil
 	}
 	return s.b.Del(ctx, keys...)
-}
-
-// forgetBrowserSignals drops the signal states that a session contributed to its browser's
-// collection state, and the state itself when nothing is left.
-func (s *Store) forgetBrowserSignals(ctx context.Context, sid string) error {
-	key, ok, err := s.SessionBrowser(ctx, sid)
-	if err != nil || !ok {
-		return err
-	}
-	signalsKey := "browser:" + part(key) + ":signals"
-	fields, err := s.b.Fields(ctx, signalsKey)
-	if err != nil {
-		return err
-	}
-	var drop []string
-	for id, raw := range fields {
-		var st SignalState
-		if json.Unmarshal(raw, &st) == nil && st.SID == sid {
-			drop = append(drop, id)
-		}
-	}
-	if len(drop) == len(fields) {
-		return s.b.Del(ctx, "browser:"+part(key), signalsKey)
-	}
-	return s.b.DelFields(ctx, signalsKey, drop...)
 }
 
 const stateEpochKey = "state:epoch"

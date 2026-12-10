@@ -11,7 +11,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/nunchi-dev/nunchi/server/internal/canonjson"
@@ -36,8 +35,7 @@ type Options struct {
 	// window and its grace: a nonce that took probe observations is closed by the server at that
 	// point (ProbeWindow), not by its expiry.
 	NonceTTL time.Duration
-	// StateTTL keeps plans and per-browser collection state (default 45 days, longer than the
-	// 30-day refresh interval of S signals).
+	// StateTTL keeps statistics documents (default 45 days).
 	StateTTL time.Duration
 	// RetainTTL keeps the pointer from a session to its latest bundle manifest (default 30 days,
 	// the raw-data retention of plan §11).
@@ -80,10 +78,9 @@ func (o Options) withDefaults() Options {
 
 // Store is the capture server's correlation state over a Backend and a Blobs store.
 type Store struct {
-	b      Backend
-	blobs  Blobs
-	opt    Options
-	feedMu sync.Mutex // orders feed appends and reads in this process
+	b     Backend
+	blobs Blobs
+	opt   Options
 }
 
 var _ Recorder = (*Store)(nil)
@@ -624,6 +621,16 @@ func (s *Store) SettleNonce(ctx context.Context, nonce string) (NonceInfo, bool,
 	return st, true, err
 }
 
+// PayloadClaim returns what a request that sends a payload again finds: Duplicate or InFlight. ok
+// is false for a payload that no request claimed.
+func (s *Store) PayloadClaim(ctx context.Context, sid, payloadID string) (c Claim, ok bool, err error) {
+	v, ok, err := s.b.Get(ctx, sessKey(sid, ":payload:"+part(payloadID)))
+	if err != nil || !ok {
+		return 0, false, err
+	}
+	return claimState(v), true, nil
+}
+
 // ReleasePayload forgets a pending claim whose payload could not be stored, so that a retry
 // succeeds. A committed claim stays: forgetting it would let a retry store a second segment.
 func (s *Store) ReleasePayload(ctx context.Context, sid, payloadID string) error {
@@ -789,6 +796,16 @@ func (s *Store) AddCapture(ctx context.Context, connID, kind, mediaType string, 
 		return Capture{}, err
 	}
 	return c, s.b.Append(ctx, connKey(connID, ":captures"), ttl, mustJSON(c))
+}
+
+// RefuseCapture counts a capture of a connection that is not stored (ConnRecord.Dropped).
+func (s *Store) RefuseCapture(ctx context.Context, connID string) error {
+	ttl, err := s.connTTL(ctx, connID)
+	if err != nil {
+		return err
+	}
+	_, err = s.b.Incr(ctx, connKey(connID, ":dropped"), ttl)
+	return err
 }
 
 // dropConn counts a capture (kind "") or an observation of a kind that a connection's budgets
@@ -1693,37 +1710,6 @@ func (s *Store) SealableObservations(ctx context.Context, sid string) (obs []Obs
 	return out, held, nil
 }
 
-// SavePlan stores an issued plan.
-func (s *Store) SavePlan(ctx context.Context, p PlanRecord) error {
-	if err := s.b.Set(ctx, "plan:"+part(p.PlanID), mustJSON(p), s.opt.StateTTL); err != nil {
-		return err
-	}
-	if p.SID == "" {
-		return nil
-	}
-	return s.b.AddMembers(ctx, sessKey(p.SID, ":plans"), s.opt.StateTTL, p.PlanID)
-}
-
-// Plan returns an issued plan.
-func (s *Store) Plan(ctx context.Context, planID string) (PlanRecord, bool, error) {
-	return getJSON[PlanRecord](ctx, s.b, "plan:"+part(planID))
-}
-
-// SessionBrowser returns the browser key a session is linked to.
-func (s *Store) SessionBrowser(ctx context.Context, sid string) (string, bool, error) {
-	v, ok, err := s.b.Get(ctx, sessKey(sid, ":browser"))
-	return string(v), ok, err
-}
-
-// BindBrowser links a session to a browser key.
-func (s *Store) BindBrowser(ctx context.Context, sid, key string) error {
-	ttl, err := s.sessionTTL(ctx, sid)
-	if err != nil {
-		return err
-	}
-	return s.b.Set(ctx, sessKey(sid, ":browser"), []byte(key), ttl)
-}
-
 // keepSession extends the keys of a session, of its bound connections and of its nonces to ttl
 // once its retention grew past SessionTTL, so that evidence written earlier lives as long as the
 // retention promises.
@@ -1731,7 +1717,7 @@ func (s *Store) keepSession(ctx context.Context, sid string, ttl time.Duration) 
 	if ttl <= s.evidenceTTL() {
 		return nil // every key was written with at least evidenceTTL
 	}
-	for _, suffix := range []string{"", ":segments", ":binding", ":conns", ":nonces", ":notes", ":obs", ":obscount", ":obsbytes", ":dropped-kinds", ":browser", ":blobs-received", ":blobs-rejected"} {
+	for _, suffix := range []string{"", ":segments", ":binding", ":conns", ":nonces", ":notes", ":obs", ":obscount", ":obsbytes", ":dropped-kinds", ":collected", ":collected-signals", ":blobs-received", ":blobs-rejected"} {
 		if err := s.b.Expire(ctx, sessKey(sid, suffix), ttl); err != nil {
 			return err
 		}
@@ -1784,42 +1770,44 @@ func (s *Store) keepSession(ctx context.Context, sid string, ttl time.Duration) 
 	return nil
 }
 
-// Browser returns the collection state of a browser.
-func (s *Store) Browser(ctx context.Context, key string) (BrowserState, bool, error) {
-	st, ok, err := getJSON[BrowserState](ctx, s.b, "browser:"+part(key))
+// Collected returns what a session has collected; ok is false before its first payload.
+func (s *Store) Collected(ctx context.Context, sid string) (CollectionState, bool, error) {
+	digest, ok, err := s.b.Get(ctx, sessKey(sid, ":collected"))
 	if err != nil || !ok {
-		return st, ok, err
+		return CollectionState{}, false, err
 	}
-	fields, err := s.b.Fields(ctx, "browser:"+part(key)+":signals")
+	fields, err := s.b.Fields(ctx, sessKey(sid, ":collected-signals"))
 	if err != nil {
-		return st, false, err
+		return CollectionState{}, false, err
 	}
-	st.Signals = make(map[string]SignalState, len(fields))
+	st := CollectionState{EnvDigest: string(digest), Signals: make(map[string]SignalState, len(fields))}
 	for id, raw := range fields {
 		var sig SignalState
 		if err := json.Unmarshal(raw, &sig); err != nil {
-			return st, false, fmt.Errorf("store: decode signal state %s: %w", id, err)
+			return CollectionState{}, false, fmt.Errorf("store: decode signal state %s: %w", id, err)
 		}
 		st.Signals[id] = sig
 	}
 	return st, true, nil
 }
 
-// UpdateBrowser records a browser's environment digest and consent level and merges the given
-// signal states into its collection state.
-func (s *Store) UpdateBrowser(ctx context.Context, key, envDigest, consentLevel string, signals map[string]SignalState) error {
-	st := BrowserState{Key: key, EnvDigest: envDigest, ConsentLevel: consentLevel, UpdatedAt: s.now()}
-	if err := s.b.Set(ctx, "browser:"+part(key), mustJSON(st), s.opt.StateTTL); err != nil {
+// UpdateCollected records the environment digest of a session's latest payload and merges the
+// given signal states into what the session has collected.
+func (s *Store) UpdateCollected(ctx context.Context, sid, envDigest string, signals map[string]SignalState) error {
+	ttl, err := s.sessionTTL(ctx, sid)
+	if err != nil {
 		return err
 	}
-	fields := make(map[string][]byte, len(signals))
-	for id, sig := range signals {
-		fields[id] = mustJSON(sig)
+	if len(signals) > 0 {
+		fields := make(map[string][]byte, len(signals))
+		for id, sig := range signals {
+			fields[id] = mustJSON(sig)
+		}
+		if err := s.b.SetFields(ctx, sessKey(sid, ":collected-signals"), ttl, fields); err != nil {
+			return err
+		}
 	}
-	if len(fields) == 0 {
-		return s.b.Expire(ctx, "browser:"+part(key)+":signals", s.opt.StateTTL)
-	}
-	return s.b.SetFields(ctx, "browser:"+part(key)+":signals", s.opt.StateTTL, fields)
+	return s.b.Set(ctx, sessKey(sid, ":collected"), []byte(envDigest), ttl)
 }
 
 // SetBundle points a session at its latest bundle manifest (a digest in Blobs).

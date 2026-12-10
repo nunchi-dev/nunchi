@@ -1,0 +1,126 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:nunchi:schema:env-spec:1",
+  "title": "Nunchi environment spec",
+  "description": "Declares a reproducible collection environment (pinned emulator, simulator or real lab device). See repro/README.md.",
+  "type": "object",
+  "required": ["specVersion", "name", "runner", "os", "browser"],
+  "additionalProperties": false,
+  "properties": {
+    "specVersion": { "const": 1 },
+    "name": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]*$" },
+    "runner": { "enum": ["docker-playwright", "android-avd", "ios-sim", "real-device"] },
+    "os": {
+      "type": "object",
+      "required": ["family", "version", "arch"],
+      "additionalProperties": false,
+      "properties": {
+        "family": { "enum": ["windows", "macos", "linux", "android", "ios", "ipados", "chromeos"] },
+        "version": { "type": "string" },
+        "arch": { "enum": ["x86_64", "arm64"] }
+      }
+    },
+    "browser": {
+      "type": "object",
+      "required": ["name", "version"],
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "enum": [
+            "chromium",
+            "chrome",
+            "edge",
+            "firefox",
+            "webkit",
+            "safari",
+            "brave",
+            "samsung-internet",
+            "whale",
+            "opera",
+            "tor"
+          ]
+        },
+        "version": { "type": "string" },
+        "channel": { "type": "string" }
+      }
+    },
+    "locale": { "type": "string", "description": "BCP 47 language tag." },
+    "timezone": { "type": "string", "description": "IANA time zone name." },
+    "fontsProfile": { "type": "string", "description": "Named font set installed in the image." },
+    "gpuBackend": { "enum": ["swiftshader", "llvmpipe", "hardware"] },
+    "screen": {
+      "type": "object",
+      "required": ["width", "height", "devicePixelRatio"],
+      "additionalProperties": false,
+      "properties": {
+        "width": { "type": "integer", "minimum": 1 },
+        "height": { "type": "integer", "minimum": 1 },
+        "devicePixelRatio": { "type": "number", "exclusiveMinimum": 0 },
+        "colorDepth": { "type": "integer", "minimum": 1 },
+        "availInsets": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "top": { "type": "integer", "minimum": 0 },
+            "right": { "type": "integer", "minimum": 0 },
+            "bottom": { "type": "integer", "minimum": 0 },
+            "left": { "type": "integer", "minimum": 0 }
+          }
+        }
+      }
+    },
+    "theme": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "colorScheme": { "enum": ["light", "dark"] },
+        "accentColor": { "type": "string" }
+      }
+    },
+    "image": {
+      "type": "object",
+      "description": "Container image that pins the environment (runner docker-playwright).",
+      "required": ["ref"],
+      "additionalProperties": false,
+      "properties": {
+        "ref": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Image reference: repository and tag, without a digest."
+        },
+        "digest": {
+          "type": "string",
+          "pattern": "^sha256:[a-f0-9]{64}$",
+          "description": "Content digest that pins ref (image index or manifest digest)."
+        }
+      }
+    },
+    "hardware": {
+      "type": "object",
+      "description": "Hardware the browser sees.",
+      "additionalProperties": false,
+      "properties": {
+        "cpus": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "CPUs visible to the browser (navigator.hardwareConcurrency); runners pin them, for example with a CPU affinity set."
+        },
+        "memoryGiB": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "description": "Physical memory in GiB. Recorded, not pinned: navigator.deviceMemory follows the host."
+        }
+      }
+    },
+    "extensions": { "type": "array", "uniqueItems": true, "items": { "type": "string" } },
+    "network": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "latencyMs": { "type": "number", "minimum": 0 },
+        "proxy": { "type": "string" }
+      }
+    },
+    "notes": { "type": "string" }
+  }
+}
