@@ -264,8 +264,9 @@ func (s *MemoryBlobs) Size(_ context.Context, digest string) (int64, bool, error
 // is also stored whole: storing it whole removes the list.
 //
 // A blob's stored time is its file's modification time. Now, when set, is the clock that stores
-// and touches set it to. Stores and touches share mu; DeleteIfOlder holds it alone, so its check
-// and removal are one step against them.
+// and touches set it to. Stores and touches share mu while they date a file or put it in its
+// place; DeleteIfOlder holds it alone, so its check and removal are one step against them. No one
+// reads, hashes or writes content under it: every store would wait for that.
 type FSBlobs struct {
 	dir string
 	Now func() time.Time
@@ -327,8 +328,6 @@ func (s *FSBlobs) readCatalog(digest string) (catalog, bool, error) {
 // PutConcat implements Blobs. It reads the parts once to compute the digest, checking each, and
 // writes a small parts list, never a copy of their bytes.
 func (s *FSBlobs) PutConcat(ctx context.Context, parts []string) (string, int64, error) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
 	h := sha256.New()
 	var size int64
 	for _, p := range parts {
@@ -347,27 +346,32 @@ func (s *FSBlobs) PutConcat(ctx context.Context, parts []string) (string, int64,
 		size += n
 	}
 	digest := hex.EncodeToString(h.Sum(nil))
-	now := s.now()
-	if info, err := os.Stat(s.path(digest)); err == nil && info.Size() == size {
-		_ = os.Chtimes(s.path(digest), now, now) // stored whole already: refresh it like Put does
-		return digest, size, nil
-	}
 	data, err := json.Marshal(catalog{Size: size, Parts: parts})
 	if err != nil {
 		return "", 0, err
 	}
+	if info, err := os.Stat(s.path(digest)); err == nil && info.Size() == size && s.date(s.path(digest)) == nil {
+		return digest, size, nil // stored whole already: refreshed like Put does
+	}
 	// The parts are stored again with their list: a list younger than its parts would outlive
 	// them, and name blobs that a collection deleted.
 	for _, p := range parts {
-		if err := os.Chtimes(s.path(p), now, now); err != nil {
+		if err := s.date(s.path(p)); err != nil {
 			return "", 0, fmt.Errorf("store: part %s: %w", p, err)
 		}
 	}
-	if cat := s.path(digest) + catSuffix; intact(cat, data) {
-		_ = os.Chtimes(cat, now, now)
-		return digest, size, nil
+	if cat := s.path(digest) + catSuffix; !intact(cat, data) || s.date(cat) != nil {
+		return digest, size, s.writeFile(cat, digest, data)
 	}
-	return digest, size, s.writeFile(s.path(digest)+catSuffix, digest, data, now)
+	return digest, size, nil
+}
+
+// date makes the stored time of a file now. It fails when the file is gone.
+func (s *FSBlobs) date(path string) error {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	now := s.now()
+	return os.Chtimes(path, now, now)
 }
 
 // hashPart adds the content of a stored part to h and checks it against its digest.
@@ -407,22 +411,19 @@ func (s *FSBlobs) Parts(_ context.Context, digest string) ([]string, bool, error
 // Put implements Blobs.
 func (s *FSBlobs) Put(_ context.Context, content []byte) (string, error) {
 	d := Digest(content)
-	s.mu.RLock()
-	defer s.mu.RUnlock()
 	return d, s.write(d, content)
 }
 
-// write stores content whole; the caller holds mu for reading.
+// write stores content whole.
 func (s *FSBlobs) write(digest string, content []byte) error {
 	final := s.path(digest)
-	now := s.now()
-	if intact(final, content) {
-		_ = os.Chtimes(final, now, now) // stored again: young enough to survive collection
-	} else if err := s.writeFile(final, digest, content, now); err != nil {
-		// Missing, or damaged (a crash before the data reached the disk, or any other
-		// corruption): writeFile writes it (again) through a synced temporary file, so a
-		// repeated store repairs it.
-		return err
+	// Stored again, it is dated: young enough to survive collection. Missing, or damaged (a crash
+	// before the data reached the disk, or any other corruption), it is written (again) through a
+	// synced temporary file, so a repeated store repairs it.
+	if !intact(final, content) || s.date(final) != nil {
+		if err := s.writeFile(final, digest, content); err != nil {
+			return err
+		}
 	}
 	// Stored whole now: a parts list of the same content is no longer needed.
 	if err := os.Remove(final + catSuffix); err != nil && !errors.Is(err, fs.ErrNotExist) {
@@ -432,7 +433,7 @@ func (s *FSBlobs) write(digest string, content []byte) error {
 }
 
 // writeFile writes content to final through a synced temporary file and a rename, dated now.
-func (s *FSBlobs) writeFile(final, digest string, content []byte, now time.Time) error {
+func (s *FSBlobs) writeFile(final, digest string, content []byte) error {
 	if err := os.MkdirAll(filepath.Dir(final), 0o700); err != nil {
 		return err
 	}
@@ -447,18 +448,25 @@ func (s *FSBlobs) writeFile(final, digest string, content []byte, now time.Time)
 		os.Remove(tmp.Name())
 		return errors.Join(werr, serr, cerr)
 	}
-	if err := os.Chtimes(tmp.Name(), now, now); err != nil {
+	if err := s.place(tmp.Name(), final); err != nil {
 		os.Remove(tmp.Name())
-		return err
-	}
-	if err := os.Rename(tmp.Name(), final); err != nil {
-		os.Remove(tmp.Name())
-		if intact(final, content) {
+		if intact(final, content) && s.date(final) == nil {
 			return nil // a concurrent writer stored the same content
 		}
 		return err
 	}
 	return syncDir(filepath.Dir(final))
+}
+
+// place gives a temporary file its name, dated now.
+func (s *FSBlobs) place(tmp, final string) error {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	now := s.now()
+	if err := os.Chtimes(tmp, now, now); err != nil {
+		return err
+	}
+	return os.Rename(tmp, final)
 }
 
 // intact reports whether the file at path holds exactly content.
@@ -490,8 +498,6 @@ func (s *FSBlobs) PutStream(_ context.Context, want string, r io.Reader, max int
 	if err != nil {
 		return 0, err
 	}
-	s.mu.RLock()
-	defer s.mu.RUnlock()
 	return int64(len(content)), s.write(want, content)
 }
 

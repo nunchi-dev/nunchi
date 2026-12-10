@@ -267,7 +267,7 @@ func serve(args []string) error {
 		return err
 	}
 	fcfg := front.Config{TLSConfig: tlsCfg, Handler: mux, Recorder: st, OnOpen: svc.TrackConn, OnClose: svc.ForgetConn,
-		Admit: svc.AdmitConn, Captured: svc.ChargeCapture, Logger: log}
+		Admit: svc.AdmitConn, AdmitCapture: svc.AdmitCapture, Logger: log}
 	if ipIntel != nil {
 		fcfg.IPIntel = ipIntel
 	}
@@ -474,6 +474,7 @@ func openStore(f serveFlags) (*store.Store, func(), error) {
 	if err != nil {
 		return nil, nil, err
 	}
+	ropt.ContextTimeoutEnabled = true // a deadline of a request's context holds for Redis, too
 	client := redis.NewClient(ropt)
 	pctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()

@@ -307,7 +307,7 @@ func tlsValue(ev *evidenceView) object {
 		case hasFile(ev.manifest, "network/tls-clienthello"): // its record is over MaxConnEntryBytes
 			return missingValue("unavailable", "the TLS ClientHello is too large to show; its bytes are kept in the bundle", signal)
 		}
-		return missingValue("unavailable", "no TLS ClientHello (a cleartext connection)", signal)
+		return missingValue("unavailable", "no TLS ClientHello was recorded", signal)
 	}
 	var ch tlscap.Raw
 	data, _ := json.Marshal(raw)

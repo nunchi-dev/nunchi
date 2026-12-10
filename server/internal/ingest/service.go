@@ -95,7 +95,9 @@ type Rates struct {
 	HeldPerPrefix     int64
 	TimePerPrefix     time.Duration
 	// The connections of a client prefix: that are open at once in this process, that it opens in
-	// a minute, and the bytes of their captures per StoredWindow (AdmitConn).
+	// a minute (AdmitConn), and the bytes of their captures per StoredWindow (AdmitCapture).
+	// Visits must reach SessionPerPrefix first. A visit has at most two connections, which end 30 s
+	// after it (front), so about 880 visits a minute reach ConnsPerPrefix, and 1,200 the other.
 	ConnsPerPrefix    int
 	NewConnsPerPrefix int
 	CapturedPerPrefix int64
@@ -119,7 +121,7 @@ func DefaultRates() Rates {
 		Window: time.Minute, PlanPerSession: 10, PayloadPerSession: 20, BlobPerSession: 128,
 		SessionPerPrefix: 600, PlanPerPrefix: 1200, PayloadPerPrefix: 2400,
 		RequestsPerPrefix: 12_000, HeldPerPrefix: 64 * mib, TimePerPrefix: 30 * time.Second,
-		ConnsPerPrefix: 512, NewConnsPerPrefix: 1200, CapturedPerPrefix: 256 * mib,
+		ConnsPerPrefix: 1024, NewConnsPerPrefix: 2400, CapturedPerPrefix: 256 * mib,
 		StoredPerPrefix: 1024 * mib, StoredWindow: time.Hour,
 		ReportPerSession: 120, DemoPerSession: 30, SessionPerSession: 30,
 	}
@@ -314,15 +316,16 @@ func (s *Service) now() time.Time { return s.cfg.Now().UTC() }
 
 // Register adds the collection API to mux.
 func (s *Service) Register(mux *http.ServeMux) {
-	mux.Handle("POST /session", s.cors(http.HandlerFunc(s.handleSession)))
+	counted := func(next http.HandlerFunc) http.Handler {
+		return s.cors(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { s.counted(w, r, s.respondErr, next) }))
+	}
+	mux.Handle("POST /session", counted(s.handleSession))
 	mux.Handle("POST /plan", s.cors(http.HandlerFunc(s.handlePlan)))
-	mux.Handle("POST /collect", s.cors(http.HandlerFunc(s.handleCollect)))
-	mux.Handle("PUT /blobs/{sha256}", s.cors(http.HandlerFunc(s.handleBlob)))
-	mux.Handle("GET /conn", s.cors(http.HandlerFunc(s.handleConn)))
+	mux.Handle("POST /collect", counted(s.handleCollect))
+	mux.Handle("PUT /blobs/{sha256}", counted(s.handleBlob))
+	mux.Handle("GET /conn", counted(s.handleConn))
 	s.registerDemo(mux)
-	mux.Handle("OPTIONS /", s.cors(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusNoContent)
-	})))
+	mux.Handle("OPTIONS /", counted(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) }))
 }
 
 // cors answers allowed cross-origin requests with credentials. Every such answer exposes
@@ -344,7 +347,7 @@ func (s *Service) cors(next http.Handler) http.Handler {
 			}
 		}
 		w.Header().Set("Cache-Control", "no-store")
-		s.counted(w, r, s.respondErr, next)
+		next.ServeHTTP(w, r)
 	})
 }
 

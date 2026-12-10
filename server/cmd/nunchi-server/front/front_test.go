@@ -238,7 +238,8 @@ func TestIPIntelIsRecorded(t *testing.T) {
 // admitted ends once, however it was served.
 func TestConnectionsAreAdmitted(t *testing.T) {
 	var open, done, captured, recorded atomic.Int64
-	var refuse atomic.Bool
+	var refuse, keep atomic.Bool
+	keep.Store(true)
 	e := start(t, func(c *front.Config) {
 		c.Admit = func(remote string) (func(), bool) {
 			if !strings.HasPrefix(remote, "127.0.0.1:") {
@@ -250,11 +251,12 @@ func TestConnectionsAreAdmitted(t *testing.T) {
 			open.Add(1)
 			return func() { done.Add(1) }, true
 		}
-		c.Captured = func(remote string, n int) {
-			if !strings.HasPrefix(remote, "127.0.0.1:") || n <= 0 {
-				t.Errorf("a capture of %d bytes from %q", n, remote)
+		c.AdmitCapture = func(_ context.Context, connID, remote string, n int) bool {
+			if !strings.HasPrefix(connID, "c_") || !strings.HasPrefix(remote, "127.0.0.1:") || n <= 0 {
+				t.Errorf("a capture of %d bytes of %q from %q", n, connID, remote)
 			}
-			captured.Add(int64(n))
+			captured.Add(1)
+			return keep.Load()
 		}
 		onOpen := c.OnOpen
 		c.OnOpen = func(id string) { recorded.Add(1); onOpen(id) }
@@ -289,6 +291,17 @@ func TestConnectionsAreAdmitted(t *testing.T) {
 	if open.Load() != 4 || done.Load() != 4 || recorded.Load() != 4 {
 		t.Errorf("%d connections, %d recorded, %d ended", open.Load(), recorded.Load(), done.Load())
 	}
+	// A connection whose captures are not stored is served all the same.
+	keep.Store(false)
+	h2 = &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}, ForceAttemptHTTP2: true}
+	serve("https://"+e.addr+"/whoami", h2, func() {})
+	_, body := get(t, &http.Client{Transport: h2, Timeout: 10 * time.Second}, "https://"+e.addr+"/conn")
+	if d := connOf(t, body); d.ConnID == "" || d.TLS != nil || d.HTTP2 != nil {
+		t.Errorf("captures are stored: %s", body)
+	}
+	h2.CloseIdleConnections()
+	for deadline := time.Now().Add(5 * time.Second); done.Load() != 5 && time.Now().Before(deadline); time.Sleep(time.Millisecond) {
+	}
 	refuse.Store(true)
 	for _, addr := range []string{e.addr, e.plain} {
 		c, err := net.Dial("tcp", addr)
@@ -302,7 +315,7 @@ func TestConnectionsAreAdmitted(t *testing.T) {
 		}
 		c.Close()
 	}
-	if recorded.Load() != 4 || done.Load() != 4 {
+	if recorded.Load() != 5 || done.Load() != 5 {
 		t.Errorf("%d recorded, %d ended after the refusals", recorded.Load(), done.Load())
 	}
 }

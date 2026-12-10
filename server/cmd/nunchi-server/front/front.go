@@ -63,9 +63,12 @@ type Config struct {
 	OnClose func(connID string)
 	// Admit, when set, is called with the remote address of each connection that a listener
 	// accepts. One that it refuses is closed before anything of it is read or recorded; done is
-	// called when one that it admits is closed. Captured is called with the bytes of each capture.
-	Admit    func(remote string) (done func(), ok bool)
-	Captured func(remote string, n int)
+	// called when one that it admits is closed. The accept loop, which every client shares,
+	// waits for it, so it must not block.
+	Admit func(remote string) (done func(), ok bool)
+	// AdmitCapture, when set, is called before a capture of n bytes of a connection is stored, and
+	// reports whether it is. The connection goes on either way.
+	AdmitCapture func(ctx context.Context, connID, remote string, n int) bool
 
 	MaxClientHello   int
 	MaxH2Capture     int
@@ -91,6 +94,11 @@ type ctxKey int
 
 const tlsStateKey ctxKey = iota
 
+// idleTimeout is how long a connection stays open without a request. A browser keeps the one or
+// two of a visit until then, also when its page is closed, and they count among the open
+// connections of its network (Config.Admit).
+const idleTimeout = 30 * time.Second
+
 // New returns a Server. Call Close or Shutdown to stop its HTTP/1.1 dispatcher.
 func New(cfg Config) (*Server, error) {
 	if cfg.Handler == nil || cfg.Recorder == nil {
@@ -115,7 +123,7 @@ func New(cfg Config) (*Server, error) {
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       60 * time.Second,
 		WriteTimeout:      60 * time.Second,
-		IdleTimeout:       120 * time.Second,
+		IdleTimeout:       idleTimeout,
 		MaxHeaderBytes:    64 << 10,
 		ErrorLog:          slog.NewLogLogger(cfg.Logger.Handler(), slog.LevelDebug),
 		ConnContext: func(ctx context.Context, c net.Conn) context.Context {
@@ -129,7 +137,7 @@ func New(cfg Config) (*Server, error) {
 		},
 	}
 	// The upload buffers are what a connection may send that no handler reads.
-	s.h2 = &http2.Server{IdleTimeout: 120 * time.Second, MaxUploadBufferPerConnection: 256 << 10, MaxUploadBufferPerStream: 256 << 10}
+	s.h2 = &http2.Server{IdleTimeout: idleTimeout, MaxUploadBufferPerConnection: 256 << 10, MaxUploadBufferPerStream: 256 << 10}
 	if err := http2.ConfigureServer(s.h1, s.h2); err != nil { // graceful shutdown reaches HTTP/2 conns
 		return nil, err
 	}
@@ -368,10 +376,10 @@ func (s *Server) storeCapture(ctx context.Context, c net.Conn, id, kind string, 
 }
 
 func (s *Server) addCapture(ctx context.Context, c net.Conn, id, kind string, content []byte, meta any) error {
-	_, err := s.cfg.Recorder.AddCapture(ctx, id, kind, "application/octet-stream", content, meta)
-	if err == nil && s.cfg.Captured != nil {
-		s.cfg.Captured(c.RemoteAddr().String(), len(content))
+	if admit := s.cfg.AdmitCapture; admit != nil && !admit(ctx, id, c.RemoteAddr().String(), len(content)) {
+		return nil
 	}
+	_, err := s.cfg.Recorder.AddCapture(ctx, id, kind, "application/octet-stream", content, meta)
 	return err
 }
 

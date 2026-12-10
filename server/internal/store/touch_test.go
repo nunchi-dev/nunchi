@@ -3,8 +3,10 @@ package store
 import (
 	"context"
 	"os"
+	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -106,5 +108,49 @@ func TestFSBlobsStoredWholeAndAsAList(t *testing.T) {
 	}
 	if _, err := os.Stat(s.path(d) + catSuffix); !os.IsNotExist(err) {
 		t.Errorf("the parts list outlived the whole file: %v", err)
+	}
+}
+
+// A blob that is stored while a collection deletes it is kept, whole or as a part of a list.
+func TestStoresRaceDeletions(t *testing.T) {
+	ctx := context.Background()
+	s, err := NewFSBlobs(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-time.Hour)
+	cutoff := time.Now().Add(-time.Minute)
+	for i := range 200 {
+		part, err := s.Put(ctx, []byte("a part"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		list, _, err := s.PutConcat(ctx, []string{part, part})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, path := range []string{s.path(part), s.path(list) + catSuffix} {
+			if err := os.Chtimes(path, old, old); err != nil {
+				t.Fatal(err)
+			}
+		}
+		var wg sync.WaitGroup
+		var put, concat error
+		wg.Go(func() { _, put = s.Put(ctx, []byte("a part")) })
+		wg.Go(func() { _, _, concat = s.PutConcat(ctx, []string{part, part}) })
+		for _, d := range []string{part, list} {
+			wg.Go(func() { // on Windows, a file that is being read is not deleted
+				if _, err := s.DeleteIfOlder(ctx, d, cutoff); err != nil && runtime.GOOS != "windows" {
+					t.Error(err)
+				}
+			})
+		}
+		wg.Wait()
+		if ok, err := s.Has(ctx, part); put != nil || !ok || err != nil {
+			t.Fatalf("round %d: the part is stored: %v, %v, %v", i, ok, put, err)
+		}
+		if ok, err := s.Has(ctx, list); concat == nil && (!ok || err != nil) {
+			t.Fatalf("round %d: the list is stored: %v, %v", i, ok, err)
+		}
 	}
 }

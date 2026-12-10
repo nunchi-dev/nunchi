@@ -282,7 +282,8 @@ const heldRetry = 10 * time.Second
 
 func (r *request) end() { _ = r.hold(-r.held) }
 
-// counted calls next for a request of a network within its limits, and fail otherwise.
+// counted calls next for a request of a network within its limits, and fail otherwise. POST /plan
+// has its own: its page takes no 429 for an answer, but collects everything.
 func (s *Service) counted(w http.ResponseWriter, r *http.Request, fail func(http.ResponseWriter, *http.Request, error), next http.Handler) {
 	name := clientPrefix(r)
 	if replay, err := s.replayRequest(r); err == nil && replay { // its harness is on this machine
@@ -321,18 +322,10 @@ func (s *Service) parse(ctx context.Context, weight int64) (leave func(), err er
 // ── Connections ─────────────────────────────────────────────────────────────────────────────────
 
 // AdmitConn reports whether the front server serves a connection from a remote address, which
-// counts as open until done is called. Each takes memory and leaves captures, whether a request
-// comes on it or not.
+// counts as open until done is called. Each takes memory, whether a request comes on it or not. It
+// reads no store: every network's connections wait for it.
 func (s *Service) AdmitConn(remote string) (done func(), ok bool) {
 	ns, name := s.networks, prefixOf(remote)
-	if max := s.cfg.Rates.CapturedPerPrefix; max > 0 {
-		used, err := s.st.Used(context.Background(), "captured-prefix", name, s.cfg.Rates.StoredWindow)
-		if err != nil {
-			s.log.Warn("rate limit check failed", "name", "captured-prefix", "err", err)
-		} else if used >= max {
-			return nil, false
-		}
-	}
 	ns.mu.Lock()
 	defer ns.mu.Unlock()
 	n := ns.get(name)
@@ -348,12 +341,21 @@ func (s *Service) AdmitConn(remote string) (done func(), ok bool) {
 	}, true
 }
 
-// ChargeCapture counts a capture of n bytes of a connection from a remote address.
-func (s *Service) ChargeCapture(remote string, n int) {
-	if s.cfg.Rates.CapturedPerPrefix <= 0 {
-		return
+// AdmitCapture reports whether a capture of n bytes of a connection from a remote address is
+// stored, which it is while the captures of its network are within Rates.CapturedPerPrefix. One
+// that is not counts among what the connection dropped.
+func (s *Service) AdmitCapture(ctx context.Context, connID, remote string, n int) bool {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+	defer cancel()
+	ok, err := s.st.AllowN(ctx, "captured-prefix", prefixOf(remote), int64(n), s.cfg.Rates.CapturedPerPrefix, s.cfg.Rates.StoredWindow)
+	if err != nil {
+		s.log.Warn("rate limit check failed", "name", "captured-prefix", "err", err)
+		return true
 	}
-	if _, err := s.st.AllowN(context.Background(), "captured-prefix", prefixOf(remote), int64(n), s.cfg.Rates.CapturedPerPrefix, s.cfg.Rates.StoredWindow); err != nil {
-		s.log.Warn("count a capture", "err", err)
+	if !ok {
+		if err := s.st.RefuseCapture(ctx, connID); err != nil {
+			s.log.Warn("count a capture that is not stored", "conn", connID, "err", err)
+		}
 	}
+	return ok
 }

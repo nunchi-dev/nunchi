@@ -378,9 +378,9 @@ func (s *Service) markIndexed(ctx context.Context, marked map[string]bool) error
 // RunMaintenance sweeps expired sessions and seals late probe evidence every sweepEvery, and
 // collects blobs every collectEvery, until ctx is done.
 func (s *Service) RunMaintenance(ctx context.Context, sweepEvery, collectEvery time.Duration) {
-	sweep, collect := time.NewTicker(sweepEvery), time.NewTicker(collectEvery)
+	go s.runCollections(ctx, collectEvery) // it takes long when there is much: the sweeps go on
+	sweep := time.NewTicker(sweepEvery)
 	defer sweep.Stop()
-	defer collect.Stop()
 	for {
 		select {
 		case <-ctx.Done():
@@ -394,6 +394,17 @@ func (s *Service) RunMaintenance(ctx context.Context, sweepEvery, collectEvery t
 			if _, err := s.SweepReseals(ctx); err != nil {
 				s.log.Error("reseal sweep", "err", err)
 			}
+		}
+	}
+}
+
+func (s *Service) runCollections(ctx context.Context, every time.Duration) {
+	collect := time.NewTicker(every)
+	defer collect.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
 		case <-collect.C:
 			if n, err := s.CollectBlobs(ctx); err != nil {
 				s.log.Error("blob collection", "err", err)

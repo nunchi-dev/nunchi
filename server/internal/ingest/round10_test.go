@@ -497,7 +497,7 @@ func TestRequestsAndConnections(t *testing.T) {
 	h := newHarness(t, func(c *Config) {
 		c.Origin, c.Env, c.AllowedOrigins = "visitor", nil, []string{demoOrigin}
 		c.Rates = DefaultRates()
-		c.Rates.RequestsPerPrefix, c.Rates.ConnsPerPrefix, c.Rates.NewConnsPerPrefix, c.Rates.CapturedPerPrefix = 6, 2, 5, 1000
+		c.Rates.RequestsPerPrefix, c.Rates.ConnsPerPrefix, c.Rates.NewConnsPerPrefix, c.Rates.HeldPerPrefix = 6, 2, 5, 2*requestBytes
 	})
 	clock := &testClock{t: time.Unix(6010, 0)}
 	h.svc.networks.now = clock.now
@@ -517,6 +517,19 @@ func TestRequestsAndConnections(t *testing.T) {
 	if rec := h.from("198.51.100.9:1", http.MethodGet, "/conn", nil); rec.Code != http.StatusNotFound {
 		t.Errorf("another network = %d", rec.Code)
 	}
+	// A plan is none of them, and holds nothing (contracts-api-r11-2).
+	sess, err := h.st.IssueNonce(context.Background(), "s_0123456789abcdef")
+	if err != nil {
+		t.Fatal(err)
+	}
+	full := &request{all: h.svc.networks, name: "192.0.2.0/24"}
+	if err := full.hold(2 * requestBytes); err != nil {
+		t.Fatal(err)
+	}
+	if rec := h.from("192.0.2.10:1", http.MethodPost, "/plan", planRequest(t, "s_0123456789abcdef", sess, "", exampleEnv)); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"full"`) {
+		t.Errorf("a plan of a network at its limits = %d %s", rec.Code, rec.Body)
+	}
+	full.end()
 
 	a, ok1 := h.svc.AdmitConn("192.0.2.1:1000")
 	b, ok2 := h.svc.AdmitConn("192.0.2.2:1000")
@@ -548,16 +561,21 @@ func TestRequestsAndConnections(t *testing.T) {
 	} else {
 		done()
 	}
-	h.svc.ChargeCapture("192.0.2.1:1004", 1000)
-	if _, ok := h.svc.AdmitConn("192.0.2.1:1005"); ok {
-		t.Error("a network that left its captures")
-	}
 	if done, ok := h.svc.AdmitConn("198.51.100.1:1"); !ok {
 		t.Error("another network")
 	} else {
 		done()
 	}
 	b()
+	// No store answers them: one that hangs would hold up the connections of every network.
+	st := h.svc.st
+	h.svc.st = nil
+	if done, ok := h.svc.AdmitConn("203.0.113.1:1"); !ok {
+		t.Error("a connection without a store")
+	} else {
+		done()
+	}
+	h.svc.st = st
 	clock.pass(time.Minute)
 	if h.svc.networks.check("x"); len(h.svc.networks.m) != 1 {
 		t.Errorf("%d networks are left", len(h.svc.networks.m))
@@ -879,4 +897,42 @@ func TestViewsOfNoOneAreNotKept(t *testing.T) {
 	if !errors.Is(err, context.Canceled) || v != 0 || len(h.svc.views.views[sid]) != 0 {
 		t.Errorf("%v, %v, kept %v", v, err, h.svc.views.views[sid])
 	}
+}
+
+// The captures of a network's connections are stored up to so many bytes an hour, and what is not
+// is counted (server-ingest-api-r11-1).
+func TestCapturesOfANetworkAreBounded(t *testing.T) {
+	ctx := context.Background()
+	h := newHarness(t, func(c *Config) {
+		c.Rates = DefaultRates()
+		c.Rates.CapturedPerPrefix = 1000
+	})
+	if r := DefaultRates(); r.ConnsPerPrefix != 1024 || r.NewConnsPerPrefix != 2400 || r.CapturedPerPrefix != 256*mib {
+		t.Errorf("the defaults are %d, %d and %d", r.ConnsPerPrefix, r.NewConnsPerPrefix, r.CapturedPerPrefix)
+	}
+	id := h.openConn(0x0a0a)
+	for i, want := range []bool{true, true, false, false} {
+		if got := h.svc.AdmitCapture(ctx, id, "192.0.2.10:51000", 500); got != want {
+			t.Errorf("capture %d is stored: %v", i, got)
+		}
+	}
+	if !h.svc.AdmitCapture(ctx, id, "198.51.100.9:1", 500) {
+		t.Error("another network")
+	}
+	if rec, _, err := h.st.ConnRecord(ctx, id); err != nil || rec.Dropped != 2 {
+		t.Errorf("%d dropped, %v", rec.Dropped, err)
+	}
+	// Without an answer of the store they are stored.
+	h.over(&failingIncr{Backend: store.NewMemoryBackend(nil)})
+	if !h.svc.AdmitCapture(ctx, id, "192.0.2.10:51000", 500) {
+		t.Error("a capture is lost with the store")
+	}
+}
+
+// failingIncr waits for the context of a count to end.
+type failingIncr struct{ store.Backend }
+
+func (b *failingIncr) IncrBy(ctx context.Context, _ string, _ int64, _ time.Duration) (int64, error) {
+	<-ctx.Done()
+	return 0, ctx.Err()
 }

@@ -11,7 +11,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/nunchi-dev/nunchi/server/internal/canonjson"
@@ -79,10 +78,9 @@ func (o Options) withDefaults() Options {
 
 // Store is the capture server's correlation state over a Backend and a Blobs store.
 type Store struct {
-	b      Backend
-	blobs  Blobs
-	opt    Options
-	feedMu sync.Mutex // orders feed appends and reads in this process
+	b     Backend
+	blobs Blobs
+	opt   Options
 }
 
 var _ Recorder = (*Store)(nil)
@@ -798,6 +796,16 @@ func (s *Store) AddCapture(ctx context.Context, connID, kind, mediaType string, 
 		return Capture{}, err
 	}
 	return c, s.b.Append(ctx, connKey(connID, ":captures"), ttl, mustJSON(c))
+}
+
+// RefuseCapture counts a capture of a connection that is not stored (ConnRecord.Dropped).
+func (s *Store) RefuseCapture(ctx context.Context, connID string) error {
+	ttl, err := s.connTTL(ctx, connID)
+	if err != nil {
+		return err
+	}
+	_, err = s.b.Incr(ctx, connKey(connID, ":dropped"), ttl)
+	return err
 }
 
 // dropConn counts a capture (kind "") or an observation of a kind that a connection's budgets
