@@ -109,14 +109,33 @@ async function stopWorker(loaded: Loaded, page: Page): Promise<void> {
  * context from before it and never return.
  */
 async function waitForRestore(page: Page): Promise<void> {
+  expect(await shownTimes(page, 100), 'pageshow events of the restored page').toBe(2);
+}
+
+/** Why the browser does not use its back/forward cache for this page, from now on. */
+async function cacheMisses(loaded: Loaded, page: Page): Promise<() => string[]> {
+  const reasons: string[] = [];
+  const session = await loaded.context.newCDPSession(page);
+  session.on('Page.backForwardCacheNotUsed', (event) => {
+    const { notRestoredExplanations } = event as unknown as {
+      notRestoredExplanations: { reason: string }[];
+    };
+    for (const explanation of notRestoredExplanations) reasons.push(explanation.reason);
+  });
+  await session.send('Page.enable');
+  return () => reasons;
+}
+
+/** How often the page was shown, once it was shown twice or `attempts` ran out (150 ms each). */
+async function shownTimes(page: Page, attempts: number): Promise<number> {
   let shown = 0;
-  for (let attempt = 0; attempt < 100 && shown < 2; attempt++) {
+  for (let attempt = 0; attempt < attempts && shown < 2; attempt++) {
     shown = await page
       .evaluate(() => (window as unknown as { __persisted?: boolean[] }).__persisted?.length ?? 0)
       .catch(() => 0);
     if (shown < 2) await new Promise((resolve) => setTimeout(resolve, 150));
   }
-  expect(shown, 'pageshow events of the restored page').toBe(2);
+  return shown;
 }
 
 /** A page of the extension, which has the same `chrome` APIs as its service worker. */
@@ -611,7 +630,7 @@ describe('extension in Chromium with the back/forward cache', () => {
 
   // The browser stops an idle service worker after about 30 s; the back/forward cache keeps pages
   // for minutes.
-  it('shows the restored page with its findings after the service worker was stopped', async () => {
+  it('shows the restored page with its findings after the service worker was stopped', async (context) => {
     if (!loaded) throw new Error('not launched');
     const page = await loaded.context.newPage();
     await page.goto(pageUrl('canvas-probe'));
@@ -624,8 +643,15 @@ describe('extension in Chromium with the back/forward cache', () => {
     const extension = await extensionPage(loaded);
     await stopWorker(loaded, page);
     await page.bringToFront();
+    const misses = await cacheMisses(loaded, page);
     await page.goBack({ waitUntil: 'commit' });
-    await waitForRestore(page);
+    const shown = await shownTimes(page, 100);
+    if (shown < 2 && misses().length > 0 && misses().every((reason) => reason === 'CacheFlushed')) {
+      // Chromium empties its back/forward cache at times when it stops an extension's worker:
+      // then there is no page to come back to. Any other reason would be the extension's.
+      context.skip('Chromium emptied its back/forward cache');
+    }
+    expect(shown, 'pageshow events of the restored page').toBe(2);
     expect(await waitForBadge(extension, tabId, '1')).toBe('1');
     const state = await storedState(extension, tabId, (s) => s?.findings.length === 1);
     expect(state).toMatchObject({ url: pageUrl('canvas-probe') });
