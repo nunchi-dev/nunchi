@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/ed25519"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -254,5 +255,57 @@ func TestSealCoversManifestFields(t *testing.T) {
 	}
 	if _, err := ReadDir(dir, s.Public()); err != nil {
 		t.Errorf("the untouched bundle: %v", err)
+	}
+}
+
+// A signed manifest whose text another reader could read differently is refused: it repeats a
+// member, spells one in other letters, or goes on after the manifest (contracts-bundle-r6-1).
+func TestManifestTextIsWhatIsSigned(t *testing.T) {
+	ctx := context.Background()
+	s := signer(t)
+	m, blobs := manifest(t)
+	m.Env = json.RawMessage(`{"a":{"A":1,"a":2},"list":[{"x":1},{"x":2}]}`)
+	if err := Seal(m, s); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(t.TempDir(), "bundle")
+	if err := ExportDir(ctx, m, blobs, dir); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "manifest.json")
+	text, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, old, new string
+		ok             bool
+	}{
+		{"as written", "", "", true},
+		{"with other white space", "{", " {\n", true},
+		{"a repeated member first", "{", `{"sessionId":"s_someoneelse00000","consentLevel":"T4",`, false},
+		{"repeated lists", "{", `{"files":[],"merkleRoot":"00",`, false},
+		{"a repeated member with the same value", "{", `{"bundleVersion":1,`, false},
+		{"a repeated member spelled with an escape", "{", `{"\u0073essionId":"s_someoneelse00000",`, false},
+		{"a repeated member of a file", `"mediaType":`, `"mediaType":"text/plain","mediaType":`, false},
+		{"a repeated member of the environment", `{"x":2}`, `{"x":3,"x":2}`, false},
+		{"a name in other letters", `"sessionId":`, `"SessionID":`, false},
+		{"another spelling beside a name", "{", `{"SESSIONID":"s_someoneelse00000",`, false},
+		{"an unknown member", "{", `{"note":1,`, false},
+		{"a second value", "\n", "\n{}\n", false},
+	} {
+		forged := text
+		if tc.old != "" {
+			forged = bytes.Replace(text, []byte(tc.old), []byte(tc.new), 1)
+			if bytes.Equal(forged, text) {
+				t.Fatalf("%s: the text has no %q", tc.name, tc.old)
+			}
+		}
+		if err := os.WriteFile(path, forged, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := ReadDir(dir, s.Public()); tc.ok && err != nil || !tc.ok && !errors.Is(err, ErrInvalid) {
+			t.Errorf("%s: %v", tc.name, err)
+		}
 	}
 }

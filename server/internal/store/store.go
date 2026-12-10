@@ -202,6 +202,11 @@ func (s *Store) StartSession(ctx context.Context, sid string) (Session, bool, er
 // StartSessionAt is StartSession with the creation time of a new session given (ingest replay
 // mode takes it from the replayed segment).
 func (s *Store) StartSessionAt(ctx context.Context, sid string, createdAt time.Time) (Session, bool, error) {
+	if gone, err := s.Deleting(ctx, sid); err != nil {
+		return Session{}, false, err
+	} else if gone {
+		return Session{}, false, ErrSessionClosed
+	}
 	ttl, err := s.sessionTTL(ctx, sid)
 	if err != nil {
 		return Session{}, false, err
@@ -228,8 +233,13 @@ func (s *Store) StartSessionAt(ctx context.Context, sid string, createdAt time.T
 	return existing, false, s.b.Expire(ctx, key, ttl)
 }
 
-// Session returns a session record.
+// Session returns a session record. A session whose deletion has begun has none any more: nothing
+// more is stored for it (Deleting).
 func (s *Store) Session(ctx context.Context, sid string) (Session, bool, error) {
+	// The mark is read first: the deletion takes it away together with the record.
+	if gone, err := s.Deleting(ctx, sid); err != nil || gone {
+		return Session{}, false, err
+	}
 	return getJSON[Session](ctx, s.b, sessKey(sid, ""))
 }
 
@@ -920,8 +930,8 @@ func (s *Store) BindConn(ctx context.Context, connID, sid string) error {
 		return err
 	}
 	err = s.joinConn(ctx, connID, sid, ttl)
-	// DeleteSession deletes the record and then leaves every connection that the session noted: it
-	// found this one, or this finds the record gone.
+	// DeleteSession marks the session and then leaves every connection that the session noted: it
+	// found this one, or this finds the session marked or gone.
 	if _, live, serr := s.Session(ctx, sid); serr != nil {
 		return errors.Join(err, serr)
 	} else if live {

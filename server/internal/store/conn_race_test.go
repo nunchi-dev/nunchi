@@ -318,13 +318,35 @@ func TestFailedDeletionIsRepeated(t *testing.T) {
 		if !errors.Is(err, errStep) {
 			t.Errorf("step %d: the deletion answers %v", at, err)
 		}
-		// An operation may have taken effect and still report a failure, the last one too.
-		if keys := keysOf(mem, sid, nonce, conn); len(keys) > 0 {
-			if _, ok, _ := plain.RetainUntil(ctx, sid); !ok {
-				t.Errorf("step %d: the sweep does not find the session, and %v are left", at, keys)
+		// An operation may have taken effect and still report a failure: the first one, the mark,
+		// or the last one, after which only the new filing for the sweep is left.
+		if got, ok, _ := plain.TokenSession(ctx, token); ok != (len(keysOf(mem, tokenKey(token))) > 0) || ok && got != sid {
+			t.Errorf("step %d: the visitor's cookie finds %q, %v", at, got, ok)
+		} else if keys := keysOf(mem, sid, nonce, conn); !ok && !slices.Equal(keys, []string{sessKey(sid, ":retain")}) {
+			t.Errorf("step %d: the visitor's cookie does not find the session, and %v are left", at, keys)
+		}
+		if due, err := plain.DueRetentions(ctx); err != nil || len(due) != 1 || !slices.Contains(due[0].SIDs, sid) {
+			t.Errorf("step %d: the next sweep reads %v, %v", at, due, err)
+		}
+		if until, ok, _ := plain.RetainUntil(ctx, sid); !ok || until.After(plain.now()) {
+			t.Errorf("step %d: the session is kept until %v, %v", at, until, ok)
+		}
+		// Nothing more is stored for it: no reseal can keep it for longer, and no connection, page
+		// or visit joins it (server-store-bundle-r6-1).
+		if marked, _ := plain.Deleting(ctx, sid); at > 1 && marked != (len(keysOf(mem, sessKey(sid, ""))) > 1) {
+			t.Errorf("step %d: marked %v beside %v", at, marked, keysOf(mem, sid))
+		} else if marked {
+			if _, ok, err := plain.Session(ctx, sid); ok || err != nil {
+				t.Errorf("step %d: the session is still there, %v", at, err)
 			}
-			if got, ok, _ := plain.TokenSession(ctx, token); !ok || got != sid {
-				t.Errorf("step %d: the visitor's cookie does not find the session, and %v are left", at, keys)
+			if _, _, err := plain.StartSession(ctx, sid); !errors.Is(err, ErrSessionClosed) {
+				t.Errorf("step %d: start the session again: %v", at, err)
+			}
+			if err := plain.ScheduleRetention(ctx, sid, plain.now().Add(time.Hour)); !errors.Is(err, ErrSessionClosed) {
+				t.Errorf("step %d: keep the session for longer: %v", at, err)
+			}
+			if err := plain.BindConn(ctx, conn, sid); !errors.Is(err, ErrSessionClosed) {
+				t.Errorf("step %d: bind a connection: %v", at, err)
 			}
 		}
 		if err := plain.DeleteSession(ctx, sid); err != nil {
