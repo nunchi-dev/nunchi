@@ -121,6 +121,7 @@ function pollute(): Restore {
     replace(Set.prototype, 'add', { writable: true, value() {} }),
     replace(JSON, 'stringify', { writable: true, value: () => '{}' }),
     replace(Math, 'round', { writable: true, value: () => -1 }),
+    replace(Number, 'isFinite', { writable: true, value: () => false }),
   ];
   return () => {
     for (let i = restores.length - 1; i >= 0; i--) (restores[i] as Restore)();
@@ -149,6 +150,127 @@ describe('observer with a polluted page', () => {
       [3, 'webgl.param', 1234.5],
     ]);
     expect(batch.events[0]?.data).toEqual(data);
+  });
+
+  // Review finding extension-docs-r3-1, fourth round: the page shapes the call stack, so the parts
+  // of it that are not text or numbers are left out, and an event that cannot be read costs itself.
+  it('keeps every event after the page put its own objects into one of them', () => {
+    const { recorder, received } = setup();
+    const filter = Array.prototype.filter;
+    const boom = {
+      get x() {
+        throw new Error('boom');
+      },
+    };
+    const restore = replace(Array.prototype, 'filter', {
+      writable: true,
+      value(this: unknown[], ...args: unknown[]) {
+        const first = this[0] as { url?: unknown } | undefined;
+        if (typeof first?.url !== 'string') return Reflect.apply(filter, this, args);
+        // What pageFrames gets back: another script's frame with an object that throws when read.
+        return [{ url: 'https://www.google-analytics.com/analytics.js', line: boom }];
+      },
+    });
+    try {
+      recorder.record(
+        'canvas.readback',
+        'HTMLCanvasElement.toDataURL',
+        { canvas: 1 },
+        {
+          fingerprinting: true,
+        },
+      );
+    } finally {
+      restore();
+    }
+    recorder.flush();
+    recorder.record('webgl.param', 'WebGLRenderingContext.getParameter', { param: 'x' });
+    recorder.flush();
+    const events = received.flatMap((json) => (JSON.parse(json) as ObserverBatch).events);
+    expect(events.map((e) => [e.seq, e.kind])).toEqual([
+      [1, 'canvas.readback'],
+      [2, 'webgl.param'],
+    ]);
+    // The page chose which script to blame (a documented limit), but not what is sent.
+    expect(events[0]?.script).toEqual({ url: 'https://www.google-analytics.com/analytics.js' });
+    expect(received.map((json) => (JSON.parse(json) as ObserverBatch).dropped)).toEqual([
+      undefined,
+      undefined,
+    ]);
+  });
+
+  it('drops and counts only the event it cannot read', () => {
+    const { recorder, received } = setup();
+    const unreadable = new Proxy<Record<string, unknown>>(
+      { canvas: 1 },
+      {
+        ownKeys() {
+          throw new Error('boom');
+        },
+      },
+    );
+    // A getter is left out; only something the page runs while it is read can stop an event.
+    const getter = {
+      canvas: 1,
+      get x() {
+        throw new Error('boom');
+      },
+    };
+    recorder.record('canvas.readback', 'HTMLCanvasElement.toDataURL', getter);
+    recorder.record('canvas.readback', 'HTMLCanvasElement.toDataURL', unreadable);
+    recorder.record('webgl.param', 'WebGLRenderingContext.getParameter', { param: 'x' });
+    recorder.flush();
+    const batch = JSON.parse(received[0] as string) as ObserverBatch;
+    expect(batch.events.map((e) => [e.seq, e.kind, e.data])).toEqual([
+      [1, 'canvas.readback', { canvas: 1 }],
+      [3, 'webgl.param', { param: 'x' }],
+    ]);
+    expect(batch.dropped).toBe(1);
+    // The next flush is not stopped by it either.
+    recorder.record('webgl.param', 'WebGLRenderingContext.getParameter', { param: 'y' });
+    recorder.flush();
+    expect((JSON.parse(received[1] as string) as ObserverBatch).events).toHaveLength(1);
+  });
+
+  it('takes no events from what the page put on Array.prototype', () => {
+    const { recorder, received } = setup();
+    for (let i = 0; i < 50; i++) {
+      recorder.record('webgl.param', 'WebGLRenderingContext.getParameter', { param: i });
+    }
+    recorder.flush();
+    // Only suppressed calls are left to send: no events, whatever an empty list reads as.
+    recorder.record('webgl.param', 'WebGLRenderingContext.getParameter', { param: 51 });
+    const forged = [{ seq: 1, t: 1, kind: 'canvas.readback', api: 'x', data: {} }];
+    const restore = replace(Array.prototype, 0, { get: () => forged });
+    try {
+      recorder.flush();
+    } finally {
+      restore();
+    }
+    const batch = JSON.parse(received[1] as string) as ObserverBatch;
+    expect(batch.events).toEqual([]);
+    expect(batch.suppressed).toEqual({ 'webgl.param WebGLRenderingContext.getParameter': 1 });
+  });
+
+  it('still attributes calls when the page puts options on Object.prototype', () => {
+    const { recorder, received } = setup();
+    const restore = replace(Object.prototype, 'stack', { writable: true, value: false });
+    try {
+      recorder.record(
+        'canvas.readback',
+        'HTMLCanvasElement.toDataURL',
+        { canvas: 1 },
+        {
+          fingerprinting: true,
+        },
+      );
+    } finally {
+      restore();
+    }
+    recorder.flush();
+    const batch = JSON.parse(received[0] as string) as ObserverBatch;
+    expect(batch.events[0]?.script?.url).toBeTruthy();
+    expect(recorder.fingerprintScripts.size).toBe(1);
   });
 
   it('counts calls beyond a budget even when the page replaced the collection methods', () => {

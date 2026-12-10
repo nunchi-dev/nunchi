@@ -18,6 +18,7 @@ import {
 import type { RelayMessage } from '../../src/extension/messages.ts';
 import { startRelay } from '../../src/extension/relay-core.ts';
 import type { Win } from '../../src/main-world/hooks.ts';
+import type { Transport } from '../../src/main-world/recorder.ts';
 import { createDomEventTransport } from '../../src/main-world/transport.ts';
 
 type Listener = (event: Event) => void;
@@ -146,6 +147,11 @@ function batch(seq: number): ObserverBatch {
   };
 }
 
+/** Sends a batch as the recorder does: as JSON. */
+function send(transport: Transport, value: ObserverBatch): boolean {
+  return transport.send(JSON.stringify(value), value.events.length);
+}
+
 describe('observer transport and relay', () => {
   it('connects whichever of the two starts first and delivers what was sent before', () => {
     for (const relayFirst of [true, false]) {
@@ -153,9 +159,9 @@ describe('observer transport and relay', () => {
       const relay = relayFirst ? dom.relay('relay') : undefined;
       const transport = dom.observer();
       // Before the relay exists the batch is kept.
-      expect(transport.send(batch(1))).toBe(true);
+      expect(send(transport, batch(1))).toBe(true);
       const late = relay ?? dom.relay('relay');
-      expect(transport.send(batch(2))).toBe(true);
+      expect(send(transport, batch(2))).toBe(true);
       expect(late.batches(), `relay first: ${relayFirst}`).toEqual([1, 2]);
     }
   });
@@ -165,7 +171,7 @@ describe('observer transport and relay', () => {
     const relay = dom.relay('relay');
     const transport = dom.observer();
     expect(dom.steal()).toBeUndefined();
-    transport.send(batch(1));
+    send(transport, batch(1));
     expect(relay.batches()).toEqual([1]);
   });
 
@@ -176,10 +182,10 @@ describe('observer transport and relay', () => {
     // The relay's own listener on the document no longer hides offers after this.
     dom.documentOpen();
     expect(dom.steal()).toBeUndefined();
-    transport.send(batch(1));
+    send(transport, batch(1));
     // The transport listens for hellos again, and answers the page's with nothing.
     expect(dom.steal()).toBeUndefined();
-    transport.send(batch(2));
+    send(transport, batch(2));
     expect(relay.batches()).toEqual([1, 2]);
   });
 
@@ -189,17 +195,17 @@ describe('observer transport and relay', () => {
     const dom = fakeDom();
     const transport = dom.observer();
     const relay = dom.relay('relay');
-    transport.send(batch(1));
+    send(transport, batch(1));
     // The relay misses a ping and a batch, as at a depth where its listener is refused.
     dom.stop('relay');
     expect(dom.steal()).toBeUndefined();
-    expect(transport.send(batch(2))).toBe(true);
+    expect(send(transport, batch(2))).toBe(true);
     dom.revive('relay');
     // No offer for the page after a hello either: a ping, which the relay answers, and what was
     // kept goes out then.
     expect(dom.steal()).toBeUndefined();
     expect(relay.batches()).toEqual([1, 2]);
-    transport.send(batch(3));
+    send(transport, batch(3));
     expect(relay.batches()).toEqual([1, 2, 3]);
   });
 
@@ -208,10 +214,10 @@ describe('observer transport and relay', () => {
     const transport = dom.observer();
     const relay = dom.relay('relay');
     dom.stop('relay');
-    transport.send(batch(1));
-    transport.send(batch(2));
+    send(transport, batch(1));
+    send(transport, batch(2));
     dom.revive('relay');
-    transport.send(batch(3));
+    send(transport, batch(3));
     expect(relay.batches()).toEqual([1, 2, 3]);
   });
 
@@ -219,13 +225,13 @@ describe('observer transport and relay', () => {
     const dom = fakeDom();
     const transport = dom.observer();
     const first = dom.relay('first');
-    transport.send(batch(1));
+    send(transport, batch(1));
     dom.stop('first');
-    expect(transport.send(batch(2))).toBe(true);
+    expect(send(transport, batch(2))).toBe(true);
     // A relay that starts now (or a page that says hello as one) gets nothing: after the
     // handshake an offer would reach the page's own listeners first.
     const second = dom.relay('second');
-    transport.send(batch(3));
+    send(transport, batch(3));
     expect(dom.steal()).toBeUndefined();
     expect(first.batches()).toEqual([1]);
     expect(second.batches()).toEqual([]);
@@ -236,7 +242,7 @@ describe('observer transport and relay', () => {
     const transport = dom.observer();
     const large: ObserverBatch = batch(1);
     (large.events[0] as { data: Record<string, unknown> }).data = { text: 'x'.repeat(900_000) };
-    const results = Array.from({ length: 6 }, () => transport.send(large));
+    const results = Array.from({ length: 6 }, () => send(transport, large));
     expect(results).toEqual([true, true, true, true, false, false]);
   });
 
@@ -249,7 +255,7 @@ describe('observer transport and relay', () => {
     dom.document.dispatchEvent(
       new CustomEvent(OBSERVER_DOM_EVENT, { detail: JSON.stringify(batch(9)) }),
     );
-    transport.send(batch(1));
+    send(transport, batch(1));
     expect(relay.batches()).toEqual([1]);
   });
 });

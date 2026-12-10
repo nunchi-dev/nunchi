@@ -189,7 +189,8 @@ async function waitForHiddenAudio(worker: Extension, tabId: number): Promise<voi
 interface StoredState {
   url: string;
   findings: { id: string; facts: Record<string, unknown> }[];
-  events: { api: string; data: Record<string, unknown> }[];
+  events: { kind: string; api: string; data: Record<string, unknown> }[];
+  dropped: number;
 }
 
 async function waitForBadge(worker: Extension, tabId: number, expected: string): Promise<string> {
@@ -301,6 +302,61 @@ describe('extension in Chromium (English)', () => {
       expect(await waitForBadge(loaded.worker, tabId, '1'), name).toBe('1');
       await page.close();
     }
+  });
+
+  // Fourth round of extension-docs-2: the document is reopened after it fingerprinted, which
+  // erased the pagehide flush that would have sent it.
+  it('sends what a document recorded before it was reopened and then left or removed', async () => {
+    const names = ['probe-open-remove', 'probe-open-remove-later', 'foreign-open-remove'];
+    for (const name of names) {
+      const page = await loaded.context.newPage();
+      await page.goto(pageUrl(name), { waitUntil: 'domcontentloaded' });
+      const tabId = await tabIdOf(loaded.worker, pageUrl(name));
+      expect(await waitForBadge(loaded.worker, tabId, '1'), name).toBe('1');
+      await page.close();
+    }
+    const framed = await loaded.context.newPage();
+    await framed.goto(pageUrl('frame-open-leaves'));
+    await framed.waitForFunction(
+      () => document.querySelector('iframe')?.contentWindow?.location.pathname === '/clean.html',
+    );
+    const framedId = await tabIdOf(loaded.worker, pageUrl('frame-open-leaves'));
+    expect(await waitForBadge(loaded.worker, framedId, '1')).toBe('1');
+    await framed.close();
+
+    const left = await loaded.context.newPage();
+    await left.goto(pageUrl('top-open-leave'));
+    const landing = `${TRACKER}/landing.html`;
+    await left.waitForURL(landing);
+    const tabId = await tabIdOf(loaded.worker, landing);
+    const of = (pages: StoredState[]) => pages.find((p) => p.url === pageUrl('top-open-leave'));
+    const pages = await storedPrevious(
+      loaded.worker,
+      tabId,
+      (stored) => (of(stored)?.findings.length ?? 0) > 0,
+    );
+    expect(of(pages)?.findings.map((f) => f.id)).toContain('canvas.readback');
+    await left.close();
+  });
+
+  // Fourth round of extension-docs-r3-2: the frame's last batch leaves deep in the stack of the
+  // page that removes it, where its relay's listener cannot run.
+  it('counts what a frame removed deep in a call stack could not deliver', async () => {
+    const page = await loaded.context.newPage();
+    await page.goto(pageUrl('depth-remove'));
+    const tabId = await tabIdOf(loaded.worker, pageUrl('depth-remove'));
+    await page.waitForFunction(
+      () => (window as unknown as { __removed?: boolean }).__removed === true,
+    );
+    const state = await storedState(
+      loaded.worker,
+      tabId,
+      (s) => (s?.findings.length ?? 0) > 0 || (s?.dropped ?? 0) > 0,
+    );
+    const depth = await page.evaluate(() => (window as unknown as { __depth?: number }).__depth);
+    const seen = (state?.findings.length ?? 0) + (state?.dropped ?? 0);
+    expect(seen, `removed at depth ${(depth ?? 0) - 1}`).toBeGreaterThan(0);
+    await page.close();
   });
 
   // Review finding extension-docs-r3-1: the page changes the built-ins it shares with the observer.

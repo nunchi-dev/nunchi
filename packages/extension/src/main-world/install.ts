@@ -1,12 +1,15 @@
 /**
- * Installs the observer into a window and, lazily, into its same-origin child frames. A marker on
+ * Installs the observer into a window and, lazily, into its same-origin child frames. A mark on
  * each instrumented window keeps the extension's per-frame content scripts and the parent's lazy
- * instrumentation from wrapping the same realm twice.
+ * instrumentation from wrapping the same realm twice, and lets the observers of same-origin
+ * documents reach each other: it holds the `report` function of the window's observer (see
+ * `Recorder.adopt`). The page can read it and call it; it only counts and flushes.
  */
 
-import { bare, safe, type Win } from './hooks.ts';
+import { bare, OBSERVER_MARK, safe, type Win } from './hooks.ts';
 import { instrumentAudio } from './instrument/audio.ts';
 import { instrumentCanvas } from './instrument/canvas.ts';
+import { instrumentDocuments } from './instrument/documents.ts';
 import { instrumentFonts } from './instrument/fonts.ts';
 import { instrumentFrames } from './instrument/frames.ts';
 import { instrumentNetwork } from './instrument/network.ts';
@@ -15,9 +18,8 @@ import { instrumentRtc } from './instrument/webrtc.ts';
 import { P } from './pristine.ts';
 import { Recorder, type RecorderOptions } from './recorder.ts';
 
-const MARK = P.symbolFor('nunchi.observer');
-
 const INSTRUMENTS = [
+  instrumentDocuments,
   instrumentCanvas,
   instrumentWebgl,
   instrumentAudio,
@@ -27,29 +29,32 @@ const INSTRUMENTS = [
 ];
 
 export function installObserver(win: Win, options: RecorderOptions): Recorder | undefined {
-  if (!claim(win)) return undefined;
-  const recorder = new Recorder(win, options);
+  let recorder: Recorder | undefined;
+  const report = (lost: unknown) => safe(() => recorder?.adopt(lost));
+  if (!claim(win, report)) return undefined;
+  const observed = new Recorder(win, options);
+  recorder = observed;
   const instrumentRealm = (realm: Win) => {
     // Child frames are instrumented while page scripts run: an indexed loop, not the iterator.
     for (let i = 0; i < INSTRUMENTS.length; i++) {
       const instrument = INSTRUMENTS[i] as (typeof INSTRUMENTS)[number];
-      safe(() => instrument(realm, recorder));
+      safe(() => instrument(realm, observed));
     }
     safe(() =>
       instrumentFrames(realm, (child) => {
-        if (claim(child)) instrumentRealm(child);
+        if (claim(child, report)) instrumentRealm(child);
       }),
     );
   };
   instrumentRealm(win);
-  return recorder;
+  return observed;
 }
 
 /** Marks a same-origin window as instrumented; false when it is foreign or already marked. */
-function claim(win: Win): boolean {
+function claim(win: Win, report: (lost: unknown) => void): boolean {
   try {
-    if (P.hasOwn(win, MARK)) return false;
-    return P.defineProperty(win, MARK, bare({ value: true }));
+    if (P.hasOwn(win, OBSERVER_MARK)) return false;
+    return P.defineProperty(win, OBSERVER_MARK, bare({ value: report }));
   } catch {
     // Cross-origin windows throw on property access.
     return false;

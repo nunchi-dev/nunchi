@@ -37,6 +37,7 @@ export const P = {
   floor: Math.floor,
   abs: Math.abs,
   max: Math.max,
+  min: Math.min,
   random: Math.random,
   isFinite: Number.isFinite,
   stringSlice: String.prototype.slice,

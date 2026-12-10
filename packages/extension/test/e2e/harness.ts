@@ -64,6 +64,19 @@ const DEPTH_STEAL = `let channel; addEventListener('${OBSERVER_CHANNEL_EVENT}', 
 for (let k = 1; k <= 60; k++) { const chain = []; for (let i = 0; i < k; i++) chain[i] = new EventTarget(); for (let i = 0; i < k; i++) chain[i].addEventListener('x', () => { if (i + 1 < k) chain[i + 1].dispatchEvent(new Event('x')); else document.dispatchEvent(new Event('${OBSERVER_HELLO_EVENT}')); }); chain[0].dispatchEvent(new Event('x')); }
 document.dispatchEvent(new Event('${OBSERVER_HELLO_EVENT}')); window.__stolen = String(channel);`;
 
+/** Fingerprints in an `about:blank` frame of the page, whose document is then `d`. */
+const FRAME_PROBE = `const f = document.getElementById('f'); const c = f.contentWindow.document.createElement('canvas'); c.getContext('2d').fillText('Cwm fjordbank', 2, 15); c.toDataURL(); const d = f.contentDocument;`;
+
+/**
+ * Review finding extension-docs-r3-2, fourth round: finds the deepest nesting of listeners that
+ * still runs one, and removes a frame that just fingerprinted one level above it, so the frame's
+ * last batch leaves where the relay's listener cannot run.
+ */
+const DEPTH_REMOVE = `function nest(k, fn) { const chain = []; for (let i = 0; i < k; i++) chain[i] = new EventTarget(); for (let i = 0; i < k; i++) chain[i].addEventListener('x', () => { if (i + 1 < k) chain[i + 1].dispatchEvent(new Event('x')); else fn(); }); chain[0].dispatchEvent(new Event('x')); }
+let depth = 1; for (let k = 2; k <= 80; k++) { let ran = false; nest(k, () => { ran = true; }); if (!ran) break; depth = k; }
+window.__depth = depth;
+window.__ready = (frame) => setTimeout(() => { nest(Math.max(1, depth - 1), () => frame.remove()); window.__removed = !frame.isConnected; }, 0);`;
+
 /** Pages with their own body: script loaders that reopen documents, and markup loads. */
 export const HTML_PAGES: Record<string, string> = {
   // document.open() and document.write() after load replace the document in the same window.
@@ -86,6 +99,15 @@ const d = document.getElementById('f').contentDocument; plant(d); d.${REOPEN}</s
   // before the observer's first timed flush.
   'open-remove-sync': `<iframe id="f"></iframe><script>const f = document.getElementById('f'); const d = f.contentDocument; d.open(); d.close(); const c = f.contentWindow.document.createElement('canvas'); c.getContext('2d').fillText('Cwm fjordbank', 2, 15); c.toDataURL(); f.remove();</script>`,
   'open-nav': `<iframe id="f"></iframe><script>const d = document.getElementById('f').contentDocument; d.open(); d.write('<script src="${PROBE}"><\\/script><script>location.href = "/clean.html";<\\/script>'); d.close();</script>`,
+  // Review finding extension-docs-2, fourth round: a document that fingerprinted is reopened, by
+  // its own realm's methods or another's, and removed or left before the first timed flush.
+  'probe-open-remove': `<iframe id="f"></iframe><script>${FRAME_PROBE} d.open(); d.close(); f.remove();</script>`,
+  'probe-open-remove-later': `<iframe id="f"></iframe><script>${FRAME_PROBE} setTimeout(() => { d.open(); d.close(); setTimeout(() => f.remove(), 20); }, 20);</script>`,
+  'foreign-open-remove': `<iframe id="f"></iframe><script>${FRAME_PROBE} Document.prototype.open.call(d); d.close(); f.remove();</script>`,
+  'top-open-leave': `<script src="${PROBE}"></script><script>setTimeout(() => { document.open(); document.write('<p>x</p>'); document.close(); location.href = '${TRACKER}/landing.html'; }, 0);</script>`,
+  'frame-open-leaves': `<iframe src="${TRACKER}/fp-open-leave.html"></iframe>`,
+  'depth-remove': `<script>${DEPTH_REMOVE}</script><iframe src="${SITE}/probe-child.html"></iframe>`,
+  'probe-child': `<script src="${PROBE}"></script><script>parent.__ready(frameElement);</script>`,
   // Review finding extension-docs-r3-3: the top-level document fingerprints and leaves at once, so
   // its last batch is sent while Chromium unloads it.
   'probe-then-leave': `<script src="${PROBE}"></script><script>setTimeout(() => { location.href = '${TRACKER}/landing.html'; }, 0);</script>`,
@@ -101,6 +123,7 @@ const d = document.getElementById('f').contentDocument; plant(d); d.${REOPEN}</s
  */
 export const TRACKER_PAGES: Record<string, string> = {
   'fp-then-leave': `<script src="${PROBE}"></script><script>setTimeout(() => { location.href = '${SITE}/clean.html'; }, 0);</script>`,
+  'fp-open-leave': `<script src="${PROBE}"></script><script>setTimeout(() => { document.open(); document.close(); location.href = '${SITE}/clean.html'; }, 0);</script>`,
   landing: '<p>landing</p>',
 };
 
