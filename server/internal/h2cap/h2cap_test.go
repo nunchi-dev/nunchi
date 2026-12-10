@@ -181,6 +181,48 @@ func TestDecodedHeaderFieldsAreBounded(t *testing.T) {
 	}
 }
 
+// A request path longer than MaxHeaderListSize takes itself and every field after it out of the
+// decoded fields, but not out of the pseudo-header order, which fingerprints read
+// (server-tls-http-r4-1). A block that names pseudo-headers without end keeps a bounded order.
+func TestLongPathKeepsThePseudoHeaderOrder(t *testing.T) {
+	long := h2test.Header{Name: ":path", Value: "/" + strings.Repeat("p", 17000)}
+	get := h2test.Header{Name: ":method", Value: "GET"}
+	host := h2test.Header{Name: ":authority", Value: "lab.example"}
+	https := h2test.Header{Name: ":scheme", Value: "https"}
+	agent := h2test.Header{Name: "user-agent", Value: "lab"}
+	for want, fields := range map[string][]h2test.Header{
+		":method,:authority,:scheme,:path": {get, host, https, long, agent}, // Chrome
+		":method,:path,:authority,:scheme": {get, long, host, https, agent}, // Firefox
+	} {
+		p, err := h2cap.ParsePreface(h2test.Preface(h2test.Settings(), h2test.Headers(1, true, nil, 16384, fields...)))
+		if err != nil || len(p.Errors) != 0 {
+			t.Fatal(err, p.Errors)
+		}
+		if got := strings.Join(p.Headers.PseudoHeaderOrder, ","); got != want {
+			t.Errorf("pseudo-header order %s, want %s", got, want)
+		}
+		if kept := len(p.Headers.Fields); kept+p.Headers.FieldsOmitted != len(fields) || p.Headers.FieldsOmitted == 0 {
+			t.Errorf("%d fields kept, %d omitted of %d", kept, p.Headers.FieldsOmitted, len(fields))
+		}
+	}
+
+	crafted := []h2test.Header{{Name: ":" + strings.Repeat("n", 3000), Value: "v"}}
+	for range 60000 {
+		crafted = append(crafted, crafted[0])
+	}
+	p, err := h2cap.ParsePreface(h2test.Preface(h2test.Settings(), h2test.Headers(1, true, nil, 16384, crafted...)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	total := 0
+	for _, name := range p.Headers.PseudoHeaderOrder {
+		total += len(name)
+	}
+	if n := len(p.Headers.PseudoHeaderOrder); n == 0 || n > 32 || total > 32*64 {
+		t.Errorf("%d pseudo-headers of %d bytes are kept", n, total)
+	}
+}
+
 func TestWrapServesRealClient(t *testing.T) {
 	serverSide, clientSide := net.Pipe()
 	var (
