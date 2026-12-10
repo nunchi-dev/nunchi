@@ -124,6 +124,18 @@ signals:
     repro: raw
     cost: cheap
     contexts: [server]
+    raw:
+      - {
+          name: connections,
+          type: "object[]",
+          description: "One per QUIC connection of the session: connId and meta, the quiccap.Initial of its first flight: the protected datagrams (base64) and their sizes, packets (type, length, packet number, DCID, SCID, token length, frames), complete, TLS extension types in wire order, ALPN, SNI, the transport parameters extension code point and the transport parameters in wire order (id as a 0x-prefixed hex string, value in hex, name, int as a decimal string, grease), and omitted: the members left out of a meta that passed 32 KiB of JSON (packets, then the TLS extension types, ALPN, SNI and transport parameters), all recomputable from the datagrams. The ClientHello itself is the connection's quic-initial capture",
+        }
+    derived:
+      - {
+          name: ja4Quic,
+          algo: ja4-v1,
+          description: JA4 with protocol "q" over the ClientHello of the quic-initial capture,
+        }
 
   - id: net.http.headers
     catalogRef: N6
@@ -167,6 +179,22 @@ signals:
     cost: cheap
     contexts: [server]
     sideEffects: [network_probe]
+    raw:
+      - {
+          name: observations,
+          type: "object[]",
+          description: "Every dns observation of the session in order. Queries and fetches carry seq, their place from 1 among their nonce's queries and fetches in the order the evidence store took them: the store numbers them, for all instances together and across restarts. Type query: instance, transport, resolver and server addresses, id, opcode, flags (rd, cd, ad, z), qname as received (letter case kept), qtype, qclass, rcode, the raw message in base64 and edns (version, udpSize, do, flagBits, the first 32 options in wire order with code, size, data in hex up to 64 bytes and the decoded ECS family, sourcePrefix, scopePrefix, address, and optionCount when the query had more than 32). Type fetch: instance, host, client address, method, path (without the query, which holds the fetch tag), proto, tls, userAgent, with the connection id on the observation; host and path keep at most 512 JSON bytes each and userAgent 1024, and cut gives the size and SHA-256 of every value that was cut. Type refused: instance and name, the probe's host name: the server answered at least one query for that probe without recording it, over the query budget of its nonce or session, from a ninth resolver network or because the store failed, so the probe's records are incomplete; each server marks a nonce at most once. DNS observations are not authenticated: queries after the visitor's first ones may come from anyone who saw the plaintext name, so the first weigh most: ECS is unauthenticated evidence, shown from the first query only, and nothing is concluded about the resolver when the probe has a refused record, the session's network/dropped.json counts dns records, or the queries came from several operators (see resolverNetworks; a nonce's queries are recorded from at most 8 networks, IPv4 /24 or IPv6 /48, at all instances together)",
+        }
+      - {
+          name: resolverNetworks,
+          type: "object[]",
+          description: "One entry per resolver network (IPv4 /24, IPv6 /48) of the recorded queries, in order of first appearance in observations; fetches do not count, their client is the browser. Each entry: network (CIDR), address (the source IP address of the network's first recorded query, without port or zone, IPv4-mapped addresses unmapped), asn, asOrg, country (ISO 3166-1 alpha-2, upper case), each null when unknown. The bundle writer fills it from the IP-intelligence databases that sources lists. Networks with different ASNs, or with an unknown one, count as different operators: queries from several operators leave the resolver undetermined, and networks that disagree on the country leave its country undetermined",
+        }
+      - {
+          name: sources,
+          type: "object[]",
+          description: "The IP-intelligence sources that filled asn, asOrg and country of every resolverNetworks entry, in net.ip.intel's shape ([{field, value, name, format, sha256, bytes, entries, databaseType, updatedAt}]). The bundle writer looks every network of the record up in a single snapshot of the databases, so this one list is exact even when the databases reload during the session",
+        }
 
   - id: net.tls.resumption
     catalogRef: N9
@@ -4277,6 +4305,11 @@ signals:
         }
       - { name: gatheringMs, type: number, unit: ms, nullable: true }
       - { name: iceGatheringState, type: string, nullable: true }
+      - {
+          name: observations,
+          type: "object[]",
+          description: "Server context only: every stun observation of the session in order. Type message: instance, transport, server and client addresses, method, methodCode, class, transactionId, attribute types in wire order, username, software, attribution (credential or source-address) and the raw message in base64 (at most 1600 bytes). Type turn-auth: instance, transport, server, client, method, username, realm, verdict",
+        }
     sideEffects: [network_probe]
     refs: ["plan §4.6 M6"]
     notes: The client collector (createIceCollector in packages/sdk/src/collectors/network) is ready; the signal becomes implemented with W4's STUN endpoint, which links server-side STUN logs to the srflx candidates. Without iceServers only host candidates (mDNS names) are gathered.
@@ -4642,7 +4675,7 @@ signals:
     stability: M
     repro: emulator
     cost: medium
-    contexts: [window, worker, serviceworker, iframe]
+    contexts: [window, worker, sharedworker, serviceworker, iframe]
     timeoutMs: 1500
     raw:
       - {

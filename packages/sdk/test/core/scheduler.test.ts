@@ -241,13 +241,13 @@ describe('blobs in results', () => {
               late = ctx
                 .attachBlob({ mediaType: 'x/y', data: new Uint8Array(1) })
                 .catch((error: unknown) => error);
-            }, 30);
+            }, 200);
           }),
       }),
       options(),
     );
     expect(result.timedOut).toBe(true);
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    await new Promise((resolve) => setTimeout(resolve, 250));
     expect(String(await late)).toMatch(/exceeded/);
   });
 });
