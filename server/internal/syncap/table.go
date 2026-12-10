@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"net/netip"
-	"slices"
 	"sync"
 	"time"
 )
@@ -44,7 +43,8 @@ func keyOf(remote netip.AddrPort, local uint16) tableKey {
 type tableEntry struct {
 	key        tableKey
 	pkts       []Packet
-	bytes      int // packet bytes in pkts
+	dsts       []netip.Addr // where each of pkts was sent
+	bytes      int          // packet bytes in pkts
 	created    time.Time
 	ready      chan struct{} // closed when the first packet arrives
 	waiters    int           // Takes waiting for the first packet; the entry is kept meanwhile
@@ -129,7 +129,7 @@ func (t *Table) add(k tableKey, p Packet, s *SYN) {
 	if len(e.pkts) == 0 {
 		close(e.ready)
 	}
-	e.pkts = append(e.pkts, p)
+	e.pkts, e.dsts = append(e.pkts, p), append(e.dsts, s.Dst)
 	e.bytes += len(p.Data)
 	t.bytes += len(p.Data)
 }
@@ -201,22 +201,17 @@ func (t *Table) takeOther(remote netip.AddrPort, local uint16, addr netip.Addr) 
 		return nil
 	}
 	var out []Packet
-	for i := len(e.pkts) - 1; i >= 0; i-- {
-		s, err := ParseSYN(e.pkts[i].Data)
-		if err != nil {
-			continue
-		}
-		if !addr.IsValid() {
-			addr = s.Dst
-		}
-		if s.Dst == addr {
+	if !addr.IsValid() && len(e.dsts) > 0 {
+		addr = e.dsts[len(e.dsts)-1]
+	}
+	for i, dst := range e.dsts {
+		if dst == addr {
 			out = append(out, e.pkts[i])
 		}
 	}
 	if len(out) > 0 {
 		t.removeLocked(e)
 	}
-	slices.Reverse(out)
 	return out
 }
 
