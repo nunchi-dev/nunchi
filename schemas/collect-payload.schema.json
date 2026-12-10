@@ -81,13 +81,17 @@
     "skipped": {
       "type": "array",
       "maxItems": 512,
-      "description": "Collectors that did not run, with the reason. Entries with reason plan (left out by the collection plan) may be omitted to keep payloads small.",
+      "description": "Collectors that did not run, with the reason and, outside the window, the execution context. Entries with reason plan (left out by the collection plan) may be omitted to keep payloads small.",
       "items": {
         "type": "object",
         "required": ["id", "reason"],
         "additionalProperties": false,
         "properties": {
           "id": { "type": "string" },
+          "ctx": {
+            "$ref": "#/$defs/execContext",
+            "description": "Execution context that skipped the collector; absent means window."
+          },
           "reason": {
             "enum": [
               "consent",
@@ -106,6 +110,10 @@
     "blobs": { "type": "array", "maxItems": 128, "items": { "$ref": "#/$defs/blob" } }
   },
   "$defs": {
+    "execContext": {
+      "enum": ["window", "worker", "sharedworker", "serviceworker", "iframe"],
+      "description": "Where a collector ran: the page, a dedicated, shared or service worker, or a sandboxed iframe."
+    },
     "build": {
       "type": "object",
       "required": ["version", "buildHash"],
@@ -126,7 +134,7 @@
           "minimum": 1,
           "description": "Collector version (registry entry version)."
         },
-        "ctx": { "enum": ["window", "worker", "serviceworker", "iframe"] },
+        "ctx": { "$ref": "#/$defs/execContext" },
         "ok": { "type": "boolean" },
         "err": {
           "oneOf": [
@@ -145,7 +153,7 @@
         "ms": { "type": "number", "minimum": 0 },
         "timedOut": { "type": "boolean" },
         "raw": {
-          "description": "Raw values exactly as observed; shape defined by the registry entry."
+          "description": "Raw values exactly as observed; shape defined by the registry entry. JavaScript values JSON cannot carry are written in the tagged form of $defs/jsTagged."
         },
         "rawRuns": {
           "type": "array",
@@ -190,6 +198,80 @@
           "description": "Base64 data, at most 4 MiB decoded; larger blobs use encoding upload."
         }
       }
+    },
+    "jsTagged": {
+      "description": "A JavaScript value JSON cannot carry, as written inside raw values (docs/specs/collect-payload.md, Number and binary encoding). A raw object never uses $js as a member name otherwise.",
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["$js", "v"],
+          "additionalProperties": false,
+          "properties": {
+            "$js": { "const": "number" },
+            "v": { "$ref": "#/$defs/specialNumber" }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["$js"],
+          "additionalProperties": false,
+          "properties": { "$js": { "const": "undefined" } }
+        },
+        {
+          "type": "object",
+          "required": ["$js", "v"],
+          "additionalProperties": false,
+          "properties": {
+            "$js": {
+              "enum": [
+                "Int8Array",
+                "Uint8Array",
+                "Uint8ClampedArray",
+                "Int16Array",
+                "Uint16Array",
+                "Int32Array",
+                "Uint32Array",
+                "Float16Array",
+                "Float32Array",
+                "Float64Array"
+              ]
+            },
+            "v": {
+              "type": "array",
+              "items": { "oneOf": [{ "type": "number" }, { "$ref": "#/$defs/specialNumber" }] }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["$js", "v"],
+          "additionalProperties": false,
+          "properties": {
+            "$js": { "const": "object" },
+            "v": {
+              "type": "string",
+              "description": "Constructor name of a host object, for example WebGLBuffer."
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["$js", "v"],
+          "additionalProperties": false,
+          "properties": {
+            "$js": { "const": "string" },
+            "v": {
+              "type": "array",
+              "description": "UTF-16 code units of a string that is not well-formed (it holds an unpaired surrogate, which I-JSON forbids).",
+              "items": { "type": "integer", "minimum": 0, "maximum": 65535 }
+            }
+          }
+        }
+      ]
+    },
+    "specialNumber": {
+      "enum": ["NaN", "Infinity", "-Infinity", "-0"],
+      "description": "A number JSON cannot represent, written as its JavaScript string form."
     }
   }
 }

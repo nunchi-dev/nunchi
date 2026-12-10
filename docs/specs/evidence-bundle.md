@@ -88,14 +88,16 @@ Every file under `derived/` has exactly one writer:
 
 ## Lossless formats
 
-| Data                  | Media type                                 | Notes                                                                                           |
-| --------------------- | ------------------------------------------ | ----------------------------------------------------------------------------------------------- |
-| Canvas readback       | `image/png`                                | `toDataURL` bytes as returned by the browser                                                    |
-| Canvas pixels         | `application/vnd.nunchi.rgba8`             | `getImageData` RGBA8, row-major, width and height in the raw record                             |
-| Audio samples         | `application/vnd.nunchi.pcm-f32le`         | float32 little-endian; rate and channels in the registry `params`; WAV is an export format only |
-| Packets               | `application/vnd.tcpdump.pcap` / pcapng    | SYN and, where enabled, handshake packets                                                       |
-| TLS ClientHello       | `application/octet-stream`                 | handshake message with records reassembled                                                      |
-| Structured raw values | `application/x-ndjson`, `application/json` | canonical JSON (below): numbers in shortest round-trip form                                     |
+| Data                  | Media type                                 | Notes                                                                                                                                                                                           |
+| --------------------- | ------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Canvas readback       | `image/png`                                | `toDataURL` bytes as returned by the browser                                                                                                                                                    |
+| Canvas pixels         | `application/vnd.nunchi.rgba8`             | RGBA8, row-major, width and height in the raw record; rows in the order the API returned them: `getImageData` top row first, WebGL `readPixels` bottom row first (`rowOrder` in the raw record) |
+| Audio samples         | `application/vnd.nunchi.pcm-f32le`         | float32 little-endian, one blob per channel, listed in channel order by the raw record; rate and channels in the registry `params`; WAV is an export format only                                |
+| Float arrays          | `application/vnd.nunchi.f32le`             | float32 little-endian values that are not samples (FFT bins, analyser time-domain data); length in the raw record; bundle extension `.f32`                                                      |
+| Event streams         | `application/vnd.nunchi.events-f64le`      | float64 little-endian, row-major; columns in the raw record (`columns`, `rows`); bundle extension `.f64`                                                                                        |
+| Packets               | `application/vnd.tcpdump.pcap` / pcapng    | SYN and, where enabled, handshake packets                                                                                                                                                       |
+| TLS ClientHello       | `application/octet-stream`                 | handshake message with records reassembled                                                                                                                                                      |
+| Structured raw values | `application/x-ndjson`, `application/json` | canonical JSON (below): numbers in shortest round-trip form                                                                                                                                     |
 
 ## Canonical JSON
 
@@ -110,7 +112,8 @@ observation logs) and every file under `derived/`.
   `JSON.stringify` escapes them: `\"`, `\\` and the short escapes `\b`, `\f`, `\n`, `\r`, `\t`;
   other control characters as `\u` with four lowercase hex digits; every other character as
   literal UTF-8. It is the form `envDigest` is computed over ([dedup](dedup.md)). Non-finite
-  numbers have no JSON form; they travel as blobs.
+  numbers have no JSON form; they travel as tagged objects or in blobs
+  ([collect payload](collect-payload.md#number-and-binary-encoding)).
 - A writer emits the members itself, in sorted order. Serialising an ECMAScript object whose keys
   were inserted in sorted order is not canonical: ECMAScript enumerates array-index names (`"9"`,
   `"10"`) first, in numeric order, whatever the insertion order, where the canonical order is

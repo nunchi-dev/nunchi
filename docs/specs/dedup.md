@@ -34,12 +34,92 @@ Schemas: [`plan-request`](../../schemas/plan-request.schema.json) and
 5. Without a plan within 1.5 s (network error, old server), the SDK collects `full` without a
    `planId`; layers 3 and 4 still remove duplicates.
 
+### Probe parameters
+
+A plan that collects `media.ice` or `net.dns.resolver` carries `probes`, which the server derives
+from the plan request's `nonce`: the page nonce for the main run, and for a later run of the page
+its unused nonce, the one the previous answer carried. The server builds these values; the SDK never
+builds or parses probe names or credentials, so their format can change without an SDK release:
+it uses `iceServers` and `resolverProbeUrl` as given, the probe URL with its query, and resolves
+`cssProbeStylesheetUrl` against the URL of the plan request.
+
+| Field                   | Use                                                                                                                                                                                                                                                    |
+| ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `iceServers`            | Passed unchanged to `RTCPeerConnection` (`media.ice`). TURN refuses the allocation with 486 by design; the collector records `icecandidateerror`.                                                                                                      |
+| `resolverProbeUrl`      | Loaded once, as an image or a `no-cors` fetch (`net.dns.resolver`). It answers with `Timing-Allow-Origin: *`, so Resource Timing shows the DNS time.                                                                                                   |
+| `cssProbeStylesheetUrl` | A path relative to the URL of the plan request. The SDK resolves it against that URL and inserts the result as `<link rel="stylesheet">`, only when the page does not render the CSS probes on the server; needs the probe markup of the same version. |
+
+Value formats, shared with the probe servers:
+
+- A probe nonce is groups of lowercase letters and digits joined by single underscores, at most 63
+  characters (`n_3b7e19c25d4f8a60`).
+- Channel tag: 16 lowercase base32 characters (`[a-z2-7]{16}`) that the server derives from the
+  nonce with an HMAC, one per channel: DNS, fetch and CSS. The three tags differ, so a probe name
+  seen in plaintext DNS opens neither the resolver probe's fetch nor `/cp/`: the fetch tag travels
+  only inside HTTPS. A name, fetch or path without its valid tag gets NXDOMAIN or 404.
+- Resolver probe: `https://<nonce label>-<tag>.r.<zone>/r.gif?t=<fetch tag>`, where the nonce label
+  is the nonce with `_` replaced by `-` (host names cannot contain `_`), `<tag>` is the DNS channel
+  tag and `<fetch tag>` is the fetch channel tag. A fetch whose query does not parse, or does not
+  hold the fetch tag as its only `t` value, gets 404. A wildcard certificate for `*.r.<zone>` covers the name. The probe
+  servers also accept extra leading labels, but a wildcard certificate does not cover them, so
+  plans never use them.
+- CSS probe stylesheet: `cp/<nonce>-<tag>/<catalog version>/s.css` with the CSS channel tag, a
+  path relative to the URL of the plan request, without a leading slash. Resolved against that URL
+  it stays under the collection API's base, whatever host or path prefix the API is served under: a
+  plan requested from `https://demo.example/api/plan` gives
+  `https://demo.example/api/cp/<nonce>-<tag>/<catalog version>/s.css`. This needs the plan
+  endpoint and the probes under the same base: the plan at `<base>/plan`, the probes under
+  `<base>/cp/`. An absolute URL, a root-relative path, `.` and `..` segments and a query are not
+  allowed (schema `pattern`), and the SDK ignores such a value, so a plan cannot make a page load a
+  stylesheet from anywhere else. The stylesheet refers to its hit URLs relative to itself.
+- CSS probe markup: the markup of a catalog version links the stylesheet a second time, from
+  inside the frame that measures scroll bars (`<iframe srcdoc>`), through a `{{stylesheet}}` token.
+  A page that embeds the markup replaces the token with the stylesheet URL it links, escaped twice
+  since the token sits in a `srcdoc` attribute (`embedMarkup` in `@nunchi/css-probes`,
+  `cssprobe.EmbedMarkup` on the server). The SDK does this with the URL it resolved. If the token
+  is left in place, or the frame does not load for any other reason, the scroll bar measurement is
+  missing and `controlsLoaded` is false; every other value is still decoded.
+- TURN credentials follow the TURN REST API (coturn `use-auth-secret`): `username` is
+  `<expiry in Unix seconds>:<nonce>`, `credential` is `base64(HMAC-SHA1(secret, username))`, realm
+  `nunchi`, valid for 10 minutes.
+
+Probe parameters are valid for 10 minutes after that nonce was issued, and only until a payload
+consumes it: the probe servers record no evidence for an expired or consumed nonce. A later run
+that starts more than 10 minutes after its nonce was issued therefore records no probe evidence.
+When the window of a nonce ends with probe evidence recorded and no payload, the server closes the
+nonce and seals that evidence. Ingest still takes the nonce's one payload after the window, until
+`nonceExpiresAt` (24 hours after the issue) or the end of the visit, one hour after the session
+started, whichever comes first, but only from the holder of the session's cookie, on a page of an
+allowed origin (the API's own origin included, which a deployment must list): a sealed bundle names
+the nonce, so the nonce alone proves nothing. The SDK sends every collection request with
+credentials, so both the page and a later page of its tab that sends the kept payload carry the
+cookie. Without the cookie, or from a page of another origin, the answer is `403 unknown-nonce`,
+and the SDK drops that payload like any other refused one.
+The SDK therefore runs the probes in the main run and finishes them before it sends the main
+payload: ICE gathering completed (or the connection closed), the resolver probe loaded, and the
+CSS probe stylesheet and the hit URLs it refers to loaded. That includes the requests of the
+markup's scroll bar frame (its copy of the stylesheet, `control.frame` and the scroll bar hits),
+which only the frame document's Resource Timing shows: the frame is a `srcdoc` document of the
+page's origin, so the SDK reads them through `iframe.contentWindow.performance`. Evidence that
+arrives after the payload was accepted may be dropped.
+
+A page that sets a Content Security Policy has to allow the probes, or they fail as the policy's
+own console errors:
+
+- `img-src` and `connect-src`: `https://*.r.<zone>`, the resolver probe (loaded as an image or
+  fetched).
+- `style-src`, `img-src` and `font-src`: `<API base>/cp/`, the CSS probe stylesheet and the hit
+  URLs it refers to.
+
 ### Environment summary and `envDigest`
 
 `env` holds `userAgent`, `uaBrands` (`brand/majorVersion`), `platform`, `languages`, `timeZone`,
 `screen` (`[width, height, colorDepth]`), `devicePixelRatio` and `hardwareConcurrency`. Volatile
 values (window size, battery, network quality) are left out on purpose: they would change the
-digest on every visit.
+digest on every visit. Its strings are well-formed: the SDK clips them without splitting a
+surrogate pair and replaces unpaired surrogates with U+FFFD before computing the digest, so the
+plan request is I-JSON and the digest covers exactly what is sent (the raw records keep the exact
+values).
 
 `envDigest` is the lowercase hex SHA-256 of the UTF-8 bytes of the canonical JSON of `env`:
 object keys sorted, no insignificant whitespace, arrays in their original order, numbers in their
@@ -90,6 +170,15 @@ the effective rule as `SIGNALS[id].refresh` (TypeScript), `RefreshEverySession` 
   `200 {"status": "duplicate"}` and not stored again.
 - A nonce may be reused only with the same `payloadId` (a retry). Reusing it with a different
   `payloadId` is a replay and is rejected with `409`.
+- A follow-up payload of the same page (interaction or consent phase, or a later run) uses the
+  `nonce` of the previous answer ([collect payload, Answer](collect-payload.md#answer)). A later
+  run asks for its plan with that nonce first.
+- A full session answers `413 session-full`: one that holds its maximum of payloads, or that the
+  visitor contributed and whose visit is over. The SDK asks `POST /session` for the session the
+  server starts instead and sends the payload there, only when that session replaced the payload's
+  (`replaced`) and the payload is less than an hour old, under a `payloadId` derived from the
+  original's, so every tab that moves the same kept payload sends the same pair
+  ([collect payload, Limits](collect-payload.md#limits)).
 
 ## 4. Content-addressed storage
 
@@ -123,4 +212,5 @@ the effective rule as `SIGNALS[id].refresh` (TypeScript), `RefreshEverySession` 
 ## Privacy
 
 Environment summaries, plans and segments are personal data like every other signal and follow the
-same retention. Plans contain no identifiers besides `planId`.
+same retention. Plans contain no identifiers besides `planId` and, inside `probes`, the page nonce
+(in probe host names and paths and in the TURN username).

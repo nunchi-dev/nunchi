@@ -20,7 +20,7 @@ TypeScript, Go and Python are generated from it by `scripts/codegen.mjs`.
 | `goldenFixture` | no       | `true` for `raw` signals that a pinned lab environment still regenerates bit-for-bit (software GPU, fixed CPU class). Implied for `emulator`.                  |
 | `refresh`       | no       | When a returning browser collects the signal again: `everySession: true`, or `ttlDays` with optional `onEnvChange`. Defaults by stability ([dedup](dedup.md)). |
 | `cost`          | yes      | `cheap` (< 50 ms), `medium` (< 1 s), `heavy` (seconds; research mode).                                                                                         |
-| `contexts`      | yes      | `window`, `worker`, `serviceworker`, `iframe` (SDK), `css` (CSS-only probe), `server` (capture).                                                               |
+| `contexts`      | yes      | `window`, `worker`, `sharedworker`, `serviceworker`, `iframe` (SDK), `css` (CSS-only probe), `server` (capture).                                               |
 | `requires`      | no       | `secureContext`, `userActivation`, `crossOriginIsolated`, `permission` (list).                                                                                 |
 | `repeat`        | no       | Runs used to detect per-call noise.                                                                                                                            |
 | `timeoutMs`     | no       | Per-run timeout. Required for implemented client-side signals.                                                                                                 |
@@ -28,7 +28,7 @@ TypeScript, Go and Python are generated from it by `scripts/codegen.mjs`.
 | `raw`           | no       | Raw fields: `name`, `type`, `nullable`, `unit`, `description`.                                                                                                 |
 | `blobs`         | no       | Binary artifacts: `name`, `mediaType`, `perVariant`, `description`.                                                                                            |
 | `derived`       | no       | Derived values: `name` and a versioned `algo` such as `ja4-v1`.                                                                                                |
-| `sideEffects`   | no       | Obligations and risks, e.g. `must_close_context`, `may_prompt`, `never_store_key_values`.                                                                      |
+| `sideEffects`   | no       | Obligations and risks, listed under [Side effects](#side-effects).                                                                                             |
 | `defenses`      | no       | Known countermeasures, e.g. `brave-farbling`, `firefox-145-avail-offset`.                                                                                      |
 | `refs`, `notes` | no       | Sources and remarks.                                                                                                                                           |
 
@@ -41,6 +41,19 @@ TypeScript, Go and Python are generated from it by `scripts/codegen.mjs`.
 | T2   | Needs user interaction or observation time              | on after interaction |
 | T3   | Needs a permission prompt: explicit per-feature consent | off                  |
 | T4   | Research only: costly, intrusive or experimental        | off (research mode)  |
+
+## Side effects
+
+| `sideEffects` value      | Meaning                                                                               |
+| ------------------------ | ------------------------------------------------------------------------------------- |
+| `must_close_context`     | Opens an `AudioContext` or a similar resource that the collector must close           |
+| `must_release_gpu`       | Creates a WebGL or WebGPU context that the collector must release                     |
+| `must_terminate_worker`  | Starts a worker that the collector must terminate                                     |
+| `never_store_key_values` | Observes input; key values are never recorded                                         |
+| `may_prompt`             | Can show a permission prompt (T3 or T4 only)                                          |
+| `network_probe`          | Sends a request to a probe endpoint                                                   |
+| `writes_storage`         | Writes to page storage (an audit id, a test cookie); the entry says what stays behind |
+| `starts_sensor`          | Starts device sensors (Generic Sensor API, device motion) for a bounded time          |
 
 ## Reproducibility classes
 

@@ -22,6 +22,7 @@ jobs:
       go: ${{ steps.filter.outputs.go }}
       python: ${{ steps.filter.outputs.python }}
       sdk: ${{ steps.filter.outputs.sdk }}
+      cssprobes: ${{ steps.filter.outputs.cssprobes }}
     steps:
       - uses: actions/checkout@v7
       - uses: dorny/paths-filter@v4
@@ -41,6 +42,8 @@ jobs:
             ts:
               - *contracts
               - 'packages/**'
+              # A test reads its table of limits.
+              - 'docs/specs/collect-payload.md'
               - 'package.json'
               - 'pnpm-lock.yaml'
               - 'pnpm-workspace.yaml'
@@ -56,6 +59,9 @@ jobs:
               - 'analysis/**'
             sdk:
               - 'packages/sdk/**'
+              - '.github/workflows/ci.yml'
+            cssprobes:
+              - 'packages/css-probes/**'
               - '.github/workflows/ci.yml'
 
   # Biome checks every file it formats (TypeScript, JSON, CSS and Markdown) wherever it lives, so it
@@ -198,11 +204,126 @@ jobs:
           retention-days: 7
           if-no-files-found: ignore
 
+  # Playwright tests of @nunchi/css-probes, only when the package changes: the probes embedded in
+  # host pages (CSS resets, host languages) must read like a bare page, and every font probe must
+  # read as the system's name tables say. Chromium and Firefox on Ubuntu.
+  css-probes-browser:
+    name: css probes browser tests
+    needs: changes
+    if: needs.changes.outputs.cssprobes == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Read the Playwright version
+        id: playwright
+        working-directory: packages/css-probes
+        run: echo "version=$(pnpm exec playwright --version | awk '{print $2}')" >> "$GITHUB_OUTPUT"
+      - name: Cache Playwright browsers
+        id: browsers
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-css-probes-${{ runner.os }}-${{ steps.playwright.outputs.version }}-chromium-firefox
+      - name: Install Chromium and Firefox with their system libraries
+        if: steps.browsers.outputs.cache-hit != 'true'
+        working-directory: packages/css-probes
+        run: pnpm exec playwright install --with-deps chromium firefox
+      - name: Install the browsers' system libraries
+        if: steps.browsers.outputs.cache-hit == 'true'
+        working-directory: packages/css-probes
+        run: pnpm exec playwright install-deps chromium firefox
+      - working-directory: packages/css-probes
+        run: pnpm exec playwright test --project=chromium --project=firefox
+
+  # The macOS entries of the CSS font probes, where the fonts are: their local() names against the
+  # system's name tables, then the generated catalog in WebKit, Google Chrome and Firefox.
+  css-probes-macos:
+    name: css probes macos fonts
+    needs: changes
+    if: needs.changes.outputs.cssprobes == 'true'
+    runs-on: macos-15
+    timeout-minutes: 20
+    env:
+      # PingFang SC ships only as a variable font on macOS 15 (PingFangUI.ttc): the name-table check
+      # checks only its own names and leaves the rest to the browser check, which requires it as
+      # installed.
+      NUNCHI_EXPECT_FONT_FAMILIES: Menlo,Helvetica Neue,Gill Sans,Apple SD Gothic Neo,Hiragino Sans,PingFang SC
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Check the font probes against the macOS name tables
+        id: names
+        working-directory: packages/css-probes
+        run: pnpm exec vitest run test/fonts.test.ts
+      - name: Install WebKit and Firefox
+        if: success() || steps.names.conclusion == 'failure'
+        working-directory: packages/css-probes
+        run: pnpm exec playwright install webkit firefox
+      - if: success() || steps.names.conclusion == 'failure'
+        working-directory: packages/css-probes
+        run: pnpm exec playwright test --project=webkit --project=chrome --project=firefox
+
+  # The Windows entries of the CSS font probes on a Windows runner: their local() names against the
+  # system's name tables, then the generated catalog in Chromium, Google Chrome, Microsoft Edge and
+  # Firefox. Firefox matches the variable Segoe UI Variable by other names once a page has used the
+  # family (review round 3, css-probes-1), which test/browser/fonts.spec.ts reads both ways.
+  css-probes-windows:
+    name: css probes windows fonts
+    needs: changes
+    if: needs.changes.outputs.cssprobes == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 25
+    env:
+      NUNCHI_EXPECT_FONT_FAMILIES: Arial,Segoe UI,Segoe UI Variable,Calibri,Cambria,Consolas,Malgun Gothic,Yu Gothic,MS Gothic,Leelawadee UI
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Check the font probes against the Windows name tables
+        id: names
+        working-directory: packages/css-probes
+        run: pnpm exec vitest run test/fonts.test.ts
+      - name: Install Chromium and Firefox
+        if: success() || steps.names.conclusion == 'failure'
+        working-directory: packages/css-probes
+        run: pnpm exec playwright install chromium firefox
+      - if: success() || steps.names.conclusion == 'failure'
+        working-directory: packages/css-probes
+        run: pnpm exec playwright test --project=chromium --project=chrome --project=msedge --project=firefox
+
   # The single required status check for branch protection: path-filtered jobs that did not run
   # count as passed, every job that ran must have succeeded.
   ci-ok:
     name: ci-ok
-    needs: [changes, lint, registry, ts, go, python, sdk-browser]
+    needs:
+      [
+        changes,
+        lint,
+        registry,
+        ts,
+        go,
+        python,
+        sdk-browser,
+        css-probes-browser,
+        css-probes-macos,
+        css-probes-windows,
+      ]
     if: always()
     runs-on: ubuntu-latest
     steps:
