@@ -3,8 +3,9 @@
 - **L1 signal hash** (``signal-hash-v1``): one record's normalized, hashed fields.
 - **L2 browserFP** (``browser-fp-v1``): exact fingerprint of one browser from the L1 hashes of a
   fixed list of stable client signals. Changes when the browser updates.
-- **L3 deviceFP** (``device-fp-v1``): hardware- and OS-level values that every browser on the
-  device reports alike, for cross-browser linking.
+- **L3 deviceFP** (``device-fp-v1``, ``device-fp-v2``): hardware- and OS-level values that every
+  browser on the device reports alike, for cross-browser linking. Version 2 reads the user agent
+  and the GPU's texts by ASCII rules, so that they parse alike on every Python version.
 - **L4 networkFP** (``network-fp-v1``): the client network stack as seen by the capture server
   (JA4, Akamai HTTP/2, p0f without the route: ``p0f_stack_signature``).
 
@@ -24,6 +25,10 @@ from typing import Any, Final
 from nunchi_analysis.canonical import digest
 from nunchi_analysis.evidence import Evidence
 from nunchi_analysis.normalize import (
+    GPU_VENDOR,
+    GPU_VENDOR_V2,
+    UA_PARSE,
+    UA_PARSE_V2,
     NormalizedEvidence,
     gpu_vendor,
     initial_ttl,
@@ -186,13 +191,20 @@ def cpu_architecture(math_raw: Any) -> str | None:
     return None
 
 
+_DEVICE_FP: Final = {
+    "device-fp-v1": (UA_PARSE, GPU_VENDOR),
+    "device-fp-v2": (UA_PARSE_V2, GPU_VENDOR_V2),
+}
+
+
 def device_fingerprint(algo: str, evidence: Evidence) -> LayerValue:
     """L3 from values a device reports alike in every browser: OS family (user agent), the screen's
     long and short sides (Android reports width and height in the current orientation) and colour
     depth, time zone, logical cores, touch points, GPU vendor family and CPU architecture. GPU
     models are left out because Firefox and Brave rewrite them."""
-    if algo != "device-fp-v1":
+    if algo not in _DEVICE_FP:
         raise UnknownAlgorithmError(f"unknown device fingerprint {algo!r}")
+    ua_parse, vendor_algo = _DEVICE_FP[algo]
     navigator = evidence.raw("env.navigator")
     screen = evidence.raw("env.screen")
     hardware = evidence.raw("env.hardware")
@@ -206,8 +218,8 @@ def device_fingerprint(algo: str, evidence: Evidence) -> LayerValue:
     components: dict[str, Any] = {
         "cores": _int_field(hardware, "hardwareConcurrency"),
         "cpuArch": cpu_architecture(evidence.raw("engine.math")),
-        "gpuVendor": gpu_vendor(gpu.renderer, gpu.vendor),
-        "os": parse_user_agent(_str_field(navigator, "userAgent")).os,
+        "gpuVendor": gpu_vendor(gpu.renderer, gpu.vendor, algo=vendor_algo),
+        "os": parse_user_agent(_str_field(navigator, "userAgent"), ua_parse).os,
         "screen": screen_triplet if None not in screen_triplet else None,
         "timeZone": _str_field(evidence.raw("env.intl"), "timeZone"),
         "touchPoints": _int_field(hardware, "maxTouchPoints"),
