@@ -178,8 +178,8 @@ export interface TrustState {
   /** What the last action said. Once the visit has ended, `failedAction` goes before it. */
   readonly message: string;
   /**
-   * The storage action that failed, until the server answers one: what it was to undo may still
-   * be there. The end of the visit takes the box and the lines that showed so off the panel, so
+   * The storage action that failed, until the server answers one or a report shows that it took
+   * effect after all: what it was to undo may still be there. The end of the visit takes the box and the lines that showed so off the panel, so
    * the panel has to go on saying it.
    */
   readonly failedAction: StorageAction | null;

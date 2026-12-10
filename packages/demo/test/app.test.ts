@@ -4,6 +4,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest
 import { type App, createSource, startApp } from '../src/app.js';
 import { readConfig } from '../src/config.js';
 import { LiveDataSource } from '../src/data/live-source.js';
+import type { StorageState } from '../src/data/model.js';
 import { SampleDataSource } from '../src/data/sample-source.js';
 import { DataSourceError, type DemoDataSource } from '../src/data/source.js';
 import { i18n } from '../src/i18n/index.js';
@@ -1822,6 +1823,14 @@ describe('the end of a visit, whatever the order of answers', () => {
         retainUntil: '2027-01-01T10:00:00.000Z',
       };
       const optsIn = [visitorContributes, answers(() => json(contributing))];
+      /** The next poll brings a report with this storage state; the message is then as given. */
+      const reports =
+        (storage: StorageState, message = ''): Step =>
+        async (s) => {
+          await nextPoll(s);
+          await reportArrives({ ...report, storage })(s);
+          expect(text('.trust .status')).toBe(message);
+        };
       const LAST_ANSWERS = [
         { name: 'not asked', steps: [], contributed: false, lastListed: listed, status: '' },
         { name: 'contributing', steps: optsIn, contributed: true, lastListed: listed, status: '' },
@@ -1846,6 +1855,57 @@ describe('the end of a visit, whatever the order of answers', () => {
         {
           name: 'contributing, as the untick failed',
           steps: [...optsIn, visitorContributes, fails],
+          contributed: true,
+          lastListed: listed,
+          status: WITHDRAW_FAILED,
+        },
+        // A request that failed for the page alone: the next report shows that it took effect.
+        {
+          name: 'contributing, as a report says after the opt-in failed',
+          steps: [visitorContributes, fails, theVisitorIsAskedToTryAgain, reports(contributing)],
+          contributed: true,
+          lastListed: listed,
+          status: '',
+        },
+        {
+          name: 'no longer contributing, as a report says after the untick failed',
+          steps: [
+            ...optsIn,
+            reports(contributing),
+            visitorContributes,
+            fails,
+            theVisitorIsAskedToTryAgain,
+            reports({ ...report.storage, earlierContributions: null }),
+          ],
+          contributed: false,
+          lastListed: false,
+          status: '',
+        },
+        ...(listed
+          ? [
+              {
+                name: 'withdrawn, as a report says after the withdrawal failed',
+                steps: [
+                  visitorWithdraws,
+                  fails,
+                  theVisitorIsAskedToTryAgain,
+                  reports({ ...report.storage, earlierContributions: null }),
+                ],
+                contributed: false,
+                lastListed: false,
+                status: '',
+              },
+            ]
+          : []),
+        // A report that changes something else settles nothing.
+        {
+          name: 'contributing, as a report says too after the untick failed',
+          steps: [
+            ...optsIn,
+            visitorContributes,
+            fails,
+            reports({ ...contributing, revisitTest: test }, said.failed),
+          ],
           contributed: true,
           lastListed: listed,
           status: WITHDRAW_FAILED,

@@ -274,6 +274,21 @@ export function startApp(root: HTMLElement, config: DemoConfig, env: AppEnv): Ap
     env.history?.replaceState(null, '', urlWith({ lang: locale }));
   };
 
+  /**
+   * The panel once a report brought a new storage state. A request can fail only for the page: its
+   * answer was lost, or the server failed after it had stored the choice. When the new state
+   * shows that the failed action took effect after all, the failure no longer stands. (No report
+   * settles a deletion: there is none for a visit that was deleted.)
+   */
+  const settledBy = (storage: StorageState, trust: TrustState): TrustState => {
+    const { contributing, earlierContributions } = storage;
+    const settled =
+      (trust.failedAction === 'opt-in' && contributing) ||
+      (trust.failedAction === 'opt-out' && !contributing) ||
+      (trust.failedAction === 'withdraw' && !contributing && !earlierContributions);
+    return settled ? { ...trust, failedAction: null, message: '' } : trust;
+  };
+
   const load = async () => {
     controller.abort();
     controller = new AbortController();
@@ -288,7 +303,7 @@ export function startApp(root: HTMLElement, config: DemoConfig, env: AppEnv): Ap
           !sameJson(storage, state.trust.storage) && !sameJson(storage, state.report?.storage);
         set({
           report: partial,
-          ...(changed ? { trust: { ...state.trust, storage } } : {}),
+          ...(changed ? { trust: { ...settledBy(storage, state.trust), storage } } : {}),
           payload: source.rawPayload(),
         });
       }, signal);
