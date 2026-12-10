@@ -99,13 +99,13 @@ FROZEN_RULE_IDS = [
 ]
 
 
-FROZEN_INDICATOR_IDS = ["datacenter-ip", "anonymizer-ip"]
+FROZEN_INDICATOR_IDS = ["datacenter-ip", "anonymizer-ip", "tampered-getters"]
 
 
-def test_the_rule_set_has_25_rules_and_2_indicators_with_frozen_ids() -> None:
+def test_the_rule_set_has_25_rules_and_3_indicators_with_frozen_ids() -> None:
     """Rule ids are public (visitor report, statistics) and frozen once on main."""
     rules = RULE_SETS["rules-v1"]
-    refs = [f"R{n:02d}" for n in range(1, 26)] + ["I01", "I02"]
+    refs = [f"R{n:02d}" for n in range(1, 26)] + ["I01", "I02", "I03"]
     assert [rule.ref for rule in rules] == refs
     assert [rule.id for rule in rules] == FROZEN_RULE_IDS + FROZEN_INDICATOR_IDS
     assert all(rule.algo == f"rule-{rule.id}-v1" for rule in rules)
@@ -926,6 +926,36 @@ def test_r20_every_iphone_size_standard_and_zoomed(family: str, size: tuple[int,
         assert result.status == "pass", (family, size, ratio)
 
 
+def test_r20_calls_no_iphone_newer_than_its_table_impossible() -> None:
+    """Main's decision, round 10: an ageing table must not produce hits. WebKit writes iOS 18.6
+    or 18.7 as the system version since iOS 26; Safari's Version token tells the real one."""
+
+    def r20(ua: str, width: int = 400) -> RuleResult:
+        screen = {"width": width, "height": 852, "devicePixelRatio": 3}
+        iphone = {"userAgent": ua, "platform": "iPhone"}
+        return run(client={"env.navigator": iphone, "env.screen": screen})["R20"]
+
+    web_view = IPHONE_UA.replace("Version/18.6 ", "").replace("Safari/604.1", "ExampleApp/7")
+    newer = [
+        IPHONE_UA.replace("Version/18.6", "Version/27.0"),
+        IPHONE_UA.replace("18_6", "27_1").replace("Version/18.6", "CriOS/150.0.0.0"),
+        web_view,  # does not tell its system version
+    ]
+    for ua in newer:
+        unknown = r20(ua)
+        assert (unknown.status, unknown.finding) == ("skipped", "no-reference"), ua
+        assert unknown.params == {"missing": ["device model reference"]}
+        assert r20(ua, 393).status == "pass"  # a screen the table holds is one all the same
+    covered = [
+        IPHONE_UA,
+        IPHONE_UA.replace("Version/18.6", "Version/26.2"),
+        web_view.replace("18_6", "17_5"),
+    ]
+    for ua in covered:
+        assert r20(ua).status == "hit", ua
+    assert r20(IPHONE_UA.replace("18_6", "9" * 5000 + "_1")).status == "hit"  # Version/18.6 tells
+
+
 def test_r20_display_zoom_of_current_iphones() -> None:
     zoomed = {"width": 320, "height": 693, "devicePixelRatio": 3}
     iphone = {"userAgent": IPHONE_UA, "platform": "iPhone"}
@@ -977,38 +1007,39 @@ def test_r23_automation_traces() -> None:
     assert mismatch.params["indicators"] == ["notification-permission-mismatch"]
     redefined = run(client={"ext.automation": {"webdriverDefinition": "own"}})["R23"]
     assert redefined.params["indicators"] == ["webdriver-redefined"]
-    member = {
-        "member": "get:Navigator.prototype.platform",
-        "present": True,
-        "native": False,
-        "shadowedOnInstance": False,
-        "stackNamesExtension": False,
-    }
-    lies = run(client={"engine.lie-detection": {"members": [member]}})["R23"]
-    assert lies.params == {
-        "indicators": ["tampered-getters"],
-        "tampered": ["get:Navigator.prototype.platform"],
-    }
     headless_ua = CHROME_WIN_UA.replace("Chrome/", "HeadlessChrome/")
     headless = run(client={"env.navigator": {"userAgent": headless_ua}})["R23"]
     assert headless.params == {"indicators": ["headless-user-agent"], "token": "HeadlessChrome"}
 
 
-def test_r23_takes_the_getters_privacy_browsers_rewrite() -> None:
-    """DuckDuckGo's browsers replace these getters with JavaScript ones by default: the members
-    W1 checks are not native, but nothing is automated."""
+def member(name: str, **found: Any) -> dict[str, Any]:
+    """A member check of engine.lie-detection, native unless ``found`` says otherwise."""
+    native = {"native": True, "shadowedOnInstance": False, "stackNamesExtension": False}
+    return {"member": name, "present": True, **native, **found}
 
-    def rewritten(name: str) -> dict[str, Any]:
-        return {"member": name, "present": True, "native": False, "shadowedOnInstance": False}
 
-    members = [
-        rewritten(f"Navigator.prototype.{name}") for name in ("hardwareConcurrency", "deviceMemory")
-    ]
-    members += [rewritten(f"Screen.prototype.{name}") for name in ("availWidth", "colorDepth")]
-    assert run(client={"engine.lie-detection": {"members": members}})["R23"].status == "pass"
-    mixed = [*members, rewritten("Navigator.prototype.languages")]
-    result = run(client={"engine.lie-detection": {"members": mixed}})["R23"]
-    assert result.params["tampered"] == ["Navigator.prototype.languages"]
+@pytest.mark.parametrize(
+    "found", [{"native": False}, {"shadowedOnInstance": True}, {"stackNamesExtension": True}]
+)
+def test_i03_getters_replaced_by_javascript_are_no_automation(found: dict[str, Any]) -> None:
+    """Main's decision, round 10: wrapping getters is what privacy browsers and extensions do.
+    It feeds the privacy verdict as an info indicator of its own, and R23 does not read it."""
+    members = [member("Navigator.prototype.languages", **found), member("Screen.prototype.width")]
+    members.append(member("Navigator.prototype.deviceMemory", present=False, native=False))
+    results = run(client={"engine.lie-detection": {"members": members}})
+    result = results["I03"]
+    assert (result.status, result.finding) == ("hit", "getters-replaced")
+    assert result.params == {"tampered": ["Navigator.prototype.languages"]}
+    assert (result.rule.severity, results["R23"].status) == ("info", "pass")
+
+
+def test_i03_a_replaced_to_string_counts_and_missing_checks_skip() -> None:
+    lies = {"members": [], "toStringNative": False}
+    result = run(client={"engine.lie-detection": lies})["I03"]
+    assert result.params == {"tampered": ["Function.prototype.toString"]}
+    missing = run(client={"engine.lie-detection": {"members": None, "toStringNative": None}})
+    assert missing["I03"].finding == "missing-input"
+    assert run()["I03"].status == "pass"
 
 
 def test_r23_takes_a_pages_polyfills_for_no_automation() -> None:
@@ -1169,7 +1200,7 @@ def test_long_user_agent_versions_never_raise(digits: int) -> None:
     """Same cause as analysis-metrics-matching-1, in the rules' version readers."""
     ua = CHROME_WIN_UA.replace("Chrome/143.0.0.0", "Chrome/" + "9" * digits + ".0")
     results = run(client={"env.navigator": {"userAgent": ua}})
-    assert len(results) == 27
+    assert len(results) == 28
 
 
 FORGED_WINDOW_RECORDS = {
@@ -1211,4 +1242,4 @@ def test_malformed_raw_values_never_raise(junk: object) -> None:
     results = evaluate(
         evidence(records, network={"akamaiH2": junk if isinstance(junk, str) else "x"})
     )
-    assert len(results) == len(RULE_SETS["rules-v1"]) == 27
+    assert len(results) == len(RULE_SETS["rules-v1"]) == 28

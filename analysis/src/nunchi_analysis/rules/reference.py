@@ -31,6 +31,7 @@ class Reference:
     math_signatures: Mapping[str, frozenset[str]] = field(default_factory=dict)
     iphone_screens: frozenset[tuple[int, int]] = frozenset()
     iphone_pixel_ratios: frozenset[float] = frozenset()
+    iphone_ios: int = 0  # newest iOS major with every iPhone it shipped on in iphone_screens
     android_models: Mapping[str, frozenset[tuple[int, int, float]]] = field(default_factory=dict)
     codec_os: Mapping[str, frozenset[str]] = field(default_factory=dict)
     core_fonts: Mapping[str, str] = field(default_factory=dict)
@@ -117,6 +118,7 @@ REFERENCE_V1: Final = Reference(
     es_features=_ES_FEATURES,
     iphone_screens=_IPHONE_SCREENS,
     iphone_pixel_ratios=frozenset({2.0, 3.0}),
+    iphone_ios=26,
     core_fonts={
         "windows": "Segoe UI",
         "macos": "Helvetica Neue",

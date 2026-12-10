@@ -67,6 +67,7 @@ _RULE_VERDICT: Final[Mapping[str, str]] = {
     "css-vs-js": "spoofing",
     "datacenter-ip": "bot",
     "anonymizer-ip": "privacy",
+    "tampered-getters": "privacy",
 }
 """Verdict each rule and indicator feeds."""
 
@@ -128,6 +129,7 @@ _SUMMARIES: Final[Mapping[str, str]] = {
     "tor-exit": "The address is a Tor exit node.",
     "vpn-list": "The address is on a list of VPN servers.",
     "proxy-list": "The address is on a list of proxy servers.",
+    "getters-replaced": "JavaScript replaced native getters or methods of the browser.",
 }
 """English display fallback per finding; interfaces localize by ``finding``."""
 

@@ -136,6 +136,39 @@ def test_noise_labels_name_the_protection() -> None:
     assert "safari-afp" in safari["privacy"]["labels"]
 
 
+def test_a_canvas_blocker_is_a_privacy_tool_not_a_bot() -> None:
+    """Main's decision, round 10: a fingerprint-protection extension such as CanvasBlocker wraps
+    the canvas, audio and layout methods and adds noise to what they return. Nothing is automated
+    and no other browser is claimed."""
+    wrapped = [
+        {
+            "member": f"{owner}.prototype.{name}",
+            "present": True,
+            "native": False,
+            "shadowedOnInstance": False,
+            "stackNamesExtension": True,
+        }
+        for owner, name in (
+            ("HTMLCanvasElement", "toDataURL"),
+            ("HTMLCanvasElement", "toBlob"),
+            ("CanvasRenderingContext2D", "getImageData"),
+            ("WebGLRenderingContext", "readPixels"),
+            ("AudioBuffer", "getChannelData"),
+            ("Element", "getBoundingClientRect"),
+        )
+    ]
+    blocker = {"engine.lie-detection": {"members": wrapped}}
+    expected = {"bot": "not-detected", "spoofing": "not-detected", "privacy": "detected"}
+    assert outcomes(judge(client=blocker)) == expected
+    noisy = judge(client={**blocker, "render.canvas2d": {"knownAnswerDeviation": 4}})
+    assert outcomes(noisy) == expected
+    assert [e["ruleId"] for e in noisy["privacy"]["evidence"]] == [
+        "render-noise",
+        "tampered-getters",
+    ]
+    assert all(noisy[name]["labels"] == [] for name in VERDICT_NAMES)
+
+
 def test_two_high_spoofing_hits_name_an_anti_detect_browser() -> None:
     arm = {"highEntropy": dict(uach_raw()["highEntropy"], architecture="arm")}
     dark = {"media.prefers-color-scheme.light": False, "media.prefers-color-scheme.dark": True}

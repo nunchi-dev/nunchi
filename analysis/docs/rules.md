@@ -1,12 +1,12 @@
 # Consistency rules (`rules-v1`)
 
-The 25 rules of plan §5.7 and two indicators, run by suite `derive-v2` into
+The 25 rules of plan §5.7 and three indicators, run by suite `derive-v2` into
 `derived/anomalies.json` and available as `nunchi_analysis.rules.evaluate(evidence)`. Each result
 has:
 
 - `ruleId`: the rule's stable kebab-case id, frozen once on `main` like an algorithm id and used by
   the visitor report and report statistics; `ref` is its row in plan §5.7 (`R01` to `R25`), or
-  `I01` and `I02` for the indicators, which are not consistency rules but feed the verdicts; `algo`
+  `I01` to `I03` for the indicators, which are not consistency rules but feed the verdicts; `algo`
   is the versioned implementation `rule-<ruleId>-v<N>`.
 - `status`: `hit` (inputs contradict each other), `pass` (checked and consistent) or `skipped`
   (an input is missing, finding `missing-input`; no reference data covers it, `no-reference`; or
@@ -63,16 +63,17 @@ Thresholds and reference data (`reference-v1`) are part of the rule versions.
 | R20 | `screen-vs-device-model`       | Screen size or pixel ratio not among the device model's (iPhone table; Android by reference)                                         | `device-geometry-impossible`                                                                         | `model`, `screen`[], `pixelRatio`                                              | medium   |
 | R21 | `voices-vs-os`                 | Local Apple voices (`com.apple.*`) off Apple OSes, or local `Microsoft …` voices off Windows; online voices are ignored              | `apple-voices`, `windows-voices`                                                                     | `uaOs`, `voices`[]                                                             | medium   |
 | R22 | `codecs-vs-os`                 | A codec the reference ties to other OSes is supported                                                                                | `codec-impossible`                                                                                   | `uaOs`, `checked`[], `impossible`[]                                            | low      |
-| R23 | `automation-traces`            | `webdriver`, `HeadlessChrome`, automation globals or markers, a notification permission mismatch, or tampered getters                | `automation-detected`                                                                                | `indicators`[], `token`, `markers`[], `tampered`[]                             | high     |
+| R23 | `automation-traces`            | `webdriver`, `HeadlessChrome`, automation globals or markers, or a notification permission mismatch                                  | `automation-detected`                                                                                | `indicators`[], `token`, `markers`[]                                           | high     |
 | R24 | `bot-behavior`                 | Untrusted pointer, key, touch or wheel input (programmatic clicks excluded)                                                          | `bot-behavior`                                                                                       | `indicators`[], `untrustedEvents`, `untrustedTypes`[]                          | medium   |
 | R25 | `css-vs-js`                    | A discrete media feature matches different values in CSS-only probes and in JavaScript                                               | `css-js-mismatch`                                                                                    | `compared`[], `mismatched`[]                                                   | high     |
 | I01 | `datacenter-ip`                | Indicator: the address is on a hosting network (`hosting` true, or `asnType` `hosting`)                                              | `hosting-asn`                                                                                        | `hosting`, `asnType` and `asOrg` (when known)                                  | medium   |
 | I02 | `anonymizer-ip`                | Indicator: the address is on a Tor exit, VPN or proxy list; the finding names the first of those                                     | `tor-exit`, `vpn-list`, `proxy-list`                                                                 | `lists`[] (`tor`, `vpn`, `proxy`), `asOrg` (when known)                        | info     |
+| I03 | `tampered-getters`             | Indicator: JavaScript replaced native getters or methods (`engine.lie-detection`)                                                    | `getters-replaced`                                                                                   | `tampered`[]                                                                   | info     |
 
 Targets (internal categories used by the summary): ua-spoofing (R01, R03), automation (R02, R23),
 spoofing (R02, R04–R06, R09, R13–R17, R19–R22), proxy (R06, R08, R10, I02), vm (R06, R13), vpn (R07,
-R08, R11, I02), tunnel (R07), anti-detect (R12, R18), headless (R13), privacy-protection (R18),
-bot (R24, I01), js-spoofing (R25).
+R08, R11, I02), tunnel (R07), anti-detect (R12, R18, I03), headless (R13),
+privacy-protection (R18, I03), bot (R24, I01), js-spoofing (R25).
 
 ### Inputs
 
@@ -166,7 +167,8 @@ How the rules read the raw shapes of the SDK and capture-server collectors:
   default, claims x86 whatever the CPU.
 - **R01** passes Linux and Android in the user agent and UA-CH `platform`, in either order, on
   such an ARM Linux: an Android browser's desktop site claims Linux, and a WebView an app gave
-  a user agent of its own still sends Android as its UA-CH platform.
+  a user agent of its own still sends Android as its UA-CH platform. **Unverified:** the
+  WebView case has not been checked on a device.
 - **R22** counts `canPlayType` `probably` or `maybe` and `mediaSource` true, in `media.video-codecs`
   and `audio.codecs`.
 - **R23** reports these `indicators`: `webdriver` (true in `env.navigator`, `ext.automation` or a
@@ -174,16 +176,20 @@ How the rules read the raw shapes of the SDK and capture-server collectors:
   (`HeadlessChrome` in the claimed user agent, in any context's `userAgent` or `appVersion`, or
   `headlessToken`; with `token`), `automation-globals` (`globalMarkers`, up to ten as `markers`),
   `automation-document-markers` (`documentMarkers`), `notification-permission-mismatch`
-  (`notificationPermission` `denied` while `notificationQueryState` is `prompt`) and
-  `tampered-getters` (`engine.lie-detection` members that are not native, are shadowed on the
-  instance or have extension stack names, up to ten as `tampered`, or `toStringNative` false).
-  The getters privacy browsers rewrite (`hardwareConcurrency`, `deviceMemory`, `Screen`
-  `availWidth`, `availHeight` and `colorDepth`) are not tampered, and the Node.js globals
-  `Buffer`, `emit` and `spawn`, which a page's own polyfills define, are no markers.
+  (`notificationPermission` `denied` while `notificationQueryState` is `prompt`). The Node.js
+  globals `Buffer`, `emit` and `spawn`, which a page's own polyfills define, are no markers.
+- **I03** lists the `engine.lie-detection` members that are not native, are shadowed on the
+  instance or have extension stack names, and `Function.prototype.toString` when
+  `toStringNative` is false, up to ten as `tampered`. Wrapping getters is what privacy browsers
+  and extensions do, so it feeds the privacy verdict as information and is no automation trace.
 - **R18** gives scope `per-call` when canvas or audio runs differ, `per-site` when the canvas runs
   agree but the known-answer pattern deviates (noise seeded per site or session: Firefox FPP,
   Brave farbling) and `unknown` after a single run. The collector dropped its cross-site frame
   (`crossSiteDiffers`): the frame shares the top-level site such noise is keyed on.
+- **R20** takes an iPhone's screen that the table lacks for impossible only when the user agent
+  reports an iOS version the table covers (`iphone_ios`, 26 in `reference-v1`): a newer one may
+  run on a newer iPhone, so it gives `no-reference`. WebKit writes 18.6 or 18.7 as the system
+  version since iOS 26, so the version is Safari's `Version/` token there, and unknown without it.
 - **R19** compares the outer window with the screen side for side on iPhones and iPads (an iOS
   or iPadOS user agent, or a Mac user agent with `maxTouchPoints` above 1, as iPadOS Safari
   sends for desktop sites): the long side with the long side (`outerLong>screenLong`), the
@@ -220,7 +226,7 @@ How the rules read the raw shapes of the SDK and capture-server collectors:
 | ------------------------------ | ---------------------------------------------------------------------------------- | ------------------------ |
 | ES built-ins (R03)             | 13 built-ins with the Chromium, Firefox and Safari release that shipped them       | filled                   |
 | Core and exclusive fonts (R15) | Windows `Segoe UI`, Apple OSes `Helvetica Neue`; Apple-only and Windows-only fonts | filled                   |
-| iPhone geometry (R20)          | Standard and Display Zoom sizes per iPhone family (`IPHONE_SIZES`), ratios 2 and 3 | filled                   |
+| iPhone geometry (R20)          | Standard and Display Zoom sizes per iPhone family (`IPHONE_SIZES`), ratios 2 and 3 | filled, to iOS 26        |
 | Time-zone aliases (R08)        | Legacy IANA names and UTC spellings                                                | filled                   |
 | Time-zone countries (R08)      | IANA tzdata 2025c `zone.tab`, `zone1970.tab` and links: zone → countries using it  | filled                   |
 | Math signatures (R17)          | SHA-256 of canonical `engine.math` results → engines                               | empty: needs lab bundles |
@@ -241,7 +247,7 @@ written to `derived/anomalies.json` under `verdicts`. Each verdict has `outcome`
 - **Assignment.** bot: `ua-vs-tls-client`, `automation-traces`, `bot-behavior`, `datacenter-ip`,
   and the `software-renderer` and `virtual-gpu` findings of `webgl-renderer-vs-ua`. privacy:
   `small-mss-datacenter`, `timezone-vs-geoip`, `webrtc-ip-vs-http-ip`, `dns-country-vs-ip`,
-  `render-noise`, `anonymizer-ip`. spoofing: every other rule.
+  `render-noise`, `anonymizer-ip`, `tampered-getters`. spoofing: every other rule.
 - **Outcome.** bot and spoofing: `detected` with a high hit or two medium hits, `suspected` with one
   medium hit or two low hits, `not-detected` when a rule of the verdict was evaluated, otherwise
   `unknown`. privacy: `detected` with any hit, then `not-detected` or `unknown` the same way.

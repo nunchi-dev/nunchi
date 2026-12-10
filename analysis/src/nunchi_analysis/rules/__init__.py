@@ -62,7 +62,7 @@ __all__ = [
 ]
 
 RULE_SETS: Final[Mapping[str, tuple[Rule, ...]]] = MappingProxyType(
-    # Plan §5.7 rules (R01-R25) first, then the indicators (I01, I02).
+    # Plan §5.7 rules (R01-R25) first, then the indicators (I01 to I03).
     {"rules-v1": tuple(sorted(RULES_V1, key=lambda r: (not r.ref.startswith("R"), r.ref)))}
 )
 _REFERENCES: Final[Mapping[str, Reference]] = MappingProxyType({"rules-v1": REFERENCE_V1})

@@ -13,6 +13,7 @@ from typing import Any, Final
 
 from nunchi_analysis.canonical import canonical_bytes, sha256_hex
 from nunchi_analysis.normalize import (
+    UA_PARSE_CHARS,
     UserAgent,
     font_probe,
     gpu_backend,
@@ -740,15 +741,6 @@ _PAGE_REWRITES: Final = frozenset({"hardwareConcurrency", "deviceMemory"})
 _FRAME_REWRITES: Final = frozenset(
     {"navigator.hardwareConcurrency", "navigator.deviceMemory", "screen.colorDepth"}
 )
-_REWRITTEN_GETTERS: Final = frozenset(
-    {
-        "Navigator.prototype.hardwareConcurrency",
-        "Navigator.prototype.deviceMemory",
-        "Screen.prototype.availWidth",
-        "Screen.prototype.availHeight",
-        "Screen.prototype.colorDepth",
-    }
-)
 
 
 # ── R12 ──────────────────────────────────────────────────────────────────────────────────────────
@@ -1155,6 +1147,21 @@ def _apple_mobile(ctx: RuleContext) -> list[Fact]:
     return []
 
 
+_SAFARI_MAJOR: Final = re.compile(r"Version/([0-9]{1,3})")
+_SYSTEM_VERSION: Final = re.compile(r"([0-9]{1,3})[.]([0-9]{1,3})(?:[.]|$)")
+
+
+def _ios_major(ua: UserAgent, ua_text: str) -> int | None:
+    """The iOS major an iPhone's user agent reports, or ``None`` when it does not tell. Since
+    iOS 26, WebKit writes 18.6 or 18.7 as the system version; only Safari's ``Version/`` token
+    follows the real one, and a web view has none."""
+    match = _SYSTEM_VERSION.match(ua.os_version or "")
+    major, minor = (int(match.group(1)), int(match.group(2))) if match else (0, 0)
+    if safari := _SAFARI_MAJOR.search(ua_text[:UA_PARSE_CHARS]):
+        return max(major, int(safari.group(1)))
+    return None if major == 0 or (major == 18 and minor >= 6) else major
+
+
 # ── R20 ──────────────────────────────────────────────────────────────────────────────────────────
 @rule(
     "R20",
@@ -1175,7 +1182,7 @@ def _r20(ctx: RuleContext) -> Outcome:
         or _number(ratio) is None
     ):
         return skip(["env.navigator/userAgent", "env.screen/width", "env.screen/devicePixelRatio"])
-    _, ua_fact = claimed
+    ua, ua_fact = claimed
     size = tuple(sorted((int(width.value), int(height.value))))
     dpr = float(ratio.value)
     if "iPhone" in ua_fact.value:
@@ -1194,6 +1201,13 @@ def _r20(ctx: RuleContext) -> Outcome:
     details = {"model": model, "pixelRatio": dpr, "screen": list(size)}
     if size in allowed_sizes and dpr in allowed_ratios:
         return ok("consistent", details, ua_fact, model_fact, width, height, ratio)
+    if model == "iPhone":
+        ios = _ios_major(ua, ua_fact.value)
+        if ios is None or ios > _ref(ctx).iphone_ios:
+            # A newer system may run on an iPhone newer than the table.
+            return skip(
+                ["device model reference"], ua_fact, width, height, ratio, finding="no-reference"
+            )
     return hit("device-geometry-impossible", details, ua_fact, model_fact, width, height, ratio)
 
 
@@ -1276,20 +1290,19 @@ def _r22(ctx: RuleContext) -> Outcome:
 @rule(
     "R23",
     "automation-traces",
-    "navigator.webdriver, automation bindings or tampered getters",
+    "navigator.webdriver, automation bindings or a headless user agent",
     ("automation",),
     "high",
-    ("env.navigator", "ext.automation", "engine.lie-detection"),
+    ("env.navigator", "ext.automation"),
 )
 def _r23(ctx: RuleContext) -> Outcome:
     claimed = ctx.claimed_ua()
     automation = ctx.record("ext.automation")
-    lies = ctx.record("engine.lie-detection")
     has_navigator = bool(ctx.records("env.navigator")) or bool(
         ctx.records("engine.context-consistency")
     )
-    if claimed is None and automation is None and lies is None and not has_navigator:
-        return skip(["env.navigator/webdriver", "ext.automation", "engine.lie-detection"])
+    if claimed is None and automation is None and not has_navigator:
+        return skip(["env.navigator/webdriver", "ext.automation"])
     found: list[str] = []
     params: dict[str, Any] = {}
     facts: list[Fact | None] = []
@@ -1346,23 +1359,6 @@ def _r23(ctx: RuleContext) -> Outcome:
     query = ctx.fact("ext.automation", "notificationQueryState")
     if _text(permission) == "denied" and _text(query) == "prompt":
         note("notification-permission-mismatch", permission, query)
-    members = ctx.fact("engine.lie-detection", "members")
-    tampered: list[str] = []
-    if members is not None and isinstance(members.value, list):
-        for member in members.value:
-            if not isinstance(member, Mapping) or member.get("present") is False:
-                continue
-            if (
-                member.get("native") is False
-                or member.get("shadowedOnInstance") is True
-                or member.get("stackNamesExtension") is True
-            ) and str(member.get("member")).removeprefix("get:") not in _REWRITTEN_GETTERS:
-                tampered.append(str(member.get("member")))
-    to_string = ctx.fact("engine.lie-detection", "toStringNative")
-    if tampered or (to_string is not None and to_string.value is False):
-        note("tampered-getters", members if tampered else None, to_string)
-        if tampered:
-            params["tampered"] = sorted(tampered)[:10]
     if found:
         return hit("automation-detected", {**params, "indicators": found}, *facts)
     return ok("no-traces", {}, *(fact for fact in (definition, markers) if fact is not None))
@@ -1520,3 +1516,37 @@ def _i02(ctx: RuleContext) -> Outcome:
         details["asOrg"] = org.value
     finding = next(finding for name, finding in _ANONYMIZER_LISTS if name in lists)
     return hit(finding, details, *(known[name] for name in lists), org)
+
+
+@rule(
+    "I03",
+    "tampered-getters",
+    "JavaScript replaced native getters or methods",
+    ("privacy-protection", "anti-detect"),
+    "info",
+    ("engine.lie-detection",),
+)
+def _i03(ctx: RuleContext) -> Outcome:
+    """Wrapping getters is what privacy browsers and extensions do, so it says neither that the
+    browser is automated nor that it claims to be another one."""
+    members = ctx.fact("engine.lie-detection", "members")
+    to_string = ctx.fact("engine.lie-detection", "toStringNative")
+    listed = members.value if members is not None and isinstance(members.value, list) else None
+    if listed is None and to_string is None:
+        return skip(["engine.lie-detection/members"])
+    tampered = {
+        str(member.get("member"))
+        for member in listed or ()
+        if isinstance(member, Mapping)
+        and member.get("present") is not False
+        and (
+            member.get("native") is False
+            or member.get("shadowedOnInstance") is True
+            or member.get("stackNamesExtension") is True
+        )
+    }
+    if to_string is not None and to_string.value is False:
+        tampered.add("Function.prototype.toString")
+    if tampered:
+        return hit("getters-replaced", {"tampered": sorted(tampered)[:10]}, members, to_string)
+    return ok("native", {}, members, to_string)

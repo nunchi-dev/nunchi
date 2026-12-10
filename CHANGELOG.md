@@ -23,6 +23,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - License confirmed: Apache License 2.0 ([ADR 0003](docs/adr/0003-license-apache-2.md) accepted).
 - `verdicts-v1` evidence of `bot-behavior` lists the untrusted event types in `untrustedTypes`[]
   in place of `untrustedPointerRows`, as the analysis writes them.
+- Getters replaced by JavaScript are a `verdicts-v1` indicator of their own, `tampered-getters`
+  (info, privacy), and no longer count as `automation-traces`.
 - Verdict evidence `params` are bounded: a string longer than 256 characters is cut to its first
   255, followed by `…`, and an array keeps its first 64 items.
 - Payloads nest arrays and objects at most 56 levels deep (ingest answers a deeper one with `400`).
