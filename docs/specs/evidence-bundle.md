@@ -42,11 +42,14 @@ mtime 0, uid/gid 0).
   ([collect payload](collect-payload.md)). `blobRefs` are SHA-256 content addresses: each one
   resolves to `client/blobs/<sha256>.<ext>`, so a record's binary artifacts are found from the
   bundle alone. The exception is a blob sent with `encoding: upload` whose upload never arrived
-  or was refused: the manifest's `missingBlobs` lists it instead, and says which. Ingest refuses a
-  payload whose record refers to a blob that the payload does not declare
-  ([server API](server-api.md#collection-api)). A reader that still finds a digest it cannot
-  resolve, in `blobRefs` or in a raw field such as `pngSha256`, has a gap of that one input: the
-  client chose the digest, and it never makes the bundle unreadable.
+  or was refused: the manifest's `missingBlobs` lists it instead, and says which.
+  - A `blobRef` that the payload does not declare in `blobs` is client data that cannot be
+    resolved: readers treat it as a gap of that record and never reject the bundle. Ingest refuses
+    such payloads ([server API](server-api.md#collection-api)), but readers do not rely on it. The
+    same holds for a digest in a raw field, such as `pngSha256`.
+  - A blob that a stored payload declares with `encoding: upload`, and that is neither a file nor
+    in `missingBlobs`, means that the bundle was altered or written wrongly: verification reports
+    it as a problem. The capture server always lists every declared upload it lacks.
 - `network/signals.jsonl` holds one record per signal captured on the server: `net.*`,
   `storage.session-correlation`, and the server side of `storage.persistence-audit`,
   `css.nojs-probes` and `media.ice`. A record has the `SignalResult` shape with `ctx: "server"`,
