@@ -351,6 +351,8 @@ def test_reports_state_unit_window_and_sample_size() -> None:
     assert report["overall"]["uniqueness"]["sampleSize"] == 150
     assert set(report["overall"]["smr"]) == set(MEASUREMENTS)
     assert report["algorithms"]["units"] == "units-browser-instance-v1"
+    assert report["algorithms"]["uniqueness"] == "uniqueness-v2"
+    assert report["overall"]["uniqueness"]["algo"] == "uniqueness-v2"
 
 
 def test_overall_uniqueness_is_the_weighted_average_of_os_groups() -> None:

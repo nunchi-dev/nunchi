@@ -16,7 +16,7 @@ from nunchi_analysis.recompute import recompute as analyse
 import nunchi_repro.bundle as bundle_module
 import nunchi_repro.recompute as recompute_module
 from nunchi_repro.assemble import assemble
-from nunchi_repro.bundle import Bundle, BundleError
+from nunchi_repro.bundle import Bundle, BundleError, OutOfMemoryError
 from nunchi_repro.recompute import (
     AnalysisProducer,
     CommandProducer,
@@ -121,6 +121,30 @@ def test_a_producer_that_raises_fails_the_run_whatever_the_bundle_stores(write_b
     report = recompute(stored, [CrashingProducer({"derived/fingerprints.json": b""}, "analysis")])
     assert [(f.path, f.status) for f in report.files] == [("derived/fingerprints.json", "error")]
     assert not report.ok()
+
+
+def test_a_derived_file_past_the_memory_is_no_verdict(write_bundle, monkeypatch) -> None:
+    # repro-core-r10-2: read as a file that does not parse, the stored suite would silently be
+    # the latest one, and an --algo override that was applied would fail the run as not applied.
+    bundle = bundle_with_derived(write_bundle, b'{"suite":"derive-v1"}\n')
+    producer = FakeProducer({"derived/fingerprints.json": b'{"suite":"derive-v1"}\n'})
+    overrides = {"suite": "derive-v1"}
+    assert recompute(bundle, [producer], algorithms=overrides).ok(strict=True)
+    loads = json.loads
+
+    def exhausted(text: str, **options: object) -> object:
+        if '"suite"' in text:
+            raise MemoryError
+        return loads(text, **options)
+
+    with monkeypatch.context() as patch:
+        patch.setattr("nunchi_repro.bundle.json.loads", exhausted)
+        with pytest.raises(OutOfMemoryError):
+            AnalysisProducer.suite(bundle, {})
+        with pytest.raises(OutOfMemoryError):
+            recompute(bundle, [producer], algorithms=overrides)
+        # Without an override nothing needs what the recomputed documents record.
+        assert recompute(bundle, [producer]).ok(strict=True)
 
 
 def test_tampered_bundles_fail_integrity(write_bundle) -> None:
