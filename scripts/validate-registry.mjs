@@ -166,6 +166,46 @@ const segmentIds = (manifest.segments ?? []).map((segment) => segment.payloadId)
 if (new Set(segmentIds).size !== segmentIds.length) {
   fail('evidence-bundle example: a payloadId appears in more than one segment');
 }
+// Payload envelopes (docs/specs/evidence-bundle.md): one client/payloads/<payloadId>.json per
+// segment, and no two paths that differ only in letter case.
+const manifestPaths = (manifest.files ?? []).map((file) => file.path);
+for (const id of segmentIds) {
+  if (!manifestPaths.includes(`client/payloads/${id}.json`)) {
+    fail(`evidence-bundle example: segment ${id} has no client/payloads/${id}.json`);
+  }
+}
+for (const path of manifestPaths) {
+  const envelope = /^client\/payloads\/(.+)\.json$/.exec(path);
+  if (envelope && !segmentIds.includes(envelope[1])) {
+    fail(`evidence-bundle example: ${path} belongs to no segment`);
+  }
+}
+if (new Set(manifestPaths.map((path) => path.toLowerCase())).size !== manifestPaths.length) {
+  fail('evidence-bundle example: two paths differ only in letter case');
+}
+// payloadId has one spelling, the canonical lowercase UUID: it is compared as a string and names
+// a file. `format: uuid` alone would also accept upper case and, in some validators, a URN.
+const validatePayload = ajv.getSchema('urn:nunchi:schema:collect-payload:1');
+const validateManifest = ajv.getSchema('urn:nunchi:schema:evidence-bundle:1');
+const canonicalId = payload.payloadId;
+const otherSpellings = [
+  canonicalId.toUpperCase(),
+  `urn:uuid:${canonicalId}`,
+  `{${canonicalId}}`,
+  canonicalId.replaceAll('-', ''),
+];
+for (const spelling of otherSpellings) {
+  if (validatePayload({ ...payload, payloadId: spelling })) {
+    fail(`collect-payload schema: accepts the non-canonical payloadId ${spelling}`);
+  }
+  const segments = (manifest.segments ?? []).map((s, i) => (i ? s : { ...s, payloadId: spelling }));
+  if (validateManifest({ ...manifest, segments })) {
+    fail(`evidence-bundle schema: accepts the non-canonical payloadId ${spelling}`);
+  }
+}
+if (!validatePayload(payload) || !validateManifest(manifest)) {
+  fail('payloadId checks: the unmodified examples must stay valid');
+}
 
 const planRequest = readExample('plan-request.example.json');
 check(ajv.getSchema('urn:nunchi:schema:plan-request:1'), planRequest, 'plan-request example');
@@ -191,7 +231,53 @@ if (payload.planId !== undefined && payload.planId !== plan.planId) {
   fail('collect-payload example: planId does not match the collection-plan example');
 }
 
-// 4. Read models of the demo API (docs/specs/visitor-report.md, docs/specs/demo-api.md).
+// 4. Canonical JSON test vectors (docs/specs/evidence-bundle.md), shared with the Go and Python
+// implementations: this script's canonicalJson is the ECMAScript reference. Bundle JSON is I-JSON
+// (RFC 7493), so strings and member names must not hold unpaired UTF-16 surrogates.
+function hasLoneSurrogate(text) {
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = text.charCodeAt(i + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        i++;
+        continue;
+      }
+      return true;
+    }
+    if (code >= 0xdc00 && code <= 0xdfff) return true;
+  }
+  return false;
+}
+function isIJson(value) {
+  if (typeof value === 'string') return !hasLoneSurrogate(value);
+  if (Array.isArray(value)) return value.every(isIJson);
+  if (value !== null && typeof value === 'object') {
+    return Object.entries(value).every(([key, item]) => !hasLoneSurrogate(key) && isIJson(item));
+  }
+  return true;
+}
+const canonicalDocument = readExample('canonical-json.vectors.json');
+const canonicalVectors = canonicalDocument.vectors ?? [];
+if (canonicalVectors.length === 0) fail('canonical-json vectors: no vectors');
+for (const entry of canonicalDocument.invalid ?? []) {
+  if (isIJson(JSON.parse(entry.json))) {
+    fail(`canonical-json invalid "${entry.name}": accepted, but it is not I-JSON`);
+  }
+}
+for (const vector of canonicalVectors) {
+  const value = 'json' in vector ? JSON.parse(vector.json) : vector.input;
+  if (!isIJson(value)) fail(`canonical-json vector "${vector.name}": not I-JSON`);
+  const actual = canonicalJson(value);
+  if (actual !== vector.canonical) {
+    fail(`canonical-json vector "${vector.name}": expected ${vector.canonical}, got ${actual}`);
+  }
+  if (vector.sha256 !== undefined && sha256Hex(actual) !== vector.sha256) {
+    fail(`canonical-json vector "${vector.name}": sha256 does not match`);
+  }
+}
+
+// 5. Read models of the demo API (docs/specs/visitor-report.md, docs/specs/demo-api.md).
 const SEVERITY_RANK = { high: 0, medium: 1, low: 2, info: 3 };
 const LAYER_RANK = { client: 0, network: 1, model: 2 };
 const DAY_MS = 86_400_000;
@@ -335,7 +421,7 @@ for (const file of exampleFiles) {
   if (!examples.has(file)) fail(`schemas/examples/${file} is not validated`);
 }
 
-// 5. Environment specs used by the reproducibility harness.
+// 6. Environment specs used by the reproducibility harness.
 const validateEnv = ajv.getSchema('urn:nunchi:schema:env-spec:1');
 const envFiles = readdirSync(join(ROOT, 'repro', 'envs')).filter((f) => f.endsWith('.yaml'));
 for (const file of envFiles)
@@ -362,6 +448,7 @@ const summary = Object.entries(statusCounts)
   .join(', ');
 console.log(
   `registry ${registry.registryVersion} OK: ${signals.length} signals (${summary}); ` +
-    `${SCHEMA_FILES.length} schemas, ${examples.size} examples, ${envFiles.length} env spec(s) valid; ` +
+    `${SCHEMA_FILES.length} schemas, ${examples.size} examples, ${canonicalVectors.length} ` +
+    `canonical-JSON vectors, ${envFiles.length} env spec(s) valid; ` +
     `requires of ${adapterRequires?.adapters.length ?? 0} adapter(s) valid`,
 );
