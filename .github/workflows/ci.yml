@@ -23,6 +23,7 @@ jobs:
       python: ${{ steps.filter.outputs.python }}
       sdk: ${{ steps.filter.outputs.sdk }}
       cssprobes: ${{ steps.filter.outputs.cssprobes }}
+      cssprobesmac: ${{ steps.filter.outputs.cssprobesmac }}
     steps:
       - uses: actions/checkout@v7
       - uses: dorny/paths-filter@v4
@@ -69,6 +70,9 @@ jobs:
             cssprobes:
               - 'packages/css-probes/**'
               - '.github/workflows/ci.yml'
+            # GitHub is often out of macOS runners, so a change to this file alone needs none.
+            cssprobesmac:
+              - 'packages/css-probes/**'
 
   # Biome checks every file it formats (TypeScript, JSON, CSS and Markdown) wherever it lives, so it
   # runs on every change, not only when the TypeScript packages change.
@@ -261,7 +265,7 @@ jobs:
   css-probes-macos:
     name: css probes macos fonts
     needs: changes
-    if: needs.changes.outputs.cssprobes == 'true'
+    if: needs.changes.outputs.cssprobesmac == 'true'
     runs-on: macos-15
     timeout-minutes: 20
     env:
