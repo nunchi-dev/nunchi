@@ -520,7 +520,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         SimulationError,
         ValueError,
     ) as error:
-        print(f"nunchi: error: {error}", file=sys.stderr)
+        print(f"nunchi: error: {printable(str(error))}", file=sys.stderr)
         return EXIT_ERROR
 
 

@@ -3,8 +3,10 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import signal
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -126,3 +128,23 @@ def write_bundle(tmp_path: Path) -> Callable[..., Bundle]:
         return writer.write(tmp_path / f"bundle-{counter}")
 
     return write
+
+
+@contextmanager
+def deadline(seconds: int) -> Iterator[None]:
+    """Fails instead of hanging: opening a FIFO for reading waits for a writer. Without SIGALRM
+    (Windows, which has no FIFOs in a bundle directory) it only runs the block."""
+    if not hasattr(signal, "SIGALRM"):
+        yield
+        return
+
+    def expire(signum: int, frame: object) -> None:
+        raise TimeoutError(f"still blocked after {seconds} s")
+
+    previous = signal.signal(signal.SIGALRM, expire)
+    signal.alarm(seconds)
+    try:
+        yield
+    finally:
+        signal.alarm(0)
+        signal.signal(signal.SIGALRM, previous)

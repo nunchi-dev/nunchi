@@ -32,7 +32,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Protocol
 
-from nunchi_repro.bundle import Bundle, VerifyReport, file_digest, parse_json
+from nunchi_repro.bundle import MANIFEST, Bundle, BundleError, VerifyReport, file_digest, parse_json
 from nunchi_repro.canonical import canonical_bytes
 from nunchi_repro.diff import Change, json_changes
 from nunchi_repro.terminal import printable
@@ -299,6 +299,24 @@ class RecomputeReport:
         return "\n".join(printable(line) for line in lines)
 
 
+def _working_copy(bundle: Bundle, destination: Path) -> Bundle:
+    """The manifest and every listed file that reads as the manifest lists it (a regular file of
+    its listed size), copied for the next producer to read along with the earlier producers'
+    outputs. Nothing else is copied: an unlisted file, or a symbolic link to a device or a FIFO,
+    could hold anything or never end."""
+    destination.mkdir(parents=True)
+    (destination / MANIFEST).write_bytes(canonical_bytes(bundle.manifest) + b"\n")
+    for path in bundle.file_entries:
+        try:
+            data = bundle.read(path)
+        except BundleError:
+            continue  # verify reports it
+        target = destination / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(data)
+    return Bundle(root=destination, manifest=bundle.manifest)
+
+
 def parse_algorithm_overrides(values: Sequence[str]) -> dict[str, str]:
     """``--algo`` values: ``name=id`` for one slot or output, or a bare suite (``derive-v1``)."""
     overrides = {}
@@ -405,8 +423,7 @@ def recompute(
             if files:
                 if current is bundle:
                     work = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="nunchi-")))
-                    shutil.copytree(bundle.root, work / "bundle")
-                    current = Bundle(root=work / "bundle", manifest=bundle.manifest)
+                    current = _working_copy(bundle, work / "bundle")
                 for path, data in files.items():
                     target = current.root / path
                     target.parent.mkdir(parents=True, exist_ok=True)
