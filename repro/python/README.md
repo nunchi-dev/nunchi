@@ -3,15 +3,17 @@
 Python package (`nunchi_repro`, command `nunchi`) with Nunchi's reproducibility tooling
 ([ADR 0002](../../docs/adr/0002-raw-evidence-first.md), plan §6.7):
 
-| Command            | What it does                                                                                      |
-| ------------------ | ------------------------------------------------------------------------------------------------- |
-| `nunchi verify`    | Checks every file's size and SHA-256, the Merkle root and, given `--pubkey`, the signature.       |
-| `nunchi recompute` | Rebuilds the bundle's `derived/` files from its raw files and compares them bit-for-bit.          |
-| `nunchi diff`      | Compares two bundles signal by signal (latest record per signal and context), files by digest.    |
-| `nunchi replay`    | Re-ingests the stored envelopes and compares the client part (files, segments, missing blobs).    |
-| `nunchi run`       | Collects lab bundles with the SDK build under test in a pinned environment (`repro/envs/`).       |
-| `nunchi golden`    | Regenerates the golden fixtures N times (default 3), checks the runs agree and compares fixtures. |
-| `nunchi probe`     | Runs a pinned third-party script (`repro/probes/`) and prints its output as a golden vector.      |
+| Command            | What it does                                                                                       |
+| ------------------ | -------------------------------------------------------------------------------------------------- |
+| `nunchi verify`    | Checks every file's size and SHA-256, the Merkle root and, given `--pubkey`, the signature.        |
+| `nunchi recompute` | Rebuilds the bundle's `derived/` files from its raw files and compares them bit-for-bit.           |
+| `nunchi diff`      | Compares two bundles signal by signal (latest record per signal and context), files by digest.     |
+| `nunchi replay`    | Re-ingests the stored envelopes and compares the client part (files, segments, missing blobs).     |
+| `nunchi run`       | Collects lab bundles with the SDK build under test in a pinned environment (`repro/envs/`).        |
+| `nunchi golden`    | Regenerates the golden fixtures N times (default 3), checks the runs agree and compares fixtures.  |
+| `nunchi probe`     | Runs a pinned third-party script (`repro/probes/`) and prints its output as a golden vector.       |
+| `nunchi simulate`  | Generates a synthetic cohort (payloads and ground truth) from a spec in `repro/simulate/cohorts/`. |
+| `nunchi linkage`   | Scores visitor matchers on a synthetic cohort: precision, recall, merge and split rates.           |
 
 ```sh
 uv sync

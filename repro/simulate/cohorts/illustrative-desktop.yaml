@@ -1,0 +1,103 @@
+# Illustrative desktop cohort for the synthetic-cohort simulator (`nunchi simulate`).
+#
+# The weights below are made up for experiments and tests; they are NOT measurements of any real
+# population. Replace them with measured marginals (for example from the Mozilla CCS 2026
+# appendix, docs/research/) before drawing conclusions about uniqueness.
+#
+# Variables are sampled in the order listed. `given` makes a variable depend on an earlier one
+# (a small Bayesian network); weights are relative. Templates turn a sampled browser into the raw
+# records of registry signals; keys are tried as "<browser>/<os>", "<browser>", "<os>", "*".
+specVersion: 1
+name: illustrative-desktop
+illustrative: true
+start: "2026-12-01T00:00:00.000Z"
+visits: { min: 1, max: 6 } # per browser instance, uniform
+gapHours: { min: 1, max: 240 } # between visits, uniform
+events: # probability per visit after the first
+  browserUpdate: 0.15 # major version + 1
+  languageChange: 0.01
+  screenChange: 0.05 # external monitor, new display
+
+variables:
+  os: { windows: 60, macos: 25, linux: 15 }
+  browser:
+    given: os
+    windows: { chrome: 70, edge: 20, firefox: 10 }
+    macos: { chrome: 50, safari: 40, firefox: 10 }
+    linux: { chrome: 60, firefox: 40 }
+  major:
+    given: browser
+    chrome: { "159": 60, "158": 30, "157": 10 }
+    edge: { "159": 70, "158": 30 }
+    firefox: { "152": 70, "151": 20, "140": 10 }
+    safari: { "26": 80, "18": 20 }
+  languages: { "en-US,en": 50, "ko-KR,ko,en-US,en": 20, "de-DE,de,en": 15, "ja-JP,ja": 15 }
+  timeZone:
+    given: languages
+    "en-US,en": { America/New_York: 50, America/Los_Angeles: 30, America/Chicago: 20 }
+    "ko-KR,ko,en-US,en": { Asia/Seoul: 100 }
+    "de-DE,de,en": { Europe/Berlin: 90, Europe/Vienna: 10 }
+    "ja-JP,ja": { Asia/Tokyo: 100 }
+  screen:
+    given: os
+    windows:
+      {
+        "1920x1080x24": 45,
+        "2560x1440x24": 15,
+        "1366x768x24": 15,
+        "1536x864x24": 15,
+        "3840x2160x24": 10,
+      }
+    macos: { "1440x900x30": 30, "1512x982x30": 35, "1728x1117x30": 20, "2560x1440x24": 15 }
+    linux: { "1920x1080x24": 60, "2560x1440x24": 25, "3840x2160x24": 15 }
+  devicePixelRatio:
+    given: os
+    windows: { "1": 60, "1.25": 20, "1.5": 15, "2": 5 }
+    macos: { "2": 100 }
+    linux: { "1": 80, "2": 20 }
+  taskbar:
+    given: os
+    windows: { "40": 50, "48": 50 }
+    macos: { "25": 100 }
+    linux: { "0": 50, "27": 50 }
+  hardwareConcurrency:
+    given: os
+    windows: { "4": 15, "8": 40, "12": 20, "16": 25 }
+    macos: { "8": 50, "10": 30, "12": 20 }
+    linux: { "4": 20, "8": 40, "16": 40 }
+  deviceMemory: { "4": 15, "8": 85 }
+
+templates:
+  env.navigator:
+    userAgent:
+      chrome/windows: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/{major}.0.0.0 Safari/537.36"
+      chrome/macos: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/{major}.0.0.0 Safari/537.36"
+      chrome/linux: "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/{major}.0.0.0 Safari/537.36"
+      edge: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/{major}.0.0.0 Safari/537.36 Edg/{major}.0.0.0"
+      firefox/windows: "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:{major}.0) Gecko/20100101 Firefox/{major}.0"
+      firefox/macos: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:{major}.0) Gecko/20100101 Firefox/{major}.0"
+      firefox/linux: "Mozilla/5.0 (X11; Linux x86_64; rv:{major}.0) Gecko/20100101 Firefox/{major}.0"
+      safari: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/{major}.0 Safari/605.1.15"
+    platform: { windows: Win32, macos: MacIntel, linux: Linux x86_64 }
+    vendor: { firefox: "", safari: "Apple Computer, Inc.", "*": Google Inc. }
+    vendorSub: ""
+    product: Gecko
+    productSub: { firefox: "20100101", "*": "20030107" }
+    oscpu:
+      firefox/windows: Windows NT 10.0; Win64; x64
+      firefox/macos: Intel Mac OS X 10.15
+      firefox/linux: Linux x86_64
+      "*": null
+    cookieEnabled: true
+    doNotTrack: { firefox: "unspecified", "*": null }
+    globalPrivacyControl: { firefox: false, "*": null }
+    webdriver: false
+    pdfViewerEnabled: true
+    plugins:
+      - PDF Viewer
+      - Chrome PDF Viewer
+      - Chromium PDF Viewer
+      - Microsoft Edge PDF Viewer
+      - WebKit built-in PDF
+    mimeTypes: [application/pdf, text/pdf]
+    onLine: true

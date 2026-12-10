@@ -8,7 +8,8 @@
 #   Playwright release pins the browser build (Chromium revision 1255) and installs it with its
 #   system dependencies and Playwright's font set.
 # - Extra packages come from the Ubuntu archive snapshot taken at SNAPSHOT, so a rebuild installs
-#   identical versions: the Noto core fonts (fontsProfile linux-base-noto) and the en_US locale.
+#   identical versions: the Noto core fonts (fontsProfile linux-base-noto), the en_US locale and
+#   iproute2 (tc/netem, for the network latency an env spec may declare).
 # - The Playwright Python package comes from PyPI with pinned hashes.
 # - fontconfig renders with grayscale antialiasing and no hinting or subpixel positioning.
 #
@@ -21,7 +22,7 @@ ENV DEBIAN_FRONTEND=noninteractive
 
 RUN apt-get -o Acquire::Retries=5 update --snapshot "${SNAPSHOT}" \
     && apt-get -o Acquire::Retries=5 install --snapshot "${SNAPSHOT}" -y --no-install-recommends \
-        fonts-noto-core locales \
+        fonts-noto-core iproute2 locales \
     && sed -i 's/^# *\(en_US.UTF-8 UTF-8\)/\1/' /etc/locale.gen \
     && locale-gen \
     && rm -rf /var/lib/apt/lists/*
