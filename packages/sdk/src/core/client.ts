@@ -4,7 +4,7 @@ import { type ContextOptions, createContextRunners } from '../workers/host.js';
 import { envDigest, readEnvSummary } from './env-summary.js';
 import { currentEnvironment } from './environment.js';
 import { toSignalError } from './errors.js';
-import { type NonceStep, nonceChain, nonceUnavailable } from './nonce.js';
+import { type MainRunContext, type NonceStep, nonceChain, nonceUnavailable } from './nonce.js';
 import type {
   Build,
   CollectionPlan,
@@ -261,6 +261,7 @@ async function ownerRun(
         ...(lastPlanId ? { lastPlanId } : {}),
       },
     });
+    chain.mainRun = { envDigest: digest, ...(plan ? { planId: plan.planId } : {}) };
     if (plan) {
       sessionValue(scope, lastPlanKey(options.sid), plan.planId);
       if (plan.lockTtlMs !== undefined) setLockTtl(plan.lockTtlMs);
@@ -708,8 +709,12 @@ export async function collectAfterConsent(
     const scope = options.scope ?? globalThis;
     const fetchFn = options.fetch ?? defaultFetch(scope);
     const consentTier = options.consentTier ?? 'T3';
-    const summary = readEnvSummary(scope);
-    const digest = await envDigest(summary);
+    const chain = nonceChain(options.sid, options.nonce);
+    // The payload belongs to the page's main run and names that run's plan and environment: a
+    // digest read now (the visitor zoomed, or turned the phone) would mark the browser as
+    // collected in an environment of which this small delta holds next to nothing.
+    const runContext = async (): Promise<MainRunContext> =>
+      chain.mainRun ?? { envDigest: await envDigest(readEnvSummary(scope)) };
     const ids = options.ids;
     const collectors = (options.collectors ?? registeredCollectors).filter((c) =>
       ids ? ids.includes(c.id) : phaseOf(c) === 't5',
@@ -718,8 +723,9 @@ export async function collectAfterConsent(
     const grantedPermissions = options.grantedPermissions ?? [];
     // The collectors run only once this page's earlier payloads are done and an unused nonce is
     // available, so a permission read is never collected just to be thrown away.
-    const step = await nonceChain(options.sid, options.nonce).run(async (nonce, sid) => {
+    const step = await chain.run(async (nonce, sid) => {
       const startedAt = new Date().toISOString();
+      const run = await runContext();
       const report = await runSchedule(collectors, {
         env: currentEnvironment(scope),
         context: 'window',
@@ -732,7 +738,7 @@ export async function collectAfterConsent(
         sid,
         nonce,
         mode: 'delta',
-        envDigest: digest,
+        ...run,
         sdk: options.build ?? SDK_BUILD,
         registryVersion: REGISTRY_VERSION,
         consentLevel: consentTier,
@@ -744,7 +750,7 @@ export async function collectAfterConsent(
         ...(report.blobs.length > 0 ? { blobs: toPayloadBlobs(report.blobs) } : {}),
       });
       return {
-        value: { report, sent },
+        value: { report, sent, run },
         next: sent.ack?.ok ? (sent.ack.nonce ?? null) : null,
         sid: sent.sid,
       };
@@ -753,17 +759,17 @@ export async function collectAfterConsent(
       return outcome({
         status: 'skipped',
         mode: 'delta',
-        envDigest: digest,
+        ...(await runContext()),
         error: nonceUnavailable('consent'),
       });
     }
-    const { report, sent } = step.value;
+    const { report, sent, run } = step.value;
     return outcome({
       status: statusOf(sent),
       mode: 'delta',
       payloadId: sent.payloadId,
       sid: sent.sid,
-      envDigest: digest,
+      ...run,
       report,
       ack: sent.ack,
     });

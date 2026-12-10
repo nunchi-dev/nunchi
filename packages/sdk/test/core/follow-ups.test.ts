@@ -414,6 +414,44 @@ describe('follow-up payloads and the page nonce', () => {
     ]);
   });
 
+  // Review finding contracts-sdk-r4-3: the consent payload read the environment again and named no
+  // plan, so a small delta marked the browser as collected in an environment it was not.
+  it('name the plan and environment of the main run in the consent payload', async () => {
+    const { collect, collectAfterConsent } = await newPage();
+    const server = ingest();
+    const scope = page();
+    const base = options('s_followup_0010', server, scope);
+    const consent = { ...base, collectors: [consentCollector()], consentTier: 'T3' as const };
+    await collect({ ...base, collectors: [navigator] });
+    scope.devicePixelRatio = 1.5;
+    const outcome = await collectAfterConsent(consent);
+    const [main, delta] = server.payloads;
+    expect(main?.planId).toBe('p_0123456789abcdef');
+    expect(delta).toMatchObject({ mode: 'delta', planId: main?.planId });
+    expect(delta?.envDigest).toBe(main?.envDigest);
+    expect(outcome).toMatchObject({ planId: main?.planId, envDigest: main?.envDigest });
+
+    // A later run of the page is the main run from then on (a new scope stands for the expired
+    // cross-tab completion marker).
+    const later = { ...page(), devicePixelRatio: 2 };
+    await collect({ ...base, scope: later, collectors: [navigator] });
+    await collectAfterConsent({ ...consent, scope: page() });
+    const [, , again, after] = server.payloads;
+    expect(again?.mode).toBe('full');
+    expect(again?.envDigest).not.toBe(main?.envDigest);
+    expect(after?.envDigest).toBe(again?.envDigest);
+  });
+
+  it('read the environment for a consent payload on a page without a main run', async () => {
+    const { collectAfterConsent } = await newPage();
+    const server = ingest();
+    const base = options('s_followup_0011', server, page());
+    const consent = { ...base, collectors: [consentCollector()], consentTier: 'T3' as const };
+    expect((await collectAfterConsent(consent)).status).toBe('sent');
+    expect(server.payloads[0]?.envDigest).toHaveLength(64);
+    expect(server.payloads[0]).not.toHaveProperty('planId');
+  });
+
   it('run the collectors named in ids after consent, whatever their phase', async () => {
     // W7's demo: the visitor opts in to the research dataset after seeing the results, so the
     // persistence audit (T1) has to run then, with the grant.
