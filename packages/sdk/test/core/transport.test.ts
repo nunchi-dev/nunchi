@@ -1,5 +1,5 @@
 import { gunzipSync } from 'node:zlib';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { CollectPayload } from '../../src/core/payload.js';
 import {
   MAX_ATTEMPTS,
@@ -383,6 +383,60 @@ describe('PayloadSender', () => {
     });
     expect((await sender.send())?.ok).toBe(true);
     expect(attempts).toEqual([1, 2, 3]);
+  });
+
+  // Review finding contracts-sdk-r4-5: a 429 says when the rate limit lets the payload in, and
+  // retries after 1 and 3 seconds all fell inside the same minute.
+  describe('after a 429 or 503 with Retry-After', () => {
+    afterEach(() => vi.useRealTimers());
+
+    function limited(status: number, retryAfter: string) {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      const scope = fakeScope();
+      const pending = PendingStore.start(scope, 'sid', 'main', payload());
+      let calls = 0;
+      const fetch = async () => {
+        calls += 1;
+        return calls > 1
+          ? json(200, { status: 'stored' })
+          : new Response('{}', { status, headers: { 'Retry-After': retryAfter } });
+      };
+      const sender = new PayloadSender({
+        scope,
+        endpoint: '/nunchi',
+        fetch,
+        pending,
+        compress: false,
+      });
+      return { scope, sent: sender.send(), calls: () => calls };
+    }
+
+    it.each([429, 503])('waits that long before it sends again (%i)', async (status) => {
+      const { sent, calls } = limited(status, '60');
+      await vi.advanceTimersByTimeAsync(59_000);
+      expect(calls()).toBe(1);
+      await vi.advanceTimersByTimeAsync(1_001);
+      expect(calls()).toBe(2);
+      expect((await sent)?.ok).toBe(true);
+    });
+
+    it('keeps its own delay when that is longer, or the header is not in seconds', async () => {
+      for (const header of ['0', 'Thu, 10 Dec 2026 00:00:00 GMT']) {
+        const { sent, calls } = limited(429, header);
+        await vi.advanceTimersByTimeAsync(900);
+        expect(calls()).toBe(1);
+        await vi.advanceTimersByTimeAsync(101);
+        expect((await sent)?.ok).toBe(true);
+      }
+    });
+
+    it('leaves the payload to a later page when it is more than a minute', async () => {
+      const { scope, sent, calls } = limited(429, '61');
+      expect(await sent).toMatchObject({ ok: false, status: 429, retryAfterMs: 61_000 });
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(calls()).toBe(1);
+      expect(scope.sessionStorage.map.size).toBe(1);
+    });
   });
 
   it('sends the same payloadId with sendBeacon on pagehide while unacknowledged', async () => {
