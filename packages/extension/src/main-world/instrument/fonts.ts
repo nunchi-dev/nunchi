@@ -19,8 +19,8 @@ const MAX_FAMILIES = 2000;
 const MAX_CACHE = 512;
 /** Distinct families after which the probing script counts as fingerprinting. */
 const FINGERPRINTING_AFTER = 10;
-/** Calls of a document whose script is looked up, where each script's families are reported. */
-const MAX_LOOKUPS = 5000;
+/** Calls that measure one family whose script is looked up, where each script's are reported. */
+const MAX_FAMILY_LOOKUPS = 20;
 
 export function instrumentFonts(win: Win, rec: Recorder): void {
   const shorthandCache = new SafeMap<string, string | undefined>();
@@ -41,18 +41,20 @@ export function instrumentFonts(win: Win, rec: Recorder): void {
     return family;
   };
 
-  let lookups = 0;
+  const lookups = new SafeMap<string, number>();
   const report = (via: FontVia, family: string | undefined, api: string) => {
     if (!family) return;
     const key = `${via}|${lowerOf(family)}`;
     if (rec.everyScript) {
       // Which script calls is read from a stack, too costly for every call of a page that
-      // measures text all the time.
-      if (lookups >= MAX_LOOKUPS) {
+      // measures text all the time. Each family has its own share, so a script that measures one
+      // font in every frame costs the others nothing (review finding radar-r7-2).
+      const looked = lookups.get(key) ?? 0;
+      if (looked >= MAX_FAMILY_LOOKUPS || (looked === 0 && lookups.size >= MAX_FAMILIES)) {
         rec.suppress('font.family', api);
         return;
       }
-      lookups += 1;
+      lookups.set(key, looked + 1);
       rec.recordIf('font.family', api, { via, family: sliceOf(family, 0, 120) }, (script) => {
         const own = `${key}|${script?.url ?? ''}`;
         if (rec.fontFamilies.has(own)) return false;
