@@ -32,12 +32,27 @@ export function stringArray(value: unknown): string[] | null {
   return value.filter((item): item is string => typeof item === 'string');
 }
 
+/** More items than any host collection has. */
+const MAX_LIST_LENGTH = 10_000;
+
+/**
+ * The length of an array-like host collection, or `null` when it is absent or not one a real
+ * collection can have: a page can put any object in its place, and reading an endless one would
+ * freeze the page (review sdk-env-css-r6-3).
+ */
+export function listLength(collection: unknown): number | null {
+  const length = asNumber(readProp(collection, 'length'));
+  return length !== null && Number.isInteger(length) && length >= 0 && length <= MAX_LIST_LENGTH
+    ? length
+    : null;
+}
+
 /**
  * Reads `key` from every item of an array-like host collection (PluginArray, MimeTypeArray,
- * plain arrays). Returns `null` when the collection is absent.
+ * plain arrays). Returns `null` when the collection is absent or has no length it can have.
  */
 export function listOf(collection: unknown, key: string): string[] | null {
-  const length = asNumber(readProp(collection, 'length'));
+  const length = listLength(collection);
   if (length === null) return null;
   const out: string[] = [];
   for (let i = 0; i < length; i++) {

@@ -96,8 +96,9 @@ class Requirement:
     """A raw signal an adapter reads: registry id plus the raw fields it uses.
 
     ``fields`` are dotted paths into the signal's ``raw`` object (``variants[fpjs-text]`` selects
-    a variant entry by name). ``when`` documents a condition under which the field is read (for
-    example only on WebKit); conditional requirements still count for the reverse index.
+    a variant entry by name, ``keywords[].family`` a member of every entry). ``when`` documents
+    a condition under which the field is read (for example only on WebKit); conditional
+    requirements still count for the reverse index.
     """
 
     signal: str

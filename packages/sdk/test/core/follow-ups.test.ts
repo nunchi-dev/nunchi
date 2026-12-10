@@ -442,6 +442,64 @@ describe('follow-up payloads and the page nonce', () => {
     expect(after?.envDigest).toBe(again?.envDigest);
   });
 
+  // Review finding sdk-core-r6-2: a run that sent nothing replaced the run that did, and a page
+  // that waited for another tab named the environment of the click.
+  it('name the main run that sent a payload, also after a plan of none', async () => {
+    const { collect, collectAfterConsent } = await newPage();
+    const server = ingest();
+    const base = options('s_followup_0012', server, page());
+    await collect({ ...base, collectors: [navigator] });
+    const none = await collect({
+      ...base,
+      scope: { ...page(), devicePixelRatio: 2 },
+      fetch: async (url: string, init?: RequestInit) =>
+        url.endsWith('/plan')
+          ? json(200, {
+              planVersion: 1,
+              planId: 'p_00000000000000ff',
+              mode: 'none',
+              reason: 'rate-limited',
+              collect: [],
+              issuedAt: '2026-12-02T00:00:00Z',
+              expiresAt: '2026-12-02T00:05:00Z',
+            })
+          : server.fetch(url, init),
+      collectors: [navigator],
+    });
+    expect(none).toMatchObject({ status: 'skipped', planId: 'p_00000000000000ff' });
+    await collectAfterConsent({ ...base, collectors: [consentCollector()], consentTier: 'T3' });
+    const [main, delta] = server.payloads;
+    expect(delta).toMatchObject({
+      mode: 'delta',
+      planId: 'p_0123456789abcdef',
+      envDigest: main?.envDigest,
+    });
+  });
+
+  it('name the environment a page had when it found that another tab collected', async () => {
+    const server = ingest();
+    const localStorage = new MemoryStorage();
+    const first = await newPage();
+    const base = options('s_followup_0013', server, { ...page(), localStorage });
+    await first.collect({ ...base, collectors: [navigator] });
+
+    const second = await newPage();
+    const scope = { ...page(), localStorage };
+    const other = { ...base, scope, nonce: 'n_page_nonce_0002' };
+    const follower = await second.collect({ ...other, collectors: [navigator] });
+    expect(follower.status).toBe('follower');
+    scope.devicePixelRatio = 1.5;
+    const consent = await second.collectAfterConsent({
+      ...other,
+      collectors: [consentCollector()],
+      consentTier: 'T3',
+    });
+    expect(consent.status).toBe('sent');
+    const [main, delta] = server.payloads;
+    expect(delta?.envDigest).toBe(main?.envDigest);
+    expect(consent.envDigest).toBe(follower.envDigest);
+  });
+
   it('read the environment for a consent payload on a page without a main run', async () => {
     const { collectAfterConsent } = await newPage();
     const server = ingest();
@@ -839,6 +897,45 @@ describe('a payload kept for a full session', () => {
   });
 });
 
+// Review finding sdk-core-r6-3: such a payload is deleted, but was reported as pending.
+describe('a payload that ingest refuses for good', () => {
+  const refuse =
+    (server: ReturnType<typeof ingest>, status: number, sid: string) =>
+    async (url: string, init?: RequestInit) => {
+      if (!url.endsWith('/collect')) return server.fetch(url, init);
+      const answer = await server.fetch(url, init);
+      return server.payloads[server.payloads.length - 1]?.sid === sid
+        ? json(status, { code: 'refused' })
+        : answer;
+    };
+
+  it.each([400, 403, 409, 413])('is reported lost (%i)', async (status) => {
+    const storage = new MemoryStorage();
+    const server = ingest();
+    const sid = `s_refused_00${status}`;
+    const { collect } = await newPage();
+    const main = await collect({
+      ...options(sid, server, page(storage)),
+      fetch: refuse(server, status, sid),
+      collectors: [navigator],
+    });
+    expect(main).toMatchObject({ status: 'lost', ack: { status } });
+    expect([...storage.map.keys()].filter((key) => key.startsWith('nunchi:pending:'))).toEqual([]);
+  });
+
+  it('is reported lost when the session it moved to refuses it', async () => {
+    const server = ingest();
+    server.fill('s_refused_00001');
+    const { collect } = await newPage();
+    const main = await collect({
+      ...options('s_refused_00001', server, page()),
+      fetch: refuse(server, 403, 's_started_0001'),
+      collectors: [navigator],
+    });
+    expect(main).toMatchObject({ status: 'lost', sid: 's_started_0001', ack: { status: 403 } });
+  });
+});
+
 describe('a payload the server asks to send later (Retry-After over a minute)', () => {
   it.each([
     ['unacknowledged', 'the tab keeps it', true],
@@ -941,6 +1038,82 @@ describe('unacknowledged payloads of an earlier page', () => {
     expect(server.log.filter((e) => e.payloadId === consent.payloadId)).toHaveLength(3);
     expect([...storage.map.keys()].filter((key) => key.startsWith('nunchi:pending:'))).toEqual([]);
   }, 15_000);
+
+  // Review finding sdk-core-r6-1: a payload held back for its Retry-After skipped that check.
+  it('are dropped without that consent, also while the server has asked to wait', async () => {
+    const server = ingest();
+    const storage = new MemoryStorage();
+    const first = await newPage();
+    const base = options('s_left_000003', server, page(storage));
+    expect((await first.collect({ ...base, collectors: [navigator] })).status).toBe('sent');
+    const later = (payloads: number) => async (url: string, init?: RequestInit) =>
+      url.endsWith('/collect') && payloads-- > 0
+        ? new Response('{}', { status: 429, headers: { 'Retry-After': '1800' } })
+        : server.fetch(url, init);
+    const consent = await first.collectAfterConsent({
+      ...base,
+      fetch: later(1),
+      collectors: [consentCollector()],
+      consentTier: 'T3',
+      grantedPermissions: ['geolocation'],
+    });
+    expect(consent.status).toBe('unacknowledged');
+    const kept = () => [...storage.map.keys()].filter((key) => key.startsWith('nunchi:pending:'));
+    const entry = kept()[0] as string;
+
+    // With the consent, the next page keeps it and does not send it yet.
+    const second = await newPage();
+    await second.collect({
+      ...options('s_left_000003', server, page(storage)),
+      nonce: 'n_page_nonce_0002',
+      consentTier: 'T3',
+      grantedPermissions: ['geolocation'],
+      collectors: [navigator],
+    });
+    expect(kept()).toEqual([entry]);
+    expect(server.payloads.some((p) => p.payloadId === consent.payloadId)).toBe(false);
+
+    // Without it, the next page drops it at once.
+    const third = await newPage();
+    await third.collect({
+      ...options('s_left_000003', server, page(storage)),
+      nonce: 'n_page_nonce_0003',
+      collectors: [navigator],
+    });
+    expect(kept()).toEqual([]);
+    expect(server.payloads.some((p) => p.payloadId === consent.payloadId)).toBe(false);
+  });
+
+  it('are resent once the time the server asked to wait is over', async () => {
+    const server = ingest();
+    const storage = new MemoryStorage();
+    const first = await newPage();
+    const held = await first.collect({
+      ...options('s_left_000004', server, page(storage)),
+      fetch: async (url: string, init?: RequestInit) =>
+        url.endsWith('/collect')
+          ? new Response('{}', { status: 429, headers: { 'Retry-After': '1800' } })
+          : server.fetch(url, init),
+      collectors: [navigator],
+    });
+    expect(held.status).toBe('unacknowledged');
+    for (const [key, value] of storage.map) {
+      if (!key.startsWith('nunchi:pending:')) continue;
+      const entry = JSON.parse(value) as { notBefore: number };
+      storage.map.set(key, JSON.stringify({ ...entry, notBefore: Date.now() - 1 }));
+    }
+    const second = await newPage();
+    await second.collect({
+      ...options('s_left_000004', server, page(storage)),
+      nonce: 'n_page_nonce_0002',
+      collectors: [navigator],
+    });
+    await vi.waitFor(() =>
+      expect(server.log.filter((e) => e.payloadId === held.payloadId)).toMatchObject([
+        { status: 200 },
+      ]),
+    );
+  });
 
   it('are resent unchanged by the next page, which collects under a new payload id', async () => {
     const server = ingest();
