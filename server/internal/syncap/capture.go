@@ -32,9 +32,12 @@ type Config struct {
 	// the interface sees in promiscuous mode, such as those to the guests behind a bridge port. It
 	// lists the host's addresses when such a SYN is sent to none of those it listed before, at most
 	// every 5 s unless it reopened its socket since, so a SYN to an address added to the host in
-	// the last 5 s can be dropped. Binding to the device that holds the server's address, or to
-	// none, is preferable. A bound capture that has dropped 100 broadcast or multicast SYNs before
-	// keeping any warns once on Logger.
+	// the last 5 s can be dropped. An address that the host takes without holding it, by a local
+	// route or by DNAT, is not listed, so on such a device a capture keeps no SYN sent to it.
+	// Binding to the device that holds the server's address, or to none, is preferable. A bound
+	// capture that has dropped 100 broadcast or multicast SYNs before keeping any warns once on
+	// Logger, and one that has dropped 100 SYNs sent to addresses that the host does not hold
+	// says so there once.
 	Interface string
 	// Ports are the local ports to watch; empty watches every port.
 	Ports []uint16
@@ -79,7 +82,7 @@ func keepsType(pkttype uint8, bound bool) bool {
 
 // dropsBeforeWarning is how many broadcast or multicast SYNs a capture bound to one interface
 // drops, without keeping any SYN, before it warns that clients may connect through another
-// interface.
+// interface. A capture logs after as many SYNs to other addresses (noteOther).
 const dropsBeforeWarning = 100
 
 // source delivers raw IP packets; implemented per operating system.
@@ -120,6 +123,7 @@ type Capturer struct {
 	keptAny  bool
 	drops    int
 	dropType [packetMulticast + 1]int
+	others   int // SYNs to addresses that the host does not hold, likewise (noteOther)
 
 	mu      sync.Mutex
 	src     source // the socket, until Run takes it over
@@ -236,7 +240,11 @@ func (c *Capturer) record(pkt []byte, info packetInfo) {
 		return
 	}
 	s, err := ParseSYN(pkt)
-	if err != nil || !s.IsSYN() || (info.pkttype == packetOtherHost && !c.isLocal(s.Dst)) {
+	if err != nil || !s.IsSYN() {
+		return
+	}
+	if info.pkttype == packetOtherHost && !c.isLocal(s.Dst) {
+		c.noteOther(s.Dst)
 		return
 	}
 	c.keptAny = true
@@ -309,6 +317,22 @@ func (c *Capturer) noteDropped(pkttype uint8) {
 		c.log.Warn("SYN capture kept none of the SYNs it read on its interface; capture on the one that holds the server's address, or on all",
 			"interface", c.cfg.Interface, "read", c.drops,
 			"broadcast", c.dropType[packetBroadcast], "multicast", c.dropType[packetMulticast])
+	}
+}
+
+// noteOther counts a SYN that a capture bound to one interface dropped because the host does not
+// hold the address it was sent to. Once it has counted dropsBeforeWarning of them without keeping
+// any SYN, it says so, once. That is no warning: an interface in promiscuous mode shows the SYNs
+// to other hosts, and they may come before the server's first. But it also drops those to an
+// address that the host takes by a local route or by DNAT, and nothing else would tell.
+func (c *Capturer) noteOther(dst netip.Addr) {
+	if c.keptAny || c.others >= dropsBeforeWarning {
+		return
+	}
+	c.others++
+	if c.others == dropsBeforeWarning {
+		c.log.Info("SYN capture kept none of the SYNs it read on its interface, which were sent to addresses that this host does not hold; if it takes connections to them, capture on all interfaces",
+			"interface", c.cfg.Interface, "read", c.others, "latest", dst)
 	}
 }
 

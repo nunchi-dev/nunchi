@@ -359,6 +359,16 @@ func TestRunWarnsWhenBoundCaptureKeepsNone(t *testing.T) {
 			src.reads <- fakeRead{pkt: testSYN(3000), info: packetInfo{pkttype: packetHost}} // the last packet
 			waitFor(t, "the last SYN", func() bool { return c.table.has(testClient(3000), 443) })
 			out := logs.String()
+			// SYNs to another host are no cause for a warning, but dropping all of them is said once:
+			// the host may take that address by a local route or by DNAT (server-tcp-interfaces-r4-1).
+			said := strings.Count(out, "level=INFO")
+			if tc.pkttype == packetOtherHost {
+				if said != 1 || !strings.Contains(out, fmt.Sprintf("interface=eth1 read=%d latest=%s", dropsBeforeWarning, tc.to)) {
+					t.Errorf("dropped SYNs to another host: logs:\n%s", out)
+				}
+			} else if said != 0 {
+				t.Errorf("logs:\n%s", out)
+			}
 			want := 0
 			if tc.warns {
 				want = 1
