@@ -98,6 +98,8 @@ const d = document.getElementById('f').contentDocument; plant(d); d.${REOPEN}</s
   'pollute-init': `<script>${INIT_GETTER}</script><script src="${PROBE}"></script>`,
   'pollute-methods': `<script>${METHODS}</script><script src="${PROBE}"></script>`,
   'pollute-audio': `<script>${METHODS} ${AUDIO_LIES}</script><script src="${SITE}/silent-audio.js"></script>`,
+  // The page cancels every timer of its document, whose ids it shares with the observer.
+  'cancel-timers': `<script src="${SITE}/silent-audio.js"></script><script>for (let i = 0; i < 100000; i++) { clearTimeout(i); clearInterval(i); }</script>`,
   'depth-steal': `<script>${DEPTH_STEAL}</script><script src="${PROBE}"></script>`,
   // Review finding extension-docs-2, third round: a frame reopened and then removed, or navigated,
   // before the observer's first timed flush.

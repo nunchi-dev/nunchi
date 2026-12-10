@@ -122,10 +122,7 @@ export class Recorder {
     const performance = win.performance;
     const performanceNow = performance.now;
     this.now = () => P.apply(performanceNow, performance, []) as number;
-    const setTimeout = win.setTimeout;
-    this.setTimer = (fn, ms) => {
-      P.apply(setTimeout, win, [fn, ms]);
-    };
+    this.setTimer = timerOf(win);
     this.parent = parentOf(win);
     this.persistedOf = getterOf(protoOf(win, 'PageTransitionEvent'), 'persisted');
     this.docId = randomId(win);
@@ -465,6 +462,32 @@ function ownScriptUrl(): string | undefined {
   const stack = new P.Error().stack;
   if (typeof stack !== 'string') return undefined;
   return parseStack(stack)[0]?.url;
+}
+
+/**
+ * Delayed callbacks the page cannot cancel: timer ids are shared by every script of a document,
+ * so its `clearTimeout` reaches the observer's timers too, but not a scheduled task. A browser
+ * without tasks gets a timer.
+ */
+function timerOf(win: Win): (fn: () => void, ms: number) => void {
+  const scheduler = (win as unknown as { scheduler?: { postTask?: unknown } }).scheduler;
+  const postTask = scheduler?.postTask;
+  if (typeof postTask === 'function') {
+    return (fn, ms) => {
+      const task = P.apply(postTask as (...args: unknown[]) => unknown, scheduler, [
+        fn,
+        bare({ delay: ms }),
+      ]);
+      // A task that throws rejects its promise.
+      if (typeof task === 'object' && task !== null) {
+        P.apply(P.promiseThen, task, [undefined, () => {}]);
+      }
+    };
+  }
+  const setTimeout = win.setTimeout;
+  return (fn, ms) => {
+    P.apply(setTimeout, win, [fn, ms]);
+  };
 }
 
 function isTop(win: Win): boolean {

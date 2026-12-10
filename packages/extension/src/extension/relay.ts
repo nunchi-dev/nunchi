@@ -32,7 +32,21 @@ startRelay(
     location,
     Event,
     now: () => Date.now(),
-    setTimeout: (fn, ms) => setTimeout(fn, ms),
+    // The page can cancel every timer of its document, this world's too, but not a task.
+    setTimeout: (fn, ms) => {
+      const { scheduler } = globalThis as unknown as {
+        scheduler?: { postTask(fn: () => void, options: { delay: number }): Promise<unknown> };
+      };
+      try {
+        if (scheduler) {
+          scheduler.postTask(fn, { delay: ms }).catch(() => {});
+          return;
+        }
+      } catch {
+        // Not available to content scripts after all.
+      }
+      setTimeout(fn, ms);
+    },
     onDocumentReplaced(callback) {
       new MutationObserver(callback).observe(document, { childList: true });
     },

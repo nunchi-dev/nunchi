@@ -373,6 +373,16 @@ describe('extension in Chromium (English)', () => {
     await page.close();
   });
 
+  // The hidden context is confirmed by a snapshot a second after the graph was built, on a timer
+  // the page could cancel.
+  it('confirms a silent audio graph of a page that cancels every timer', async () => {
+    const page = await loaded.context.newPage();
+    await page.goto(pageUrl('cancel-timers'));
+    const tabId = await tabIdOf(loaded.worker, pageUrl('cancel-timers'));
+    await waitForHiddenAudio(loaded.worker, tabId);
+    await page.close();
+  });
+
   // Review finding extension-docs-r3-1: the page changes the built-ins it shares with the observer.
   it('reports a page that changed the built-ins it shares with the observer', async () => {
     for (const name of ['pollute-tojson', 'pollute-init', 'pollute-methods']) {
