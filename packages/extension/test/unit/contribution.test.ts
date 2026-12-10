@@ -105,6 +105,15 @@ describe('toAnonymousContribution', () => {
     expect(sitesOf('blob:https://cdn.frames.example/1a2b')).toEqual(['frames.example']);
   });
 
+  it('does not name the customer of a shared host', () => {
+    const contribution = toAnonymousContribution(
+      { url: 'https://jane-doe.github.io/', findings: findings() },
+      new Date(),
+    );
+    expect(contribution?.site).toBe('github.io');
+    expect(JSON.stringify(contribution)).not.toContain('jane-doe');
+  });
+
   it('refuses pages that are not on the web', () => {
     expect(
       toAnonymousContribution({ url: 'file:///C:/x.html', findings: [] }, new Date()),

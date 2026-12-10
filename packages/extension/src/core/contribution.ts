@@ -19,7 +19,7 @@ import {
   observedTechniques,
   type Technique,
 } from './findings.ts';
-import { ownScript, siteOf } from './site.ts';
+import { coarseSiteOf, ownScript } from './site.ts';
 import { uniqueSorted } from './util.ts';
 import { DETECTOR_VERSION } from './version.ts';
 
@@ -69,7 +69,7 @@ export function toAnonymousContribution(
   page: { url: string; findings: readonly Finding[] },
   observedAt: Date,
 ): AnonymousContribution | undefined {
-  const site = /^https?:/.test(page.url) ? siteOf(page.url) : undefined;
+  const site = /^https?:/.test(page.url) ? coarseSiteOf(page.url) : undefined;
   if (!site) return undefined;
   return {
     v: 1,
@@ -85,7 +85,7 @@ export function toAnonymousContribution(
           s.inline && ownScript(s.url, page.url)
             ? 'inline'
             : /^(?:https?|blob):/.test(s.url)
-              ? (siteOf(s.url) ?? 'unknown')
+              ? (coarseSiteOf(s.url) ?? 'unknown')
               : 'unknown',
         ),
       ),

@@ -1,9 +1,21 @@
 import { describe, expect, it } from 'vitest';
-import { ownScript, sameSite, siteOf } from '../../src/core/site.ts';
+import { coarseSiteOf, ownScript, sameSite, siteOf } from '../../src/core/site.ts';
 
 const PAGE = 'https://www.shop.example.co.uk/cart';
 
 describe('site helpers', () => {
+  // Review finding radar-2, fifth round: customers of one host are different parties.
+  it('tells the customers of a shared host apart, as browsers do', () => {
+    for (const host of ['github.io', 'blogspot.com', 'cloudfront.net', 'vercel.app']) {
+      expect(siteOf(`https://a.${host}/`), host).toBe(`a.${host}`);
+      expect(sameSite(`https://a.${host}/`, `https://b.${host}/fp.js`), host).toBe(false);
+      expect(sameSite(`https://a.${host}/`, `https://x.a.${host}/app.js`), host).toBe(true);
+      expect(ownScript(`https://b.${host}/fp.js`, `https://a.${host}/`), host).toBe(false);
+      expect(coarseSiteOf(`https://a.${host}/`), host).toBe(host);
+    }
+    expect(siteOf('https://github.io/')).toBe('github.io');
+  });
+
   it('reads the site of a blob: URL from the origin inside it', () => {
     expect(siteOf('blob:https://cdn.frames.example/1a2b')).toBe('frames.example');
     expect(siteOf('blob:null/1a2b')).toBeUndefined();
