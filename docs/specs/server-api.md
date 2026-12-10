@@ -340,7 +340,8 @@ loopback address.
   from a loopback client with a loopback `Host` and, when it carries `Origin`, a loopback origin.
 - A replayed blob upload proves its session like any other upload, and skips the per-session
   upload rate limit and the upload window: a replay sends again what the window let in. A refused
-  one marks its blob `rejected` whatever proves it, as the original did.
+  one marks its blob `rejected` whatever proves it, as the original did. A replayed upload reseals
+  the bundle before it is answered.
 - A replayed payload also carries `X-Nunchi-Received-At` (RFC 3339; `400 bad-replay` without it),
   which becomes the segment's `receivedAt` and, for a new session, the bundle's `createdAt`. A
   replayed upload needs no time. The session's retention, and the bundle's `retainUntil`, count
