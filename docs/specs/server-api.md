@@ -89,8 +89,8 @@ error is a problem document ([Errors](#errors)).
     the limits together, and a refused payload writes nothing.
   - A connection past the limit is not bound.
 - **Rates.** Per-session limits follow [deduplication](dedup.md). Per-prefix limits (IPv4 `/24`,
-  IPv6 `/48`) are 600 sessions, 1,200 plans, 2,400 payloads and 12,000 requests of any other kind
-  a minute by default; any request past the last gets `429`. One session is resumed with
+  IPv6 `/48`) are 600 sessions, 1,200 plans, 2,400 payloads, and 12,000 requests of every kind but
+  plans, a minute by default; requests past the last get `429`. One session is resumed with
   `POST /session` at most 30 times a minute.
 - **Connections.** One prefix has at most 1,024 connections open at once and opens at most 2,400 a
   minute by default. One past either is closed before anything of it is read or recorded.
