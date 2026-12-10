@@ -345,21 +345,30 @@ created and ThumbmarkJS's was not.
 ### Signals read as whole records — W1/W2
 
 `render.webgpu` (R8), `render.domrect-svg` (R3), `render.mathml` (R5), `css.system-colors` (C2),
-`css.system-fonts` (C3) and `media.video-codecs` (M1).
+`media.video-codecs` (M1) and, in Sift's model, `ext.adblock` (E1).
 
-Only the measurement-set models read these, as whole records. Shapes are the collectors' call.
-R8 (W2, nunchi-dev/nunchi#29) keeps `isFallbackAdapter`, `features` and `limits` per adapter
-request in `adapters`; the models read the `default` request's entry, as a vendor script's
-`requestAdapter()` without options does (adapters-r4-1). No adapter (`info`,
-`isFallbackAdapter`, `features` and `limits` all null, `error` null) reads as `undefined`, like
-a missing feature. `info` alone is null also for an adapter without a readable
-`GPUAdapter.info` (Chrome before 127), whose features and limits are read (adapters-r5-1). An
-entry with an `error` is `failed:<ErrorName>`.
+Only the measurement-set models read these, as whole records. Shapes are the collectors' call, but
+a record read whole must hold measurements only: whatever a collector keeps about the page it ran
+in would enter the value. M1 and E1 also hold names (query labels, bait lists, `probeSet`); these
+are fixed for a registry version, so they cannot move a value. R8 (W2, nunchi-dev/nunchi#29) keeps
+`isFallbackAdapter`, `features` and `limits` per adapter request in `adapters`; the models read
+the `default` request's entry, as a vendor script's `requestAdapter()` without options does
+(adapters-r4-1). No adapter (`info`, `isFallbackAdapter`, `features` and `limits` all null,
+`error` null) reads as `undefined`, like a missing feature. `info` alone is null also for an
+adapter without a readable `GPUAdapter.info` (Chrome before 127), whose features and limits are
+read (adapters-r5-1). An entry with an `error` is `failed:<ErrorName>`.
 
 `media.eme` (M3) is T3 behind the encrypted-media consent, so Fingerprint Pro's "EME Enabled"
 is omitted: a consent must not decide whether the model has a value, and no T1 signal records
 whether `navigator.requestMediaKeySystemAccess` exists (adapters-r4-3). A probe of it in
 `env.api-surface` would let a later model version read it.
+
+### css.system-fonts (C3) — W1
+
+Fingerprint Pro's and Signifyd's models read `keywords`, and of each entry `keyword`, `family`,
+`size`, `weight` and `style`. The rendered `width` and `height`, `families` and what W1 keeps to
+tell whether two records may be compared (`probeBox`, `framed`, `skippedFonts`;
+nunchi-dev/nunchi#34) stay out: they change with the page in one and the same browser.
 
 ### audio.offline.compressor (A1) — W2
 
