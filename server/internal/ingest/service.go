@@ -289,7 +289,9 @@ func (s *Service) Register(mux *http.ServeMux) {
 	})))
 }
 
-// cors answers allowed cross-origin requests with credentials.
+// cors answers allowed cross-origin requests with credentials. Every such answer exposes
+// Retry-After, which a page on another origin could not read otherwise: the SDK waits for it
+// after a 429 or a 503 (docs/specs/server-api.md, "Cross-origin requests").
 func (s *Service) cors(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if origin := r.Header.Get("Origin"); origin != "" && slices.Contains(s.cfg.AllowedOrigins, origin) {
@@ -301,6 +303,8 @@ func (s *Service) cors(next http.Handler) http.Handler {
 				h.Set("Access-Control-Allow-Methods", "GET, POST, PUT, OPTIONS")
 				h.Set("Access-Control-Allow-Headers", "Content-Type, Content-Encoding, Nunchi-Sid, Nunchi-Nonce")
 				h.Set("Access-Control-Max-Age", "600")
+			} else {
+				h.Set("Access-Control-Expose-Headers", "Retry-After")
 			}
 		}
 		w.Header().Set("Cache-Control", "no-store")

@@ -179,7 +179,11 @@ func TestInFlightPayloadIsRetryable(t *testing.T) {
 	if c, err := h.st.ClaimPayload(context.Background(), sess.SID, uuid(1), sess.Nonce, true); err != nil || c != store.Claimed {
 		t.Fatalf("claim: %v %v", c, err)
 	}
-	r := h.do(http.MethodPost, "/collect", payload(sess.SID, sess.Nonce, payloadOpts{payloadID: uuid(1)}), nil)
+	h.svc.cfg.AllowedOrigins = []string{demoOrigin}
+	r := h.do(http.MethodPost, "/collect", payload(sess.SID, sess.Nonce, payloadOpts{payloadID: uuid(1)}), map[string]string{"Origin": demoOrigin})
+	if exposed := r.header.Get("Access-Control-Expose-Headers"); exposed != "Retry-After" {
+		t.Errorf("a page on another origin reads the headers %q of the answer", exposed)
+	}
 	if r.status != http.StatusServiceUnavailable || r.header.Get("Retry-After") == "" || !strings.Contains(string(r.body), "payload-in-flight") {
 		t.Errorf("in-flight payload = %d %s (Retry-After %q)", r.status, r.body, r.header.Get("Retry-After"))
 	}

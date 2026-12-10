@@ -867,6 +867,44 @@ func TestCORS(t *testing.T) {
 	}
 }
 
+// The collection endpoints' cross-origin rule (docs/specs/server-api.md, "Cross-origin
+// requests"): the preflight allows what the SDK sends, an answer to a listed origin exposes
+// Retry-After, and no endpoint asks for a JSON content type.
+func TestCollectionCORS(t *testing.T) {
+	const origin, other = "https://demo.example", "https://evil.example"
+	h := newHarness(t, func(c *Config) {
+		c.AllowedOrigins = []string{origin}
+		c.Rates = DefaultRates()
+		c.Rates.SessionPerPrefix = 1
+	})
+	h.openConn(0x0a0a)
+	for _, path := range []string{"/session", "/plan", "/collect", "/blobs/" + store.Digest(nil)} {
+		r := h.do(http.MethodOptions, path, nil, map[string]string{"Origin": origin, "Access-Control-Request-Method": "POST"})
+		for name, want := range map[string]string{
+			"Access-Control-Allow-Origin":      origin,
+			"Access-Control-Allow-Credentials": "true",
+			"Access-Control-Allow-Headers":     "Content-Type, Content-Encoding, Nunchi-Sid, Nunchi-Nonce",
+			"Vary":                             "Origin",
+		} {
+			if got := r.header.Get(name); r.status != http.StatusNoContent || got != want {
+				t.Errorf("preflight of %s = %d, %s %q", path, r.status, name, got)
+			}
+		}
+	}
+	sess := h.session() // the one session a minute that the rate allows
+	for from, exposed := range map[string]string{origin: "Retry-After", other: ""} {
+		r := h.do(http.MethodPost, "/session", nil, map[string]string{"Origin": from})
+		if r.status != http.StatusTooManyRequests || r.header.Get("Retry-After") == "" || r.header.Get("Access-Control-Expose-Headers") != exposed {
+			t.Errorf("429 to %s = %d %v", from, r.status, r.header)
+		}
+	}
+	body := payload(sess.SID, sess.Nonce, payloadOpts{payloadID: uuid(1), signals: []string{"env.navigator"}})
+	r := h.do(http.MethodPost, "/collect", body, map[string]string{"Origin": origin, "Content-Type": "text/plain"})
+	if r.status != http.StatusOK || r.header.Get("Access-Control-Allow-Origin") != origin {
+		t.Errorf("a text/plain payload, as sendBeacon may send it = %d %s", r.status, r.body)
+	}
+}
+
 // TestReplayMode rebuilds a bundle from replayed payloads: stored sid and nonce, original
 // receivedAt, loopback clients only, and only when the server runs in replay mode.
 func TestReplayMode(t *testing.T) {
