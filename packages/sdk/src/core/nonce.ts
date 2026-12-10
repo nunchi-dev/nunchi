@@ -27,8 +27,8 @@ export interface MainRunContext {
 
 export class NonceChain {
   /**
-   * The page's last main run that sent a payload, or the one of another tab that this page waited
-   * for: the consent phase sends its `planId` and `envDigest`, whatever the environment is by then
+   * The page's last main run that sent a payload; without one, the run that had nothing to send, or
+   * the one of another tab that this page waited for. The consent phase sends its `planId` and `envDigest`, whatever the environment is by then
    * (docs/specs/collect-payload.md, "Answer"). `null` before any.
    */
   mainRun: MainRunContext | null = null;
