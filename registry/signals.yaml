@@ -943,61 +943,514 @@ signals:
     catalogRef: C1
     title: Media query evaluation
     version: 1
-    status: planned
+    status: implemented
     tier: T1
     category: css
     stability: S
     repro: emulator
     cost: cheap
     contexts: [window, css]
+    timeoutMs: 500
+    params:
+      queries:
+        [
+          "(color-gamut: rec2020)",
+          "(color-gamut: p3)",
+          "(color-gamut: srgb)",
+          "(prefers-contrast: no-preference)",
+          "(prefers-contrast: high)",
+          "(prefers-contrast: more)",
+          "(prefers-contrast: low)",
+          "(prefers-contrast: less)",
+          "(prefers-contrast: forced)",
+          "(forced-colors: active)",
+          "(forced-colors: none)",
+          "(inverted-colors: inverted)",
+          "(inverted-colors: none)",
+          "(prefers-reduced-motion: reduce)",
+          "(prefers-reduced-motion: no-preference)",
+          "(prefers-reduced-transparency: reduce)",
+          "(prefers-reduced-transparency: no-preference)",
+          "(dynamic-range: high)",
+          "(dynamic-range: standard)",
+          "(video-dynamic-range: standard)",
+          "(video-dynamic-range: high)",
+          "(prefers-color-scheme: light)",
+          "(prefers-color-scheme: dark)",
+          "(any-hover: hover)",
+          "(any-hover: none)",
+          "(any-pointer: none)",
+          "(any-pointer: coarse)",
+          "(any-pointer: fine)",
+          "(pointer: none)",
+          "(pointer: coarse)",
+          "(pointer: fine)",
+          "(hover: hover)",
+          "(hover: none)",
+          "(update: fast)",
+          "(update: slow)",
+          "(scripting: none)",
+          "(scripting: initial-only)",
+          "(scripting: enabled)",
+          "(min-monochrome: 0)",
+          "(prefers-contrast: custom)",
+          "(prefers-reduced-data: no-preference)",
+          "(prefers-reduced-data: reduce)",
+          "(update: none)",
+          "(overflow-block: none)",
+          "(overflow-block: scroll)",
+          "(overflow-block: paged)",
+          "(overflow-inline: none)",
+          "(overflow-inline: scroll)",
+          "(display-mode: browser)",
+          "(display-mode: fullscreen)",
+          "(display-mode: standalone)",
+          "(display-mode: minimal-ui)",
+          "(display-mode: picture-in-picture)",
+          "(display-mode: window-controls-overlay)",
+          "(device-posture: continuous)",
+          "(device-posture: folded)",
+          "(orientation: portrait)",
+          "(orientation: landscape)",
+          "(grid: 0)",
+          "(grid: 1)",
+        ]
+      colorBitsRange: [0, 16]
+      resolutionRange: [0.25, 8]
+    raw:
+      - {
+          name: matches,
+          type: object,
+          description: Exact query text from params.queries -> matchMedia(query).matches (null when the call
+            threw); the first 39 queries are those of W9 contract section 2,
+        }
+      - {
+          name: unparsed,
+          type: "string[]",
+          description: Queries the engine did not understand (media "not all"),
+        }
+      - {
+          name: colorBits,
+          type: integer,
+          nullable: true,
+          description: "Largest n with (min-color: n)",
+        }
+      - {
+          name: monochrome,
+          type: integer,
+          nullable: true,
+          description: "FingerprintJS getMonochromeDepth: null when (min-monochrome: 0) does not match,
+            otherwise the smallest i in 0..100 with (max-monochrome: i), or 101",
+        }
+      - {
+          name: resolutionDppx,
+          type: number,
+          nullable: true,
+          unit: dppx,
+          description: "Largest x with (min-resolution: xdppx), 0.01 steps",
+        }
 
   - id: css.system-colors
     catalogRef: C2
     title: CSS system colors (42 keywords)
     version: 1
-    status: planned
+    status: implemented
     tier: T1
     category: css
     stability: S
     repro: emulator
     cost: cheap
     contexts: [window]
+    timeoutMs: 500
+    params:
+      keywords:
+        [
+          AccentColor,
+          AccentColorText,
+          ActiveText,
+          ButtonBorder,
+          ButtonFace,
+          ButtonText,
+          Canvas,
+          CanvasText,
+          Field,
+          FieldText,
+          GrayText,
+          Highlight,
+          HighlightText,
+          LinkText,
+          Mark,
+          MarkText,
+          SelectedItem,
+          SelectedItemText,
+          VisitedText,
+          ActiveBorder,
+          ActiveCaption,
+          AppWorkspace,
+          Background,
+          ButtonHighlight,
+          ButtonShadow,
+          CaptionText,
+          InactiveBorder,
+          InactiveCaption,
+          InactiveCaptionText,
+          InfoBackground,
+          InfoText,
+          Menu,
+          MenuText,
+          Scrollbar,
+          ThreeDDarkShadow,
+          ThreeDFace,
+          ThreeDHighlight,
+          ThreeDLightShadow,
+          ThreeDShadow,
+          Window,
+          WindowFrame,
+          WindowText,
+        ]
+      colorSchemes: [light, dark]
+    raw:
+      - {
+          name: light,
+          type: object,
+          description: Keyword -> computed color with color-scheme light; null when CSS.supports rejects it,
+        }
+      - { name: dark, type: object, description: Keyword -> computed color with color-scheme dark }
+    notes: The probe span is built in a closed shadow root of an off-screen all:initial host, so no
+      page rule overrides its color or color-scheme; skipped as unsupported without attachShadow.
 
   - id: css.system-fonts
     catalogRef: C3
     title: CSS system font keywords
     version: 1
-    status: planned
+    status: implemented
     tier: T1
     category: css
     stability: S
     repro: emulator
     cost: cheap
     contexts: [window]
+    timeoutMs: 1000
+    params:
+      keywords: [caption, icon, menu, message-box, small-caption, status-bar]
+      families:
+        [
+          system-ui,
+          -apple-system,
+          BlinkMacSystemFont,
+          ui-sans-serif,
+          ui-serif,
+          ui-monospace,
+          ui-rounded,
+          serif,
+          sans-serif,
+          monospace,
+          cursive,
+          fantasy,
+          math,
+          emoji,
+          fangsong,
+        ]
+      text: mmmmmmmmmmlli 0123
+      size: 32px
+      probeLang: en
+    raw:
+      - {
+          name: keywords,
+          type: "object[]",
+          description: "{keyword, family, size, weight, style, width, height} per font keyword: the
+            computed font of a span with font set to the keyword and the rendered size of
+            params.text",
+        }
+      - {
+          name: families,
+          type: "object[]",
+          description: "{family, width, height}: rendered size of params.text at params.size per
+            family, every other property at its initial value",
+        }
+      - {
+          name: probeBox,
+          type: object,
+          nullable: true,
+          unit: CSS px,
+          description: "{width, height}: size of a 1000 x 100 px reference box in the probe root
+            as getBoundingClientRect measures it, not rounded; larger than every probe, so that a
+            root scale shows in it first. Every field, the computed font values too, is comparable
+            only where framed is false and both sides are within (1/64 px) / devicePixelRatio (the
+            field of this record) plus a float32 ulp of 1000 by 100. Chromium measures
+            1000.0000610351562 x 100.00000762939453 on a plain page at 175% display scaling. A
+            larger difference means zoom or a transform on the root element of the SDK's document",
+        }
+      - {
+          name: devicePixelRatio,
+          type: number,
+          nullable: true,
+          description: "window.devicePixelRatio read with the probes: the gate on probeBox and
+            Chromium's layout units depend on it. Null when it cannot be read; no field is
+            comparable then",
+        }
+      - {
+          name: framed,
+          type: boolean,
+          description: "The SDK's window is not its own top (window.top is another window, or null
+            in a detached frame). An embedding page's zoom on the frame changes the rendered sizes
+            but not probeBox (Chromium, Firefox), so no field with framed true is comparable",
+        }
+      - {
+          name: skippedFonts,
+          type: "string[]",
+          nullable: true,
+          description: "Fonts of the probes that the page declares a face for (document.fonts), as
+            the probes name them; -webkit-standard stands for a face named Times. A probe that uses
+            one is not measured: its width and height are null. The page's other fonts are not
+            recorded. Null when document.fonts cannot be read; every probe is measured then, and a
+            size may be one of a page font",
+        }
+    notes: Probe spans are built in a closed shadow root of an off-screen all:initial host, a child
+      of the root element, so style rules of the page, inherited page styles (font-weight,
+      letter-spacing, text-transform) and zoom or transforms on body do not reach them. @font-face
+      rules and faces that scripts add do apply inside shadow trees, so a probe that uses a font the
+      page declares a face for is not measured (skippedFonts), which also keeps the probe from
+      downloading it. The host states the language params.probeLang, so the page's lang attribute
+      does not pick the fonts (Firefox chooses default fonts by language group). Zoom or a transform
+      on the root element still scales the rendered sizes, which probeBox records, and in Firefox
+      and WebKit root zoom changes the computed keyword sizes too (11.9901px or 11.999999px for
+      12px), so every field is gated, not only the sizes. probeBox cannot see zoom applied outside
+      the SDK's own document. In a frame, the embedding page's zoom (on html, body or any other
+      ancestor of the iframe) changes the rendered sizes while the box still measures 1000 x 100 in
+      Chromium and Firefox, so framed records that the SDK runs in a frame. The gate on probeBox has
+      a known blind spot, narrower in proportion to devicePixelRatio above 1 and wider below it (a
+      page zoomed out in the browser). At 1, a root zoom from about 0.999984 to 1.000031, a scale
+      within about 0.000016 of 1, a rotation or skewY under about 0.0009deg and a skewX under about
+      0.009deg pass as unscaled (W1-contract section 7). The host is position fixed, so the page's
+      scroll position does not move the probes. A translation of the root element moves them without
+      showing in probeBox and changes the sizes by float rounding, so sizes are compared in whole
+      layout units (W1-contract section 7). params.text is Latin only, because Firefox on Linux
+      found the fallback font for Hangul only after its first reading. Skipped as unsupported without attachShadow.
 
   - id: css.layout-defaults
     catalogRef: C4
     title: Default styles and form-control geometry
     version: 1
-    status: planned
+    status: implemented
     tier: T1
     category: css
     stability: S
     repro: emulator
     cost: cheap
     contexts: [window]
+    timeoutMs: 1000
+    params:
+      controls:
+        [
+          button,
+          input-text,
+          input-checkbox,
+          input-radio,
+          input-range,
+          input-file,
+          input-date,
+          input-color,
+          select,
+          textarea,
+          progress,
+          meter,
+        ]
+      probeLang: en
+    raw:
+      - { name: defaultFontSize, type: string, nullable: true }
+      - { name: defaultFontFamily, type: string, nullable: true }
+      - {
+          name: defaultMonospaceFontSize,
+          type: string,
+          nullable: true,
+          description: Computed font-size of a span with font-family monospace,
+        }
+      - {
+          name: normalLineHeight,
+          type: number,
+          nullable: true,
+          unit: CSS px,
+          description: Height of one line with line-height normal,
+        }
+      - {
+          name: computedStyleLength,
+          type: integer,
+          nullable: true,
+          description: "Number of standard properties in a computed style; custom properties (--*),
+            which the page declares or registers with @property, are not counted",
+        }
+      - {
+          name: controls,
+          type: "object[]",
+          unit: CSS px,
+          description: "{control, width, height} per params.controls",
+        }
+      - {
+          name: probeBox,
+          type: object,
+          nullable: true,
+          unit: CSS px,
+          description: "{width, height}: size of a 1000 x 100 px reference box in the probe root
+            as getBoundingClientRect measures it, not rounded; larger than every probe, so that a
+            root scale shows in it first. Every field, the default font sizes too, is comparable
+            only where framed is false and both sides are within (1/64 px) / devicePixelRatio (the
+            field of this record) plus a float32 ulp of 1000 by 100. Chromium measures
+            1000.0000610351562 x 100.00000762939453 on a plain page at 175% display scaling. A
+            larger difference means zoom or a transform on the root element of the SDK's document",
+        }
+      - {
+          name: devicePixelRatio,
+          type: number,
+          nullable: true,
+          description: "window.devicePixelRatio read with the probes: the gate on probeBox and
+            Chromium's layout units depend on it. Null when it cannot be read; no field is
+            comparable then",
+        }
+      - {
+          name: framed,
+          type: boolean,
+          description: "The SDK's window is not its own top (window.top is another window, or null
+            in a detached frame). An embedding page's zoom on the frame changes normalLineHeight and
+            controls but not probeBox (Chromium, Firefox), so no field with framed true is
+            comparable",
+        }
+      - {
+          name: skippedFonts,
+          type: "string[]",
+          nullable: true,
+          description: "Fonts of the probes that the page declares a face for (document.fonts), as
+            the probes name them; -webkit-standard stands for a face named Times. A probe that uses
+            one is not measured: normalLineHeight or the control's width and height are null. The
+            page's other fonts are not recorded. Null when document.fonts cannot be read; every
+            probe is measured then, and a size may be one of a page font",
+        }
+    notes: Probes are unstyled elements in a closed shadow root of an off-screen all:initial host, a
+      child of the root element, so style rules of the page (button, input, select, box-sizing
+      rules), inherited page styles, absolute font sizes on html or body (font-size medium follows
+      the reset, for WebKit) and zoom or transforms on body do not reach them. @font-face rules and
+      faces that scripts add do apply inside shadow trees, so a probe that uses a font the page
+      declares a face for is not measured (skippedFonts), which also keeps the probe from
+      downloading it. The host states the language params.probeLang, so the page's lang attribute
+      does not change the default font sizes, line height or control geometry (Firefox). Zoom or a
+      transform on the root element still scales the geometry, which probeBox records, and in
+      Firefox and WebKit root zoom changes the default font sizes too (16.0025px for 16px,
+      13.000001px for 13px), so every field is gated, not only the geometry. probeBox cannot see
+      zoom applied outside the SDK's own document. In a frame, the embedding page's zoom (on html,
+      body or any other ancestor of the iframe) changes the geometry while the box still measures
+      1000 x 100 in Chromium and Firefox, so framed records that the SDK runs in a frame. The gate
+      on probeBox has a known blind spot, narrower in proportion to devicePixelRatio above 1 and
+      wider below it (a page zoomed out in the browser). At 1, a root zoom from about 0.999984 to
+      1.000031, a scale within about 0.000016 of 1, a rotation or skewY under about 0.0009deg and a
+      skewX under about 0.009deg pass as unscaled (W1-contract section 7). The host is position
+      fixed, so the page's scroll position does not move the probes. A translation of the root
+      element moves them without showing in probeBox and changes the geometry by float rounding, so
+      sizes are compared in whole layout units (W1-contract section 7). Skipped as unsupported
+      without attachShadow.
 
   - id: css.supports
     catalogRef: C5
     title: CSS feature support (CSS.supports)
     version: 1
-    status: planned
+    status: implemented
     tier: T1
     category: css
     stability: M
     repro: emulator
     cost: cheap
     contexts: [window, css]
+    timeoutMs: 500
+    params:
+      conditions:
+        [
+          "container-type: inline-size",
+          selector(:has(a)),
+          "anchor-name: --a",
+          "position-try-fallbacks: flip-block",
+          at-rule(@scope),
+          at-rule(@starting-style),
+          "view-transition-name: a",
+          "view-transition-class: a",
+          "text-wrap: balance",
+          "text-wrap: pretty",
+          "color: color-mix(in srgb, red, blue)",
+          "color: rgb(from red r g b)",
+          "color: light-dark(red, blue)",
+          "color: oklch(0.5 0.1 120)",
+          "color: color(display-p3 1 0 0)",
+          "width: calc(1px * sin(1rad))",
+          "width: round(1.5px, 1px)",
+          "width: calc-size(auto, size)",
+          "width: anchor-size(width)",
+          "width: stretch",
+          "width: -webkit-fill-available",
+          "width: -moz-available",
+          "grid-template-columns: subgrid",
+          "grid-template-rows: masonry",
+          "display: grid-lanes",
+          selector(&),
+          selector(:user-invalid),
+          selector(:popover-open),
+          selector(:modal),
+          selector(:state(x)),
+          selector(::target-text),
+          selector(::highlight(x)),
+          selector(::details-content),
+          selector(::scroll-marker),
+          selector(::picker(select)),
+          selector(:open),
+          "field-sizing: content",
+          "interpolate-size: allow-keywords",
+          "animation-timeline: scroll()",
+          "animation-trigger: none",
+          "text-box: trim-both cap alphabetic",
+          "reading-flow: grid-rows",
+          "appearance: base-select",
+          "corner-shape: squircle",
+          "dynamic-range-limit: standard",
+          "transition-behavior: allow-discrete",
+          "overlay: auto",
+          "font-variant-emoji: emoji",
+          "text-autospace: normal",
+          "text-spacing-trim: normal",
+          "hanging-punctuation: first",
+          "initial-letter: 2",
+          "math-depth: 1",
+          "font-size-adjust: from-font",
+          "ruby-align: center",
+          "white-space-collapse: collapse",
+          "scrollbar-color: red blue",
+          "scrollbar-gutter: stable",
+          "content-visibility: auto",
+          "contain-intrinsic-size: auto 1px",
+          "overflow: clip",
+          "backdrop-filter: blur(1px)",
+          "-webkit-backdrop-filter: blur(1px)",
+          "-webkit-text-stroke: 1px",
+          "print-color-adjust: exact",
+          "zoom: 1",
+          'offset-path: path("M0 0")',
+          "display: ruby",
+          "display: math",
+          "accent-color: red",
+          "aspect-ratio: 1",
+          "inset: 0",
+          "translate: 1px",
+          "paint-order: stroke",
+          "text-decoration-skip-ink: auto",
+          "text-underline-offset: 1px",
+          "font-palette: dark",
+          "image-rendering: crisp-edges",
+          "image-rendering: pixelated",
+          "user-select: none",
+          "-webkit-user-select: none",
+        ]
+    raw:
+      - {
+          name: supported,
+          type: "string[]",
+          description: Conditions from params.conditions that CSS.supports accepts,
+        }
 
   - id: css.nojs-probes
     catalogRef: C6
