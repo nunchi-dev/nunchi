@@ -390,9 +390,13 @@ describe('PayloadSender', () => {
   describe('after a 429 or 503 with Retry-After', () => {
     afterEach(() => vi.useRealTimers());
 
-    function limited(status: number, retryAfter: string) {
+    function limited(
+      status: number,
+      retryAfter: string,
+      beacons: Array<{ url: string; body: Blob }> = [],
+    ) {
       vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-      const scope = fakeScope();
+      const scope = fakeScope(beacons);
       const pending = PendingStore.start(scope, 'sid', 'main', payload());
       let calls = 0;
       const fetch = async () => {
@@ -436,6 +440,48 @@ describe('PayloadSender', () => {
       await vi.advanceTimersByTimeAsync(120_000);
       expect(calls()).toBe(1);
       expect(scope.sessionStorage.map.size).toBe(1);
+    });
+
+    // The server named the time: the pagehide beacon and the next page of the tab went out before.
+    it('sends no beacon before that time, nor for a payload left to a later page', async () => {
+      for (const header of ['30', '61']) {
+        const beacons: Array<{ url: string; body: Blob }> = [];
+        const { scope, sent, calls } = limited(429, header, beacons);
+        await vi.advanceTimersByTimeAsync(100);
+        expect(calls()).toBe(1);
+        scope.dispatch('pagehide');
+        expect(beacons).toEqual([]);
+        await vi.advanceTimersByTimeAsync(30_000);
+        await sent;
+      }
+    });
+
+    it('holds the kept payload back from later pages until that time', async () => {
+      const storage = new MemoryStorage();
+      const keep = (payloadId: string, notBefore: number) =>
+        storage.setItem(
+          `nunchi:pending:sid:main:${payloadId}`,
+          JSON.stringify({
+            payloadId,
+            attempt: 1,
+            createdAt: 1,
+            kind: 'main',
+            payload: payload(),
+            notBefore,
+          }),
+        );
+      keep('held', Date.now() + 60_000);
+      keep('due', Date.now() - 1);
+      expect(PendingStore.left({ sessionStorage: storage }).map((p) => p.notBefore)).toEqual([
+        expect.any(Number),
+      ]);
+      expect(storage.map.size).toBe(2);
+      const { scope, sent } = limited(429, '3600');
+      await sent;
+      const [entry] = [...scope.sessionStorage.map.values()].map(
+        (text) => JSON.parse(text) as { notBefore: number },
+      );
+      expect(entry?.notBefore).toBeGreaterThan(Date.now() + 3_500_000);
     });
   });
 

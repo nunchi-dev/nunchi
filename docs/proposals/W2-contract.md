@@ -37,7 +37,9 @@ What the implementing pull requests change, within the rule of #8:
 | A3 `audio.decode` | stays `research`, not in the default set | 1                                       | #28          |
 | R1–R8             | `implemented`                            | R1, R4 → 2 (W9 library-shaped variants) | #29          |
 | R9 `gpu-timing`   | stays `research` (interface only)        | 1                                       | #29          |
-| M1–M6             | `implemented`                            | 1                                       | #30          |
+| M1, M2, M4, M5    | `implemented`                            | 1                                       | #30          |
+| M3 `media.eme`    | `implemented` at T3 (`encrypted-media`)  | 1                                       | #30          |
+| M6 `media.ice`    | stays `planned` until W4's STUN endpoint | 1 (entry documented)                    | #30          |
 
 Every `params` block equals the collector's `params` object (W1's registry test compares them).
 Fields that hold a W9 jsvalue use the closest JSON type and say "jsvalue" in their description.
@@ -95,6 +97,17 @@ also cost a request and an iframe. Per-site noise shows only when the analysis c
 browser's canvas hashes across top-level sites (W5); plan §4.4 R1 no longer lists the in-page
 cross-site comparison (nunchi-dev/nunchi#51).
 
+media.eme (M3) is T3 behind an `encrypted-media` consent with `sideEffects: [may_prompt]`
+(review sdk-media-1): `requestMediaKeySystemAccess` itself raises browser UI in Brave (enable
+Widevine, on every `com.widevine.alpha` request while Widevine is off) and in Firefox for Android
+(allow DRM content, ClearKey included), and no engine check makes it safe at T1; plan §4.6 and
+§7.3 now run it in phase t5 (nunchi-dev/nunchi#51). Each request may wait `params.promptWaitMs`
+(25 s) for the visitor's answer within a 30 s run, as W1's other prompting T3 collectors allow
+(review sdk-media-r2-1). An unanswered request is recorded as its key system's `TimeoutError` when
+another request was answered. When none was, which is always so in Gecko, where only ClearKey is
+asked, the run itself times out (`ok: false`, `timedOut: true`): an empty record would count as
+collected, and the plan would not ask again for the signal's TTL (review sdk-media-r3-1).
+
 ## 4. CI browser job
 
 Resolved by nunchi-dev/nunchi#9: main's `sdk-browser` job runs `pnpm --filter @nunchi/sdk
@@ -120,9 +133,23 @@ temporary Playwright config and fixture server are gone; its fixtures live in
   A staged scheduler (plan §7.3) that ran heavy collectors apart from the waiting ones would let
   these timeouts shrink.
 - **W3**: accept `application/vnd.nunchi.f32le` (item 2); per-channel PCM blobs.
-- **W4**: the STUN address scheme. `createIceCollector({ iceServers })` takes any
+- **W4**: the STUN address scheme. media.ice is half client, half server: its client collector is
+  ready (`networkCollectors`) but stays out of the top-level list, and the entry stays `planned`,
+  until W4's endpoint exists; main's registry test also excludes signals with a server context from
+  its implemented-equals-registered check. `createIceCollector({ iceServers })` takes any
   `RTCIceServer[]`; the default instance gathers host candidates only. Session linking: match the
-  server's STUN source address and port with the client's srflx candidate.
+  server's STUN source address and port with the client's srflx candidate. Next step, once W1
+  passes the plan's `probes.iceServers` (nunchi-dev/nunchi#44, derived from the page nonce) through
+  `CollectContext`: media.ice hands them to `RTCPeerConnection` unchanged (a TURN 486 answer is
+  expected; the collector records each `icecandidateerror` as `candidateErrors` with the server
+  URL, `errorCode` and `errorText` only, never the event's local address or port, reviews
+  sdk-media-4 and sdk-media-r2-2), keeps recording URLs only, and is registered and marked
+  `implemented`. Its runner timeout leaves `EVENT_LOOP_TIMEOUT_MS` over the gather deadline,
+  because collect() can start that late (review sdk-media-5); a deadline passed in
+  `CollectContext` by W1's runner would let that headroom go (nunchi-dev/nunchi#59). To agree:
+  W4's proposed `params { realm, credentialLifetimeSeconds, attributionWindowSeconds, relay }` for
+  media.ice cannot share the entry's `params` block, which must equal the collector's own
+  (`iceServers`, `gatherTimeoutMs`, `dataChannel`); the server settings need their own place.
 - **W5**: derivations for these signals: `canvas-noise-v1` (R1, already in the registry),
   `font-detect-v1` (R4), `audio-cpu-class-v1` (A1, already in the registry), `audio-fft-mode-v1`
   (A5: most frequent bins hash over the runs), `sdp-normalize-v1` (M5). A1's derived `pcmSha256`
@@ -141,7 +168,9 @@ temporary Playwright config and fixture server are gone; its fixtures live in
   collector reports `skipped: unsupported`, because `supports()` creates no context; the ThumbmarkJS
   adapter must turn `contextType: null` into the library's own `{ webgl: 'unsupported' }`, review
   sdk-render-r3-1); R8 `isFallbackAdapter`, `features`, `limits`. #30: M5 `offers` with
-  `datachannel-av`.
+  `datachannel-av`, built without ThumbmarkJS's `iceCandidatePoolSize: 1` (a positive pool starts
+  ICE gathering in the constructor and announces mDNS names; the SDP is the same, review
+  sdk-media-3), as W9-contract §2 now says too (#21).
 - **audio.decode (A3)**: Playwright engines give partial evidence only (FFmpeg-based decoders in
   every engine here). Validation needs Safari on macOS (AudioToolbox) and Chrome or Edge on Windows
   (Media Foundation) before the status can move to `implemented`.
@@ -149,4 +178,4 @@ temporary Playwright config and fixture server are gone; its fixtures live in
   context with an HRTF panner can stall for good when its render starts before the HRTF database
   has begun loading, and the stalled context keeps the page from unloading (W1's leave test hung on
   the Linux CI runner; 5 of 12 cold Chromium runs under CPU load here). Golden fixtures and adapters
-  that check A2's version read 2; plan §4.5 A2 still names Panner(HRTF).
+  that check A2's version read 2.

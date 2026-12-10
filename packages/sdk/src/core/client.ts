@@ -74,11 +74,12 @@ export interface CollectOutcome {
    * sent: acknowledged by ingest. unacknowledged: retries ran out, or the session was full and no
    * new session came back; the payload stays pending, and a later page of the tab sends it (to the
    * session that replaced its own, within an hour, when its own is full). Until then a beacon goes
-   * out on pagehide, except to a full session. lost: the session was full, no new session took
-   * the payload, and it is gone: the tab could not keep it for a later page (larger than
-   * `MAX_KEPT_PAYLOAD_CHARS`, or sessionStorage unavailable), or the session the server named did
-   * not replace the payload's or was full as well. Accepted: nothing in the page sends it again
-   * after the tries of `POST /session` (review sdk-core-r3-1). skipped: plan `none`, or no unused
+   * out on pagehide, except to a full session or before the server's Retry-After is over. lost:
+   * the payload is gone. Its session was full and no new one took it (or the server asked to wait
+   * for over a minute), and the tab could not keep it for a later page: it is larger than
+   * `MAX_KEPT_PAYLOAD_CHARS`, or sessionStorage is unavailable. Or the session the server named
+   * did not replace the payload's, or was full as well. Accepted: nothing in the page sends it
+   * again after the tries of `POST /session` (review sdk-core-r3-1). skipped: plan `none`, or no unused
    * nonce was left for the payload (`error` says so), as for the page's follow-up payloads after
    * one that ingest did not acknowledge. follower: another tab collected. failed: an unexpected
    * error.
@@ -400,7 +401,7 @@ interface Sent {
   readonly payloadId: string;
   readonly ack: Ack | null;
   readonly sid: string;
-  /** Its session was full, no new session took it, and no later page can send it. */
+  /** This page sends it no more (no session took it, or a long Retry-After), nor can a later one. */
   readonly lost: boolean;
 }
 
@@ -435,7 +436,10 @@ async function sendOrMove(
 ): Promise<Sent> {
   const { sid } = pending.payload;
   const ack = await sender.send();
-  if (!isSessionFull(ack)) return { payloadId: pending.payloadId, ack, sid, lost: false };
+  if (!isSessionFull(ack)) {
+    // After a long Retry-After only a later page sends it, and only when this tab keeps it.
+    return { payloadId: pending.payloadId, ack, sid, lost: sender.deferred && !pending.kept };
+  }
   const moved = await moveToNewSession(options, scope, fetchFn, pending);
   // No new session took it: a later page moves it only when this tab still keeps it
   // (review sdk-core-r3-1).
@@ -499,8 +503,9 @@ async function moveToNewSession(
   });
   const ack = await sender.send();
   // Refused there as well, the copy goes nowhere else, and the original is gone already.
-  const lost = isSessionFull(ack);
-  if (lost) copy.discard();
+  const refused = isSessionFull(ack);
+  if (refused) copy.discard();
+  const lost = refused || (sender.deferred && !copy.kept);
   return { payloadId: copy.payloadId, ack, sid: session.sid, lost };
 }
 

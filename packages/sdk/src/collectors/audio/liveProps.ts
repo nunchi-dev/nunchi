@@ -5,8 +5,10 @@ import { audioContextOf, closeContext } from './context.js';
 
 /**
  * Raw value of audio.live.props (catalog A4), read from a live context that is closed at once.
- * The collector runs only after a user gesture, so `initialState` is the state a page gets once
- * the visitor has interacted (`running` unless the engine still blocks audio).
+ * The collector runs only after a user gesture and reads `initialState` synchronously right after
+ * construction. Chromium starts rendering during construction and reports `running`; Gecko (and
+ * WebKit, per the spec) report `suspended` at that moment and switch with a later statechange. So
+ * the value tells engines apart and says nothing about an autoplay setting.
  */
 export interface LivePropsRaw {
   /** Output device's preferred rate in Hz. */
@@ -15,7 +17,7 @@ export interface LivePropsRaw {
   readonly baseLatency: JsValue;
   readonly outputLatency: JsValue;
   readonly maxChannelCount: JsValue;
-  /** State right after construction: `running`, or `suspended` where audio is still blocked. */
+  /** State read right after construction: `running` only where rendering starts at construction. */
   readonly initialState: string | null;
   /** `'sinkId' in context`: the output-device selection API exists. */
   readonly sinkIdSupported: boolean;
@@ -55,7 +57,7 @@ export const livePropsCollector: ParamCollector<LivePropsRaw> = {
     if (!Live) throw new Error('AudioContext is not available');
     const audio = new Live();
     try {
-      // Read the state first: it is the autoplay-policy signal and must not be disturbed.
+      // Read the state first, synchronously after construction: it tells engines apart (plan §4.5 A4).
       const initialState = readProp(audio, 'state');
       return {
         sampleRate: jsNumber(readProp(audio, 'sampleRate')),
