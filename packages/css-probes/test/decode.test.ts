@@ -1,0 +1,147 @@
+import { describe, expect, it } from 'vitest';
+import { CATALOG_V1 } from '../src/catalog-v1.js';
+import { decode, parseHitPath } from '../src/decode.js';
+import { catalogDocument } from '../src/generate.js';
+
+const doc = catalogDocument(CATALOG_V1);
+const bit = (id: string): number => {
+  const b = doc.bits.find((x) => x.id === id);
+  if (!b) throw new Error(`no bit ${id}`);
+  return b.bit;
+};
+
+describe('decode', () => {
+  it('reads condition values when the controls loaded', () => {
+    const r = decode(doc, [
+      bit('control.background'),
+      bit('control.font'),
+      bit('control.frame'),
+      bit('media.prefers-color-scheme.dark'),
+      bit('font.local.calibri'),
+      bit('media.prefers-color-scheme.dark'),
+    ]);
+    expect(r).toMatchObject({
+      algo: 'css-probe-bits-v1',
+      catalog: 'nunchi-css',
+      version: 1,
+      loaded: 5,
+      controlsLoaded: true,
+      canaryHits: [],
+      allBits: false,
+      preload: false,
+    });
+    expect(r.bits).toHaveLength(doc.bits.length);
+    expect(r.values?.['media.prefers-color-scheme.dark']).toBe(true);
+    expect(r.values?.['media.prefers-color-scheme.light']).toBe(false);
+    // A fallback load means the local font is missing; no load means it is installed.
+    expect(r.values?.['font.local.calibri']).toBe(false);
+    expect(r.values?.['font.local.arial']).toBe(true);
+  });
+
+  // Review round 3, css-probes-3: the scrollbar is measured in a frame with a control of its own.
+  // A page that embeds the markup without the stylesheet URL loads neither, and the measurement is
+  // left out instead of reading as no interval.
+  it('leaves out the frame measurements when the frame control did not load', () => {
+    const r = decode(doc, [bit('control.background'), bit('control.font'), bit('supports.has')]);
+    expect(r.controlsLoaded).toBe(false);
+    expect(r.values?.['supports.has']).toBe(true);
+    expect(Object.keys(r.values ?? {}).some((id) => id.startsWith('measure.scrollbar.'))).toBe(
+      false,
+    );
+    expect(r.values?.['measure.serif-ch.790-810']).toBe(false);
+  });
+
+  it('leaves out bits whose control did not load', () => {
+    const r = decode(doc, [bit('control.background'), bit('supports.has')]);
+    expect(r.controlsLoaded).toBe(false);
+    expect(r.values?.['supports.has']).toBe(true);
+    expect(r.values && 'font.local.arial' in r.values).toBe(false);
+    expect(decode(doc, []).values).toBeUndefined();
+  });
+
+  it('flags unconditional preloading', () => {
+    const all = decode(
+      doc,
+      doc.bits.map((b) => b.bit),
+    );
+    expect(all).toMatchObject({ allBits: true, preload: true });
+    expect(all.canaryHits).toEqual([
+      'canary.media.never',
+      'canary.supports.never',
+      'canary.container.never',
+    ]);
+    expect(all.values).toBeUndefined();
+  });
+
+  // Issue #50 and review round 3, css-probes-r3-1: a measurement that loaded two intervals has no
+  // single value; decode() says so instead of returning two true intervals silently.
+  it('reports measurements that loaded more than one interval', () => {
+    const r = decode(doc, [
+      bit('control.background'),
+      bit('control.font'),
+      bit('control.frame'),
+      bit('measure.monospace-ch.lt-850'),
+      bit('measure.serif-ch.860-920'),
+      bit('measure.serif-ch.790-810'),
+      bit('measure.monospace-ch.850-900'),
+      bit('measure.scrollbar.84-86'),
+      bit('measure.serif-ch.790-810'),
+    ]);
+    expect(r.unstable).toEqual(['measure.serif-ch', 'measure.monospace-ch']);
+    expect(r.values?.['measure.serif-ch.790-810']).toBe(true);
+    expect(r.values?.['measure.serif-ch.860-920']).toBe(true);
+    expect(r.values?.['measure.scrollbar.84-86']).toBe(true);
+    // One interval per measurement, or measurements whose control did not load: nothing to report.
+    expect(
+      decode(doc, [bit('control.background'), bit('measure.serif-ch.790-810')]).unstable,
+    ).toBeUndefined();
+    expect(
+      decode(doc, [bit('measure.serif-ch.790-810'), bit('measure.serif-ch.860-920')]).unstable,
+    ).toBeUndefined();
+    // Under preloading every interval loads, and no value is read at all.
+    const everything = doc.bits.map((b) => b.bit);
+    expect(decode(doc, everything).unstable).toBeUndefined();
+  });
+
+  it('reports loads outside the catalog', () => {
+    expect(decode(doc, [0, 100000, -1, 1.5]).unknownBits).toEqual([-1, 1.5, 100000]);
+  });
+});
+
+describe('parseHitPath', () => {
+  it('parses probe loads', () => {
+    expect(parseHitPath('/cp/n_0190f3a27c417c3e9a513f0c2b8e4d17/1/h/42')).toEqual({
+      nonce: 'n_0190f3a27c417c3e9a513f0c2b8e4d17',
+      version: 1,
+      bit: 42,
+    });
+    for (const p of [
+      '/cp/N_UPPER/1/h/2',
+      '/cp/a__b/1/h/2',
+      `/cp/${'a'.repeat(64)}/1/h/2`,
+      '/cp/n_0190f3a27c417c3e9a513f0c2b8e4d17/1/s.css',
+      '/cp/n_0190f3a27c417c3e9a513f0c2b8e4d17/1/h/02',
+    ]) {
+      expect(parseHitPath(p), p).toBeNull();
+    }
+  });
+
+  // The capture server (#22) appends a channel tag to the nonce in CSS probe paths.
+  it('splits the channel tag off the nonce', () => {
+    expect(parseHitPath('/cp/n_0123456789abcdef0123456789abcdef-abcdefghijklmnop/1/h/3')).toEqual({
+      nonce: 'n_0123456789abcdef0123456789abcdef',
+      tag: 'abcdefghijklmnop',
+      version: 1,
+      bit: 3,
+    });
+    for (const p of [
+      '/cp/n_0123456789abcdef0123456789abcdef-abcdefghijklmno/1/h/3', // 15 characters
+      '/cp/n_0123456789abcdef0123456789abcdef-abcdefghijklmnopq/1/h/3', // 17 characters
+      '/cp/n_0123456789abcdef0123456789abcdef-ABCDEFGHIJKLMNOP/1/h/3', // upper case
+      '/cp/n_0123456789abcdef0123456789abcdef-abcdefghijklmn18/1/h/3', // not base32
+      '/cp/n_0123456789abcdef0123456789abcdef-/1/h/3',
+    ]) {
+      expect(parseHitPath(p), p).toBeNull();
+    }
+  });
+});
