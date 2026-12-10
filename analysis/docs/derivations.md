@@ -116,7 +116,7 @@ The list is limited to client signals of stability S or M whose raw shape is fix
 0.2.0 or the implemented SDK collector, or trivially stable, so that the value does not move
 between visits. More signals join in a later `browser-fp` version once their shapes are declared.
 
-## L3 deviceFP (`device-fp-v1`)
+## L3 deviceFP (`device-fp-v1`, `device-fp-v2`)
 
 Values every browser on the same device reports alike: OS family (user agent), screen
 `[long side, short side, colorDepth]` (Android reports width and height in the current
@@ -125,6 +125,11 @@ orientation), time zone, logical cores, touch points, GPU vendor family
 `engine.math`: 255 → x86, 127 → ARM). GPU models are left out because Firefox and Brave rewrite
 them. The IP prefix the plan lists under L3 is left out as well: §5.2 classes IP as volatile and
 excludes it from browser and device fingerprints.
+
+`device-fp-v2` (`derive-v2`) reads the user agent and the GPU's texts with `ua-parse-v2` and
+`gpu-vendor-v2`, which know ASCII digits, letters and spaces only. Version 1 also takes those of
+other scripts, as the Unicode version of the Python that runs it lists them, so two versions of
+Python can disagree on a text that holds one. No browser sends such a text.
 
 ## L4 networkFP (`network-fp-v1`)
 

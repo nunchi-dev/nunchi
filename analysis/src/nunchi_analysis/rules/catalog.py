@@ -13,7 +13,9 @@ from typing import Any, Final
 
 from nunchi_analysis.canonical import canonical_bytes, sha256_hex
 from nunchi_analysis.normalize import (
+    GPU_VENDOR_V2,
     UA_PARSE_CHARS,
+    UA_PARSE_V2,
     UserAgent,
     font_probe,
     gpu_backend,
@@ -32,10 +34,11 @@ RULES_V1: list[Rule] = []
 
 _APPLE_OS: Final = frozenset({"macos", "ios", "ipados"})
 # Version numbers are one to six ASCII digits: int() refuses digit runs beyond 4300
-# characters, and \d would also match other scripts' digits.
-_CHROME_MAJOR: Final = re.compile(r"\b(?:Chrome|HeadlessChrome)/([0-9]{1,6})(?![0-9])")
-_SAFARI_VERSION: Final = re.compile(r"\bVersion/([0-9]{1,6})(?:\.([0-9]{1,6}))?(?![0-9])")
-_FIREFOX_MAJOR: Final = re.compile(r"\bFirefox/([0-9]{1,6})(?![0-9])")
+# characters, and \d would also match other scripts' digits. What another script's letters and
+# digits are depends on the Unicode version of the Python that runs the rules, so \b is ASCII too.
+_CHROME_MAJOR: Final = re.compile(r"\b(?:Chrome|HeadlessChrome)/([0-9]{1,6})(?![0-9])", re.ASCII)
+_SAFARI_VERSION: Final = re.compile(r"\bVersion/([0-9]{1,6})(?:\.([0-9]{1,6}))?(?![0-9])", re.ASCII)
+_FIREFOX_MAJOR: Final = re.compile(r"\bFirefox/([0-9]{1,6})(?![0-9])", re.ASCII)
 _SHORT_NUMBER: Final = re.compile("[0-9]{1,6}")
 X25519_MLKEM768: Final = 0x11EC
 _HEADLESS_TOKEN: Final = "HeadlessChrome"
@@ -557,9 +560,9 @@ def _r08(ctx: RuleContext) -> Outcome:
 
 def _primary_language(tags: Iterable[str]) -> str | None:
     for tag in tags:
-        base = tag.strip().split("-")[0].lower()
+        base = tag.strip().split("-")[0]
         if base and base != "*":
-            return base
+            return base.lower() if base.isascii() else base
     return None
 
 
@@ -572,7 +575,7 @@ def _accept_language(header: str) -> list[str]:
             key, _, value = param.strip().partition("=")
             if key == "q":
                 try:
-                    quality = float(value)
+                    quality = float(value) if value.isascii() else 0.0
                 except ValueError:
                     quality = 0.0
         if tag:
@@ -772,7 +775,7 @@ def _r12(ctx: RuleContext) -> Outcome:
             if fact is not None:
                 observed.setdefault(name, {}).setdefault(context, fact)
     agents = {
-        context: parse_user_agent(fact.value)
+        context: parse_user_agent(fact.value, UA_PARSE_V2)
         for context, fact in observed.get("userAgent", {}).items()
         if isinstance(fact.value, str)
     }
@@ -836,7 +839,8 @@ def _webgl_gpu(ctx: RuleContext) -> tuple[Fact | None, Fact | None, str | None]:
     vendor = (
         ctx.fact("render.webgl-params", *identity.vendor_path) if identity.vendor_path else None
     )
-    return renderer, vendor, gpu_vendor(identity.renderer, identity.vendor)
+    family = gpu_vendor(identity.renderer, identity.vendor, algo=GPU_VENDOR_V2)
+    return renderer, vendor, family
 
 
 # ── R13 ──────────────────────────────────────────────────────────────────────────────────────────
@@ -894,7 +898,8 @@ def _r14(ctx: RuleContext) -> Outcome:
         if not isinstance(info, Mapping):
             continue
         texts = [info.get(key) for key in ("description", "vendor", "architecture")]
-        vendor = gpu_vendor(*(text if isinstance(text, str) else None for text in texts))
+        known = (text if isinstance(text, str) else None for text in texts)
+        vendor = gpu_vendor(*known, algo=GPU_VENDOR_V2)
         if vendor is not None:
             found.add(vendor)
     webgpu = sorted(found)

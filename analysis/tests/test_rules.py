@@ -357,6 +357,15 @@ def test_r09_accept_language_against_navigator_languages() -> None:
     assert ("net.http.headers", "/raw/headers/0/1") in cited(result)
     weighted = [["Accept-Language", "en;q=0.1, ko-KR;q=0.9"]]
     assert run(server={"net.http.headers": {"headers": weighted}})["R09"].status == "pass"
+    # Digits and letters of another script are no language tag's, and what they are depends on
+    # the Unicode version of the Python that runs the rules.
+    other = [["Accept-Language", f"ko-KR;q={chr(0x661)}, en;q=0.1"]]
+    assert run(server={"net.http.headers": {"headers": other}})["R09"].params == {
+        "httpPrimary": "en",
+        "jsPrimary": "ko",
+    }
+    strange = run(client={"env.navigator": {"languages": [f"{chr(0xC9)}-KR"]}})["R09"]
+    assert strange.params["jsPrimary"] == chr(0xC9)
     objects = [{"name": "Accept-Language", "value": "en-US,en;q=0.9"}]
     as_objects = run(server={"net.http.headers": {"headers": objects}})["R09"]
     assert (as_objects.status, as_objects.params["httpPrimary"]) == ("hit", "en")
@@ -514,6 +523,19 @@ def test_r16_takes_chromes_android_desktop_site() -> None:
     for platform in ("Linux x86_64", "Win32", "MacIntel"):
         client = {**arm, "env.navigator": {"platform": platform}}
         assert run(client=client)["R16"].finding == "cpu-arch-mismatch"
+
+
+def test_rules_know_ascii_digits_and_letters_only() -> None:
+    """Review analysis-rules-verdicts-r13-4: which others there are depends on the Unicode version
+    of the Python that runs the rules."""
+    agent = f"Mozilla/5.0 (Windows NT {chr(0x663)}.{chr(0x663)}) Chrome/143.0 Safari/537.36"
+    assert run(client={"env.navigator": {"userAgent": agent}})["R01"].status == "skipped"
+    renderer = {"unmaskedRenderer": f"{chr(0xE9)}amd", "unmaskedVendor": "x"}
+    webgl = run(client={"render.webgl-params": renderer})
+    assert webgl["R13"].params["gpuVendor"] == "amd"
+    adapters = [{"request": "default", "info": {"vendor": f"{chr(0xE9)}amd"}}]
+    both = run(client={"render.webgl-params": renderer, "render.webgpu": {"adapters": adapters}})
+    assert both["R14"].params["webgpuVendors"] == ["amd"]
 
 
 def test_r12_values_differ_between_contexts() -> None:

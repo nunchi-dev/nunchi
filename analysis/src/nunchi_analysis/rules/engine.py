@@ -24,7 +24,7 @@ from typing import Any, Final
 from nunchi_analysis.canonical import canonical_json
 from nunchi_analysis.contract import SIGNALS, SignalResult
 from nunchi_analysis.evidence import SERVER, Evidence, record_context
-from nunchi_analysis.normalize import UserAgent, parse_user_agent
+from nunchi_analysis.normalize import UA_PARSE_V2, UserAgent, parse_user_agent
 
 __all__ = [
     "PARAM_ITEMS_MAX",
@@ -218,7 +218,7 @@ class RuleContext:
         fact = self.fact("env.navigator", "userAgent") or self.header("user-agent")
         if fact is None or not isinstance(fact.value, str) or not fact.value:
             return None
-        return parse_user_agent(fact.value), fact
+        return parse_user_agent(fact.value, UA_PARSE_V2), fact
 
 
 @dataclass(frozen=True, slots=True)
