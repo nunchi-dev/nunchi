@@ -58,13 +58,13 @@ that holds the session cookie:
 
 The SDK sends a payload again with the same `payloadId` after a network error, `429` or `5xx`,
 and moves a `413 session-full` payload to a new session ([limits](#limits)). When a `429` or `503`
-carries `Retry-After` (in seconds), the SDK waits at least that long before it sends the payload
-again. If that is more than 60 seconds, this page does not send it again; a later page of the tab
-sends it when the tab could keep it. Every other refusal is
-final for that payload: the SDK does not send it again. `403 unknown-nonce` is one of them. Its
-nonce is not open, for example because its probe window closed and the request did not carry the
-session cookie that such a nonce still takes its payload from
-([probe parameters](dedup.md#probe-parameters)). The SDK does not move such a payload to a new
+carries `Retry-After` (in seconds), the SDK does not send the payload again before that time is
+over, in a beacon or from a later page either. If it is more than 60 seconds, this page does not
+send the payload again: a later page of the tab does, and a payload too large for the tab to keep
+is lost. Every other refusal is final for that payload: the SDK does not send it again.
+`403 unknown-nonce` is one of them. Its nonce is not open, for example because its probe window
+closed and the request did not carry the session cookie that such a nonce still takes its payload
+from ([probe parameters](dedup.md#probe-parameters)). The SDK does not move such a payload to a new
 session: that would cut it off from its probe evidence and copy it past a cookie the visitor
 cleared.
 
@@ -154,7 +154,13 @@ Ingest rejects requests above these limits with `413` (`PAYLOAD_LIMITS` in `@nun
 
 A payload that would take its session past either session limit is answered with `413`
 `session-full`, and no retry in that session can succeed. Uploaded blobs do not count toward
-these limits. The SDK then asks `POST /session` for the page's session; the server starts a new
+these limits.
+
+A session is one visit. When its hour is over, a session the visitor contributed counts as full:
+payloads and blob uploads that name it are answered `413 session-full` too. A session that was not
+contributed is deleted then ([retention](demo-api.md#retention)).
+
+After `session-full` the SDK asks `POST /session` for the page's session; the server starts a new
 session when the cookie's session is full. The answer names in `replaced` the full sessions the
 session replaced, empty when none. The SDK sends the payload again once, with the new `sid` and
 `nonce`, only when the payload's session is in `replaced` and the payload was collected less than

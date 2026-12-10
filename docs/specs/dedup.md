@@ -88,10 +88,8 @@ consumes it: the probe servers record no evidence for an expired or consumed non
 that starts more than 10 minutes after its nonce was issued therefore records no probe evidence.
 When the window of a nonce ends with probe evidence recorded and no payload, the server closes the
 nonce and seals that evidence. Ingest still takes the nonce's one payload after the window, until
-`nonceExpiresAt` (24 hours after the issue) or the end of the session, whichever comes first, but
-only from the holder of the session's cookie. A session ends with its data, one hour after it
-started unless the visitor opted in ([retention](demo-api.md#retention)). It takes probe evidence
-only during that hour, opted in or not: a nonce issued later records none.
+`nonceExpiresAt` (24 hours after the issue) or the end of the visit, one hour after the session
+started, whichever comes first, but only from the holder of the session's cookie.
 The SDK sends every collection request with credentials, so both the page and a later page of its
 tab that sends the kept payload carry the cookie. Without it the answer is `403 unknown-nonce`, and
 the SDK drops that payload like any other refused one.
@@ -168,11 +166,12 @@ the effective rule as `SIGNALS[id].refresh` (TypeScript), `RefreshEverySession` 
 - A follow-up payload of the same page (interaction or consent phase, or a later run) uses the
   `nonce` of the previous answer ([collect payload, Answer](collect-payload.md#answer)). A later
   run asks for its plan with that nonce first.
-- A session that holds its maximum of payloads answers `413 session-full`. The SDK asks
-  `POST /session` for the session the server starts instead and sends the payload there, only
-  when that session replaced the payload's (`replaced`) and the payload is less than an hour old,
-  under a `payloadId` derived from the original's, so every tab that moves the same kept payload
-  sends the same pair ([collect payload, Limits](collect-payload.md#limits)).
+- A full session answers `413 session-full`: one that holds its maximum of payloads, or that the
+  visitor contributed and whose visit is over. The SDK asks `POST /session` for the session the
+  server starts instead and sends the payload there, only when that session replaced the payload's
+  (`replaced`) and the payload is less than an hour old, under a `payloadId` derived from the
+  original's, so every tab that moves the same kept payload sends the same pair
+  ([collect payload, Limits](collect-payload.md#limits)).
 
 ## 4. Content-addressed storage
 
