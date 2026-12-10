@@ -61,8 +61,9 @@ export function instrumentFonts(win: Win, rec: Recorder): void {
       rec.recordIf('font.family', api, { via, family: sliceOf(family, 0, 120) }, (script) => {
         const own = `${key}|${script?.url ?? ''}`;
         if (rec.fontFamilies.has(own)) return false;
-        // Past these the recorder's budget is used up too, and it counts them.
-        if (rec.fontFamilies.size < MAX_FAMILIES) rec.fontFamilies.add(own);
+        // All of them, or their repeats would use up the document's events (review finding
+        // extension-docs-r10-1); the lookups bound how many there are.
+        rec.fontFamilies.add(own);
         return true;
       });
       return;

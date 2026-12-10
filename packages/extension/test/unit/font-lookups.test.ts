@@ -5,10 +5,10 @@
  */
 
 import { describe, expect, it } from 'vitest';
-import type { ScriptRef } from '../../src/core/events.ts';
+import type { ObserverBatch, ScriptRef } from '../../src/core/events.ts';
 import type { Win } from '../../src/main-world/hooks.ts';
 import { instrumentFonts } from '../../src/main-world/instrument/fonts.ts';
-import type { Recorder } from '../../src/main-world/recorder.ts';
+import { Recorder } from '../../src/main-world/recorder.ts';
 
 const ONE = 'https://one.example/fp.js';
 const TWO = 'https://two.example/fp.js';
@@ -60,7 +60,6 @@ function observe() {
         for (let n = 0; n < times; n++) context.measureText('m');
       }
     },
-    remembered: () => recorder.fontFamilies.size,
     families: (script: string) => found.get(script)?.size ?? 0,
     looked: () => looked,
     suppressed: () => suppressed,
@@ -98,9 +97,58 @@ describe('font lookups', () => {
     expect([page.looked(), page.families(TWO), page.suppressed()]).toEqual([50_000, 0, 30]);
   });
 
-  it('remember a bounded number of families', () => {
-    const page = observe();
-    page.probe(ONE, 2100);
-    expect(page.remembered()).toBe(2000);
+  // Review finding extension-docs-r10-1.
+  it('report each font once, however many there are', () => {
+    class CanvasRenderingContext2D {
+      #font = '';
+      get font(): string {
+        return this.#font;
+      }
+      set font(value: string) {
+        this.#font = value;
+      }
+      measureText(_text: string): void {}
+    }
+    class FontFaceSet {
+      check(_font: string): void {}
+    }
+    const batches: ObserverBatch[] = [];
+    const win = {
+      CanvasRenderingContext2D,
+      FontFaceSet,
+      performance: { now: () => 1 },
+      setTimeout: () => 0,
+      crypto: { getRandomValues: (bytes: Uint8Array) => bytes },
+      addEventListener: () => {},
+      location: { href: 'https://shop.example/' },
+    } as unknown as Win;
+    const transport = {
+      send: (json: string) => {
+        batches.push(JSON.parse(json) as ObserverBatch);
+        return true;
+      },
+      retry: () => {},
+    };
+    const recorder = new Recorder(win, { transport, emitAllRequests: false, everyScript: true });
+    instrumentFonts(win, recorder);
+    const context = new CanvasRenderingContext2D();
+    for (let i = 0; i < 2000; i++) {
+      context.font = `12px "f${i}"`;
+      context.measureText('m');
+    }
+    const set = new FontFaceSet();
+    for (let n = 0; n < 100; n++) {
+      for (let i = 0; i < 40; i++) set.check(`12px "f${i}"`);
+    }
+    recorder.flush();
+    const calls = new Map<string, number>();
+    for (const { api } of batches.flatMap((b) => b.events)) {
+      calls.set(api, (calls.get(api) ?? 0) + 1);
+    }
+    expect([...calls]).toEqual([
+      ['CanvasRenderingContext2D.measureText', 2000],
+      ['FontFaceSet.check', 40],
+    ]);
+    expect(batches.map((b) => b.suppressed).filter((x) => x !== undefined)).toEqual([]);
   });
 });
