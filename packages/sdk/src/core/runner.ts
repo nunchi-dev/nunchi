@@ -164,9 +164,11 @@ function collectOnce(
       controller.abort();
       reject(new CollectorTimeoutError(collector.id, collector.timeoutMs));
     }, collector.timeoutMs);
-    // Promise.resolve().then(...) turns synchronous throws inside collect() into rejections.
-    Promise.resolve()
-      .then(() =>
+    // collect() starts now, with its time limit. A microtask later, every collector started in
+    // the same turn would first do its synchronous work (rendering) on this one's time. The
+    // executor turns a synchronous throw into a rejection.
+    new Promise<unknown>((settle) =>
+      settle(
         collector.collect({
           env: options.env,
           context: options.context,
@@ -176,17 +178,17 @@ function collectOnce(
           deadline,
           attachBlob,
         }),
-      )
-      .then(
-        (value) => {
-          clearTimeout(timer);
-          resolve(value);
-        },
-        (error: unknown) => {
-          clearTimeout(timer);
-          reject(error);
-        },
-      );
+      ),
+    ).then(
+      (value) => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      (error: unknown) => {
+        clearTimeout(timer);
+        reject(error);
+      },
+    );
   });
 }
 
