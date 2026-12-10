@@ -373,10 +373,58 @@ func TestRepeatedNameCountsLast(t *testing.T) {
 		t.Errorf("the stored payload = %s", doc)
 	}
 	st, _, err := h.st.Collected(ctx, sess.SID)
-	if err != nil || len(st.Signals) != 1 || st.Signals["env.navigator"].Outcome != "ok" || st.Signals["env.navigator"].Version != 1 {
+	if err != nil || st.Signals["env.navigator"].Outcome != "ok" || st.Signals["env.navigator"].Version != 1 ||
+		st.Signals["env.screen"].Outcome != outcomeAbsent || st.Signals["env.intl"].Outcome != outcomeAbsent {
 		t.Errorf("collected %+v, %v", st.Signals, err)
 	}
 	if segs, _ := h.st.Segments(ctx, sess.SID); len(segs) != 1 || segs[0].Mode != "full" || len(segs[0].Collectors) != 1 {
 		t.Errorf("segments %+v", segs)
+	}
+}
+
+// A full payload names everything its SDK collects, as a result or as a skip. The plans of the
+// visit do not ask again for a signal it does not name, for which the SDK has no collector, so a
+// visit whose signals are all there gets a heartbeat; found with the real SDK, where each page of
+// a visit was planned a delta of collectors that do not exist.
+func TestSignalsWithoutACollectorAreNotDue(t *testing.T) {
+	h := newHarness(t, nil)
+	h.openConn(0x0a0a)
+	sess := h.session()
+	first := h.plan(sess.SID, sess.Nonce, "", exampleEnv)
+	var have []string
+	for _, id := range first.Collect {
+		if id != "media.ice" && id != "audio.decode" && id != "env.screen" {
+			have = append(have, id)
+		}
+	}
+	if len(have) != len(first.Collect)-3 {
+		t.Fatalf("the plan asks for %v", first.Collect)
+	}
+	waiting := []map[string]string{{"id": "env.screen", "reason": "user-activation"}}
+	_, stored, raw := h.collect(payload(sess.SID, sess.Nonce, payloadOpts{payloadID: uuid(1), planID: first.PlanID, signals: have, skipped: waiting}), nil)
+	if stored.Status != "stored" {
+		t.Fatalf("payload = %s", raw)
+	}
+	p := h.plan(sess.SID, stored.Nonce, first.PlanID, exampleEnv)
+	if p.Mode != "delta" || !slices.Equal(p.Collect, []string{"env.screen"}) {
+		t.Errorf("plan while a signal waits for an interaction = %+v", p)
+	}
+	// A delta says nothing about the signals it does not name: its plan did not ask for them.
+	_, stored, _ = h.collect(payload(sess.SID, stored.Nonce, payloadOpts{payloadID: uuid(2), planID: p.PlanID, mode: "delta", signals: []string{"env.screen"}}), nil)
+	if p := h.plan(sess.SID, stored.Nonce, p.PlanID, exampleEnv); p.Mode != "heartbeat" {
+		t.Errorf("plan when the SDK has delivered all it collects = %+v", p)
+	}
+	// A page with another consent level asks for what the first one did not cover.
+	var req map[string]any
+	if err := json.Unmarshal(planRequest(t, sess.SID, stored.Nonce, "", exampleEnv), &req); err != nil {
+		t.Fatal(err)
+	}
+	req["consentLevel"] = "T2"
+	body, _ := json.Marshal(req)
+	r := h.do(http.MethodPost, "/plan", body, nil)
+	var t2 contract.CollectionPlan
+	r.decode(t, &t2)
+	if t2.Mode != "delta" || len(t2.Collect) == 0 || slices.Contains(t2.Collect, "media.ice") || !slices.Contains(t2.Collect, "behavior.scroll") {
+		t.Errorf("plan with T2 consent = %+v", t2)
 	}
 }

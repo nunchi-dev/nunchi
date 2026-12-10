@@ -16,6 +16,10 @@ const (
 	outcomeTimeout = "timeout"
 )
 
+// outcomeAbsent is the outcome of a signal that a full payload does not mention: its SDK has no
+// collector for it, and the plans of the session do not ask again.
+const outcomeAbsent = "absent"
+
 var tierRank = map[string]int{"T0": 0, "T1": 1, "T2": 2, "T3": 3, "T4": 4}
 
 // defaultConsent applies when a request names no consent level: T0 and T1 (plan §11).
@@ -68,11 +72,7 @@ func (s *Service) handlePlan(w http.ResponseWriter, r *http.Request) {
 		s.respondErr(w, r, err)
 		return
 	}
-	consent := req.ConsentLevel
-	if consent == "" {
-		consent = defaultConsent
-	}
-	plan := s.decide(req.EnvDigest, consent, state, known)
+	plan := s.decide(req.EnvDigest, req.ConsentLevel, state, known)
 	s.bindLive(ctx, req.SID)
 	writeJSON(w, http.StatusOK, plan)
 }
@@ -99,16 +99,25 @@ func (s *Service) checkNonce(r *http.Request, sid, nonce string) error {
 	return nil
 }
 
+// eligibleAt lists the signals that a page collects at a consent level (empty: the default).
+func (s *Service) eligibleAt(consent string) []contract.SignalMeta {
+	if consent == "" {
+		consent = defaultConsent
+	}
+	var out []contract.SignalMeta
+	for _, m := range s.eligible {
+		if tierRank[m.Tier] <= tierRank[consent] {
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
 // decide applies the refresh rules within a session: full for its first run or a changed
 // environment, delta for the signals that are due, heartbeat when everything is fresh. A signal to
 // be refreshed every session is fresh once its session collected it.
 func (s *Service) decide(envDigest, consent string, state store.CollectionState, known bool) contract.CollectionPlan {
-	var eligible []contract.SignalMeta
-	for _, m := range s.eligible {
-		if tierRank[m.Tier] <= tierRank[consent] {
-			eligible = append(eligible, m)
-		}
-	}
+	eligible := s.eligibleAt(consent)
 	ids := func(list []contract.SignalMeta) []string {
 		out := make([]string, len(list))
 		for i, m := range list {

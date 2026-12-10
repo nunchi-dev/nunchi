@@ -569,6 +569,20 @@ func (s *Service) updateCollected(ctx context.Context, p *contract.CollectPayloa
 			}
 		}
 	}
+	// A full payload holds a result or a skip for everything its SDK collects. A signal it does not
+	// mention is one its SDK has no collector for, such as one the registry only plans: asking for
+	// it again would turn every later page of the visit into a delta that delivers nothing.
+	if p.Mode == "full" {
+		mentioned := map[string]bool{}
+		for _, sk := range p.Skipped {
+			mentioned[sk.ID] = true
+		}
+		for _, m := range s.eligibleAt(p.ConsentLevel) {
+			if _, done := states[m.ID]; !done && !mentioned[m.ID] {
+				states[m.ID] = store.SignalState{CollectedAt: at, Version: m.Version, Outcome: outcomeAbsent}
+			}
+		}
+	}
 	return s.st.UpdateCollected(ctx, p.SID, p.EnvDigest, states)
 }
 

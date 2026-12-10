@@ -454,7 +454,14 @@ func TestPlanRefreshRules(t *testing.T) {
 	h.openConn(0x0a0a)
 	sess := h.session()
 	first := h.plan(sess.SID, sess.Nonce, "", exampleEnv)
-	_, stored, _ := h.collect(payload(sess.SID, sess.Nonce, payloadOpts{payloadID: uuid(1), planID: first.PlanID, signals: []string{"env.navigator"}}), nil)
+	// The run left everything but one signal for the visitor's interaction.
+	var waiting []map[string]string
+	for _, id := range first.Collect {
+		if id != "env.navigator" {
+			waiting = append(waiting, map[string]string{"id": id, "reason": "user-activation"})
+		}
+	}
+	_, stored, _ := h.collect(payload(sess.SID, sess.Nonce, payloadOpts{payloadID: uuid(1), planID: first.PlanID, signals: []string{"env.navigator"}, skipped: waiting}), nil)
 
 	// The payload consumed its nonce: a plan with it is refused, the follow-up nonce works.
 	if r := h.do(http.MethodPost, "/plan", planRequest(t, sess.SID, sess.Nonce, first.PlanID, exampleEnv), nil); r.status != http.StatusConflict {

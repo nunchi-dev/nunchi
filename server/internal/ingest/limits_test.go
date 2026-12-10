@@ -408,7 +408,7 @@ func TestFailedResultsStayDue(t *testing.T) {
 	var records []map[string]any
 	for _, id := range first.Collect {
 		r := record(id, map[string]any{"x": 1})
-		r["ctx"] = "window"
+		r["ctx"], r["v"] = "window", h.svc.registry[id].Version
 		switch id {
 		case "env.screen":
 			r["ok"], r["raw"], r["err"] = false, nil, map[string]any{"name": "Error", "message": "boom"}
