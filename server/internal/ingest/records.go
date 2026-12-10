@@ -8,6 +8,7 @@ import (
 	"maps"
 	"net/netip"
 	"slices"
+	"sort"
 	"strings"
 	"unicode/utf8"
 
@@ -105,22 +106,88 @@ func firstPartyRecord(ids []any) map[string]any {
 }
 
 // MaxConnEntryBytes bounds the fields of one connection in a per-connection record of
-// network/signals.jsonl, in canonical JSON. A real ClientHello or header block takes a few KiB;
-// a larger entry, which only a crafted capture yields, is replaced by its digest form
-// {connId, $digest, bytes}: the SHA-256 and size of the entry's canonical form, whose bytes the
-// capture files keep. A session binds at most MaxSessionConns connections, and a record lists
-// each once and its primary once more, so the file stays far below the 64 MiB of a bundle file
-// (docs/specs/evidence-bundle.md, "Limits on bundle files").
+// network/signals.jsonl, in canonical JSON. A session binds at most MaxSessionConns connections,
+// and a record lists each once and its primary once more, so the file stays far below the 64 MiB
+// of a bundle file (docs/specs/evidence-bundle.md, "Limits on bundle files").
 const MaxConnEntryBytes = 16 << 10
 
-// boundEntry returns a connection's entry, or its digest form when it is over MaxConnEntryBytes.
-func boundEntry(entry map[string]any) map[string]any {
+// boundEntry makes a connection's entry fit MaxConnEntryBytes. A request may carry many cookies,
+// each a header field of its own over HTTP/2, so the header lists of net.http2.frames and
+// net.http.headers are cut first (cutFrames, cutHeaders): what the fingerprints read, such as
+// SETTINGS and the pseudo-header order, always stays. An entry that is larger still takes its
+// digest form {connId, $digest, bytes}: the SHA-256 and size of its canonical form before any
+// cut, whose bytes the capture files keep.
+func boundEntry(id string, entry map[string]any) map[string]any {
 	canon, err := canonjson.Marshal(entry)
 	if err != nil || len(canon) <= MaxConnEntryBytes {
 		return entry // an entry that does not encode fails the seal, which reports it
 	}
+	// keep returns the entry with the first n items of its header lists, which hold at most most.
+	var keep func(n int) map[string]any
+	var most int
+	switch id {
+	case "net.http2.frames":
+		keep, most = cutFrames(entry)
+	case "net.http.headers":
+		keep, most = cutHeaders(entry)
+	}
+	fits := func(n int) bool {
+		canon, err := canonjson.Marshal(keep(n))
+		return err == nil && len(canon) <= MaxConnEntryBytes
+	}
+	if most > 0 && fits(0) {
+		// The largest n that fits: every item makes the entry larger.
+		return keep(sort.Search(most, func(n int) bool { return !fits(n + 1) }))
+	}
 	sum := sha256.Sum256(canon)
 	return map[string]any{"connId": entry["connId"], "$digest": hex.EncodeToString(sum[:]), "bytes": len(canon)}
+}
+
+// isDigested reports whether an entry has its digest form.
+func isDigested(entry map[string]any) bool {
+	_, digested := entry["$digest"]
+	return digested
+}
+
+// cutFrames cuts the decoded header block of a net.http2.frames entry: keep(n) holds the first n
+// fields and the first n representations, and counts the others in fieldsOmitted and
+// representationsOmitted.
+func cutFrames(entry map[string]any) (keep func(n int) map[string]any, most int) {
+	headers, _ := entry["headers"].(map[string]any)
+	fields, _ := headers["fields"].([]any)
+	reps, _ := headers["representations"].([]any)
+	return func(n int) map[string]any {
+		h := maps.Clone(headers)
+		cutList(h, "fields", "fieldsOmitted", fields, n)
+		cutList(h, "representations", "representationsOmitted", reps, n)
+		out := maps.Clone(entry)
+		out["headers"] = h
+		return out
+	}, max(len(fields), len(reps))
+}
+
+// cutHeaders cuts the header list of a net.http.headers entry: keep(n) holds its first n headers,
+// counts the others in headersOmitted, and is then not complete.
+func cutHeaders(entry map[string]any) (keep func(n int) map[string]any, most int) {
+	headers, _ := entry["headers"].([]any)
+	return func(n int) map[string]any {
+		out := maps.Clone(entry)
+		if cutList(out, "headers", "headersOmitted", headers, n) {
+			out["complete"] = false
+		}
+		return out
+	}, len(headers)
+}
+
+// cutList sets a member of obj to the first n items of list and adds the others to the count
+// that obj has in omitted. It reports whether there were any.
+func cutList(obj map[string]any, name, omitted string, list []any, n int) bool {
+	if n >= len(list) {
+		return false
+	}
+	before, _ := num(obj, omitted)
+	obj[name], obj[omitted] = list[:n], int(before)+len(list)-n
+	return true
 }
 
 // ipSnapshotter is an IPLookup that pins its sources for several lookups (ipintel.Resolver).
@@ -196,14 +263,16 @@ func (s *Service) resolverNetworks(dns []any) (networks []any, sources any) {
 // serverRecords builds network/signals.jsonl in registry order. Per-connection signals carry the
 // fields of their primary connection (the first in network/connections.jsonl order that has the
 // capture) at the top level of raw, as the registry declares them, plus "connections": the same
-// fields for every connection, each with its connId and at most MaxConnEntryBytes. net.ip.intel is
+// fields for every connection, each with its connId and at most MaxConnEntryBytes. An entry in
+// digest form counts as not observed: it is never the primary one, and a signal that has no other
+// entry has no record. net.ip.intel is
 // the lookup recorded when the connection was accepted, or without IP intelligence sources the
 // fields of the address alone. W4's probe signals follow docs/proposals/W4-contract.md §2.
 func (s *Service) serverRecords(conns []connEvidence, byKind map[string][]store.Observation, nonces []string) ([]ServerRecord, error) {
 	perConn := map[string][]map[string]any{}
 	add := func(id, connID string, entry map[string]any) {
 		entry["connId"] = connID
-		perConn[id] = append(perConn[id], boundEntry(entry))
+		perConn[id] = append(perConn[id], boundEntry(id, entry))
 	}
 	var correlation []any
 	var quic []any
@@ -289,10 +358,14 @@ func (s *Service) serverRecords(conns []connEvidence, byKind map[string][]store.
 					target = validText(f.Value)
 				}
 			}
-			add("net.http.headers", id, map[string]any{
+			headers := map[string]any{
 				"protocol": "h2", "method": method, "target": target, "headers": pairs,
 				"lineEnding": nil, "complete": d.HTTP2.Headers.Complete,
-			})
+			}
+			if omitted := d.HTTP2.Headers.FieldsOmitted; omitted > 0 { // h2cap cut them
+				headers["headersOmitted"], headers["complete"] = asJSON(omitted), false
+			}
+			add("net.http.headers", id, headers)
 		}
 		if len(tcpInfo) > 0 || outcome != nil {
 			var handshake any
@@ -313,7 +386,11 @@ func (s *Service) serverRecords(conns []connEvidence, byKind map[string][]store.
 
 	raws := map[string]map[string]any{}
 	for id, entries := range perConn {
-		raw := maps.Clone(entries[0])
+		primary := slices.IndexFunc(entries, func(e map[string]any) bool { return !isDigested(e) })
+		if primary < 0 {
+			continue
+		}
+		raw := maps.Clone(entries[primary])
 		list := make([]any, len(entries))
 		for i, e := range entries {
 			list[i] = e

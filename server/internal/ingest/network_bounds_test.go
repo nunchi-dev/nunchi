@@ -22,8 +22,8 @@ import (
 // Whatever its captures hold, a session's network files stay within the bundle file limits
 // (docs/specs/evidence-bundle.md, "Limits on bundle files"). Here every one of MaxSessionConns
 // connections brings a ClientHello with 30,000 cipher suites and either an HTTP/2 header block
-// that names a 4 KB field 60,000 times or a 32 KiB HTTP/1 head: their fields in the
-// per-connection records are replaced by digest forms, and the decoded HTTP/2 fields are cut.
+// that names a 4 KB field 60,000 times or a 32 KiB HTTP/1 head: the header lists in the
+// per-connection records are cut, and the fields of the ClientHello take their digest form.
 func TestNetworkFilesStayBounded(t *testing.T) {
 	h := newHarness(t, nil)
 	ctx := context.Background()
@@ -116,7 +116,7 @@ func TestNetworkFilesStayBounded(t *testing.T) {
 	if n := len(files["network/signals.jsonl"]); n == 0 || n > 16<<20 {
 		t.Errorf("network/signals.jsonl has %d bytes", n)
 	}
-	digested := map[string]int{}
+	digested, fits, seen := map[string]int{}, map[string]int{}, map[string]bool{}
 	sc := bufio.NewScanner(bytes.NewReader(files["network/signals.jsonl"]))
 	sc.Buffer(nil, 64<<20)
 	for sc.Scan() {
@@ -124,6 +124,7 @@ func TestNetworkFilesStayBounded(t *testing.T) {
 		if err := json.Unmarshal(sc.Bytes(), &rec); err != nil {
 			t.Fatal(err)
 		}
+		seen[rec.ID] = true
 		conns, _ := rec.Raw["connections"].([]any)
 		for _, c := range conns {
 			entry, _ := c.(map[string]any)
@@ -136,11 +137,15 @@ func TestNetworkFilesStayBounded(t *testing.T) {
 					t.Errorf("%s: digest form %v", rec.ID, entry)
 				}
 				digested[rec.ID]++
+			} else {
+				fits[rec.ID]++
 			}
 		}
 	}
-	if digested["net.tls.clienthello"] != limit || digested["net.http2.frames"] != limit/2 || digested["net.http.headers"] == 0 {
-		t.Errorf("digest forms by record: %v", digested)
+	// The ClientHello's lists are never cut: every entry takes its digest form, and the signal has
+	// no record. The header lists are.
+	if seen["net.tls.clienthello"] || fits["net.http2.frames"] != limit/2 || fits["net.http.headers"] != limit || len(digested) != 0 {
+		t.Errorf("records %v, entries that fit %v, digest forms %v", seen, fits, digested)
 	}
 	var line ConnLine
 	for _, l := range bytes.Split(bytes.TrimSpace(files["network/connections.jsonl"]), []byte{10}) {
@@ -162,7 +167,7 @@ func TestNetworkFilesStayBounded(t *testing.T) {
 	entry := map[string]any{"connId": "c_1", "pad": strings.Repeat("p", MaxConnEntryBytes)}
 	canon, _ := canonjson.Marshal(entry)
 	sum := sha256.Sum256(canon)
-	if got := boundEntry(entry); got["$digest"] != hex.EncodeToString(sum[:]) || got["bytes"] != len(canon) || got["connId"] != "c_1" || len(got) != 3 {
+	if got := boundEntry("net.tls.clienthello", entry); got["$digest"] != hex.EncodeToString(sum[:]) || got["bytes"] != len(canon) || got["connId"] != "c_1" || len(got) != 3 {
 		t.Errorf("digest form %v", got)
 	}
 }
