@@ -14,13 +14,16 @@ may change without notice.
    stored bundles still recompute bit for bit. Bug fixes are behaviour changes. A record of a
    signal for which `main` has no collector and no capture module is not an input yet. How an id
    reads such a record may change in place, as long as its output for every bundle without one
-   stays byte-identical.
+   stays byte-identical. The service adapters freeze with `derive-v2`, the first suite to pin
+   them: until it is on `main`, no sealed document can depend on one.
 3. **Suites.** A suite (`derive-v<N>`) pins one id per slot: the normalizer of every signal, the
-   signal hash, the identifier layers, the registry-declared derivations and the rule set.
-   Adding or changing a slot creates a new suite; `LATEST_SUITE` names the newest. Suites are
-   frozen like ids.
+   signal hash, the identifier layers, the registry-declared derivations, the rule set, the rules
+   that merge a session's records and the service adapters. Adding or changing a slot creates a
+   new suite, so a new adapter needs one too; `LATEST_SUITE` names the newest. Suites are frozen
+   like ids.
 4. **Records carry their versions.** Derived documents record `suite` and an `algorithms` map
-   (slot → id). Normalizers declare which registry versions (`SignalResult.v`) of a raw shape they
+   (slot → id); `evidenceMerge` appears from `evidence-merge-v2` on, since `derive-v1` was frozen
+   without it. Normalizers declare which registry versions (`SignalResult.v`) of a raw shape they
    understand; other versions fall back to `norm-generic-v1`.
 5. **Python API.** Module paths, names and signatures below follow Semantic Versioning of the
    `nunchi-analysis` package (before 1.0 a breaking change bumps the minor version and is announced
@@ -34,6 +37,7 @@ may change without notice.
 | `canonical_bytes(value) -> bytes`       | UTF-8 of the above.                                                                                   |
 | `format_number(x) -> str`               | ECMAScript `Number#toString` for finite numbers (`1`, `0.1`, `1e-7`, `1e+21`).                        |
 | `digest(domain, value, *, size=16)`     | Lowercase hex of the first `size` bytes of `SHA-256(domain ‖ 0x00 ‖ canonical_bytes(value))`.         |
+| `canonical_fits(value, limit) -> bool`  | Whether `canonical_bytes(value)` holds at most `limit` bytes, counted with an early stop.             |
 | `sha256_hex(data) -> str`               | Plain SHA-256.                                                                                        |
 
 Non-finite numbers, integers a double cannot hold exactly (beyond 2**53) and non-JSON values
@@ -54,6 +58,12 @@ class Evidence:
     envelopes: tuple[Mapping, ...]        # payload envelopes without `signals`, segment order
     set_aside: tuple[SignalResult, ...]    # records rule 3 refuses (kept for audit only)
     unknown: tuple[Mapping, ...]           # records of ids the registry does not know (rule 4)
+    dropped: Mapping[str, int]             # probe observations the session's budgets refused,
+                                           # by kind (`network/dropped.json`)
+    record_nonces: Mapping[tuple[str, str], str]   # (signal id, ctx) -> page nonce of the payload
+                                           # with its latest record; empty when not known
+    css_hits: Mapping[str, frozenset]      # page nonce -> (catalog, version, bit) of the CSS
+                                           # probe URLs it requested (`network/css-probes.jsonl`)
 
     def signal_ids(self) -> tuple[str, ...]
     def records(self, signal_id) -> Mapping[str, SignalResult]   # ctx -> latest record
@@ -64,7 +74,7 @@ class Evidence:
     def absent(self) -> Mapping[str, str]                         # every explained absence
 
 @dataclass(frozen=True)
-class Skip: signal_id: str; reason: str; payload_id: str | None
+class Skip: signal_id: str; reason: str; payload_id: str | None; ctx: str = "window"
 
 def load_bundle(path) -> Evidence
 def evidence_from_payloads(payloads, *, session_id=None, server_signals=(), network=None,
@@ -72,7 +82,9 @@ def evidence_from_payloads(payloads, *, session_id=None, server_signals=(), netw
 def merge_skip_reasons(skips, recorded=()) -> dict[str, str]   # rule 2 below, for other tools
 def skips_from_envelope(envelope) -> list[Skip]
 def read_bundle_file(root, path) -> bytes | None   # regular file inside root, size-capped
-EVIDENCE_MERGE = "evidence-merge-v1"
+def merged(evidence, algo) -> Evidence   # the session by the merge rules `algo`
+EVIDENCE_MERGE = "evidence-merge-v1"     # what Evidence itself follows; pinned by derive-v1
+EVIDENCE_MERGE_V2 = "evidence-merge-v2"  # pinned by derive-v2 and rules-v1
 MAX_JSON_DEPTH = 64                      # nesting levels a bundle file or payload may hold
 MAX_BUNDLE_FILE_BYTES = 64 * 2**20       # one bundle file
 ```
@@ -90,7 +102,8 @@ use these rules through this module:
    what happened) has no absence reason, whatever any `skipped` list says; a later skip never
    hides a record. For a signal without records, the latest segment's reason wins, except that
    `plan` (left out by the collection plan) only counts when no segment gave another reason: it
-   says the signal was not attempted, not why it is missing.
+   says the signal was not attempted, not why it is missing. Only a skip in the window counts (an
+   entry without `ctx`, or with `window`): what a worker lacks tells nothing of the page.
 3. **Server captures**: a client cannot stand in for what the server observed. A signal whose
    registry `contexts` include `server` takes its `server` record first. A record of such a signal
    in a context the registry does not list for it (a client-sent `net.tcp.syn`), and a record from
@@ -99,12 +112,22 @@ use these rules through this module:
 4. **Unregistered ids** never make a bundle unreadable (ingest accepts any pattern-valid id, and an
    SDK can be newer than this package). Their records go to `unknown`, as stored; their `skipped`
    entries stay in `skips` but give no absence reason. A `skipped` entry without a string id and
-   a non-empty string reason is ignored (the empty id is kept, as unregistered).
+   a non-empty string reason is ignored (the empty id is kept, as unregistered), and so is one
+   whose `ctx` is not a string.
+
+`evidence-merge-v2` adds one rule. `recompute`, `normalize_evidence` and the rules apply it where
+their suite or rule set pins it; the adapters stay on `evidence-merge-v1`, where such a record is a
+gap of every field they read.
+
+5. **Fields kept as a digest**: a server record whose raw value is `{connId, $digest, bytes}`, the
+   form the capture server gives a connection's fields that are too large for a record, tells
+   nothing about its signal. It goes to `set_aside`, so the signal has no hash.
 
 - `load_bundle` needs `manifest.json` or `client/signals.jsonl`. A bundle the server sealed before
   the first payload, or a replay whose payloads carry no records, has no `client/signals.jsonl`,
   does not list it in the manifest's `files` and loads with no client records. A file analysis
-  reads (`client/signals.jsonl`, `network/signals.jsonl`, `derived/network.json`) that the
+  reads (`client/signals.jsonl`, `network/signals.jsonl`, `network/dropped.json`,
+  `network/css-probes.jsonl`, `derived/network.json`) that the
   manifest lists but that is missing is a `BundleFormatError`.
 - Every bundle file is read through `read_bundle_file`: a regular file inside the bundle
   directory once symlinks are resolved, at most `MAX_BUNDLE_FILE_BYTES` (64 MiB, the limit on
@@ -125,16 +148,18 @@ use these rules through this module:
   `manifest.json` and `client/signals.jsonl` when present and,
   `client/payloads/<payloadId>.json` (envelopes, in manifest segment order, else by `startedAt`;
   an envelope without a manifest segment or whose `payloadId` differs from its file name is an
-  error), `network/signals.jsonl` (server-side records) and `derived/network.json` (adapter
+  error), `network/signals.jsonl` (server-side records), `network/dropped.json`
+  (`Evidence.dropped`), `network/css-probes.jsonl` (`Evidence.css_hits`) and
+  `derived/network.json` (adapter
   outputs such as `ja4`, `akamaiH2`, `p0f`). Bundle directories only; extract `.tar.zst`
   archives first.
 - `evidence_from_payloads` takes envelopes and `skipped` entries from payloads given as JSON
   objects; `CollectPayload` objects contribute their records only.
-- No derivation of `derive-v1` or `derive-v2` reads `skips` or `envelopes`; a derivation that uses
-  absence reasons ships as a new version.
+- Of `derive-v1` and `derive-v2`, only the adapters read `skips` or `envelopes` (why an input is
+  absent, the page); another derivation that uses them ships as a new version.
 - JSON is parsed strictly (I-JSON): `NaN`, `Infinity`, numbers beyond the range of a double,
-  unpaired surrogates and nesting deeper than `MAX_JSON_DEPTH` (64 levels, `[]` is one) are
-  rejected. `load_bundle` raises `BundleFormatError`, `evidence_from_payloads` `ContractError`.
+  unpaired surrogates, a member name an object repeats and nesting deeper than `MAX_JSON_DEPTH`
+  (64 levels, `[]` is one) are rejected. `load_bundle` raises `BundleFormatError`, `evidence_from_payloads` `ContractError`.
   Ingest refuses a payload deeper than 56 levels
   ([collect-payload.md](../../docs/specs/collect-payload.md#limits)).
 
@@ -175,15 +200,18 @@ GENERIC_NORMALIZER = "norm-generic-v1"
   The server-record normalizers use it, so connection bookkeeping (`connId`, `connections`),
   per-connection values and members a capture adds later never reach a hash
   ([derivations.md](derivations.md), "Server records").
-- Shared helpers, versioned with the ids that use them: `parse_user_agent(ua) -> UserAgent`
-  (`ua-parse-v1`: browser, browser_version, browser_major, engine, os, os_version, mobile,
-  headless, chromium; it reads the first `UA_PARSE_CHARS` = 8192 characters), `gpu_vendor(*texts)` (`gpu-vendor-v1`), `gpu_backend(renderer)`,
+- Shared helpers, versioned with the ids that use them: `parse_user_agent(ua, algo=UA_PARSE)
+  -> UserAgent` (`ua-parse-v1`: browser, browser_version, browser_major, engine, os, os_version,
+  mobile, headless, chromium; it reads the first `UA_PARSE_CHARS` = 8192 characters),
+  `gpu_vendor(*texts, algo=GPU_VENDOR)` (`gpu-vendor-v1`), `gpu_backend(renderer)`,
   `is_grease(code)`, `normalize_grease(codes)`, `sorted_strings(values)`, `utf16_key(text)`,
   `round_decimal(x, places)`, `snap_refresh_rate(hz)`, `split_version(version)`,
   `initial_ttl(ttl)` (the observed TTL rounded up to 32, 64, 128 or 255),
   `webgl_identity(raw) -> WebglIdentity` (vendor, renderer and their paths in
   `render.webgl-params`), `font_probe(raw) -> FontProbe` (families probed and installed,
-  `fonts-detected-v1`) and `detected_fonts(raw)`.
+  `fonts-detected-v1`) and `detected_fonts(raw)`. `UA_PARSE_V2` and `GPU_VENDOR_V2` read ASCII
+  digits, letters and spaces only, for `device-fp-v2` and the rules: under version 1 a text with
+  others, which no browser sends, parses by the Unicode version of the Python that runs it.
 - The normalizers of suite `derive-v1` and the identifier layers are described in
   [derivations.md](derivations.md); `nunchi_analysis.layers` exposes `signal_hash`,
   `browser_fingerprint`, `device_fingerprint`, `network_fingerprint`,
@@ -192,14 +220,16 @@ GENERIC_NORMALIZER = "norm-generic-v1"
 ## Recompute — `nunchi_analysis.recompute` (used by W6)
 
 ```python
-def recompute(source: Evidence | str | PathLike, *, suite: str | None = None) -> Derived
+def recompute(source: Evidence | str | PathLike, *, suite: str | None = None,
+              blobs: Mapping[str, bytes] | None = None) -> Derived
 
 @dataclass(frozen=True)
 class Derived:
     suite: str
-    documents: Mapping[str, Mapping]   # "derived/fingerprints.json", "derived/anomalies.json"
+    documents: Mapping[str, Mapping]   # by path: "derived/fingerprints.json", …
     fingerprints: Mapping              # property
     anomalies: Mapping | None          # property; None when the suite runs no rules
+    adapters: Mapping | None           # property; None when the suite pins no adapters
     def files(self) -> dict[str, bytes]        # canonical JSON + "\n", byte-exact
     def algorithms(self) -> dict[str, str]     # for the manifest's `algorithms` map
 
@@ -215,6 +245,11 @@ from nunchi_analysis.versioning import SUITES, LATEST_SUITE, get_suite, Suite, A
 
 - A recompute CLI (`nunchi recompute --bundle <path> --algo <suite>`) wraps `recompute` and
   `verify`; `--algo` is a suite name such as `derive-v1`.
+- The adapters also read blobs. A bundle directory has its own (`client/blobs/`): when the
+  suite pins adapters, each blob an adapter asks for is read and checked against its digest. One
+  that does not match, or that the manifest lists and the directory lacks, is a
+  `BundleFormatError`. An `Evidence` holds none, so pass them by SHA-256 as `blobs`; one that is
+  not given is a gap in `derived/adapters.json` (`blob-missing`).
 - `verify` uses the suite recorded in the stored `derived/fingerprints.json`, else the manifest's
   `algorithms.suite`, else the latest, unless one is given; a stored file that is not JSON is a
   mismatch (`stored` `"<not JSON>"`), never an exception.
@@ -229,6 +264,13 @@ from nunchi_analysis.versioning import SUITES, LATEST_SUITE, get_suite, Suite, A
   digest form (`DIGEST_MEMBER`), so a client cannot make up one. The full value stays in the
   bundle's records, so the derived documents grow with the number of signals and rules, not
   with what a client sends.
+
+### Suites
+
+| Suite       | Contents                                                                 |
+| ----------- | ------------------------------------------------------------------------ |
+| `derive-v1` | normalizers, L1 hashes, registry derivations, L2–L4 layers ([derivations.md](derivations.md)) |
+| `derive-v2` | `derive-v1` with `device-fp-v2`, `norm-env.uach-v2` and `norm-audio.speech-voices-v2`, plus rule set `rules-v1` → `derived/anomalies.json` ([rules.md](rules.md)) and the service adapters → `derived/adapters.json` ([adapters](../../docs/adapters/README.md)); latest |
 
 ### `derived/fingerprints.json` (`derivedVersion` 1)
 
@@ -255,3 +297,15 @@ from nunchi_analysis.versioning import SUITES, LATEST_SUITE, get_suite, Suite, A
 - `signals.<id>.<ctx>.err` and every value of `layers.<layer>.components` are embedded as
   above. A layer's `value` is still the digest of its full components.
 - Keys appear in canonical order; the file is `canonical_bytes(document) + b"\n"`.
+
+## Rules — `nunchi_analysis.rules`
+
+```python
+def evaluate(evidence, *, rule_set="rules-v1", reference=None) -> tuple[RuleResult, ...]
+class RuleResult:   # .rule (id = stable ruleId, ref = R01..R25, I01..I03, algo, title,
+                    # targets, severity),
+    ...             # .status, .finding, .params, .evidence (Citation(signal, ctx, path, value))
+def explain(result) -> str
+RULE_SETS, REFERENCE_V1, Reference
+PARAM_TEXT_MAX = 256, PARAM_ITEMS_MAX = 64   # in .rules.engine: params cut to these
+```

@@ -38,6 +38,7 @@ from nunchi_analysis.adapters.base import Adapter, AdapterResult, Fidelity, Miss
 from nunchi_analysis.adapters.evidence import RawEvidence
 from nunchi_analysis.adapters.jsvalue import encode_js
 from nunchi_analysis.adapters.normalize import CANONICAL_JSON, canonical_bytes, digest
+from nunchi_analysis.versioning import adapter_slot
 
 __all__ = [
     "ADAPTERS_FILE",
@@ -90,8 +91,8 @@ NETWORK_ADAPTERS: Final = (
                    "https://lcamtuf.coredump.cx/p0f3/"),
     NetworkAdapter("ja4t", "net.tcp.syn", "JA4T (TCP client)", "FoxIO License 1.1",
                    "https://github.com/FoxIO-LLC/ja4"),
-    NetworkAdapter("ja4h", "net.http.headers", "JA4H (HTTP client)", "FoxIO License 1.1",
-                   "https://github.com/FoxIO-LLC/ja4"),
+    NetworkAdapter("ja4h", "net.http.headers", "JA4H sections a to c (HTTP client)",
+                   "FoxIO License 1.1", "https://github.com/FoxIO-LLC/ja4"),
 )  # fmt: skip
 
 _LAYERS: Final = {
@@ -211,11 +212,20 @@ def adapter_entries(
         from nunchi_analysis.adapters.registry import ADAPTERS
 
         adapters = ADAPTERS
-    results = [adapter.compute(evidence) for adapter in adapters]
-    client = [report_entry(r) for r in results if r.fidelity is Fidelity.EXACT]
-    models = [report_entry(r) for r in results if r.fidelity is not Fidelity.EXACT]
+    entries = [_entry(adapter, evidence) for adapter in adapters]
+    client = [entry for entry in entries if entry["fidelity"] == Fidelity.EXACT.value]
+    models = [entry for entry in entries if entry["fidelity"] != Fidelity.EXACT.value]
     models.sort(key=lambda entry: entry["fidelity"])
     return client + models
+
+
+def _entry(adapter: Adapter, evidence: RawEvidence) -> dict[str, Any]:
+    """The adapter's entry. A value that exhausts the interpreter, past every check, costs that
+    adapter its value and not the session its analysis."""
+    try:
+        return report_entry(adapter.compute(evidence))
+    except (MemoryError, RecursionError, OverflowError):
+        return report_entry(adapter.exhausted())
 
 
 def adapters_report(
@@ -226,13 +236,6 @@ def adapters_report(
     client = [entry for entry in entries if entry["layer"] == "client"]
     models = [entry for entry in entries if entry["layer"] == "model"]
     return client + _network_entries(evidence.network) + models
-
-
-def _algorithm_key(adapter_id: str) -> str:
-    """``fingerprint-pro-model-v1`` -> ``fingerprintProModel``, the camelCase key style of
-    ``derived/network.json`` (``akamaiH2``) and the report's ``algorithms``."""
-    first, *rest = adapter_id.rpartition("-v")[0].split("-")
-    return first + "".join(part[:1].upper() + part[1:] for part in rest)
 
 
 def adapters_document(
@@ -251,13 +254,13 @@ def adapters_document(
     of one upload; ``sessionId`` is the bundle's.
     """
     sid = session_id if session_id is not None else evidence.session_id
-    if not sid:
+    if sid is None:
         raise ValueError("adapters_document needs the bundle's sessionId")
     if not suite:
         raise ValueError("adapters_document needs the analysis suite name")
     entries = adapter_entries(evidence, adapters)
     algorithms = {"canonical": CANONICAL_JSON}
-    algorithms.update((_algorithm_key(entry["id"]), entry["id"]) for entry in entries)
+    algorithms.update((adapter_slot(entry["id"]), entry["id"]) for entry in entries)
     return {
         "adapters": entries,
         "algorithms": dict(sorted(algorithms.items())),
