@@ -172,11 +172,12 @@ bound sockets for tests and for hosts that bind them early.
     probe that has one.
 
   So an observer can withhold a conclusion about the resolver, but not turn it. The marks do not
-  reach three cases. A flood that keeps every DNS worker busy drops queries before they are admitted
+  reach four cases. A flood that keeps every DNS worker busy drops queries before they are admitted
   or marked; the resolver retries. A store that keeps failing until the nonce's window is over takes
-  no mark, and as a rule not the payload that would seal the records either. And whoever controls
-  the path from the resolver to the name servers, and so can drop or replace its packets, can make
-  the records show any resolver: plain DNS does not tell.
+  no mark, and as a rule not the payload that would seal the records either. While the store fails,
+  a name server loses the marks that wait for another try when it stops, and those beyond the 4096
+  that may wait. And whoever controls the path from the resolver to the name servers, and so can
+  drop or replace its packets, can make the records show any resolver: plain DNS does not tell.
 - **Unattributed records.** STUN Binding requests that no authenticated TURN request claims within
   the hold window, and failed TURN authentications, are dropped (`stun.Server.Dropped` counts them):
   the recorder has no place for evidence without a session.
