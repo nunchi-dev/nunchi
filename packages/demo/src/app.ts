@@ -393,9 +393,12 @@ export function startApp(root: HTMLElement, config: DemoConfig, env: AppEnv): Ap
     readonly focus: string;
     readonly kind: StorageAction;
   }) => {
+    const started = state.trust;
     set({ trust: { ...state.trust, busy: true, message: '' } });
+    let before = state.trust;
     try {
       const storage = await action();
+      before = state.trust;
       const patch = { confirmDelete: false, busy: false, failedAction: null };
       if (kind === 'delete' || !storage.stored || state.trust.ended) {
         closeVisit({ answer: storage, said: done, patch, ownDeletion: kind === 'delete' });
@@ -403,6 +406,7 @@ export function startApp(root: HTMLElement, config: DemoConfig, env: AppEnv): Ap
         set({ trust: { ...state.trust, ...patch, storage, message: done } });
       }
     } catch (error) {
+      before = state.trust;
       const notFound = error instanceof DataSourceError && error.code === 'not-found';
       if (notFound && (kind === 'opt-out' || kind === 'withdraw')) {
         closeVisit({
@@ -421,7 +425,14 @@ export function startApp(root: HTMLElement, config: DemoConfig, env: AppEnv): Ap
         });
       }
     }
-    focusById(state.trust.ended ? 'trust-ended' : focus);
+    // Focus that the panel took away goes to the note when this answer ended the visit, so that
+    // the reason is read out. A question that closed gives it back to its button. Otherwise the
+    // note has it if the visit ended meanwhile; later on, the box is off and Delete is there.
+    const { ended } = state.trust;
+    if (ended && !before.ended) focusById('trust-ended');
+    else if (before.confirmDelete) focusById('trust-delete');
+    else if (ended) focusById(started.ended ? 'trust-delete' : 'trust-ended');
+    else focusById(focus);
   };
 
   const trustActions = {

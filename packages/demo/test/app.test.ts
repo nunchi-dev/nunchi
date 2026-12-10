@@ -2108,6 +2108,68 @@ describe('the end of a visit, whatever the order of answers', () => {
     });
   });
 
+  // Where focus goes when an answer closes the deletion question that had it.
+  describe('focus when the deletion question closes', () => {
+    const run = async (steps: readonly Step[]) => {
+      const server = scripted();
+      start('?lang=en', ['en-US'], server.source);
+      await flush();
+      for (const step of steps) await step(server);
+      return document.activeElement?.id;
+    };
+    const asksToDelete: Step = async () => {
+      byId('trust-delete').focus();
+      byId('trust-delete').click();
+      expect(document.activeElement?.id).toBe('trust-delete-group');
+    };
+    const confirms: Step = async () => {
+      byId('trust-delete-confirm').focus();
+      byId('trust-delete-confirm').click();
+      await flush();
+    };
+    const ticks: Step = async (s) => {
+      byId('trust-contribute').focus();
+      await visitorContributes(s);
+    };
+    const deletionFails: Step = (s) =>
+      s.answer('DELETE /v1/report', new Response('{}', { status: 500 }));
+    const opens: Step[] = [sessionOpens, reportArrives()];
+    const hasEnded: Step[] = [...opens, visitorStartsTest, testFindsNoSession];
+
+    it.each<[string, Step[], string]>([
+      ['a deletion fails', [...opens, asksToDelete, confirms, deletionFails], 'trust-delete'],
+      [
+        'a deletion fails after the visit ended',
+        [...hasEnded, asksToDelete, confirms, deletionFails],
+        'trust-delete',
+      ],
+      [
+        'a deletion is answered after the visit ended',
+        [...hasEnded, asksToDelete, confirms, deletionIsAnswered],
+        'trust-delete',
+      ],
+      // Not the box: the space key would repeat the opt-in there.
+      ['an opt-in fails', [...opens, ticks, asksToDelete, optInFails], 'trust-delete'],
+      [
+        'an opt-in fails after a test start ended the visit',
+        [...opens, ticks, visitorStartsTest, testFindsNoSession, asksToDelete, optInFails],
+        'trust-delete',
+      ],
+      [
+        'the deletion ends the visit',
+        [...opens, asksToDelete, confirms, deletionIsAnswered],
+        'trust-ended',
+      ],
+      [
+        'an opt-in finds no session and ends the visit',
+        [...opens, ticks, asksToDelete, optInFindsNoSession],
+        'trust-ended',
+      ],
+    ])('%s', async (_name, steps, focused) => {
+      expect(await run(steps)).toBe(focused);
+    });
+  });
+
   it('goes on saying that an untick failed when the visitor looks at the deletion question', async () => {
     const lookAtTheQuestion = () => {
       byId('trust-delete').click();
