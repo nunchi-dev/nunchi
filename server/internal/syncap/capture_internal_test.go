@@ -467,6 +467,47 @@ func TestLookupFindsSYNsToUnheldAddresses(t *testing.T) {
 	}
 }
 
+// TestLookupKeepsSYNsWithDataToUnheldAddresses: the table keeps every SYN after the first as its
+// headers, whose length field still counts the data. Lookup finds such SYNs by the destination
+// that the table noted (server-tcp-interfaces-r5-1).
+func TestLookupKeepsSYNsWithDataToUnheldAddresses(t *testing.T) {
+	anyIP := netip.MustParseAddrPort("10.9.9.7:443")
+	at := time.Date(2026, 12, 4, 9, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name  string
+		to    []netip.AddrPort // the destinations of the client's SYNs, in order
+		local netip.AddrPort   // where the connection was accepted
+		want  int
+	}{
+		{"retransmissions", []netip.AddrPort{anyIP, anyIP, anyIP}, anyIP, 3},
+		{"after another host's", []netip.AddrPort{testGuest, anyIP}, anyIP, 1},
+		{"behind DNAT", []netip.AddrPort{testGuest, anyIP, anyIP}, testServer, 2},
+	} {
+		table := newTable(0, 0, 0, func() time.Time { return at })
+		c := &Capturer{table: table, live: make(chan struct{})}
+		for i, dst := range tc.to {
+			syn := syntest.LinuxSYN(testClient(1000), dst)
+			syn.Payload = []byte("GET /")
+			s, err := ParseSYN(syn.Bytes())
+			if err != nil {
+				t.Fatal(err)
+			}
+			table.addOther(Packet{LinkType: LinkTypeRaw, Data: s.Packet, At: at.Add(time.Duration(i) * time.Second)}, s)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+		pkts := c.Lookup(ctx, testClient(1000), tc.local)
+		cancel()
+		if len(pkts) != tc.want {
+			t.Errorf("%s: %d SYNs, want %d", tc.name, len(pkts), tc.want)
+		}
+		for _, p := range pkts {
+			if dst := netip.AddrFrom4([4]byte(p.Data[16:20])); dst != anyIP.Addr() {
+				t.Errorf("%s: a SYN to %v", tc.name, dst)
+			}
+		}
+	}
+}
+
 // TestRunListsHostAddressesAgain adds an address to the host after a capture bound to eth0 listed
 // the host's addresses. A SYN to it that the kernel marks as addressed to another host is kept
 // apart, as one that may be another host's, until the capture lists them again: addrsMaxAge after the last listing, or once it reopened its
