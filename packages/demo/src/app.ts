@@ -24,7 +24,6 @@ import { copyText } from './ui/components.js';
 import { focusById, h, replaceChildren } from './ui/dom.js';
 import {
   endedNote,
-  failureMessage,
   footer,
   header,
   intro,
@@ -213,9 +212,9 @@ export function startApp(root: HTMLElement, config: DemoConfig, env: AppEnv): Ap
    *   longer reach them. So the box of a visit that contributed is not shown unticked, as if it
    *   did not. The visitor cookie alone may still reach them, so withdrawing and deleting stay
    *   offered, and their answers say what they found (withTrust);
-   * - what the last storage action came to stays on the page: what its answer said, or that it
-   *   failed, in words that ask to try again only what is still offered (failureMessage). So the
-   *   page reads the same whether that came before the end or after it.
+   * - what the last storage action came to stays on the page: what its answer said, or that there
+   *   was no confirmation, in words that ask to try again only what is still offered
+   *   (statusMessage). So the page reads the same whether that came before the end or after it.
    *
    * `answer` is the storage state the server sent, when it sent one. `said` is the status message
    * for the answer that ended the visit. `ownDeletion` marks the answer to this page's deletion.
@@ -274,21 +273,6 @@ export function startApp(root: HTMLElement, config: DemoConfig, env: AppEnv): Ap
     env.history?.replaceState(null, '', urlWith({ lang: locale }));
   };
 
-  /**
-   * The panel once a report brought a new storage state. A request can fail only for the page: its
-   * answer was lost, or the server failed after it had stored the choice. When the new state
-   * shows that the failed action took effect after all, the failure no longer stands. (No report
-   * settles a deletion: there is none for a visit that was deleted.)
-   */
-  const settledBy = (storage: StorageState, trust: TrustState): TrustState => {
-    const { contributing, earlierContributions } = storage;
-    const settled =
-      (trust.failedAction === 'opt-in' && contributing) ||
-      (trust.failedAction === 'opt-out' && !contributing) ||
-      (trust.failedAction === 'withdraw' && !contributing && !earlierContributions);
-    return settled ? { ...trust, failedAction: null, message: '' } : trust;
-  };
-
   const load = async () => {
     controller.abort();
     controller = new AbortController();
@@ -296,14 +280,20 @@ export function startApp(root: HTMLElement, config: DemoConfig, env: AppEnv): Ap
     try {
       const report = await session.loadReport((partial) => {
         learnServerTime(partial);
-        // A storage state that the last report already had changes nothing: it must neither
-        // rebuild the panel nor undo what the visitor did since that report was sent.
-        const storage = partial.storage;
+        // Only the server's answer to a storage action settles one: until then, a report changes
+        // nothing the page shows about storage. It shows only part of what an action did (not the
+        // cookie that withdrawing needs, say), and may have been sent before it took effect.
+        const { storage } = partial;
+        const unsettled = state.trust.busy || state.trust.failedAction !== null;
+        // Nor does a storage state that the last report already had: it must neither rebuild the
+        // panel nor undo what the visitor did since that report was sent.
         const changed =
-          !sameJson(storage, state.trust.storage) && !sameJson(storage, state.report?.storage);
+          !unsettled &&
+          !sameJson(storage, state.trust.storage) &&
+          !sameJson(storage, state.report?.storage);
         set({
           report: partial,
-          ...(changed ? { trust: { ...settledBy(storage, state.trust), storage } } : {}),
+          ...(changed ? { trust: { ...state.trust, storage } } : {}),
           payload: source.rawPayload(),
         });
       }, signal);
@@ -385,8 +375,10 @@ export function startApp(root: HTMLElement, config: DemoConfig, env: AppEnv): Ap
    * - otherwise "not found" ends the visit only for a proven session, and is a plain failure
    *   without proof.
    * Once the visit has ended, no answer brings it back or changes the verdict. A failure is kept
-   * as state until the server answers a storage action, so that the end of the visit cannot hide
-   * it: an opt-out that failed must not look like one that worked.
+   * as state until the server answers a storage action. Until then the page cannot know what took
+   * effect, so it goes on showing what was confirmed last and says that this was not: neither a
+   * report (load) nor the end of the visit hides it. The box keeps its state too, so using it
+   * again repeats the action instead of undoing it.
    */
   const withTrust = async ({
     action,
@@ -423,8 +415,7 @@ export function startApp(root: HTMLElement, config: DemoConfig, env: AppEnv): Ap
         const failedAction = kind === 'delete' ? kind : state.trust.failedAction;
         closeVisit({ patch: { busy: false, failedAction } });
       } else {
-        const trust = { ...state.trust, busy: false, failedAction: kind };
-        set({ trust: { ...trust, message: failureMessage(state.i18n, kind, trust) } });
+        set({ trust: { ...state.trust, busy: false, failedAction: kind } });
       }
     }
     focusById(state.trust.ended ? 'trust-ended' : focus);

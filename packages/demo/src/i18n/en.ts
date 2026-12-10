@@ -96,14 +96,12 @@ export const en = {
     deleted:
       "Deleted everything this browser's cookies reached on the server. Anything they did not reach, because they had been cleared or were blocked, is deleted when it expires: a visit when its hour ends, a contribution when its 30 days end.",
     failed: 'That did not work. Please try again.',
-    contributeFailed: (del: string) =>
-      `This page got no confirmation that your results were contributed. If they were, “${del}” deletes what this browser's cookies reach.`,
-    deleteFailed:
-      'Deleting did not work, so the server may still keep your results. Please try again.',
-    withdrawFailed: (withdraw: string | null, del: string) =>
-      withdraw
-        ? `Withdrawing did not work, so what you contributed may still be in the research dataset. Try again with “${withdraw}”, or use “${del}”.`
-        : `Withdrawing did not work, so what you contributed may still be in the research dataset. “${del}” deletes what this browser's cookies reach.`,
+    contributeUnconfirmed: (again: boolean, del: string) =>
+      `This page got no confirmation that your results were contributed. They may have been, and would then be kept for 30 days. ${again ? 'Try again, or use' : 'Use'} “${del}” to delete what this browser's cookies reach.`,
+    withdrawUnconfirmed: (again: boolean, withdraw: string | null, del: string) =>
+      `This page got no confirmation that your contributions were withdrawn. They may still be in the research dataset. ${withdraw ? `Try again with “${withdraw}”, or use` : again ? 'Try again, or use' : 'Use'} “${del}” to delete what this browser's cookies reach.`,
+    deleteUnconfirmed: (del: string) =>
+      `This page got no confirmation that your results were deleted. The server may still keep them. Try again with “${del}” to delete what this browser's cookies reach.`,
     ended: 'This visit ended with your deletion. Reload the page to start a new visit.',
     endedUnreached:
       "The server does not find this visit through this browser's cookies. It may have been deleted or have expired; if the cookies were cleared or blocked instead, the visit stays on the server until its hour ends, and contributions until their 30 days end. Reload the page to start a new visit.",

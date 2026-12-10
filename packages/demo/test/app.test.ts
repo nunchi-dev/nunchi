@@ -10,7 +10,6 @@ import { DataSourceError, type DemoDataSource } from '../src/data/source.js';
 import { i18n } from '../src/i18n/index.js';
 import { generateReport, generateRevisitResult, NOTHING_STORED } from '../src/mock/generate.js';
 import {
-  failureMessage,
   type StorageAction,
   type TrustState,
   trustPanel,
@@ -359,22 +358,29 @@ describe('trust panel', () => {
     }
   });
 
-  it('reports a failed action for as long as it stands once the visit has ended', () => {
-    const withdrawing =
-      'Withdrawing did not work, so what you contributed may still be in the research dataset. Try again with “Withdraw all my contributions”, or use “Delete my results”.';
-    const reports: Record<StorageAction, string> = {
+  it('says only that an action which failed was not confirmed, until one is answered', () => {
+    const open: Record<StorageAction, string> = {
       'opt-in':
-        "This page got no confirmation that your results were contributed. If they were, “Delete my results” deletes what this browser's cookies reach.",
-      'opt-out': withdrawing,
-      withdraw: withdrawing,
-      delete: 'Deleting did not work, so the server may still keep your results. Please try again.',
+        "This page got no confirmation that your results were contributed. They may have been, and would then be kept for 30 days. Try again, or use “Delete my results” to delete what this browser's cookies reach.",
+      'opt-out':
+        "This page got no confirmation that your contributions were withdrawn. They may still be in the research dataset. Try again, or use “Delete my results” to delete what this browser's cookies reach.",
+      withdraw:
+        "This page got no confirmation that your contributions were withdrawn. They may still be in the research dataset. Try again with “Withdraw all my contributions”, or use “Delete my results” to delete what this browser's cookies reach.",
+      delete:
+        "This page got no confirmation that your results were deleted. The server may still keep them. Try again with “Delete my results” to delete what this browser's cookies reach.",
+    };
+    const named = open.withdraw;
+    const once = {
+      ...open,
+      'opt-in':
+        "This page got no confirmation that your results were contributed. They may have been, and would then be kept for 30 days. Use “Delete my results” to delete what this browser's cookies reach.",
+      'opt-out': named,
     };
     const message = 'What the last action said.';
-    for (const [action, report] of Object.entries(reports)) {
-      const failedAction = action as StorageAction;
-      expect(status({ message, failedAction })).toBe(message);
-      for (const ended of ['gone', 'unreached'] as const) {
-        expect(status({ message, failedAction, ended })).toBe(report);
+    for (const failedAction of Object.keys(open) as StorageAction[]) {
+      for (const ended of [null, 'gone', 'unreached'] as const) {
+        const unconfirmed = (ended ? once : open)[failedAction];
+        expect(status({ message, failedAction, ended })).toBe(unconfirmed);
         // Another action is under way: it has no answer yet.
         expect(status({ failedAction, ended, busy: true })).toBe('');
         expect(status({ message, ended })).toBe(message);
@@ -393,8 +399,8 @@ describe('trust panel', () => {
     // While it is open, the box withdraws this visit's, and Withdraw only the earlier ones.
     const open = { storage: withoutEarlier };
     expect(panel(open).querySelector('#trust-withdraw')).toBeNull();
-    expect(failureMessage(i18n('en'), 'withdraw', trust(open))).toBe(
-      "Withdrawing did not work, so what you contributed may still be in the research dataset. “Delete my results” deletes what this browser's cookies reach.",
+    expect(status({ ...open, failedAction: 'withdraw' })).toBe(
+      "This page got no confirmation that your contributions were withdrawn. They may still be in the research dataset. Use “Delete my results” to delete what this browser's cookies reach.",
     );
   });
 });
@@ -656,7 +662,9 @@ describe('deleting while the report is still loading', () => {
     start('', ['en-US'], () => control.source);
     await settle();
     await confirmDelete();
-    expect(text('.trust .status')).toBe('That did not work. Please try again.');
+    expect(text('.trust .status')).toBe(
+      "This page got no confirmation that your results were deleted. The server may still keep them. Try again with “Delete my results” to delete what this browser's cookies reach.",
+    );
     control.finish();
     await settle();
     expect(app?.state().phase).toBe('done');
@@ -738,7 +746,9 @@ describe('a 404 before any report', () => {
     byId('trust-delete').click();
     byId('trust-delete-confirm').click();
     await settle();
-    expect(text('.trust .status')).toBe('That did not work. Please try again.');
+    expect(text('.trust .status')).toBe(
+      "This page got no confirmation that your results were deleted. The server may still keep them. Try again with “Delete my results” to delete what this browser's cookies reach.",
+    );
     byId('revisit-start').click();
     await settle();
     expect(text('#revisit [role="alert"]')).toBe('That did not work. Please try again.');
@@ -927,19 +937,20 @@ describe('the end of a visit, whatever the order of answers', () => {
   // This visit's contribution, once the visit has ended.
   const CONTRIBUTED =
     "The server last said that it keeps these results in the research dataset until Jan 1, 2027. That may have changed since. “Withdraw all my contributions” or “Delete my results” removes them if this browser's cookies still reach them.";
-  // What a failed storage action says once the visit has ended, whichever came first. An opt-in
-  // whose answer was lost may have been stored all the same; an opt-out may have left what it
-  // was to withdraw.
+  // What a storage action that failed says once the visit has ended, whichever came first: only
+  // that it was not confirmed, what may be true, and what can still be done.
   const OPT_IN_FAILED =
-    "This page got no confirmation that your results were contributed. If they were, “Delete my results” deletes what this browser's cookies reach.";
+    "This page got no confirmation that your results were contributed. They may have been, and would then be kept for 30 days. Use “Delete my results” to delete what this browser's cookies reach.";
   const WITHDRAW_FAILED =
-    'Withdrawing did not work, so what you contributed may still be in the research dataset. Try again with “Withdraw all my contributions”, or use “Delete my results”.';
+    "This page got no confirmation that your contributions were withdrawn. They may still be in the research dataset. Try again with “Withdraw all my contributions”, or use “Delete my results” to delete what this browser's cookies reach.";
+  const DELETE_FAILED =
+    "This page got no confirmation that your results were deleted. The server may still keep them. Try again with “Delete my results” to delete what this browser's cookies reach.";
   const theEarlierContributionsAreLastListed: Step = async () => {
     expect(statusLines()).toEqual([LAST_LISTED]);
     expect(byId<HTMLButtonElement>('trust-withdraw').disabled).toBe(false);
   };
   const theVisitorIsAskedToTryAgain: Step = async () => {
-    expect(text('.trust .status')).toBe(said.failed);
+    expect(text('.trust .status')).toMatch(/^This page got no confirmation .* Try again/);
     expect(byId<HTMLInputElement>('trust-contribute').disabled).toBe(false);
   };
   const theBoxIsStillTicked: Step = async () => {
@@ -1618,8 +1629,7 @@ describe('the end of a visit, whatever the order of answers', () => {
         deletes: true,
         done: said.deleted,
         listsEarlier: false,
-        failedOnceEnded:
-          'Deleting did not work, so the server may still keep your results. Please try again.',
+        failedOnceEnded: DELETE_FAILED,
       },
     ];
 
@@ -1823,14 +1833,6 @@ describe('the end of a visit, whatever the order of answers', () => {
         retainUntil: '2027-01-01T10:00:00.000Z',
       };
       const optsIn = [visitorContributes, answers(() => json(contributing))];
-      /** The next poll brings a report with this storage state; the message is then as given. */
-      const reports =
-        (storage: StorageState, message = ''): Step =>
-        async (s) => {
-          await nextPoll(s);
-          await reportArrives({ ...report, storage })(s);
-          expect(text('.trust .status')).toBe(message);
-        };
       const LAST_ANSWERS = [
         { name: 'not asked', steps: [], contributed: false, lastListed: listed, status: '' },
         { name: 'contributing', steps: optsIn, contributed: true, lastListed: listed, status: '' },
@@ -1855,57 +1857,6 @@ describe('the end of a visit, whatever the order of answers', () => {
         {
           name: 'contributing, as the untick failed',
           steps: [...optsIn, visitorContributes, fails],
-          contributed: true,
-          lastListed: listed,
-          status: WITHDRAW_FAILED,
-        },
-        // A request that failed for the page alone: the next report shows that it took effect.
-        {
-          name: 'contributing, as a report says after the opt-in failed',
-          steps: [visitorContributes, fails, theVisitorIsAskedToTryAgain, reports(contributing)],
-          contributed: true,
-          lastListed: listed,
-          status: '',
-        },
-        {
-          name: 'no longer contributing, as a report says after the untick failed',
-          steps: [
-            ...optsIn,
-            reports(contributing),
-            visitorContributes,
-            fails,
-            theVisitorIsAskedToTryAgain,
-            reports({ ...report.storage, earlierContributions: null }),
-          ],
-          contributed: false,
-          lastListed: false,
-          status: '',
-        },
-        ...(listed
-          ? [
-              {
-                name: 'withdrawn, as a report says after the withdrawal failed',
-                steps: [
-                  visitorWithdraws,
-                  fails,
-                  theVisitorIsAskedToTryAgain,
-                  reports({ ...report.storage, earlierContributions: null }),
-                ],
-                contributed: false,
-                lastListed: false,
-                status: '',
-              },
-            ]
-          : []),
-        // A report that changes something else settles nothing.
-        {
-          name: 'contributing, as a report says too after the untick failed',
-          steps: [
-            ...optsIn,
-            visitorContributes,
-            fails,
-            reports({ ...contributing, revisitTest: test }, said.failed),
-          ],
           contributed: true,
           lastListed: listed,
           status: WITHDRAW_FAILED,
@@ -1979,6 +1930,158 @@ describe('the end of a visit, whatever the order of answers', () => {
     }
   });
 
+  // Only the server's answer to a storage action settles one. From its start until then, a report
+  // changes nothing the page shows about storage: whatever it says, while the request is under
+  // way or after it failed.
+  describe('every report while a storage action is unsettled', () => {
+    const PUT = 'PUT /v1/report/contribution';
+    const until = '2027-01-01T10:00:00.000Z';
+    const base = returning.storage;
+    const contributing = { ...base, contributing: true, retainUntil: until };
+    const withdrawn = { ...base, earlierContributions: null };
+    const optsIn: Step[] = [visitorContributes, (s) => s.answer(PUT, json(contributing))];
+    /** The next poll brings a report with this storage state. */
+    const reports =
+      (storage: StorageState): Step =>
+      async (s) => {
+        await nextPoll(s);
+        await reportArrives({ ...partial, storage })(s);
+        expect(app?.state().report?.storage).toEqual(storage);
+      };
+    const shown = () => [
+      document.querySelector('.trust')?.textContent,
+      byId<HTMLInputElement>('trust-contribute').checked,
+    ];
+    const ACTIONS: readonly {
+      readonly name: string;
+      readonly key: string;
+      readonly before: Step[];
+      readonly act: Step;
+      readonly ended: string;
+      readonly contributed: boolean;
+    }[] = [
+      {
+        name: 'an opt-in',
+        key: PUT,
+        before: [],
+        act: visitorContributes,
+        ended: OPT_IN_FAILED,
+        contributed: false,
+      },
+      {
+        name: 'an untick',
+        key: PUT,
+        before: optsIn,
+        act: visitorContributes,
+        ended: WITHDRAW_FAILED,
+        contributed: true,
+      },
+      {
+        name: 'a withdrawal',
+        key: PUT,
+        before: [],
+        act: visitorWithdraws,
+        ended: WITHDRAW_FAILED,
+        contributed: false,
+      },
+      {
+        name: 'a deletion',
+        key: 'DELETE /v1/report',
+        before: [],
+        act: visitorDeletes,
+        ended: DELETE_FAILED,
+        contributed: false,
+      },
+    ];
+    const STATES: readonly (readonly [string, StorageState])[] = [
+      ['as it was', base],
+      ['contributing', contributing],
+      [
+        'contributing, with no earlier contributions',
+        { ...contributing, earlierContributions: null },
+      ],
+      ['not contributing, with no earlier contributions', withdrawn],
+      ['half withdrawn', { ...base, retainUntil: until }],
+      ['with a re-visit test', { ...base, revisitTest: test }],
+    ];
+    for (const action of ACTIONS) {
+      const fails: Step = (s) => s.answer(action.key, new Response('{}', { status: 500 }));
+      for (const [state, storage] of STATES) {
+        for (const during of [true, false]) {
+          const when = during ? 'under way' : 'unconfirmed';
+          it(`${action.name} is ${when}, and a report shows the storage ${state}`, async () => {
+            const server = scripted();
+            start('?lang=en', ['en-US'], server.source);
+            await flush();
+            const before = [sessionOpens, reportArrives(returningPartial), ...action.before];
+            for (const step of [...before, action.act, ...(during ? [] : [fails])]) {
+              await step(server);
+            }
+            const was = shown();
+            await reports(storage)(server);
+            expect(shown()).toEqual(was);
+            if (during) await fails(server);
+            // The box keeps the state confirmed last: using it again repeats the action.
+            expect(byId<HTMLInputElement>('trust-contribute').checked).toBe(action.contributed);
+            await nextPoll(server);
+            await reportFails(404)(server);
+            await expectEnded(server, {
+              ended: 'unreached',
+              status: action.ended,
+              lastListed: true,
+              contributed: action.contributed,
+            });
+          });
+        }
+      }
+    }
+
+    it.each<[string, Step[], Step, StorageState]>([
+      ['an opt-in', [], visitorContributes, contributing],
+      ['an untick', optsIn, visitorContributes, withdrawn],
+      ['a withdrawal', [], visitorWithdraws, withdrawn],
+    ])('counts again once %s is answered at the second try', async (_name, before, act, answer) => {
+      const server = scripted();
+      start('?lang=en', ['en-US'], server.source);
+      await flush();
+      for (const step of [
+        sessionOpens,
+        reportArrives(returningPartial),
+        ...before,
+        act,
+        (s: Server) => s.answer(PUT, new Response('{}', { status: 500 })),
+        reports({ ...base, revisitTest: test }),
+        act,
+        (s: Server) => s.answer(PUT, json(answer)),
+      ]) {
+        await step(server);
+      }
+      expect(text('.trust .status')).not.toContain('no confirmation');
+      expect(statusLines().join(' ')).not.toContain('Your fingerprint is kept');
+      await reports({ ...answer, revisitTest: test })(server);
+      expect(statusLines().join(' ')).toContain('Your fingerprint is kept');
+      expect(byId<HTMLInputElement>('trust-contribute').checked).toBe(answer.contributing);
+    });
+
+    it('takes no storage from the first report either, after a deletion that was not confirmed', async () => {
+      const server = scripted();
+      start('?lang=en', ['en-US'], server.source);
+      await flush();
+      for (const step of [
+        sessionOpens,
+        visitorDeletes,
+        (s: Server) => s.answer('DELETE /v1/report', new Response('{}', { status: 500 })),
+        reportArrives(),
+      ]) {
+        await step(server);
+      }
+      expect(app?.state().phase).toBe('done');
+      expect(statusLines()).toEqual([]);
+      expect(byId<HTMLInputElement>('trust-contribute').disabled).toBe(true);
+      expect(text('.trust .status')).toBe(DELETE_FAILED);
+    });
+  });
+
   it('goes on saying that an untick failed when the visitor looks at the deletion question', async () => {
     const lookAtTheQuestion = () => {
       byId('trust-delete').click();
@@ -1997,11 +2100,12 @@ describe('the end of a visit, whatever the order of answers', () => {
     ]) {
       await step(server);
     }
-    // While the visit is open, the question takes the message away: the box is still ticked.
     lookAtTheQuestion();
-    expect(text('.trust .status')).toBe('');
+    expect(text('.trust .status')).toBe(
+      "This page got no confirmation that your contributions were withdrawn. They may still be in the research dataset. Try again, or use “Delete my results” to delete what this browser's cookies reach.",
+    );
     expect(byId<HTMLInputElement>('trust-contribute').checked).toBe(true);
-    // Once it has ended, the failure is reported again, and stays.
+    // Once the visit has ended, the box cannot try again, but Withdraw can.
     await visitorStartsTest(server);
     await testFindsNoSession(server);
     expect(text('.trust .status')).toBe(WITHDRAW_FAILED);
@@ -2009,7 +2113,7 @@ describe('the end of a visit, whatever the order of answers', () => {
     expect(text('.trust .status')).toBe(WITHDRAW_FAILED);
     app?.setLocale('ko');
     expect(text('.trust .status')).toBe(
-      '철회하지 못했습니다. 기여한 결과가 아직 연구 데이터셋에 남아 있을 수 있습니다. ‘내 기여 모두 철회’로 다시 시도하거나 ‘내 결과 삭제’를 사용하세요.',
+      '기여가 철회되었다는 확인을 받지 못했습니다. 기여한 결과가 아직 연구 데이터셋에 남아 있을 수 있습니다. ‘내 기여 모두 철회’로 다시 시도하거나 ‘내 결과 삭제’로 이 브라우저의 쿠키가 닿는 데이터를 삭제할 수 있습니다.',
     );
   });
 
