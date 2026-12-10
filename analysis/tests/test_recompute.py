@@ -1,0 +1,222 @@
+import hashlib
+import json
+import random
+from pathlib import Path
+from typing import Any
+
+import pytest
+from synthetic import (
+    bundle_at_collect_limits,
+    chrome_windows_session,
+    evidence,
+    signal,
+    write_bundle,
+)
+
+from nunchi_analysis.canonical import canonical_bytes, digest
+from nunchi_analysis.evidence import load_bundle
+from nunchi_analysis.recompute import (
+    FINGERPRINTS_FILE,
+    MAX_INLINE_BYTES,
+    diff_documents,
+    embedded,
+    recompute,
+    verify,
+)
+from nunchi_analysis.versioning import LATEST_SUITE
+
+
+def shuffled_keys(value: object, rng: random.Random) -> object:
+    """Same JSON value with object keys in a random insertion order."""
+    if isinstance(value, dict):
+        keys = list(value)
+        rng.shuffle(keys)
+        return {key: shuffled_keys(value[key], rng) for key in keys}
+    if isinstance(value, list):
+        return [shuffled_keys(item, rng) for item in value]
+    return value
+
+
+def test_recompute_is_deterministic_across_runs_and_sources(tmp_path: Path) -> None:
+    records = chrome_windows_session()
+    root = write_bundle(tmp_path / "bundle", records)
+    from_disk = recompute(root).files()
+    from_memory = recompute(evidence(records)).files()
+    again = recompute(root).files()
+    assert from_disk == again == from_memory
+    assert from_disk[FINGERPRINTS_FILE].endswith(b"\n")
+
+
+@pytest.mark.parametrize("seed", range(5))
+def test_key_order_and_unrelated_record_order_do_not_matter(seed: int) -> None:
+    rng = random.Random(seed)
+    records = chrome_windows_session()
+    baseline = recompute(evidence(records)).files()
+    permuted = [shuffled_keys(r, rng) for r in records]
+    rng.shuffle(permuted)
+    assert recompute(evidence(permuted)).files() == baseline
+
+
+def test_raw_changes_change_the_signal_hash() -> None:
+    base = recompute(evidence(chrome_windows_session())).fingerprints
+    changed = recompute(
+        evidence(chrome_windows_session(env_hardware={"hardwareConcurrency": 16}))
+    ).fingerprints
+    assert (
+        base["signals"]["env.hardware"]["window"]["hash"]
+        != changed["signals"]["env.hardware"]["window"]["hash"]
+    )
+    assert (
+        base["signals"]["env.intl"]["window"]["hash"]
+        == changed["signals"]["env.intl"]["window"]["hash"]
+    )
+
+
+def test_failed_records_are_listed_without_a_hash() -> None:
+    entry = recompute(evidence(chrome_windows_session())).fingerprints["signals"]["render.webgpu"]
+    assert entry == {"window": {"err": "TimeoutError", "ok": False, "timedOut": True, "v": 1}}
+
+
+def test_documents_record_suite_and_algorithms() -> None:
+    derived = recompute(evidence(chrome_windows_session()))
+    assert derived.suite == LATEST_SUITE
+    assert derived.fingerprints["suite"] == LATEST_SUITE
+    assert derived.fingerprints["derivedVersion"] == 1
+    algorithms = derived.algorithms()
+    assert algorithms["suite"] == LATEST_SUITE
+    assert algorithms["signalHash"] == "signal-hash-v1"
+    assert algorithms["canonical"] == "canonical-json-v1"
+
+
+def test_hash_vectors_are_frozen() -> None:
+    """signal-hash-v1 is frozen: these vectors may only change together with a new id."""
+    records = [
+        signal("env.hardware", {"hardwareConcurrency": 8, "deviceMemory": 8, "maxTouchPoints": 0}),
+        signal("env.intl", {"timeZone": "Asia/Seoul", "locale": "ko-KR"}),
+    ]
+    signals = recompute(evidence(records)).fingerprints["signals"]
+    assert signals["env.hardware"]["window"]["hash"] == "02e8213b30527690fc0ff11da30a3dc3"
+    assert signals["env.intl"]["window"]["hash"] == "0db85f981794abcc9d0c6a5d852927a3"
+
+
+def test_verify_accepts_reproduced_files_and_reports_tampering(tmp_path: Path) -> None:
+    root = write_bundle(tmp_path / "bundle", chrome_windows_session())
+    for name, data in recompute(root).files().items():
+        (root / name).parent.mkdir(parents=True, exist_ok=True)
+        (root / name).write_bytes(data)
+    assert verify(root) == []
+
+    stored = json.loads((root / FINGERPRINTS_FILE).read_text(encoding="utf-8"))
+    stored["signals"]["env.intl"]["window"]["hash"] = "0" * 32
+    (root / FINGERPRINTS_FILE).write_bytes(canonical_bytes(stored) + b"\n")
+    mismatches = verify(root)
+    assert [m.pointer for m in mismatches] == ["/signals/env.intl/window/hash"]
+    assert mismatches[0].stored == "0" * 32
+
+
+def test_verify_reports_missing_and_reformatted_files(tmp_path: Path) -> None:
+    root = write_bundle(tmp_path / "bundle", chrome_windows_session())
+    missing = verify(root)
+    assert [(m.file, m.pointer) for m in missing] == [(FINGERPRINTS_FILE, "")]
+
+    document = recompute(root).fingerprints
+    (root / FINGERPRINTS_FILE).parent.mkdir(parents=True, exist_ok=True)
+    (root / FINGERPRINTS_FILE).write_text(json.dumps(document, indent=2), encoding="utf-8")
+    reformatted = verify(root)
+    assert [(m.file, m.pointer) for m in reformatted] == [(FINGERPRINTS_FILE, "")]
+
+
+def test_diff_documents_uses_json_pointers() -> None:
+    left = {"a": {"b/c": 1, "d": [1, 2]}, "x": 1}
+    right = {"a": {"b/c": 2, "d": [1, 3]}, "y": 1}
+    pointers = [m.pointer for m in diff_documents(left, right)]
+    assert pointers == ["/a/b~1c", "/a/d/1", "/x", "/y"]
+
+
+# Review round 5: a document that embeds raw values may place one at most 8 levels deeper than in
+# its payload, and must keep within 64 levels and 64 MiB (evidence-bundle.md, "Limits on bundle
+# files"); the capture server takes the derived documents of a session in one upload of 32 MiB.
+
+
+def test_values_up_to_the_inline_limit_are_copied_in_full() -> None:
+    fits = "x" * (MAX_INLINE_BYTES - 2)  # and two quotes
+    assert embedded(fits) == fits
+    assert embedded(None) is None
+    over = fits + "x"
+    assert embedded(over) == {
+        "$digest": hashlib.sha256(f'"{over}"'.encode()).hexdigest(),
+        "bytes": MAX_INLINE_BYTES + 1,
+    }
+    assert len(embedded(over)["$digest"]) == 64
+
+
+def test_a_value_too_deep_for_its_place_is_digested() -> None:
+    deep: list[Any] = []
+    for _ in range(59):
+        deep = [deep]  # 60 levels: a layer component sits inside four
+    assert embedded(deep, level=4) == deep
+    deeper = [deep]
+    assert embedded(deeper, level=4) == _digest_form(deeper)
+    assert embedded({"a": deeper}) == {"a": deeper}  # 62 levels at the top
+
+
+def _digest_form(value: Any) -> dict[str, Any]:
+    data = canonical_bytes(value)
+    return {"$digest": hashlib.sha256(data).hexdigest(), "bytes": len(data)}
+
+
+def _inflated_session(size: int) -> tuple[list[dict[str, Any]], dict[str, str]]:
+    """A session whose failed canvas collector's error name and time zone, both copied into
+    fingerprints.json, are ``size`` characters long."""
+    long = {"error": "E" + "x" * size, "timeZone": "Z" + "x" * size}
+    records = chrome_windows_session(
+        {"env.intl": {"timeZone": long["timeZone"]}}, drop=["render.canvas2d"]
+    )
+    records.append(signal("render.canvas2d", ok=False, err=(long["error"], "failed")))
+    return records, long
+
+
+def test_a_value_holding_a_digest_member_is_digested() -> None:
+    """Contract #49 (53e6920) reserves the member name $digest for the digest form: a value that
+    holds an object with a $digest member, at any depth, is digested whatever its size, so a
+    small object a client made up cannot pass for a digest."""
+    fake = {"$digest": "0" * 64, "bytes": 5_000_000}
+    nested = {"probes": [1, {"inner": [fake]}]}
+    for value in (fake, nested):
+        assert len(canonical_bytes(value)) <= MAX_INLINE_BYTES
+        assert embedded(value) == _digest_form(value)
+        assert embedded(value, level=4) == _digest_form(value)
+    lookalikes = ["$digest", ['"$digest":', {"$digests": 1}], {'x"$digest': 1, "y": {"$Digest": 2}}]
+    for value in lookalikes:
+        assert embedded(value) == value  # the name in a string, or another name, is no member
+
+
+def test_fingerprints_do_not_grow_with_what_a_client_sends() -> None:
+    small = recompute(evidence(_inflated_session(100_000)[0])).files()
+    records, long = _inflated_session(1_000_000)
+    derived = recompute(evidence(records))
+    for name, data in derived.files().items():
+        assert len(data) < 64 * 1024 and abs(len(data) - len(small[name])) < 64
+
+    fingerprints = derived.documents[FINGERPRINTS_FILE]
+    entry = fingerprints["signals"]["render.canvas2d"]["window"]
+    assert entry["err"] == _digest_form(long["error"])
+    layers = fingerprints["layers"]
+    assert layers["deviceFP"]["components"]["timeZone"] == _digest_form(long["timeZone"])
+    browser = dict(layers["browserFP"]["components"])
+    assert browser["render.canvas2d"] == _digest_form("err:" + long["error"])
+    browser["render.canvas2d"] = "err:" + long["error"]  # the layer hashes the full value
+    assert layers["browserFP"]["value"] == digest("browser-fp-v1", browser)
+
+
+def test_a_session_at_the_collect_limits_is_read_and_analysed(tmp_path: Path) -> None:
+    """Contract #49: every reader accepts a bundle at the collect limits, here one payload of
+    16 MiB that is nearly all a user agent made of commas, which a reader once counted as
+    elements. One analysis of it stays far within the 32 MiB it may hold."""
+    root, agent = bundle_at_collect_limits(tmp_path / "b")
+    bundle = load_bundle(root)
+    assert bundle.raw("env.navigator")["userAgent"] == agent
+    assert [envelope["payloadId"] for envelope in bundle.envelopes] == ["p_limits"]
+    assert bundle.network == {"ja4": "t13d1516h2_x_y"}
+    files = recompute(root).files()
+    assert sum(len(data) for data in files.values()) < 2**20
