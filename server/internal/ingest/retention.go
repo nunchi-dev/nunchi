@@ -146,6 +146,7 @@ func (s *Service) finishDeletion(ctx context.Context, sid string) error {
 
 // deleteSessionLocked is DeleteSession for a caller that holds the session lock.
 func (s *Service) deleteSessionLocked(ctx context.Context, sid string) error {
+	defer s.views.drop(sid) // what is left of a deletion that fails is not shown either
 	if err := s.st.DeleteSession(ctx, sid); err != nil {
 		return err
 	}

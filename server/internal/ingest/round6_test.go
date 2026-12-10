@@ -209,8 +209,9 @@ func TestPayloadsAreParsedForTheirNonce(t *testing.T) {
 	h.openConn(0x0a0a)
 	sess, other := h.session(), h.session()
 	// While other payloads take every place, a valid one waits; none of the others comes so far.
-	for range cap(h.svc.parsing) {
-		h.svc.parsing <- struct{}{}
+	leave, err := h.svc.parsing.enter(context.Background(), parsedValues)
+	if err != nil {
+		t.Fatal(err)
 	}
 	post := func(body []byte) reply { return h.do(http.MethodPost, "/collect", body, nil) }
 	valid := payload(sess.SID, sess.Nonce, payloadOpts{payloadID: uuid(1), signals: []string{"env.navigator"}})
@@ -237,14 +238,12 @@ func TestPayloadsAreParsedForTheirNonce(t *testing.T) {
 		t.Fatalf("a payload was parsed without a place: %d %s", r.status, r.body)
 	case <-time.After(50 * time.Millisecond):
 	}
-	for range cap(h.svc.parsing) {
-		<-h.svc.parsing
-	}
+	leave()
 	if r := <-waiting; r.status != http.StatusOK {
 		t.Errorf("payload = %d %s", r.status, r.body)
 	}
-	if n := len(h.svc.parsing); n > 0 {
-		t.Errorf("%d places are still taken", n)
+	if g := h.svc.parsing; g.free != g.total {
+		t.Errorf("%d of %d values are still taken", g.total-g.free, g.total)
 	}
 	// A repeated send stays a duplicate, whatever nonce it names now.
 	again := payload(sess.SID, "n_0123456789abcdef0123456789abcdef", payloadOpts{payloadID: uuid(1), signals: []string{"env.navigator"}})
@@ -269,6 +268,7 @@ func TestPayloadsAreParsedForTheirNonce(t *testing.T) {
 }
 
 func TestPeekPayload(t *testing.T) {
+	free := func(size, values int64) error { return nil }
 	long := strings.Repeat("x", 2000)
 	for _, tc := range []struct{ body, sid, nonce string }{
 		{`{"sid":"a","nonce":"b","payloadId":"c"}`, "a", "b"},
@@ -284,7 +284,7 @@ func TestPeekPayload(t *testing.T) {
 		{`"sid"`, "", ""}, {`[{"sid":"a","nonce":"b"}]`, "", ""}, {`}}{"sid":"a"`, "", ""}, {``, "", ""}, {`{"sid`, "", ""},
 	} {
 		for _, r := range []io.Reader{strings.NewReader(tc.body), iotest.OneByteReader(strings.NewReader(tc.body)), iotest.DataErrReader(strings.NewReader(tc.body))} {
-			peek, err := peekPayload(r)
+			peek, err := peekPayload(r, 1000, free)
 			if err != nil || peek.sid != tc.sid || peek.nonce != tc.nonce || peek.size != int64(len(tc.body)) {
 				t.Errorf("%.60q: %+v, %v", tc.body, peek, err)
 			}
@@ -325,9 +325,106 @@ func TestPeekPayload(t *testing.T) {
 			text = b.Bytes()
 		}
 		str := func(name string) string { s, _ := m[name].(string); return s }
-		if peek, err := peekPayload(bytes.NewReader(text)); err != nil || peek.sid != str("sid") || peek.nonce != str("nonce") || peek.payloadID != str("payloadId") {
+		if peek, err := peekPayload(bytes.NewReader(text), 1000, free); err != nil || peek.sid != str("sid") || peek.nonce != str("nonce") || peek.payloadID != str("payloadId") {
 			t.Fatalf("%s: %+v, %v", text, peek, err)
 		}
+	}
+}
+
+func TestGate(t *testing.T) {
+	ctx := context.Background()
+	g := newGate(10)
+	enter := func(ctx context.Context, weight int64, wait time.Duration) func() {
+		ctx, cancel := context.WithTimeout(ctx, wait)
+		defer cancel()
+		leave, err := g.enter(ctx, weight)
+		if (leave == nil) != (err != nil) {
+			t.Errorf("enter: %v", err)
+		}
+		return leave
+	}
+	a, b := enter(ctx, 6, 0), enter(ctx, 4, 0)
+	if a == nil || b == nil || enter(ctx, 1, time.Millisecond) != nil {
+		t.Fatal("the gate does not hold its weight")
+	}
+	// The one that waits longest goes first, however little those behind it weigh.
+	order := make(chan string, 2)
+	wait := func(name string, weight int64, n int) {
+		go func() {
+			leave := enter(ctx, weight, 5*time.Second)
+			order <- name
+			leave()
+		}()
+		for {
+			g.mu.Lock()
+			queued := len(g.queue)
+			g.mu.Unlock()
+			if queued == n {
+				return
+			}
+			time.Sleep(time.Millisecond)
+		}
+	}
+	wait("heavy", 99, 1) // all of it
+	wait("light", 1, 2)
+	b()
+	if enter(ctx, 1, time.Millisecond) != nil {
+		t.Error("one passed before those that wait")
+	}
+	select {
+	case name := <-order:
+		t.Errorf("%s passed while the gate was taken", name)
+	case <-time.After(20 * time.Millisecond):
+	}
+	a()
+	a() // twice gives nothing more back
+	if first, second := <-order, <-order; first != "heavy" || second != "light" {
+		t.Errorf("%s passed before %s", first, second)
+	}
+	// One that gives up lets those behind it in.
+	a = enter(ctx, 9, 0)
+	gone, cancel := context.WithCancel(ctx)
+	refused := make(chan bool)
+	go func() { refused <- enter(gone, 5, time.Minute) == nil }()
+	for queued := 0; queued == 0; time.Sleep(time.Millisecond) {
+		g.mu.Lock()
+		queued = len(g.queue)
+		g.mu.Unlock()
+	}
+	go func() {
+		leave := enter(ctx, 1, 5*time.Second)
+		order <- "behind"
+		leave()
+	}()
+	cancel()
+	if !<-refused || <-order != "behind" {
+		t.Error("the one behind did not pass")
+	}
+	a()
+	// Never more than the whole, and everything comes back.
+	var held, most atomic.Int64
+	var wg sync.WaitGroup
+	for i := range 200 {
+		wg.Go(func() {
+			weight := int64(i%7) + 1
+			leave := enter(ctx, weight, time.Duration(i%3)*time.Millisecond)
+			if leave == nil {
+				return
+			}
+			now := held.Add(weight)
+			for old := most.Load(); now > old && !most.CompareAndSwap(old, now); old = most.Load() {
+			}
+			time.Sleep(time.Millisecond)
+			held.Add(-weight)
+			leave()
+		})
+	}
+	wg.Wait()
+	if most.Load() > 10 {
+		t.Errorf("%d passed at once", most.Load())
+	}
+	if leave := enter(ctx, 10, time.Second); leave == nil || len(g.queue) > 0 {
+		t.Errorf("free %d, waiting %d", g.free, len(g.queue))
 	}
 }
 

@@ -3,6 +3,7 @@ package ingest
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"slices"
 	"time"
@@ -28,37 +29,19 @@ const defaultConsent = "T1"
 // collects everything, whatever the same browser delivered before, and lastPlanId links nothing.
 func (s *Service) handlePlan(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	limited := !s.allow(ctx, "plan-prefix", clientPrefix(r), s.cfg.Rates.PlanPerPrefix)
-	body, err := readBody(r, s.cfg.Limits.MaxPlanBody, s.cfg.Limits.MaxPlanBody)
-	if err == nil {
-		if cerr := canonjson.Check(body); cerr != nil {
-			err = fail(http.StatusBadRequest, "invalid-request", "the plan request is not I-JSON: %v", cerr)
-		}
+	none := func() { writeJSON(w, http.StatusOK, s.newPlan("none", "rate-limited", []string{})) }
+	// Before anything of the request is read: reading it is what the limit is for.
+	if !s.allow(ctx, "plan-prefix", clientPrefix(r), s.cfg.Rates.PlanPerPrefix) {
+		none()
+		return
 	}
+	req, err := s.readPlanRequest(r)
 	if err != nil {
 		s.respondErr(w, r, err)
 		return
 	}
-	if err := s.v.Validate(SchemaPlanRequest, body); err != nil {
-		s.respondErr(w, r, fail(http.StatusBadRequest, "invalid-plan-request", "%v", err))
-		return
-	}
-	var req contract.PlanRequest
-	var raw struct {
-		Env json.RawMessage `json:"env"`
-	}
-	if err := json.Unmarshal(body, &req); err != nil {
-		s.respondErr(w, r, fail(http.StatusBadRequest, "invalid-plan-request", "%v", err))
-		return
-	}
-	_ = json.Unmarshal(body, &raw)
-	digest, err := EnvDigest(raw.Env)
-	if err != nil || digest != req.EnvDigest {
-		s.respondErr(w, r, fail(http.StatusBadRequest, "env-digest-mismatch", "envDigest is %s, the canonical env hashes to %s", req.EnvDigest, digest))
-		return
-	}
-	if limited || !s.allow(ctx, "plan-session", req.SID, s.cfg.Rates.PlanPerSession) {
-		writeJSON(w, http.StatusOK, s.newPlan("none", "rate-limited", []string{}))
+	if !s.allow(ctx, "plan-session", req.SID, s.cfg.Rates.PlanPerSession) {
+		none()
 		return
 	}
 	if err := s.checkNonce(r, req.SID, req.Nonce); err != nil {
@@ -78,6 +61,51 @@ func (s *Service) handlePlan(w http.ResponseWriter, r *http.Request) {
 	plan := s.decide(req.EnvDigest, req.ConsentLevel, state, known && !fullRun)
 	s.bindLive(ctx, req.SID)
 	writeJSON(w, http.StatusOK, plan)
+}
+
+// readPlanRequest reads and checks the body of POST /plan.
+func (s *Service) readPlanRequest(r *http.Request) (*contract.PlanRequest, error) {
+	body, err := readBody(r, s.cfg.Limits.MaxPlanBody, s.cfg.Limits.MaxPlanBody)
+	if err != nil {
+		return nil, err
+	}
+	leave, err := s.parsing.enter(r.Context(), int64(len(body))) // it has no more values than bytes
+	if err != nil {
+		return nil, err
+	}
+	defer leave()
+	invalid := func(err error) error {
+		return fail(http.StatusBadRequest, "invalid-plan-request", "%v", err)
+	}
+	if err := canonjson.Check(body); err != nil {
+		return nil, fail(http.StatusBadRequest, "invalid-request", "the plan request is not I-JSON: %v", err)
+	}
+	value, err := decodeRounded(body)
+	if err != nil {
+		return nil, invalid(err)
+	}
+	doc, _ := value.(map[string]any)
+	for name, most := range map[string]int{"languages": 32, "uaBrands": 16, "screen": 3} { // as checkLengths
+		if n := len(list(sub(doc, "env"), name)); n > most {
+			return nil, invalid(fmt.Errorf("env.%s has %d elements, more than %d", name, n, most))
+		}
+	}
+	if err := s.v.ValidateValue(SchemaPlanRequest, value); err != nil {
+		return nil, invalid(err)
+	}
+	var req contract.PlanRequest
+	var raw struct {
+		Env json.RawMessage `json:"env"`
+	}
+	if err := json.Unmarshal(body, &req); err != nil {
+		return nil, invalid(err)
+	}
+	_ = json.Unmarshal(body, &raw)
+	digest, err := EnvDigest(raw.Env)
+	if err != nil || digest != req.EnvDigest {
+		return nil, fail(http.StatusBadRequest, "env-digest-mismatch", "envDigest is %s, the canonical env hashes to %s", req.EnvDigest, digest)
+	}
+	return &req, nil
 }
 
 // needsFullRun reports whether the next run of a session's pages has to collect everything: the
@@ -121,7 +149,7 @@ func (s *Service) eligibleAt(consent string) []contract.SignalMeta {
 	}
 	var out []contract.SignalMeta
 	for _, m := range s.eligible {
-		if tierRank[m.Tier] <= tierRank[consent] {
+		if tierRank[m.Tier] <= tierRank[consent] && (m.Status != "research" || consent == "T4") {
 			out = append(out, m)
 		}
 	}

@@ -176,27 +176,26 @@ func (s *Service) handleCollect(w http.ResponseWriter, r *http.Request) {
 // admitPayload decides from a payload's session id and nonce whether its body is parsed at all. It
 // is not without a nonce that the server issued to that session, however little it took to send;
 // ClaimPayload then decides whether the nonce takes the payload. The session's payload rate
-// counts here, before the body costs anything. The sender's network pays for every decompressed byte
-// as it is read, those of a refused body too.
+// counts here, before the body costs anything. The sender's network pays for what is read of it, also when
+// it is refused.
 func (s *Service) admitPayload(r *http.Request, body *requestBody, replay bool) (payloadPeek, error) {
 	ctx := r.Context()
 	in, err := body.open()
 	if err != nil {
 		return payloadPeek{}, body.problem(err)
 	}
+	charge := func(size, values int64) error { return ctx.Err() }
 	if !replay {
 		prefix := clientPrefix(r)
-		in = &meter{r: in, charge: func(n int64) error {
-			ok, err := s.st.AllowN(ctx, "inflated-prefix", prefix, n, s.cfg.Rates.InflatedPerPrefix, s.cfg.Rates.Window)
-			if err != nil { // like every rate limit, it fails open
-				s.log.Warn("rate limit check failed", "limit", "inflated-prefix", "err", err)
-			} else if !ok {
-				return fail(http.StatusTooManyRequests, "rate-limited", "too many bytes of payloads from this network; retry later")
+		charge = func(size, values int64) error {
+			if !s.allowN(ctx, "inflated-prefix", prefix, size, s.cfg.Rates.InflatedPerPrefix) ||
+				!s.allowN(ctx, "values-prefix", prefix, values, s.cfg.Rates.ValuesPerPrefix) {
+				return fail(http.StatusTooManyRequests, "rate-limited", "too much payload data from this network; retry later")
 			}
-			return nil
-		}}
+			return ctx.Err()
+		}
 	}
-	peek, err := peekPayload(in)
+	peek, err := peekPayload(in, s.cfg.Limits.MaxValues, charge)
 	if err != nil {
 		return payloadPeek{}, body.problem(err)
 	}

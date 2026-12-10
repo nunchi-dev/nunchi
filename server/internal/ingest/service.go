@@ -13,7 +13,6 @@ import (
 	"net/netip"
 	"net/url"
 	"regexp"
-	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -38,6 +37,10 @@ type Limits struct {
 	MaxRawRuns        int
 	MaxInlineBlob     int64
 	MaxUploadBlob     int64
+	// MaxValues bounds the JSON values of a payload (payloadPeek.values), which are what parsing it
+	// costs. The SDK's full payload holds about 20,000; with the 15,000 voices that a Linux Firefox
+	// may have, about 110,000.
+	MaxValues int64
 	// MaxPlanBody bounds plan requests, which carry only an environment summary.
 	MaxPlanBody int64
 	// A session holds at most MaxSessionSegments payloads whose bodies count MaxSessionBytes in
@@ -54,7 +57,7 @@ type Limits struct {
 func DefaultLimits() Limits {
 	return Limits{
 		MaxCompressedBody: 4 * mib, MaxBody: 16 * mib, MaxSignals: 512, MaxSkipped: 512, MaxBlobs: 128,
-		MaxRawRuns: 16, MaxInlineBlob: 4 * mib, MaxUploadBlob: 16 * mib, MaxPlanBody: 64 << 10,
+		MaxRawRuns: 16, MaxInlineBlob: 4 * mib, MaxUploadBlob: 16 * mib, MaxPlanBody: 8 << 10, MaxValues: 400_000,
 		MaxSessionSegments: 64, MaxSessionBytes: 16 * mib, MaxSessionConns: 128,
 	}
 }
@@ -84,9 +87,10 @@ type Rates struct {
 	SessionPerPrefix int
 	PlanPerPrefix    int
 	PayloadPerPrefix int
-	// InflatedPerPrefix bounds the decompressed bytes of the POST /collect bodies that a client
-	// prefix sends per Window, the refused ones included. They are what the server parses, however
-	// few bytes they took to send.
+	// ValuesPerPrefix and InflatedPerPrefix bound the JSON values and the decompressed bytes of
+	// the POST /collect bodies that a client prefix sends per Window, the refused ones included.
+	// They are what the server reads and parses, however few bytes they took to send.
+	ValuesPerPrefix   int64
 	InflatedPerPrefix int64
 	// StoredPerPrefix bounds the bytes a client prefix makes the server store per StoredWindow:
 	// the stored bytes of its payloads and the bytes of its uploads. The per-session limits bound
@@ -106,7 +110,7 @@ type Rates struct {
 func DefaultRates() Rates {
 	return Rates{
 		Window: time.Minute, PlanPerSession: 10, PayloadPerSession: 20, BlobPerSession: 128,
-		SessionPerPrefix: 600, PlanPerPrefix: 1200, PayloadPerPrefix: 2400, InflatedPerPrefix: 64 * mib,
+		SessionPerPrefix: 600, PlanPerPrefix: 1200, PayloadPerPrefix: 2400, ValuesPerPrefix: 4_000_000, InflatedPerPrefix: 512 * mib,
 		StoredPerPrefix: 1024 * mib, StoredWindow: time.Hour,
 		ReportPerSession: 120, DemoPerSession: 30, SessionPerSession: 30,
 	}
@@ -179,8 +183,8 @@ type Service struct {
 	log       *slog.Logger
 	eligible  []contract.SignalMeta
 	registry  map[string]contract.SignalMeta
-	parsing   chan struct{} // holds one value for each payload that is being parsed
-	choices   choices       // of visitors, on their way (demo.go)
+	parsing   *gate   // of the JSON values that are parsed at once
+	choices   choices // of visitors, on their way (demo.go)
 	rebuildMu sync.Mutex
 	rebuilds  map[string]*rebuildLock
 	boundMu   sync.Mutex
@@ -190,9 +194,9 @@ type Service struct {
 	reserved map[string]roomUse
 	// derived caches deriveConn by a connection's captures; evidence caches the report's view of
 	// a sealed manifest. Both are bounded, oldest out first.
-	derivedCache  boundedCache[ConnDerived]
-	evidenceCache boundedCache[*evidenceView]
-	changes       notifier // wakes long polls of the admin API
+	derivedCache boundedCache[ConnDerived]
+	views        viewCache // of what the report shows of a session
+	changes      notifier  // wakes long polls of the admin API
 }
 
 // New returns a Service over st.
@@ -234,6 +238,8 @@ func New(cfg Config, st *store.Store) (*Service, error) {
 		cfg.Limits = DefaultLimits()
 	}
 	def := DefaultLimits()
+	cfg.Limits.MaxValues = cmp.Or(cfg.Limits.MaxValues, def.MaxValues)
+	cfg.Limits.MaxBody = cmp.Or(cfg.Limits.MaxBody, def.MaxBody)
 	cfg.Limits.MaxSessionSegments = cmp.Or(cfg.Limits.MaxSessionSegments, def.MaxSessionSegments)
 	cfg.Limits.MaxSessionBytes = cmp.Or(cfg.Limits.MaxSessionBytes, def.MaxSessionBytes)
 	cfg.Limits.MaxSessionConns = cmp.Or(cfg.Limits.MaxSessionConns, def.MaxSessionConns)
@@ -260,9 +266,9 @@ func New(cfg Config, st *store.Store) (*Service, error) {
 	}
 	s := &Service{
 		cfg: cfg, st: st, v: v, log: cfg.Logger, registry: map[string]contract.SignalMeta{},
-		parsing:  make(chan struct{}, runtime.GOMAXPROCS(0)),
+		parsing:  newGate(parsedValues),
 		rebuilds: map[string]*rebuildLock{}, bound: map[string]map[string]bool{}, reserved: map[string]roomUse{},
-		derivedCache: boundedCache[ConnDerived]{max: 4096}, evidenceCache: boundedCache[*evidenceView]{max: 256},
+		derivedCache: boundedCache[ConnDerived]{max: 4096}, views: viewCache{max: maxViewBytes},
 	}
 	for _, m := range contract.Signals {
 		s.registry[m.ID] = m
@@ -273,13 +279,14 @@ func New(cfg Config, st *store.Store) (*Service, error) {
 	return s, nil
 }
 
-// planned reports whether plans ask for a signal: one that the registry marks implemented, and
-// media.ice exactly when the plans carry ICE servers for it.
+// planned reports whether plans ask for a signal: one that the registry marks implemented, one
+// that it marks as research, at T4 (eligibleAt), and media.ice exactly when the plans carry ICE
+// servers for it.
 func (c *Config) planned(m contract.SignalMeta) bool {
 	if m.ID == "media.ice" {
 		return c.ICEServers
 	}
-	return m.Status == "implemented"
+	return m.Status == "implemented" || m.Status == "research"
 }
 
 func isClientContext(ctx string) bool {
@@ -392,6 +399,9 @@ func (s *Service) respondErr(w http.ResponseWriter, r *http.Request, err error) 
 		writeError(w, he.status, he.code, he.detail)
 		return
 	}
+	if r.Context().Err() != nil { // no one waits for the answer
+		return
+	}
 	s.log.Error("ingest", "path", r.URL.Path, "err", err)
 	writeError(w, http.StatusInternalServerError, "internal", "")
 }
@@ -466,7 +476,13 @@ func (s *Service) budgetWait(ctx context.Context, sid string) time.Duration {
 
 // allow applies one rate limit; errors fail open so that a store outage does not drop evidence.
 func (s *Service) allow(ctx context.Context, name, key string, limit int) bool {
-	ok, err := s.st.Allow(ctx, name, key, limit, s.cfg.Rates.Window)
+	return s.allowN(ctx, name, key, 1, int64(limit))
+}
+
+// allowN is allow for a budget of units, such as bytes. A request that its client cancelled counts
+// as well: what it asks for is under way.
+func (s *Service) allowN(ctx context.Context, name, key string, n, limit int64) bool {
+	ok, err := s.st.AllowN(context.WithoutCancel(ctx), name, key, n, limit, s.cfg.Rates.Window)
 	if err != nil {
 		s.log.Warn("rate limit check failed", "name", name, "err", err)
 		return true

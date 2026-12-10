@@ -6,8 +6,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
+	"slices"
+	"sync"
 	"time"
 
 	"github.com/nunchi-dev/nunchi/server/internal/canonjson"
@@ -15,9 +18,11 @@ import (
 )
 
 // A request body costs far more memory and time to parse than to send: a few KiB of gzip can hold
-// millions of JSON values. So a payload is parsed only for a session that the server issued its
-// nonce to, which is read from the body first without keeping any of it (peekPayload). What one
-// network makes the server read is bounded by the decompressed bytes (Rates.InflatedPerPrefix).
+// millions of JSON values, and the values are what costs, far more than the bytes. So a payload is
+// read once without keeping any of it (peekPayload), which counts its values and finds its session
+// and nonce. It is parsed only when it holds at most Limits.MaxValues and the server issued its
+// nonce to its session, and only so many values are parsed at once (gate). What one network makes
+// the server read is bounded by Rates.ValuesPerPrefix and Rates.InflatedPerPrefix.
 
 // errBodyTooLarge reports a body that decompresses to more than its limit.
 var errBodyTooLarge = errors.New("the decompressed body is too large")
@@ -89,6 +94,10 @@ func (b *requestBody) problem(err error) error {
 	switch {
 	case errors.As(err, &refused):
 		return err
+	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
+		return err
+	case errors.Is(err, errTooManyValues):
+		return fail(http.StatusRequestEntityTooLarge, "too-large", "%v", err)
 	case errors.Is(err, errBodyTooLarge):
 		return fail(http.StatusRequestEntityTooLarge, "too-large", "decompressed body exceeds %d bytes", b.max)
 	}
@@ -114,40 +123,22 @@ func (l *limitReader) Read(p []byte) (int, error) {
 	return n, err
 }
 
-// meter charges the bytes that are read through it, in steps of meterStep, the last ones too when
-// the reading ends or fails. It ends with the error of a charge.
-type meter struct {
-	r       io.Reader
-	charge  func(n int64) error
-	pending int64
-}
-
-const meterStep = 256 << 10
-
-func (m *meter) Read(p []byte) (int, error) {
-	n, err := m.r.Read(p)
-	m.pending += int64(n)
-	if m.pending >= meterStep || err != nil && m.pending > 0 {
-		pending := m.pending
-		m.pending = 0
-		if cerr := m.charge(pending); cerr != nil {
-			return 0, cerr
-		}
-	}
-	return n, err
-}
-
 // payloadPeek is what peekPayload reads of a payload.
 type payloadPeek struct {
 	sid, nonce, payloadID string
-	size                  int64 // of the decompressed body
+	// size is the bytes of the decompressed body, and values its JSON values, counted as the "{",
+	// "[" and "," outside its strings. Every value but the first follows one of these.
+	size, values int64
 }
 
 // peekPayload reads the session id, the nonce and the id of a payload, the last of each that the
 // body's object names, and counts the body's bytes. It keeps no more of the body than these. They are ""
 // when they are not strings of a usable length. The body need not be valid JSON: what is read
 // decides only whether the body is parsed, and the parsed payload is checked again.
-func peekPayload(r io.Reader) (payloadPeek, error) {
+//
+// charge is called with the bytes and the values read since its last call, every peekStep bytes and
+// when the reading ends or fails. The reading ends with its error, or with errTooManyValues.
+func peekPayload(r io.Reader, maxValues int64, charge func(size, values int64) error) (payloadPeek, error) {
 	const longest = 1024 // bytes of a member name or value as it is written
 	var (
 		out        payloadPeek
@@ -158,6 +149,7 @@ func peekPayload(r io.Reader) (payloadPeek, error) {
 		inString   bool
 		escaped    bool
 		afterColon bool
+		charged    payloadPeek // what charge was called with
 	)
 	set := func(v string) {
 		switch name {
@@ -208,6 +200,7 @@ func peekPayload(r io.Reader) (payloadPeek, error) {
 					set("")
 				}
 				depth++
+				out.values++
 			case '}', ']':
 				depth--
 			case ':':
@@ -215,6 +208,7 @@ func peekPayload(r io.Reader) (payloadPeek, error) {
 					afterColon = true
 				}
 			case ',':
+				out.values++
 				if depth == 1 {
 					afterColon = false
 				}
@@ -224,12 +218,98 @@ func peekPayload(r io.Reader) (payloadPeek, error) {
 				}
 			}
 		}
-		if err == io.EOF {
-			return out, nil
+		if size, values := out.size-charged.size, out.values-charged.values; size > 0 && (size >= peekStep || err != nil || out.values > maxValues) {
+			if cerr := charge(size, values); cerr != nil {
+				return payloadPeek{}, cerr
+			}
+			charged = out
 		}
-		if err != nil {
+		switch {
+		case out.values > maxValues:
+			return payloadPeek{}, errTooManyValues
+		case err == io.EOF:
+			return out, nil
+		case err != nil:
 			return payloadPeek{}, err
 		}
+	}
+}
+
+// peekStep is how often peekPayload charges what it read.
+const peekStep = 256 << 10
+
+// errTooManyValues reports a payload of more JSON values than Limits.MaxValues.
+var errTooManyValues = errors.New("the payload holds too many JSON values")
+
+// parsedValues is how many JSON values are parsed at once, in all requests together.
+const parsedValues = 4 * 400_000
+
+// parseWeight is what parsing some JSON counts against parsedValues: its values, or, when it is
+// longer than they explain, as many as the largest payload has for its bytes. The text, its
+// strings and their copies take memory too.
+func (l Limits) parseWeight(values, size int64) int64 {
+	return max(values, size*l.MaxValues/l.MaxBody)
+}
+
+// gate admits work up to a total weight at once. Work that does not fit waits its turn.
+type gate struct {
+	mu          sync.Mutex
+	free, total int64
+	queue       []*gateWaiter
+}
+
+type gateWaiter struct {
+	weight int64
+	ready  chan struct{}
+}
+
+func newGate(total int64) *gate { return &gate{free: total, total: total} }
+
+// enter waits until weight fits, and returns the function that gives it back, or the error of a
+// cancelled ctx. Work heavier than the whole gate takes all of it.
+func (g *gate) enter(ctx context.Context, weight int64) (leave func(), err error) {
+	weight = min(max(weight, 1), g.total)
+	leave = sync.OnceFunc(func() { g.leave(weight) })
+	g.mu.Lock()
+	if len(g.queue) == 0 && weight <= g.free {
+		g.free -= weight
+		g.mu.Unlock()
+		return leave, nil
+	}
+	w := &gateWaiter{weight: weight, ready: make(chan struct{})}
+	g.queue = append(g.queue, w)
+	g.mu.Unlock()
+	select {
+	case <-w.ready:
+		return leave, nil
+	case <-ctx.Done():
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	select {
+	case <-w.ready: // admitted just now
+		return leave, nil
+	default:
+	}
+	g.queue = slices.DeleteFunc(g.queue, func(other *gateWaiter) bool { return other == w })
+	g.admit() // those behind may fit
+	return nil, ctx.Err()
+}
+
+func (g *gate) leave(weight int64) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.free += weight
+	g.admit()
+}
+
+// admit lets in what fits, in order. The caller holds mu.
+func (g *gate) admit() {
+	for len(g.queue) > 0 && g.queue[0].weight <= g.free {
+		w := g.queue[0]
+		g.free -= w.weight
+		g.queue = g.queue[1:]
+		close(w.ready)
 	}
 }
 
@@ -237,13 +317,11 @@ func peekPayload(r io.Reader) (payloadPeek, error) {
 // Of a member name that the body repeats, the last one counts, in what it returns and in what is
 // stored (docs/specs/collect-payload.md).
 func (s *Service) parsePayload(ctx context.Context, body *requestBody, peek payloadPeek, receivedAt time.Time) (*contract.CollectPayload, *preparedPayload, error) {
-	// More at once than there are CPUs would not be done sooner, and take more memory.
-	select {
-	case s.parsing <- struct{}{}:
-		defer func() { <-s.parsing }()
-	case <-ctx.Done():
-		return nil, nil, ctx.Err()
+	leave, err := s.parsing.enter(ctx, s.cfg.Limits.parseWeight(peek.values, peek.size))
+	if err != nil {
+		return nil, nil, err
 	}
+	defer leave()
 	text, err := body.bytes(peek.size)
 	if err != nil {
 		return nil, nil, err
@@ -264,22 +342,16 @@ func (s *Service) decodePayload(text []byte) (*contract.CollectPayload, map[stri
 	if err := canonjson.CheckDepth(text, MaxPayloadDepth); err != nil {
 		return nil, nil, invalid("the payload is not I-JSON: %v", err)
 	}
-	dec := json.NewDecoder(bytes.NewReader(text))
-	dec.UseNumber()
-	var value any
-	if err := dec.Decode(&value); err != nil {
-		return nil, nil, invalid("%v", err)
-	}
-	if len(bytes.TrimLeft(text[dec.InputOffset():], " \t\r\n")) > 0 {
-		return nil, nil, invalid("data follows the payload")
-	}
-	// Everything below sees each number as the double it means, never as it is written.
-	if err := roundNumbers(value); err != nil {
+	value, err := decodeRounded(text)
+	if err != nil {
 		return nil, nil, invalid("%v", err)
 	}
 	doc, _ := value.(map[string]any)
 	if err := s.checkPayloadLimits(doc); err != nil {
 		return nil, nil, err
+	}
+	if err := checkLengths(doc); err != nil {
+		return nil, nil, invalid("%v", err)
 	}
 	if err := s.v.ValidateValue(SchemaCollectPayload, value); err != nil {
 		return nil, nil, invalid("%v", err)
@@ -295,4 +367,20 @@ func (s *Service) decodePayload(text []byte) (*contract.CollectPayload, map[stri
 		return nil, nil, invalid("%v", err)
 	}
 	return p, doc, nil
+}
+
+// checkLengths refuses a payload with an array that is longer than its schema allows and that
+// checkPayloadLimits does not know. The schema library goes on into an array that is too long, and
+// keeps an error for each of its elements.
+func checkLengths(doc map[string]any) error {
+	if n := len(list(doc, "grantedPermissions")); n > 64 {
+		return fmt.Errorf("grantedPermissions has %d elements, more than 64", n)
+	}
+	for i, v := range list(doc, "signals") {
+		sig, _ := v.(map[string]any)
+		if n := len(list(sig, "blobRefs")); n > 32 {
+			return fmt.Errorf("signals[%d].blobRefs has %d elements, more than 32", i, n)
+		}
+	}
+	return nil
 }

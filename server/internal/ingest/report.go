@@ -17,7 +17,6 @@ import (
 
 	"github.com/nunchi-dev/nunchi/server/internal/contract"
 	"github.com/nunchi-dev/nunchi/server/internal/ingest/ipintel"
-	"github.com/nunchi-dev/nunchi/server/internal/netfp"
 	"github.com/nunchi-dev/nunchi/server/internal/store"
 	"github.com/nunchi-dev/nunchi/server/internal/tlscap"
 )
@@ -58,12 +57,13 @@ func missingValue(reason, detail string, signals ...string) object {
 
 // evidenceView is what the report reads from a sealed bundle.
 type evidenceView struct {
-	manifest *contract.BundleManifest
-	records  map[string]object                  // network/signals.jsonl: id → raw
-	derived  map[string]string                  // derived/network.json values
-	client   map[string][]contract.SignalResult // client/signals.jsonl: id → records, last first per ctx
-	skipped  map[string]string                  // signal → skip reason of the latest segment that skipped it
-	dropped  map[string]int64                   // network/dropped.json: kind → observations refused past a budget
+	manifest  *contract.BundleManifest
+	records   map[string]object          // network/signals.jsonl: id → what is shown of raw (shownServer)
+	derived   map[string]string          // derived/network.json values
+	client    map[string][]*clientRecord // client/signals.jsonl: the shown records (readClient)
+	hasClient bool                       // whether there is a client record at all
+	skipped   map[string]string          // signal → skip reason of the latest segment that skipped it
+	dropped   map[string]int64           // network/dropped.json: kind → observations refused past a budget
 }
 
 func (s *Service) readFile(ctx context.Context, m *contract.BundleManifest, path string) ([]byte, bool, error) {
@@ -75,28 +75,22 @@ func (s *Service) readFile(ctx context.Context, m *contract.BundleManifest, path
 	return data, err == nil, err
 }
 
-// evidence loads the parts of a session's latest bundle that the report needs; nil without one.
-func (s *Service) evidence(ctx context.Context, sid string) (*evidenceView, error) {
-	digest, ok, err := s.st.BundleOf(ctx, sid)
-	if err != nil || !ok {
-		return nil, err
-	}
-	if ev, ok := s.evidenceCache.get(digest); ok { // report polls read one sealed manifest many times
-		return ev, nil
-	}
-	m, err := s.manifestAt(ctx, digest)
-	if err != nil {
-		return nil, err
-	}
-	ev := &evidenceView{manifest: m, records: map[string]object{}, derived: map[string]string{},
-		client: map[string][]contract.SignalResult{}, skipped: map[string]string{}}
+// evidence loads the parts of a sealed bundle that the report needs.
+func (s *Service) evidence(ctx context.Context, m *contract.BundleManifest) (*evidenceView, error) {
+	ev := &evidenceView{manifest: m, records: map[string]object{}, derived: map[string]string{}, skipped: map[string]string{}}
 	if data, ok, err := s.readFile(ctx, m, "network/signals.jsonl"); err != nil {
 		return nil, err
 	} else if ok {
-		for _, line := range bytes.Split(bytes.TrimSpace(data), []byte("\n")) {
-			var r ServerRecord
+		for line := range bytes.Lines(data) {
+			var r struct {
+				ID  string          `json:"id"`
+				Raw json.RawMessage `json:"raw"`
+			}
 			if json.Unmarshal(line, &r) == nil {
-				ev.records[r.ID] = r.Raw
+				ev.records[r.ID] = object{}
+				if sh := shownServer[r.ID]; sh != nil {
+					ev.records[r.ID], _ = sh.read(r.Raw).(object)
+				}
 			}
 		}
 	}
@@ -123,24 +117,7 @@ func (s *Service) evidence(ctx context.Context, sid string) (*evidenceView, erro
 	if data, ok, err := s.readFile(ctx, m, "client/signals.jsonl"); err != nil {
 		return nil, err
 	} else if ok {
-		// Records in segment order; the last record per (id, ctx) wins (evidence-merge-v1).
-		latest := map[string]contract.SignalResult{}
-		var order []string
-		for _, line := range bytes.Split(bytes.TrimSpace(data), []byte("\n")) {
-			var r contract.SignalResult
-			if json.Unmarshal(line, &r) != nil {
-				continue
-			}
-			key := r.ID + "\x00" + r.Ctx
-			if _, seen := latest[key]; !seen {
-				order = append(order, key)
-			}
-			latest[key] = r
-		}
-		for _, key := range order {
-			r := latest[key]
-			ev.client[r.ID] = append(ev.client[r.ID], r)
-		}
+		ev.client, ev.hasClient = readClient(data)
 	}
 	for _, seg := range m.Segments {
 		data, ok, err := s.readFile(ctx, m, "client/payloads/"+seg.PayloadID+".json")
@@ -162,34 +139,33 @@ func (s *Service) evidence(ctx context.Context, sid string) (*evidenceView, erro
 			}
 		}
 	}
-	s.evidenceCache.put(digest, ev) // read-only from here on
 	return ev, nil
 }
 
-// clientRaw returns a signal's raw value, preferring the window context, and whether a record
-// exists; a failed record gives its error.
-func (ev *evidenceView) clientRaw(id string) (object, *contract.SignalResult, bool) {
+// clientRaw returns what is shown of a signal's raw value, preferring the window context, and
+// whether a record exists; a failed record gives its error.
+func (ev *evidenceView) clientRaw(id string) (object, *clientRecord, bool) {
 	recs := ev.client[id]
 	if len(recs) == 0 {
 		return nil, nil, false
 	}
 	r := recs[0]
 	for _, c := range recs {
-		if c.Ctx == "window" {
+		if c.ctx == "window" {
 			r = c
 			break
 		}
 	}
-	var raw object
-	_ = json.Unmarshal(r.Raw, &raw)
-	return raw, &r, true
+	return r.raw, r, true
 }
 
 // absence says why a client signal has no usable value, in the report's vocabulary.
 // The details are sentences, as clients show them next to the value.
 func (ev *evidenceView) absence(id string) object {
 	what := cmp.Or(measurementNames[id], "this measurement")
-	if _, r, ok := ev.clientRaw(id); ok && !r.OK {
+	if _, r, ok := ev.clientRaw(id); ok && r.TooLarge {
+		return missingValue("unavailable", "The browser reported "+what+" with more data than the report shows; the bundle keeps it.", id)
+	} else if ok && !r.OK {
 		detail := "The measurement of " + what + " failed."
 		if r.Err != nil {
 			detail = "The measurement of " + what + " failed: " + r.Err.Name
@@ -553,10 +529,10 @@ func webrtcValue(ev *evidenceView) object {
 
 // ── Browser layer ───────────────────────────────────────────────────────────────────────────────
 
-func browserLayer(ev *evidenceView, analysis *analysisView) object {
+func browserLayer(ev *evidenceView) object {
 	return object{
 		"environment": environmentValue(ev), "fonts": fontsValue(ev), "gpu": gpuValue(ev),
-		"canvas": canvasValue(ev, analysis), "audio": audioValue(ev), "systemColors": systemColorsValue(ev),
+		"canvas": canvasValue(ev), "audio": audioValue(ev), "systemColors": systemColorsValue(ev),
 	}
 }
 
@@ -759,7 +735,8 @@ func gpuValue(ev *evidenceView) object {
 	return okValue(object{"vendor": vendor, "renderer": renderer, "webgpu": webgpu, "software": softwareRenderer.MatchString(r)}, signals...)
 }
 
-func canvasValue(ev *evidenceView, analysis *analysisView) object {
+// canvasValue's noise is what the analysis finds (bundleView.browserReport).
+func canvasValue(ev *evidenceView) object {
 	const signal = "render.canvas2d"
 	raw, rec, has := ev.clientRaw(signal)
 	if !has || !rec.OK {
@@ -781,14 +758,7 @@ func canvasValue(ev *evidenceView, analysis *analysisView) object {
 	if hash == "" {
 		return missingValue("error", "render.canvas2d has no PNG of a reference variant", signal)
 	}
-	noise := "unknown"
-	if analysis != nil {
-		if v, ok := str(sub(sub(sub(analysis.fingerprints, "derived"), signal), "noiseVerdict"), "value"); ok &&
-			slices.Contains([]string{"none", "per-call", "per-site", "unknown"}, v) {
-			noise = v
-		}
-	}
-	return okValue(object{"hash": hash, "variants": len(variants), "noise": noise}, signal)
+	return okValue(object{"hash": hash, "variants": len(variants), "noise": "unknown"}, signal)
 }
 
 func audioValue(ev *evidenceView) object {
@@ -839,53 +809,6 @@ func sortedKeys(m object) []string {
 
 // ── Analysis layers ─────────────────────────────────────────────────────────────────────────────
 
-// analysisView holds the analysis worker's documents of a session: the current analysis, or the
-// one retired when new evidence arrived, until the next.
-type analysisView struct {
-	fingerprints, anomalies, adapters object
-	uniqueness                        any
-	hasUniqueness                     bool
-}
-
-func (s *Service) analysisFor(ctx context.Context, sid string) (*analysisView, error) {
-	a, ok, err := s.st.Analysis(ctx, sid)
-	if err == nil && !ok {
-		a, ok, err = s.st.PreviousAnalysis(ctx, sid)
-	}
-	if err != nil || !ok {
-		return nil, err
-	}
-	view := &analysisView{}
-	load := func(digest string, into any) error {
-		data, err := s.st.Blobs().Get(ctx, digest)
-		if err != nil {
-			return err
-		}
-		return json.Unmarshal(data, into)
-	}
-	for _, f := range a.Files {
-		var doc object
-		if err := load(f.SHA256, &doc); err != nil {
-			return nil, err
-		}
-		switch f.Path {
-		case DerivedFingerprintsPath:
-			view.fingerprints = doc
-		case DerivedAnomaliesPath:
-			view.anomalies = doc
-		case DerivedAdaptersPath:
-			view.adapters = doc
-		}
-	}
-	if a.Uniqueness != "" {
-		if err := load(a.Uniqueness, &view.uniqueness); err != nil {
-			return nil, err
-		}
-		view.hasUniqueness = true
-	}
-	return view, nil
-}
-
 // networkAdapterOrder is the report's order of network entries (visitor-report.md).
 var networkAdapterOrder = []string{"ja4", "akamaiH2", "ja3", "ja3n", "peetprint", "p0f", "ja4t", "ja4h"}
 
@@ -902,59 +825,6 @@ var networkAdapterTargets = map[string][2]string{ // id → service, source
 
 var spdx = map[string]string{"BSD-3-Clause": "BSD-3-Clause"}
 
-// networkAdapters lists the network entries of adapters[] from derived/network.json, so the capture
-// server stays their only producer.
-func networkAdapters(ev *evidenceView) []any {
-	var out []any
-	for _, id := range networkAdapterOrder {
-		a, found := netfp.Lookup(id)
-		if !found || !a.Enabled {
-			continue
-		}
-		target := networkAdapterTargets[id]
-		var license any
-		if l, ok := spdx[a.SpecLicense]; ok {
-			license = l
-		}
-		entry := object{
-			"id": a.Algo, "fidelity": "A", "layer": "network", "components": object{}, "notes": []string{},
-			"target": object{"service": target[0], "version": a.Algo, "license": license, "source": target[1]},
-			"value":  nil, "missing": []any{},
-		}
-		if v := ev.derived[id]; v != "" {
-			entry["value"] = v
-		} else {
-			entry["missing"] = []any{object{"signal": a.Requires[0], "reason": "unavailable", "detail": "not-collected"}}
-		}
-		out = append(out, entry)
-	}
-	return out
-}
-
-// adaptersLayer orders the client entries, W3's network entries and the models (B before C).
-func adaptersLayer(ev *evidenceView, analysis *analysisView) []any {
-	var clientEntries, models []any
-	for _, e := range list(analysis.adapters, "adapters") {
-		entry, _ := e.(map[string]any)
-		switch entry["layer"] {
-		case "client":
-			clientEntries = append(clientEntries, entry)
-		case "model":
-			models = append(models, entry)
-		}
-	}
-	slices.SortStableFunc(models, func(a, b any) int {
-		fa, _ := a.(map[string]any)["fidelity"].(string)
-		fb, _ := b.(map[string]any)["fidelity"].(string)
-		return strings.Compare(fa, fb)
-	})
-	out := append(append(clientEntries, networkAdapters(ev)...), models...)
-	if len(out) > 64 {
-		out = out[:64]
-	}
-	return out
-}
-
 // ── Report ──────────────────────────────────────────────────────────────────────────────────────
 
 // buildReport assembles the visitor report of a session; ok is false when the session is unknown.
@@ -970,7 +840,7 @@ func (s *Service) buildReport(ctx context.Context, sid, vid string) (object, boo
 		"network": nil, "browser": nil, "verdicts": nil, "uniqueness": nil, "adapters": nil,
 		"storage": state, "evidence": nil,
 	}
-	ev, err := s.evidence(ctx, sid)
+	v, err := s.bundleView(ctx, sid)
 	if err != nil {
 		return nil, false, err
 	}
@@ -978,33 +848,30 @@ func (s *Service) buildReport(ctx context.Context, sid, vid string) (object, boo
 	if err != nil {
 		return nil, false, err
 	}
-	if ev == nil {
+	if v == nil {
 		return report, true, nil
 	}
-	m := ev.manifest
-	report["consentLevel"] = cmp.Or(m.ConsentLevel, "T0")
-	report["registryVersion"] = cmp.Or(m.RegistryVersion, contract.RegistryVersion)
-	if len(m.Files) > 0 {
-		report["evidence"] = object{"merkleRoot": m.MerkleRoot, "files": len(m.Files)}
+	report["consentLevel"] = cmp.Or(v.consentLevel, "T0")
+	report["registryVersion"] = cmp.Or(v.registryVersion, contract.RegistryVersion)
+	if v.files > 0 {
+		report["evidence"] = object{"merkleRoot": v.merkleRoot, "files": v.files}
 	}
-	if len(ev.records) > 0 {
-		report["network"] = s.networkLayer(ev)
+	if v.network != nil {
+		report["network"] = v.network
 	}
-	if len(ev.client) > 0 {
-		report["browser"] = browserLayer(ev, analysis)
+	if v.browser != nil {
+		report["browser"] = v.browserReport(analysis)
 	}
 	algorithms := report["algorithms"].(object)
 	if analysis != nil {
-		if v := sub(analysis.anomalies, "verdicts"); v != nil {
-			report["verdicts"] = v
-			algo, _ := sub(analysis.anomalies, "algorithms")["verdicts"].(string)
-			algorithms["verdicts"] = cmp.Or(algo, "verdicts-v1")
+		if analysis.verdicts != nil {
+			report["verdicts"], algorithms["verdicts"] = analysis.verdicts, analysis.verdictsAlgo
 		}
-		if analysis.hasUniqueness && analysis.uniqueness != nil {
+		if analysis.uniqueness != nil {
 			report["uniqueness"] = analysis.uniqueness
 			algorithms["uniqueness"], algorithms["units"] = "visitor-uniqueness-v1", "units-browser-instance-v1"
 		}
-		report["adapters"] = adaptersLayer(ev, analysis)
+		report["adapters"] = adaptersReport(v, analysis)
 	}
 	return report, true, nil
 }

@@ -20,7 +20,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/nunchi-dev/nunchi/server/internal/ingest/ipintel"
 	"github.com/nunchi-dev/nunchi/server/internal/store"
 )
 
@@ -205,6 +204,8 @@ func (s *Service) handleContribution(w http.ResponseWriter, r *http.Request, sid
 		}
 		vid = visitorID(token)
 	}
+	cookie := s.visitorCookie(r)
+	cookie.Value, cookie.MaxAge = token, int(s.cfg.RetentionContributed.Seconds()) // set or renewed
 	// The visitor's list first: a contribution is never without the handle that withdraws it. An
 	// entry whose contribution then fails names a session outside the dataset, which the list
 	// drops when it is read (earlierContributions).
@@ -213,12 +214,14 @@ func (s *Service) handleContribution(w http.ResponseWriter, r *http.Request, sid
 		return
 	}
 	if err := s.setContribution(ctx, sid, true, vid, choice); err != nil {
-		// Leave no entry for a session that is not in the dataset. One that is stays listed:
-		// the list is the handle that withdraws it.
+		// Leave no entry for a session that is not in the dataset. One that is stays listed, and
+		// its visitor gets the cookie: the two are the handle that withdraws it.
 		if c, cerr := s.st.Contribution(ctx, sid); cerr == nil && !c {
 			if rerr := s.st.RemoveVisitorSession(ctx, vid, sid); rerr != nil {
 				s.log.Warn("drop the list entry of a failed opt-in", "sid", sid, "err", rerr)
 			}
+		} else if cerr == nil && !errors.Is(err, errWithdrawn) && !choice.settle() {
+			http.SetCookie(w, cookie)
 		}
 		if errors.Is(err, errWithdrawn) {
 			s.answerWithdrawn(ctx, w, r, sid)
@@ -242,15 +245,14 @@ func (s *Service) handleContribution(w http.ResponseWriter, r *http.Request, sid
 	}
 	state, stored, err := s.storageState(ctx, sid, vid)
 	if err == nil && !stored {
-		err = errNoSession
+		err = errNoSession // deleted meanwhile
+	} else {
+		http.SetCookie(w, cookie) // the contribution stands, also when its state cannot be read
 	}
 	if err != nil {
 		s.adminErr(w, r, err)
 		return
 	}
-	cookie := s.visitorCookie(r)
-	cookie.Value, cookie.MaxAge = token, int(s.cfg.RetentionContributed.Seconds()) // set or renewed
-	http.SetCookie(w, cookie)
 	writeDemoJSON(w, http.StatusOK, state)
 }
 
@@ -674,60 +676,17 @@ type printOf struct {
 // fingerprint reads the comparable parts of a session's analysis; ok is false while it is not
 // computed.
 func (s *Service) fingerprint(ctx context.Context, sid string) (printOf, bool, error) {
-	var p printOf
 	analysis, err := s.analysisFor(ctx, sid)
-	if err != nil || analysis == nil {
+	if err != nil || analysis == nil || analysis.layers == nil {
+		return printOf{}, false, err
+	}
+	p := printOf{layers: analysis.layers, signals: analysis.signals}
+	v, err := s.bundleView(ctx, sid)
+	if err != nil {
 		return p, false, err
 	}
-	layers := sub(analysis.fingerprints, "layers")
-	if layers == nil {
-		return p, false, nil
-	}
-	p.layers = map[string]store.LayerPrint{}
-	for _, name := range layerNames {
-		l := sub(layers, name)
-		if l == nil {
-			continue
-		}
-		algo, _ := str(l, "algo")
-		lp := store.LayerPrint{Algo: algo, Missing: []string{}}
-		for _, m := range list(l, "missing") {
-			if text, ok := m.(string); ok {
-				lp.Missing = append(lp.Missing, text)
-			} else {
-				data, _ := json.Marshal(m)
-				lp.Missing = append(lp.Missing, string(data))
-			}
-		}
-		slices.Sort(lp.Missing)
-		if v, ok := str(l, "value"); ok {
-			lp.Value = &v
-		}
-		p.layers[name] = lp
-	}
-	p.signals = map[string]store.SignalPrint{}
-	for id, v := range sub(analysis.fingerprints, "signals") {
-		entry, _ := v.(map[string]any)
-		window := sub(entry, "window")
-		hash, hasHash := str(window, "hash")
-		norm, _ := str(window, "norm")
-		version, _ := num(window, "v")
-		if hasHash && window["ok"] != false {
-			p.signals[id] = store.SignalPrint{Hash: hash, Norm: norm, V: int(version)}
-		}
-	}
-	if ev, err := s.evidence(ctx, sid); err != nil {
-		return p, false, err
-	} else if ev != nil {
-		ip := ev.records[ipintel.Signal]
-		p.ip, _ = str(ip, "ip")
-		p.prefix, _ = str(ip, "prefix")
-		if nav, rec, has := ev.clientRaw("env.navigator"); has && rec.OK {
-			p.userAgent, _ = str(nav, "userAgent")
-			uach, _, _ := ev.clientRaw("env.uach")
-			platform, _ := str(uach, "platform")
-			p.os = osFamily(platform, p.userAgent)
-		}
+	if v != nil {
+		p.ip, p.prefix, p.userAgent, p.os = v.ip, v.prefix, v.userAgent, v.os
 	}
 	return p, true, nil
 }
@@ -909,6 +868,11 @@ func (s *Service) signalEntropy(ctx context.Context, os string) map[string]float
 	if err != nil || !ok {
 		return out
 	}
+	leave, err := s.parsing.enter(ctx, s.cfg.Limits.parseWeight(0, int64(len(data))))
+	if err != nil {
+		return out
+	}
+	defer leave()
 	var doc struct {
 		Signals []struct {
 			Signal string `json:"signal"`

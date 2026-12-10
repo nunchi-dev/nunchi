@@ -321,7 +321,7 @@ func TestWorkerSkipsAreNotTheWindows(t *testing.T) {
 		t.Errorf("the next plan asks for %v", next.Collect)
 	}
 	digest, _, _ := h.st.BundleOf(context.Background(), sess.SID)
-	ev, err := h.svc.evidence(context.Background(), sess.SID)
+	ev, err := h.svc.evidence(context.Background(), h.manifest(sess.SID))
 	if err != nil || digest == "" {
 		t.Fatal(digest, err)
 	}

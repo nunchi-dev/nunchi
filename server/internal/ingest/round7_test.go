@@ -71,23 +71,23 @@ func TestInflatedBytesOfANetworkAreBounded(t *testing.T) {
 		return n
 	}
 	const attacker, visitor = "203.0.113.7:4000", "198.51.100.9:4000"
-	zeros := strings.Repeat("0,", mib/2)
+	filler := strings.Repeat("<", mib)
 	for i, tc := range []struct {
 		head   string
 		mib    int
 		status int
 	}{
-		{`{"sid":"` + sess.SID + `","nonce":"n_0123456789abcdef0123456789abcdef","a":[`, 1, http.StatusForbidden},
-		{`{"sid":"` + sess.SID + `","nonce":"` + sess.Nonce + `","a":[`, 0, http.StatusBadRequest},
-		{`{"a":[`, 16, http.StatusTooManyRequests}, // read up to the budget alone
-		{`{"a":[`, 16, http.StatusTooManyRequests},
+		{`{"sid":"` + sess.SID + `","nonce":"n_0123456789abcdef0123456789abcdef","a":"`, 1, http.StatusForbidden},
+		{`{"sid":"` + sess.SID + `","nonce":"` + sess.Nonce + `","a":"`, 0, http.StatusBadRequest},
+		{`{"a":"`, 16, http.StatusTooManyRequests}, // read up to the budget alone
+		{`{"a":"`, 16, http.StatusTooManyRequests},
 	} {
 		before := used("203.0.113.0/24")
 		parts := []string{tc.head}
 		for range tc.mib {
-			parts = append(parts, zeros)
+			parts = append(parts, filler)
 		}
-		body := gzipped(t, append(parts, "0]}")...)
+		body := gzipped(t, append(parts, `"}`)...)
 		rec := post(attacker, body)
 		if rec.Code != tc.status {
 			t.Errorf("body %d = %d %s", i, rec.Code, rec.Body)
@@ -116,11 +116,11 @@ func TestInflatedBytesOfANetworkAreBounded(t *testing.T) {
 		t.Errorf("a minute later = %d %s", rec.Code, rec.Body)
 	}
 	h.svc.cfg.Limits.MaxBody = mib
-	if rec := post(attacker, gzipped(t, zeros, zeros)); rec.Code != http.StatusRequestEntityTooLarge || used("203.0.113.0/24") < mib {
+	if rec := post(attacker, gzipped(t, filler, filler)); rec.Code != http.StatusRequestEntityTooLarge || used("203.0.113.0/24") < mib {
 		t.Errorf("a body over the limit = %d %s, cost %d", rec.Code, rec.Body, used("203.0.113.0/24"))
 	}
-	if DefaultRates().InflatedPerPrefix != 64*mib {
-		t.Error("the default is not 64 MiB")
+	if r := DefaultRates(); r.InflatedPerPrefix != 512*mib || r.ValuesPerPrefix != 4_000_000 {
+		t.Errorf("the defaults are %d bytes and %d values", r.InflatedPerPrefix, r.ValuesPerPrefix)
 	}
 }
 
@@ -215,7 +215,7 @@ func TestPlansListWhatIsImplemented(t *testing.T) {
 		var all contract.CollectionPlan
 		h.do(http.MethodPost, "/plan", body, nil).decode(t, &all)
 		for _, id := range all.Collect {
-			if status[id] != "implemented" && id != "media.ice" {
+			if status[id] != "implemented" && status[id] != "research" && id != "media.ice" { // T4
 				t.Errorf("the plan asks for %s, which is %s", id, status[id])
 			}
 		}
@@ -225,6 +225,14 @@ func TestPlansListWhatIsImplemented(t *testing.T) {
 
 		// A page that runs with a collector list of its own leaves the rest to the next page.
 		p := h.plan(sess.SID, sess.Nonce, "", exampleEnv)
+		for _, id := range p.Collect {
+			if status[id] == "research" {
+				t.Errorf("a T1 plan asks for %s, which is %s", id, status[id])
+			}
+		}
+		if !slices.Contains(all.Collect, "ext.dom-traces") || !slices.Contains(all.Collect, "audio.decode") {
+			t.Errorf("the T4 plan leaves out research signals: %v", all.Collect)
+		}
 		_, stored, raw := h.collect(payload(sess.SID, sess.Nonce, payloadOpts{payloadID: uuid(1), planID: p.PlanID, signals: []string{"env.navigator", "env.screen"}}), nil)
 		if stored.Status != "stored" {
 			t.Fatalf("payload = %s", raw)

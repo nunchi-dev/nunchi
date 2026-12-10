@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"embed"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io/fs"
 	"slices"
@@ -84,14 +85,25 @@ func NewValidator() (*Validator, error) {
 
 // Validate checks a JSON document against the schema with the given id.
 func (v *Validator) Validate(schemaID string, doc []byte) error {
-	value, err := jsonschema.UnmarshalJSON(bytes.NewReader(doc))
+	value, err := decodeRounded(doc)
 	if err != nil {
 		return err
 	}
-	if err := roundNumbers(value); err != nil {
-		return err
-	}
 	return v.ValidateValue(schemaID, value)
+}
+
+// decodeRounded decodes one JSON value, its numbers as roundNumbers leaves them.
+func decodeRounded(text []byte) (any, error) {
+	dec := json.NewDecoder(bytes.NewReader(text))
+	dec.UseNumber()
+	var value any
+	if err := dec.Decode(&value); err != nil {
+		return nil, err
+	}
+	if len(bytes.TrimLeft(text[dec.InputOffset():], " \t\r\n")) > 0 {
+		return nil, errors.New("data follows the JSON value")
+	}
+	return value, roundNumbers(value)
 }
 
 // roundNumbers replaces the numbers of a decoded document by the doubles they mean, in canonical
@@ -136,5 +148,14 @@ func (v *Validator) ValidateValue(schemaID string, value any) error {
 	if !ok {
 		return fmt.Errorf("ingest: unknown schema %s", schemaID)
 	}
-	return sch.Validate(value)
+	err := sch.Validate(value)
+	// One of its errors says enough: there may be one for each value of the document.
+	var first *jsonschema.ValidationError
+	if !errors.As(err, &first) {
+		return err
+	}
+	for len(first.Causes) > 0 {
+		first = first.Causes[0]
+	}
+	return first
 }
