@@ -2,6 +2,7 @@ import { BlobSink } from './blobs.js';
 import { CollectorTimeoutError, toSignalError } from './errors.js';
 import { runKey } from './stable.js';
 import { isTierAllowed } from './tier.js';
+import { timeLimit } from './time-limit.js';
 import type {
   BlobInput,
   CollectEnvironment,
@@ -160,10 +161,10 @@ function collectOnce(
   };
   return new Promise<unknown>((resolve, reject) => {
     const deadline = setUpAt + collector.timeoutMs;
-    const timer = setTimeout(() => {
+    const inTime = timeLimit(collector.timeoutMs, () => {
       controller.abort();
       reject(new CollectorTimeoutError(collector.id, collector.timeoutMs));
-    }, collector.timeoutMs);
+    });
     // collect() starts now, with its time limit. A microtask later, every collector started in
     // the same turn would first do its synchronous work (rendering) on this one's time. The
     // executor turns a synchronous throw into a rejection.
@@ -181,11 +182,11 @@ function collectOnce(
       ),
     ).then(
       (value) => {
-        clearTimeout(timer);
+        inTime();
         resolve(value);
       },
       (error: unknown) => {
-        clearTimeout(timer);
+        inTime();
         reject(error);
       },
     );

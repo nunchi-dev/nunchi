@@ -102,6 +102,51 @@ describe('runCollector', () => {
     expect(report.results.map((result) => result.err)).toEqual([null, null, null]);
   });
 
+  // nunchi-dev/nunchi#59: the overdue timer of the limit ran before the event that the collector
+  // was waiting for, and the result was lost.
+  describe('when the thread was blocked past a time limit', () => {
+    const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+    const blocks = collector({
+      id: 'env.screen',
+      timeoutMs: 5000,
+      collect: async () => {
+        await wait(1);
+        const end = performance.now() + 200;
+        while (performance.now() < end);
+        return 'blocked';
+      },
+    });
+
+    it('keeps a result that needs the event loop once more', async () => {
+      const waits = collector({
+        id: 'env.navigator',
+        timeoutMs: 80,
+        collect: async () => {
+          await wait(30);
+          await wait(5);
+          return 'waited';
+        },
+      });
+      const report = await runCollectors([waits, blocks], options());
+      expect(report.results).toMatchObject([
+        { id: 'env.navigator', ok: true, raw: 'waited' },
+        { id: 'env.screen', ok: true },
+      ]);
+    });
+
+    it('still times out, one short turn later', async () => {
+      const never = collector({ timeoutMs: 80, collect: () => new Promise(() => {}) });
+      const started = performance.now();
+      const report = await runCollectors([never, blocks], options());
+      expect(report.results[0]).toMatchObject({
+        ok: false,
+        timedOut: true,
+        err: { name: 'TimeoutError', message: 'render.canvas2d exceeded 80 ms' },
+      });
+      expect(performance.now() - started).toBeLessThan(500);
+    });
+  });
+
   it('turns synchronous throws and non-Error values into failures', async () => {
     const result = await runCollector(
       collector({
