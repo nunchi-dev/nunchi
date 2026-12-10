@@ -81,6 +81,8 @@ Body `{"contribute": true}` or `{"contribute": false}`, nothing else. Answers th
   - When that hour is already over, an earlier session is deleted at once, within the request. The
     current session is deleted by the next retention sweep (within a minute by default); until
     then the answer shows it, with `retainUntil` at the end of its hour.
+  - An opt-out that overlaps an opt-in of the same visitor wins, whichever was sent first: the
+    opt-in is then answered with a storage state that does not contribute, and sets no cookie.
   - The server withdraws the sessions first and clears the visitor cookie last, so no
     contribution is left without a handle.
   - It needs no live session: a request that carries only a visitor cookie withdraws what that

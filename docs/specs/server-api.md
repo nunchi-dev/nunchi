@@ -14,13 +14,13 @@ error is a problem document ([Errors](#errors)).
 
 ## Collection API
 
-| Endpoint              | Request                                                                                                                                                       | Answers                                                                                                                                                                                                                                                                                                                                       |
-| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `POST /session`       | No body. The session cookie when the page already has a session.                                                                                              | `200 {sid, nonce, nonceExpiresAt, registryVersion, replaced}` with the session cookie ([Sessions](#sessions)); a new session when the cookie's session is full (_Session limits_ below); `403 origin-not-allowed` from a page of another site ([cross-origin requests](#cross-origin-requests)); `429`.                                       |
-| `POST /plan`          | Plan request (`schemas/plan-request.schema.json`, at most 64 KiB, gzip allowed).                                                                              | `200` collection plan; when rate-limited, `200` with `mode: none` and `reason: rate-limited`; `400`; `403 unknown-nonce`; `409 nonce-reused` (a used nonce, or another session's); `413`.                                                                                                                                                     |
-| `POST /collect`       | Collect payload ([collect payload](collect-payload.md)); gzip with `Content-Encoding: gzip`, or detected by its magic bytes, as `sendBeacon` sets no headers. | `200 {status: "stored", payloadId, segment, nonce}`; `200 {status: "duplicate", payloadId, nonce?}`; `400`; `403 unknown-nonce`; `409 nonce-reused`; `413`, also `413 session-full` and `413 too-large` (_Session limits_ below); `404 no-session` (the session was deleted meanwhile); `429` and `503 payload-in-flight` with `Retry-After`. |
-| `PUT /blobs/{sha256}` | The raw bytes of a blob sent with `encoding: upload`, at most 16 MiB, and a [session proof](#blob-uploads).                                                   | `201 {status: "stored", sha256}`; `200 {status: "exists", sha256}`; `400 digest-mismatch`; `400 size-mismatch`; `403 no-session`; `410 upload-closed` (the [upload window](#blob-uploads) is over); `413`; `429` with `Retry-After`.                                                                                                          |
-| `GET /conn`           | None.                                                                                                                                                         | `200`: the decoded captures and fingerprints of the requesting connection, credentials replaced ([Captures and credentials](#captures-and-credentials)). A lab view.                                                                                                                                                                          |
+| Endpoint              | Request                                                                                                                                                       | Answers                                                                                                                                                                                                                                                                                                                                                   |
+| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `POST /session`       | No body. The session cookie when the page already has a session.                                                                                              | `200 {sid, nonce, nonceExpiresAt, registryVersion, replaced}` with the session cookie ([Sessions](#sessions)); a new session when the cookie's session is full (_Session limits_ below); `403 origin-not-allowed` from a page of another site ([cross-origin requests](#cross-origin-requests)); `429`.                                                   |
+| `POST /plan`          | Plan request (`schemas/plan-request.schema.json`, at most 64 KiB, gzip allowed).                                                                              | `200` collection plan; when rate-limited, `200` with `mode: none` and `reason: rate-limited`; `400`; `403 unknown-nonce`; `409 nonce-reused` (a used nonce, or another session's); `413`.                                                                                                                                                                 |
+| `POST /collect`       | Collect payload ([collect payload](collect-payload.md)); gzip with `Content-Encoding: gzip`, or detected by its magic bytes, as `sendBeacon` sets no headers. | `200 {status: "stored", payloadId, segment, nonce}`; `200 {status: "duplicate", payloadId, nonce?}`; `400`; `403 unknown-nonce`; `409 nonce-reused`; `413`, also `413 session-full` and `413 too-large` (_Session limits_ below); `404 no-session` (the session was deleted meanwhile); `429`, `503 payload-in-flight` and `503 busy` with `Retry-After`. |
+| `PUT /blobs/{sha256}` | The raw bytes of a blob sent with `encoding: upload`, at most 16 MiB, and a [session proof](#blob-uploads).                                                   | `201 {status: "stored", sha256}`; `200 {status: "exists", sha256}`; `400 digest-mismatch`; `400 size-mismatch`; `403 no-session`; `410 upload-closed` (the [upload window](#blob-uploads) is over); `413`; `429` with `Retry-After`.                                                                                                                      |
+| `GET /conn`           | None.                                                                                                                                                         | `200`: the decoded captures and fingerprints of the requesting connection, credentials replaced ([Captures and credentials](#captures-and-credentials)). A lab view.                                                                                                                                                                                      |
 
 - **Text.** Bodies must be I-JSON: valid UTF-8, and no unpaired surrogate escape such as `\ud800`.
   Arrays and objects nest at most 56 levels deep (`[]` is one level), so that the documents that
@@ -69,8 +69,9 @@ error is a problem document ([Errors](#errors)).
     contributed it; lab and synthetic sessions as configured) and stays full. Its other pages and
     kept payloads still name it: their payloads get `413 session-full` and move to the new
     session in the same way ([collect payload](collect-payload.md#limits)). What it holds is
-    sealed and analysed as usual. `/plan` with its open nonce still gets a plan, and the payload
-    that follows gets `413 session-full`.
+    sealed and analysed as usual. `/plan` with its open nonce still gets a plan, a full one, and
+    the payload that follows gets `413 session-full`: it moves to a session that holds nothing
+    yet ([deduplication](dedup.md#1-collection-plan)).
   - The cookie of the new session counts as the cookie of each session that it replaced, since no
     browser holds theirs any more. A late payload of a closed nonce ([Nonces](#nonces)) therefore
     reaches the `413` and moves, and an upload that names a replaced session with `Nunchi-Sid` is
@@ -100,12 +101,16 @@ error is a problem document ([Errors](#errors)).
   these, uploads and probes cause wait for the next hour. The session limits bound one session;
   this bounds what the sessions of one network add up to. Opting out of a session that is not
   contributed changes nothing.
+- **Parsing.** A body is far cheaper to send than to parse, so a payload is parsed only when its
+  nonce was issued to its `sid`, and within the session's payload rate: before that, only the two
+  are read from it. The server parses at most 32 MiB of payloads at once. One that waits for more
+  than ten seconds gets `503 busy`.
 - **Reseals.** A payload reseals its session at once. So does the first `POST /session` of a
   session in a minute that shows something new, such as a connection; the reseal sweep seals what
   the others show, within about a minute.
 - **Plans.**
-  - A plan looks at its own session alone: a new session gets a full plan, whatever the same
-    browser delivered before ([deduplication](dedup.md#1-collection-plan)). `lastPlanId` links
+  - A plan looks at its own session alone: a session without a `full` payload gets a full plan,
+    whatever the same browser delivered before ([deduplication](dedup.md#1-collection-plan)). `lastPlanId` links
     nothing. A `planId` is public anyway: every payload and manifest carries one.
   - A failed or timed-out result leaves its signal due for the next plan.
 - **Duplicates.** Each `(sid, payloadId)` is stored once. A repeated send answers `200 duplicate`
@@ -330,8 +335,10 @@ such request, in two cases:
   visitor's session. From an `Origin` that is neither listed nor the API's own, it is answered
   `403 origin-not-allowed` and sets no cookie. Without an `Origin` it is answered as usual.
 - The late payload of a nonce that the server closed needs a listed `Origin` as well as the cookie
-  ([Nonces](#nonces)): bundles name that nonce. Any other payload's nonce is one that only the
-  visitor's own pages can have read.
+  ([Nonces](#nonces)): bundles name that nonce. No page of another site can read any other
+  nonce. Whoever sees the visitor's DNS or TURN traffic can, while it is open: the resolver probe's
+  host name and the TURN user name carry it ([deduplication](dedup.md#probe-parameters)). With the
+  session's public `sid`, such an observer could add a payload to the visit.
 
 **Demo API**: the headers of [cross-origin use](demo-api.md#cross-origin-use-csrf-and-csp). `PUT`,
 `POST` and `DELETE` require an allowed `Origin` and `Content-Type: application/json`.
@@ -496,7 +503,9 @@ that a budget refused) retires the analysis:
   period, so a restart with in-memory state loses no kept bundle.
 - **Ordering.** A deletion wins against writes that were in flight. A payload whose session was
   deleted while it was on its way is not stored (`404 no-session`), and nothing recreates a deleted
-  session's bundle. The sweep reads a session's retention again just before it deletes, so an
+  session's bundle. A deletion that fails half-way (a `5xx`) has begun nonetheless: nothing more
+  is stored for the session, and the next sweep, `DELETE /v1/report` or `POST /session` with its
+  cookie deletes the rest. The sweep reads a session's retention again just before it deletes, so an
   opt-in that lands meanwhile keeps the session.
 
 ## Values without a source yet
@@ -515,4 +524,4 @@ Some report values need curated reference tables, which are planned after milest
 Every API answers errors as problem details (RFC 9457, `application/problem+json`) with `type`
 (`about:blank`), `title`, `status` and `detail`. They also carry `code`, a stable lowercase id such
 as `nonce-reused` or `bundle-changed` that clients may key on; `detail` is for people. A `429` and
-a `503 payload-in-flight` carry `Retry-After` in seconds.
+a `503` carry `Retry-After` in seconds.

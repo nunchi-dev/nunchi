@@ -30,10 +30,13 @@ Schemas: [`plan-request`](../../schemas/plan-request.schema.json) and
 | `heartbeat` | `fresh`                      | Send a payload without signals (records the visit) |
 | `none`      | `rate-limited`               | Send nothing                                       |
 
-A session that has stored nothing yet always gets `full` with reason `new-browser`, whatever the
-same browser delivered in an earlier one: a plan that skipped those signals would leave the new
-bundle without a fingerprint, a report or anything to match. `lastPlanId` links nothing to an
-earlier session. Layers 4 and 5 remove the duplicates across visits.
+A session that has stored no `full` payload yet always gets `full` with reason `new-browser`,
+whatever the same browser delivered in an earlier one: a plan that skipped those signals would
+leave the new bundle without a fingerprint, a report or anything to match. A heartbeat or a delta
+that a full session passed on to it changes nothing in that. A
+[full session](collect-payload.md#limits) gets the same plan, since the payload of the run goes to
+a new session. `lastPlanId` links nothing to an earlier session. Layers 4 and 5 remove the
+duplicates across visits.
 
 4. The SDK runs its collectors with `only = plan.collect` (`RunOptions.only`); collectors outside
    the plan are skipped with reason `plan`. The payload carries `mode`, `planId` and `envDigest`.
@@ -147,9 +150,12 @@ applies. A visit lasts an hour, so the intervals matter only for lab sessions, w
 | `M`       | every 7 days, or earlier when `envDigest` changes  |
 | `V`       | once per session                                   |
 
-The main run's `full` payload names every signal that its SDK collects at the consented tier, as a
-result or in `skipped`. The server takes a signal that it does not name as one the SDK has no
-collector for, and later plans of the session do not ask for it.
+The payload of a run names every signal that its plan asked for and its SDK collects, as a result
+or in `skipped`. The server takes a signal that it does not name as one the SDK has no collector
+for, and later plans of the session do not ask for it. This holds for the payload that uses the
+nonce of the plan request, whatever the plan's `mode`; a follow-up payload that names the same
+`planId` says nothing about the others. A `full` payload without a plan names everything that its
+SDK collects at the consented tier.
 
 Passive signals (`server` or `css` contexts only) are captured whenever traffic arrives; layer 4
 deduplicates them. A signal is also collected again when its registry `version` changes (its raw
