@@ -23,8 +23,10 @@ export function testContext(
   global: object,
   options: FakeEnvironmentOptions & {
     readonly consentTier?: Tier;
+    readonly grantedPermissions?: readonly string[];
     readonly context?: ExecContext;
     readonly signal?: AbortSignal;
+    readonly deadline?: number;
   } = {},
 ): CollectContext & {
   attachBlob(blob: { mediaType: string; data: ArrayBuffer | ArrayBufferView }): Promise<string>;
@@ -35,7 +37,9 @@ export function testContext(
     env: fakeEnvironment(global, options),
     context: options.context ?? 'window',
     consentTier: options.consentTier ?? 'T1',
+    grantedPermissions: options.grantedPermissions ?? [],
     signal: options.signal ?? new AbortController().signal,
+    deadline: options.deadline ?? Number.POSITIVE_INFINITY,
     async attachBlob({ mediaType, data }) {
       const bytes = bytesOf(data).slice();
       const ref = toHex(sha256(bytes));

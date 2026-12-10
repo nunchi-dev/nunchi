@@ -8,9 +8,33 @@
     "audio.offline.compressor",
     "render.webgpu",
     "hw.generic-sensors",
-    "hw.geolocation"
+    "hw.geolocation",
+    "media.ice",
+    "net.dns.resolver"
   ],
   "issuedAt": "2026-12-02T09:14:59.900Z",
   "expiresAt": "2026-12-02T09:19:59.900Z",
-  "lockTtlMs": 15000
+  "lockTtlMs": 15000,
+  "probes": {
+    "iceServers": [
+      {
+        "urls": [
+          "stun:stun-a.probe.example.com:3478",
+          "stun:stun-a.probe.example.com:3479",
+          "stun:stun-b.probe.example.com:3478"
+        ]
+      },
+      {
+        "urls": [
+          "turn:stun-a.probe.example.com:3478?transport=udp",
+          "turn:stun-a.probe.example.com:3479?transport=udp",
+          "turn:stun-b.probe.example.com:3478?transport=udp"
+        ],
+        "username": "1796203499:n_3b7e19c25d4f8a60",
+        "credential": "8cwsyzdaStqcNtP2I8TQ4jxhMis="
+      }
+    ],
+    "resolverProbeUrl": "https://n-3b7e19c25d4f8a60-qbz3kfm7xw2pdj4a.r.probe.example.com/r.gif?t=h5ry2nw7kd3mq6vb",
+    "cssProbeStylesheetUrl": "cp/n_3b7e19c25d4f8a60-hw5tdx2kcm4pr7nb/1/s.css"
+  }
 }
