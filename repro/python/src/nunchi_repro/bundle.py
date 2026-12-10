@@ -15,6 +15,7 @@ import stat
 from collections.abc import Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field
+from functools import cached_property
 from pathlib import Path
 from typing import Any, BinaryIO
 
@@ -176,6 +177,14 @@ def check_json_size(size: int, source: str) -> None:
             f"{source}: {size} bytes, more than the {MAX_JSON_FILE_BYTES} bytes a bundle JSON "
             "file may hold"
         )
+
+
+def _size_limit(path: str, role: str) -> int:
+    """The most bytes a listed file may hold to be read: what a client blob may hold, whether the
+    path or the role says it is one (a manifest can pair them freely), and for any other file
+    what the largest of them, a JSON file, may hold."""
+    blob = role == "client-blob" or path.startswith(BLOBS_DIR)
+    return MAX_BLOB_BYTES if blob else MAX_JSON_FILE_BYTES
 
 
 class NotRegularFileError(BundleError):
@@ -624,8 +633,9 @@ class Bundle:
     def session_id(self) -> str:
         return str(self.manifest["sessionId"])
 
-    @property
+    @cached_property
     def file_entries(self) -> dict[str, dict[str, Any]]:
+        """The manifest's file entries by path, built once: a manifest can list half a million."""
         return {entry["path"]: entry for entry in self.manifest["files"]}
 
     def has(self, path: str) -> bool:
@@ -638,29 +648,36 @@ class Bundle:
         return self.root / path
 
     def read(self, path: str) -> bytes:
-        """Reads a listed file: a regular file of the size its manifest entry gives, and for a
-        client blob at most MAX_BLOB_BYTES. No more than that size and one byte is read, so a file
-        that reports size 0 and keeps returning data (procfs), or a large sparse file, cannot
-        exhaust memory. Unlisted paths are refused: the manifest is the bundle."""
+        """Reads a listed file whole, as :meth:`chunks` yields it."""
+        return b"".join(self.chunks(path))
+
+    def chunks(self, path: str) -> Iterator[bytes]:
+        """Yields a listed file in pieces of at most 1 MiB: a regular file of the size its manifest
+        entry gives, which is at most 16 MiB for a client blob and 64 MiB for any other file. No
+        more than that size and one byte is read, so a file that reports size 0 and keeps
+        returning data (procfs), or a large sparse file, cannot exhaust memory. Unlisted paths
+        are refused: the manifest is the bundle."""
         target = self._listed(path)
         entry = self.file_entries[path]
         expected = entry["bytes"]
-        if entry["role"] == "client-blob" and expected > MAX_BLOB_BYTES:
-            raise BundleError(
-                f"{path}: {expected} bytes, more than the {MAX_BLOB_BYTES} a client blob may hold"
-            )
+        limit = _size_limit(path, entry["role"])
+        if expected > limit:
+            kind = "client blob" if limit == MAX_BLOB_BYTES else "file of a bundle"
+            raise BundleError(f"{path}: {expected} bytes, more than the {limit} a {kind} may hold")
+        left = expected + 1
         try:
             with open_regular(target, path) as (file, size):
                 if size != expected:
                     raise BundleError(f"{path}: {size} bytes, manifest {expected}")
-                data = file.read(expected + 1)
+                while left and (chunk := file.read(min(1 << 20, left))):
+                    left -= len(chunk)
+                    yield chunk
         except (FileNotFoundError, NotADirectoryError) as error:
             raise BundleError(f"{path}: listed but not present") from error
         except OSError as error:
             raise UnreadableFileError(f"{path}: {error.strerror or error}") from error
-        if len(data) != expected:
-            raise BundleError(f"{path}: {len(data)} bytes read, manifest {expected}")
-        return data
+        if left != 1:
+            raise BundleError(f"{path}: {expected + 1 - left} bytes read, manifest {expected}")
 
     def read_document(self, path: str) -> bytes:
         """Reads a listed JSON or JSON Lines file of the bundle's writers (a record file or a
@@ -941,6 +958,11 @@ class BundleWriter:
 
     def manifest(self) -> dict[str, Any]:
         files = self.file_list()
+        held = {
+            path.removeprefix(BLOBS_DIR).partition(".")[0]
+            for path in self._files
+            if path.startswith(BLOBS_DIR)
+        }
         if not files:
             raise BundleError("a bundle needs at least one file")
         if self.origin == "visitor" and self.retain_until is None:
@@ -970,9 +992,7 @@ class BundleWriter:
             "grantedPermissions": list(self.granted_permissions) or None,
             "files": files,
             "missingBlobs": [
-                self.missing_blobs[digest]
-                for digest in sorted(self.missing_blobs)
-                if not any(path.startswith(f"{BLOBS_DIR}{digest}.") for path in self._files)
+                self.missing_blobs[digest] for digest in sorted(self.missing_blobs.keys() - held)
             ]
             or None,
         }

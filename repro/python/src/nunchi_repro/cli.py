@@ -41,7 +41,7 @@ from nunchi_repro.runner.host import (
     sdk_payload,
 )
 from nunchi_repro.simulate import CohortSpec, SimulationError, generate
-from nunchi_repro.terminal import printable
+from nunchi_repro.terminal import printable, printable_lines
 
 EXIT_OK, EXIT_MISMATCH, EXIT_ERROR = 0, 1, 2
 SDK_PROBE = {"kind": "sdk", "name": "sdk", "contexts": ["window", "worker"], "consentTier": "T1"}
@@ -511,10 +511,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
         return int(args.func(args))
+    except RunnerError as error:  # what the Docker build or the driver printed, in its lines
+        print(f"nunchi: error: {printable_lines(str(error))}", file=sys.stderr)
+        return EXIT_ERROR
     except (
         BundleError,
         EnvSpecError,
-        RunnerError,
         GoldenError,
         ProbeError,
         SimulationError,
