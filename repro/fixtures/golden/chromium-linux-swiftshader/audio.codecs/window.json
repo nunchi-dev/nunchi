@@ -1,0 +1,145 @@
+{
+  "fixtureVersion": 1,
+  "signal": "audio.codecs",
+  "ctx": "window",
+  "sha256": "8bd22bd7a6500517a20b860450161c6f5a69e6948b0d05ed63dc75a68158f5f9",
+  "record": {
+    "v": 1,
+    "ok": true,
+    "err": null,
+    "raw": {
+      "canPlayType": {
+        "audio/mpeg": "probably",
+        "audio/mp4; codecs=\"mp4a.40.2\"": "probably",
+        "audio/mp4; codecs=\"mp4a.40.5\"": "probably",
+        "audio/mp4; codecs=\"mp4a.40.29\"": "probably",
+        "audio/mp4; codecs=\"mp4a.69\"": "probably",
+        "audio/mp4; codecs=\"mp4a.6B\"": "probably",
+        "audio/aac": "probably",
+        "audio/x-m4a": "maybe",
+        "audio/webm; codecs=\"opus\"": "probably",
+        "audio/ogg; codecs=\"opus\"": "probably",
+        "audio/mp4; codecs=\"opus\"": "probably",
+        "audio/webm; codecs=\"vorbis\"": "probably",
+        "audio/ogg; codecs=\"vorbis\"": "probably",
+        "audio/flac": "probably",
+        "audio/ogg; codecs=\"flac\"": "probably",
+        "audio/mp4; codecs=\"flac\"": "probably",
+        "audio/wav; codecs=\"1\"": "probably",
+        "audio/mp4; codecs=\"alac\"": "",
+        "audio/mp4; codecs=\"ac-3\"": "",
+        "audio/mp4; codecs=\"ec-3\"": "",
+        "audio/mp4; codecs=\"ac-4\"": "",
+        "audio/mp4; codecs=\"dtsc\"": "",
+        "audio/mp4; codecs=\"dtse\"": "",
+        "audio/mp4; codecs=\"dtsx\"": "",
+        "audio/mp4; codecs=\"mhm1.0x0D\"": "",
+        "audio/3gpp": "",
+        "audio/amr": ""
+      },
+      "mediaSource": {
+        "audio/mpeg": true,
+        "audio/mp4; codecs=\"mp4a.40.2\"": true,
+        "audio/mp4; codecs=\"mp4a.40.5\"": true,
+        "audio/mp4; codecs=\"mp4a.40.29\"": true,
+        "audio/mp4; codecs=\"mp4a.69\"": false,
+        "audio/mp4; codecs=\"mp4a.6B\"": false,
+        "audio/aac": true,
+        "audio/x-m4a": false,
+        "audio/webm; codecs=\"opus\"": true,
+        "audio/ogg; codecs=\"opus\"": false,
+        "audio/mp4; codecs=\"opus\"": true,
+        "audio/webm; codecs=\"vorbis\"": true,
+        "audio/ogg; codecs=\"vorbis\"": false,
+        "audio/flac": false,
+        "audio/ogg; codecs=\"flac\"": false,
+        "audio/mp4; codecs=\"flac\"": true,
+        "audio/wav; codecs=\"1\"": false,
+        "audio/mp4; codecs=\"alac\"": false,
+        "audio/mp4; codecs=\"ac-3\"": false,
+        "audio/mp4; codecs=\"ec-3\"": false,
+        "audio/mp4; codecs=\"ac-4\"": false,
+        "audio/mp4; codecs=\"dtsc\"": false,
+        "audio/mp4; codecs=\"dtse\"": false,
+        "audio/mp4; codecs=\"dtsx\"": false,
+        "audio/mp4; codecs=\"mhm1.0x0D\"": false,
+        "audio/3gpp": false,
+        "audio/amr": false
+      },
+      "managedMediaSource": null,
+      "decodingInfo": [
+        {
+          "label": "aac-lc-2ch",
+          "supported": true,
+          "smooth": true,
+          "powerEfficient": true,
+          "error": null
+        },
+        {
+          "label": "he-aac-2ch",
+          "supported": true,
+          "smooth": true,
+          "powerEfficient": true,
+          "error": null
+        },
+        {
+          "label": "opus-2ch",
+          "supported": true,
+          "smooth": true,
+          "powerEfficient": true,
+          "error": null
+        },
+        {
+          "label": "flac-2ch",
+          "supported": true,
+          "smooth": true,
+          "powerEfficient": true,
+          "error": null
+        },
+        {
+          "label": "ac3-6ch",
+          "supported": false,
+          "smooth": false,
+          "powerEfficient": false,
+          "error": null
+        },
+        {
+          "label": "eac3-6ch",
+          "supported": false,
+          "smooth": false,
+          "powerEfficient": false,
+          "error": null
+        },
+        {
+          "label": "eac3-6ch-spatial",
+          "supported": false,
+          "smooth": false,
+          "powerEfficient": false,
+          "error": null
+        },
+        {
+          "label": "ac4-6ch-spatial",
+          "supported": false,
+          "smooth": false,
+          "powerEfficient": false,
+          "error": null
+        },
+        {
+          "label": "dtsx-8ch-spatial",
+          "supported": false,
+          "smooth": false,
+          "powerEfficient": false,
+          "error": null
+        },
+        {
+          "label": "mpegh-spatial",
+          "supported": false,
+          "smooth": false,
+          "powerEfficient": false,
+          "error": null
+        }
+      ]
+    },
+    "runs": 1
+  }
+}

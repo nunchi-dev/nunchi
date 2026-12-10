@@ -1,0 +1,203 @@
+{
+  "fixtureVersion": 1,
+  "signal": "env.permissions",
+  "ctx": "window",
+  "sha256": "5aa0e7dc0a8d0c0248679f51f5ff8eb0f13126ca0a483bca451f0bd8e42b8ded",
+  "record": {
+    "v": 1,
+    "ok": true,
+    "err": null,
+    "raw": {
+      "entries": [
+        {
+          "name": "accelerometer",
+          "state": "granted",
+          "error": null
+        },
+        {
+          "name": "ambient-light-sensor",
+          "state": null,
+          "error": {
+            "name": "TypeError",
+            "message": "Failed to execute 'query' on 'Permissions': GenericSensorExtraClasses flag is not enabled."
+          }
+        },
+        {
+          "name": "background-fetch",
+          "state": "granted",
+          "error": null
+        },
+        {
+          "name": "background-sync",
+          "state": "granted",
+          "error": null
+        },
+        {
+          "name": "bluetooth",
+          "state": null,
+          "error": {
+            "name": "TypeError",
+            "message": "Failed to execute 'query' on 'Permissions': Failed to read the 'name' property from 'PermissionDescriptor': The provided value 'bluetooth' is not a valid enum value of type PermissionName."
+          }
+        },
+        {
+          "name": "camera",
+          "state": "prompt",
+          "error": null
+        },
+        {
+          "name": "captured-surface-control",
+          "state": "prompt",
+          "error": null
+        },
+        {
+          "name": "clipboard-read",
+          "state": "prompt",
+          "error": null
+        },
+        {
+          "name": "clipboard-write",
+          "state": "granted",
+          "error": null
+        },
+        {
+          "name": "display-capture",
+          "state": "prompt",
+          "error": null
+        },
+        {
+          "name": "fullscreen",
+          "state": null,
+          "error": {
+            "name": "TypeError",
+            "message": "Failed to execute 'query' on 'Permissions': Fullscreen Permission only supports allowWithoutGesture:true."
+          }
+        },
+        {
+          "name": "geolocation",
+          "state": "prompt",
+          "error": null
+        },
+        {
+          "name": "gyroscope",
+          "state": "granted",
+          "error": null
+        },
+        {
+          "name": "idle-detection",
+          "state": "prompt",
+          "error": null
+        },
+        {
+          "name": "keyboard-lock",
+          "state": "granted",
+          "error": null
+        },
+        {
+          "name": "local-fonts",
+          "state": "prompt",
+          "error": null
+        },
+        {
+          "name": "local-network-access",
+          "state": "prompt",
+          "error": null
+        },
+        {
+          "name": "magnetometer",
+          "state": "granted",
+          "error": null
+        },
+        {
+          "name": "microphone",
+          "state": "prompt",
+          "error": null
+        },
+        {
+          "name": "midi",
+          "state": "prompt",
+          "error": null
+        },
+        {
+          "name": "nfc",
+          "state": null,
+          "error": {
+            "name": "TypeError",
+            "message": "Failed to execute 'query' on 'Permissions': Web NFC is not enabled."
+          }
+        },
+        {
+          "name": "notifications",
+          "state": "prompt",
+          "error": null
+        },
+        {
+          "name": "payment-handler",
+          "state": "granted",
+          "error": null
+        },
+        {
+          "name": "periodic-background-sync",
+          "state": "denied",
+          "error": null
+        },
+        {
+          "name": "persistent-storage",
+          "state": "prompt",
+          "error": null
+        },
+        {
+          "name": "pointer-lock",
+          "state": "granted",
+          "error": null
+        },
+        {
+          "name": "push",
+          "state": "prompt",
+          "error": null
+        },
+        {
+          "name": "screen-wake-lock",
+          "state": "granted",
+          "error": null
+        },
+        {
+          "name": "speaker-selection",
+          "state": null,
+          "error": {
+            "name": "TypeError",
+            "message": "Failed to execute 'query' on 'Permissions': The Speaker Selection API is not enabled."
+          }
+        },
+        {
+          "name": "storage-access",
+          "state": "granted",
+          "error": null
+        },
+        {
+          "name": "system-wake-lock",
+          "state": null,
+          "error": {
+            "name": "TypeError",
+            "message": "Failed to execute 'query' on 'Permissions': System Wake Lock is not enabled."
+          }
+        },
+        {
+          "name": "window-management",
+          "state": "prompt",
+          "error": null
+        },
+        {
+          "name": "xr-spatial-tracking",
+          "state": null,
+          "error": {
+            "name": "TypeError",
+            "message": "Failed to execute 'query' on 'Permissions': Failed to read the 'name' property from 'PermissionDescriptor': The provided value 'xr-spatial-tracking' is not a valid enum value of type PermissionName."
+          }
+        }
+      ],
+      "notificationPermission": "default"
+    },
+    "runs": 1
+  }
+}

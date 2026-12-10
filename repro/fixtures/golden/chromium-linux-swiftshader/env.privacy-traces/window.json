@@ -1,0 +1,27 @@
+{
+  "fixtureVersion": 1,
+  "signal": "env.privacy-traces",
+  "ctx": "window",
+  "sha256": "3ff7f4f777c2262d226ad23ee5dec0bb11232030359adbaf74a610cac3797d14",
+  "record": {
+    "v": 1,
+    "ok": true,
+    "err": null,
+    "raw": {
+      "brave": false,
+      "isBrave": null,
+      "globalPrivacyControl": null,
+      "doNotTrack": null,
+      "windowDoNotTrack": null,
+      "cookieEnabled": true,
+      "cookieWriteTest": true,
+      "attributionSourceId": null,
+      "framed": false,
+      "crossOriginAncestor": false,
+      "privateMode": null,
+      "hasStorageAccess": true,
+      "storageAccessError": null
+    },
+    "runs": 1
+  }
+}

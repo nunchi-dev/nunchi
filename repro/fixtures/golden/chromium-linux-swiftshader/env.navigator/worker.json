@@ -1,0 +1,57 @@
+{
+  "fixtureVersion": 1,
+  "signal": "env.navigator",
+  "ctx": "worker",
+  "sha256": "4e4ae89d9d75f81661e0419593ca34552c691d95f01fde5fb32b8548327ba328",
+  "record": {
+    "v": 2,
+    "ok": true,
+    "err": null,
+    "raw": {
+      "userAgent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/159.0.0.0 Safari/537.36",
+      "appVersion": "5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/159.0.0.0 Safari/537.36",
+      "platform": "Linux x86_64",
+      "vendor": {
+        "$js": "undefined"
+      },
+      "vendorSub": {
+        "$js": "undefined"
+      },
+      "product": "Gecko",
+      "productSub": {
+        "$js": "undefined"
+      },
+      "javaEnabled": null,
+      "language": "en-US",
+      "languages": [
+        "en-US"
+      ],
+      "userLanguage": {
+        "$js": "undefined"
+      },
+      "browserLanguage": {
+        "$js": "undefined"
+      },
+      "systemLanguage": {
+        "$js": "undefined"
+      },
+      "oscpu": {
+        "$js": "undefined"
+      },
+      "cpuClass": {
+        "$js": "undefined"
+      },
+      "cookieEnabled": null,
+      "pdfViewerEnabled": null,
+      "doNotTrack": {
+        "$js": "undefined"
+      },
+      "globalPrivacyControl": null,
+      "webdriver": null,
+      "plugins": null,
+      "mimeTypes": null,
+      "onLine": false
+    },
+    "runs": 1
+  }
+}

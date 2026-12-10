@@ -1,0 +1,56 @@
+{
+  "fixtureVersion": 1,
+  "signal": "hw.generic-sensors",
+  "ctx": "window",
+  "sha256": "70f1ac445a54e21e4f66ef1fd83fa4b154fea147dc1ca1920907ed329cbae7a9",
+  "record": {
+    "v": 1,
+    "ok": true,
+    "err": null,
+    "raw": {
+      "sensors": [
+        {
+          "sensor": "Accelerometer",
+          "present": true,
+          "policyAllowed": true
+        },
+        {
+          "sensor": "LinearAccelerationSensor",
+          "present": true,
+          "policyAllowed": true
+        },
+        {
+          "sensor": "GravitySensor",
+          "present": true,
+          "policyAllowed": true
+        },
+        {
+          "sensor": "Gyroscope",
+          "present": true,
+          "policyAllowed": true
+        },
+        {
+          "sensor": "AbsoluteOrientationSensor",
+          "present": true,
+          "policyAllowed": true
+        },
+        {
+          "sensor": "RelativeOrientationSensor",
+          "present": true,
+          "policyAllowed": true
+        },
+        {
+          "sensor": "Magnetometer",
+          "present": false,
+          "policyAllowed": null
+        },
+        {
+          "sensor": "AmbientLightSensor",
+          "present": false,
+          "policyAllowed": null
+        }
+      ]
+    },
+    "runs": 1
+  }
+}

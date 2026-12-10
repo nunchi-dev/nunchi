@@ -1,0 +1,89 @@
+{
+  "fixtureVersion": 1,
+  "signal": "env.intl",
+  "ctx": "window",
+  "sha256": "63ccfeadb6a8162e8feefc94b53bcfd39239eaf55cf058a286b917a281b992bd",
+  "record": {
+    "v": 1,
+    "ok": true,
+    "err": null,
+    "raw": {
+      "intl": true,
+      "dateTimeFormat": true,
+      "timeZone": "UTC",
+      "locale": "en-US",
+      "calendar": "gregory",
+      "numberingSystem": "latn",
+      "hourCycle": "h12",
+      "hour12": true,
+      "numberFormat": {
+        "locale": "en-US",
+        "numberingSystem": "latn",
+        "style": "decimal",
+        "minimumIntegerDigits": 1,
+        "minimumFractionDigits": 0,
+        "maximumFractionDigits": 3,
+        "useGrouping": "auto",
+        "notation": "standard",
+        "signDisplay": "auto",
+        "roundingIncrement": 1,
+        "roundingMode": "halfExpand",
+        "roundingPriority": "auto",
+        "trailingZeroDisplay": "auto"
+      },
+      "collator": {
+        "locale": "en-US",
+        "usage": "sort",
+        "sensitivity": "variant",
+        "ignorePunctuation": false,
+        "collation": "default",
+        "numeric": false,
+        "caseFirst": "false"
+      },
+      "timezoneOffsetJanuary": 0,
+      "timezoneOffsetJuly": 0,
+      "supportedValuesCount": {
+        "calendar": 18,
+        "collation": 10,
+        "currency": 159,
+        "numberingSystem": 78,
+        "timeZone": 418,
+        "unit": 45
+      },
+      "samples": {
+        "dateFullUtc": "Friday, January 2, 2026 at 3:04:05 AM Coordinated Universal Time",
+        "dateDefault": "1/2/2026, 3:04:05 AM",
+        "dateString": "Fri Jan 02 2026 03:04:05 GMT+0000 (Coordinated Universal Time)",
+        "number": "1,234,567.891",
+        "currency": "€1,234,567.89",
+        "compact": "1.2M",
+        "percent": "26%",
+        "relativeTime": "yesterday",
+        "list": "a, b, and c",
+        "pluralOrdinal": "one,two,few,other,other,two",
+        "displayRegion": "South Korea",
+        "displayLanguage": "Korean"
+      },
+      "localeSort": [
+        "_",
+        "1",
+        "a",
+        "A",
+        "ä",
+        "æ",
+        "b",
+        "e",
+        "é",
+        "ø",
+        "ss",
+        "ß",
+        "z",
+        "Z",
+        "ㄱ",
+        "가",
+        "漢"
+      ]
+    },
+    "runs": 1
+  }
+}
