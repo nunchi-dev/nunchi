@@ -31,6 +31,7 @@ __all__ = [
     "BundleError",
     "BundleWriter",
     "NotRegularFileError",
+    "OutOfMemoryError",
     "Problem",
     "UnreadableFileError",
     "VerifyReport",
@@ -199,6 +200,11 @@ class UnreadableFileError(BundleError):
     unreadable-file, as nunchi-replay does."""
 
 
+class OutOfMemoryError(BundleError):
+    """A bundle file that there is not enough memory to read. That says something about the
+    machine and nothing about the bundle, so verify reports no problem for it and raises."""
+
+
 # A FIFO is opened without blocking, so that it is refused at once instead of waiting for a writer;
 # O_NONBLOCK does not change how a regular file reads.
 _OPEN_FLAGS = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NONBLOCK", 0)
@@ -237,7 +243,7 @@ def _within_memory(source: str) -> Iterator[None]:
     try:
         yield
     except MemoryError as error:
-        raise BundleError(f"{source}: not enough memory to read it") from error
+        raise OutOfMemoryError(f"{source}: not enough memory to read it") from error
 
 
 def _read_document(path: Path, source: str) -> bytes:
@@ -898,6 +904,8 @@ class Bundle:
         for path in envelopes:
             try:
                 declared = _declared_blobs(self.read_document(path), path)
+            except OutOfMemoryError:
+                raise
             except ValueError as error:
                 yield Problem("bad-payload", path, str(error).removeprefix(f"{path}: "))
                 continue

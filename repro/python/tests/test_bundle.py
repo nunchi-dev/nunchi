@@ -34,6 +34,7 @@ from nunchi_repro.bundle import (
     Bundle,
     BundleError,
     BundleWriter,
+    OutOfMemoryError,
     client_part,
     is_payload_id,
     key_id,
@@ -903,23 +904,23 @@ def test_running_out_of_memory_is_reported(write_bundle, monkeypatch) -> None:
 
     with monkeypatch.context() as patch:
         patch.setattr(bundle_module.json, "loads", exhausted)
-        with pytest.raises(BundleError, match=f"{signals}:1: not enough memory to read it"):
+        with pytest.raises(OutOfMemoryError, match=f"{signals}:1: not enough memory to read it"):
             bundle.signal_records()
-        with pytest.raises(BundleError, match=f"{envelope}: not enough memory to read it"):
-            bundle.payloads()
-        (problem,) = bundle.verify().problems
-        assert str(problem) == f"bad-payload: {envelope}: not enough memory to read it"
+        # repro-core-r9-1: verify raises as well. Nothing is wrong with the bundle.
+        for read in (bundle.payloads, bundle.verify):
+            with pytest.raises(OutOfMemoryError, match=f"{envelope}: not enough memory to read it"):
+                read()
     with monkeypatch.context() as patch:
         patch.setattr(Bundle, "chunks", exhausted)
-        with pytest.raises(BundleError, match=f"{signals}: not enough memory to read it"):
+        with pytest.raises(OutOfMemoryError, match=f"{signals}: not enough memory to read it"):
             bundle.read(signals)
     with monkeypatch.context() as patch:
         patch.setattr(bundle_module, "canonical_bytes", exhausted)
-        with pytest.raises(BundleError, match="x: not enough memory to read it"):
+        with pytest.raises(OutOfMemoryError, match="x: not enough memory to read it"):
             bundle_module._declared_blobs(b"{}", "x")
     with monkeypatch.context() as patch:
         patch.setattr(bundle_module, "check_json_size", exhausted)
-        with pytest.raises(BundleError, match=f"{signals}: not enough memory to read it"):
+        with pytest.raises(OutOfMemoryError, match=f"{signals}: not enough memory to read it"):
             bundle.read_document(signals)
 
 
