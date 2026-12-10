@@ -21,9 +21,32 @@ type BundleManifest struct {
 	RetainUntil        string            `json:"retainUntil,omitempty"`
 	GrantedPermissions []string          `json:"grantedPermissions,omitempty"`
 	Files              []FileEntry       `json:"files"`
-	MerkleRoot         string            `json:"merkleRoot"`
-	Signature          *Signature        `json:"signature,omitempty"`
+	// MissingBlobs lists the blobs that payloads declare with encoding "upload" and that the bundle
+	// does not hold, sorted by SHA256. A declared upload that is neither a file nor listed here is
+	// a problem that verification reports: the bundle was altered or written wrongly. A blob
+	// reference that its payload does not declare is a gap of that record.
+	MissingBlobs []MissingBlob `json:"missingBlobs,omitempty"`
+	MerkleRoot   string        `json:"merkleRoot"`
+	Signature    *Signature    `json:"signature,omitempty"`
 }
+
+// MissingBlob is a declared upload that the bundle does not hold: Bytes and MediaType are its
+// first declaration's. Reason is MissingNotReceived or MissingRejected.
+type MissingBlob struct {
+	SHA256    string `json:"sha256"`
+	Bytes     int64  `json:"bytes"`
+	MediaType string `json:"mediaType"`
+	Reason    string `json:"reason"`
+}
+
+// Reasons of a MissingBlob.
+const (
+	// MissingNotReceived is a blob whose upload never arrived while the server took it.
+	MissingNotReceived = "not-received"
+	// MissingRejected is a blob whose upload the server refused (size, digest or too large), and
+	// that no later upload brought.
+	MissingRejected = "rejected"
+)
 
 // CollectorRef pins the collector version that produced a raw record.
 type CollectorRef struct {

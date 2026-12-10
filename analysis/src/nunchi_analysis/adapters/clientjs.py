@@ -11,12 +11,11 @@ is ``0.7.30``; the bundled source's banner still reads v0.7.28).
 
 from __future__ import annotations
 
-import base64
 from collections.abc import Mapping
 from typing import Any
 
 from nunchi_analysis.adapters.base import Component, ComponentAdapter, Fidelity, Requirement, Target
-from nunchi_analysis.adapters.evidence import Reader
+from nunchi_analysis.adapters.evidence import Reader, png_data_url
 from nunchi_analysis.adapters.hashing import murmur3_x86_32_latin1
 from nunchi_analysis.adapters.jsvalue import (
     UNDEFINED,
@@ -165,8 +164,7 @@ def cookies(r: Reader) -> str:
 
 
 def canvas_print(r: Reader) -> str:
-    png = r.variant_blob(CANVAS, "clientjs", "pngSha256")
-    return "data:image/png;base64," + base64.b64encode(png).decode("ascii")
+    return png_data_url(r.variant_blob(CANVAS, "clientjs", "pngSha256"))
 
 
 _COMPONENTS = (

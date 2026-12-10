@@ -179,8 +179,7 @@ def murmur3_x86_128_le_hex(text: str, seed: int = 0) -> str:
 
 def murmur3_x86_32_latin1(text: str, seed: int = 0) -> int:
     """``murmurhash3_32_gc`` from murmurhash-js: each UTF-16 code unit contributes its low byte."""
-    units = combine_surrogates(text).encode("utf-16-le", "surrogatepass")
-    data = bytes(units[i] for i in range(0, len(units), 2))
+    data = combine_surrogates(text).encode("utf-16-le", "surrogatepass")[::2]
     c1, c2 = 0xCC9E2D51, 0x1B873593
     h1 = seed & _M32
     length = len(data)

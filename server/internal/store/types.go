@@ -15,8 +15,15 @@ const (
 	CaptureTLSClientHello = "tls-clienthello" // ClientHello handshake message, records reassembled
 	CaptureHTTP2Preface   = "h2-preface"      // HTTP/2 client preface and initial frames
 	CaptureHTTP1Request   = "h1-request"      // raw HTTP/1.1 request head
-	CaptureQUICInitial    = "quic-initial"    // QUIC Initial CRYPTO data and transport parameters (W4)
+	// CaptureTLSRecords keeps the bytes read from a TLS connection when the ClientHello could not
+	// be read from them (tlscap.Peek failed), at most MaxTLSRecords.
+	CaptureTLSRecords  = "tls-records"
+	CaptureQUICInitial = "quic-initial" // QUIC Initial CRYPTO data and transport parameters (W4)
 )
+
+// MaxTLSRecords bounds a tls-records capture: a ClientHello body of 64 KiB with its record and
+// handshake headers fits, and anything beyond adds nothing a parser needs.
+const MaxTLSRecords = 80 << 10
 
 // Observation kinds with a fixed meaning. Probe modules may add kinds; each kind K becomes
 // network/K.jsonl.
@@ -71,6 +78,14 @@ func NewID(prefix string) string {
 	return prefix + "_" + hex.EncodeToString(b[:])
 }
 
+// SeriesRecorder is a Recorder whose store numbers and bounds a nonce's series of observations
+// (Store.ObserveNonceSeries): DNS queries and fetches of a resolver probe, numbered in the order
+// they are stored and from at most maxDistinct resolver networks, whichever instance records them.
+// Probe modules find it with a type assertion.
+type SeriesRecorder interface {
+	ObserveNonceSeries(ctx context.Context, nonce string, obs Observation, series, distinct string, maxDistinct int) error
+}
+
 // Recorder is the extension point for capture and probe modules (track W4: stun, dnsauth,
 // cssprobe, quiccap). Modules receive a Recorder from nunchi-server and attach their evidence to
 // connections and sessions through it; the server turns it into evidence-bundle files.
@@ -84,12 +99,28 @@ type Recorder interface {
 	// BindConn links a connection to the session whose request it carried.
 	BindConn(ctx context.Context, connID, sid string) error
 	// ObserveNonce records an observation that carried a page nonce (DNS label, TURN username,
-	// probe URL). It joins the nonce's session whenever that becomes known.
+	// probe URL). obs.At is the time the probe received it, on the server's clock; the zero value
+	// means now. An open nonce (see NonceSession) takes observations while its probe window runs
+	// (ProbeWindow). A nonce that a payload has used takes one that was received before that
+	// moment and arrives within LateObservationGrace. One received after the window, while the
+	// nonce is still open for the grace, answers ErrObservationLate; anything else answers
+	// ErrNonceClosed, which ErrObservationLate wraps. A nonce or session past its budget answers
+	// ErrNonceFull or ErrSessionFull, and counts the refusal. The observations enter the session's
+	// bundle once the nonce is closed: by its payload, or by the server when the probe window
+	// ends without one.
 	ObserveNonce(ctx context.Context, nonce string, obs Observation) error
 	// ObserveSession records an observation for a known session.
 	ObserveSession(ctx context.Context, sid string, obs Observation) error
-	// NonceSession resolves a page nonce to the session it was issued to.
+	// NonceSession resolves an open page nonce to the session it was issued to. A nonce is open
+	// while it is issued, not expired, not yet used by a payload and not closed by the server; a
+	// nonce found in a bundle is never open. Probes record nothing for a nonce that is not open.
 	NonceSession(ctx context.Context, nonce string) (sid string, ok bool, err error)
+	// ProbeNonce resolves a nonce that a probe may record for: open, and issued less than
+	// ProbeWindow plus LateObservationGrace (10 minutes and 10 seconds) ago, so that observations
+	// that probes received in the window and queued can still be recorded. ObserveNonce takes only
+	// those received within ProbeWindow; for one received later it answers ErrObservationLate.
+	// Probes admit nonces through it (W4's probe.Gate).
+	ProbeNonce(ctx context.Context, nonce string) (sid string, ok bool, err error)
 }
 
 type connIDKey struct{}
