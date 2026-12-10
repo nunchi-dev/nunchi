@@ -139,8 +139,8 @@ signals:
     derived:
       - {
           name: ja4h,
-          algo: ja4h-v1,
-          description: "JA4H (JA4+, FoxIO License 1.1); computed only when JA4+ is enabled",
+          algo: ja4h-abc-v1,
+          description: "JA4H sections a–c (JA4+, FoxIO License 1.1); section d hashes cookie values, which are not kept",
         }
 
   - id: net.rtt
