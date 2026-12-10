@@ -552,17 +552,59 @@ MANIFEST_TEXT = json.loads(VECTORS.read_text(encoding="utf-8"))
 @pytest.mark.parametrize("case", MANIFEST_TEXT["cases"], ids=lambda case: case["name"])
 def test_manifest_text_is_judged_like_the_go_verifier(case: dict, tmp_path: Path) -> None:
     # server/internal/replay runs the same vectors (TestManifestTextIsJudgedLikeThePythonTool).
-    files = {} if case.get("omitFiles") else MANIFEST_TEXT["files"]
+    vector = MANIFEST_TEXT | case  # a case with an envelope has its own files and manifest
+    files = {} if case.get("omitFiles") else vector["files"]
     for path, content in files.items():
         (tmp_path / path).parent.mkdir(parents=True, exist_ok=True)
         (tmp_path / path).write_bytes(content.encode("utf-8"))
-    sealed = MANIFEST_TEXT["manifest"].encode("utf-8")
+    sealed = vector["manifest"].encode("utf-8")
     (tmp_path / "manifest.json").write_bytes(manifest_text.edited(sealed, case))
     try:
         accepted = Bundle.open(tmp_path).verify().ok
     except ValueError:  # a malformed manifest, or a lone surrogate canonical JSON cannot write
         accepted = False
     assert accepted is case["accept"]
+
+
+def resealed(bundle: Bundle, **members: object) -> Bundle:
+    """The bundle with members of its manifest replaced, or left out for None, and a new root."""
+    manifest = {
+        name: value for name, value in (bundle.manifest | members).items() if value is not None
+    }
+    manifest["merkleRoot"] = manifest_root(manifest)
+    (bundle.root / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    return Bundle.open(bundle.root)
+
+
+def test_verify_reports_a_declared_blob_that_the_bundle_does_not_account_for(write_bundle) -> None:
+    # nunchi-dev/nunchi#46: the capture server lists every declared upload it lacks, so a bundle
+    # that says nothing of one was altered or written wrongly. Not so for a blobRef that its
+    # payload does not declare (test_client_part.py).
+    lost = {name: value for name, value in inline_blob(b"lost").items() if name != "data"}
+    lost["encoding"] = "upload"
+    result = navigator_result() | {"blobRefs": [lost["ref"]]}
+    bundle = write_bundle([make_payload([result], blobs=[lost, lost], payload_id=PAYLOAD_ID)])
+    assert bundle.verify().ok
+    (problem,) = resealed(bundle, missingBlobs=None).verify().problems
+    envelope = f"client/payloads/{PAYLOAD_ID}.json"
+    assert str(problem) == (
+        f"missing-blob: {envelope}: declares blob {lost['sha256']}, neither a file nor in "
+        "missingBlobs"
+    )
+
+
+def test_verify_reports_an_envelope_that_cannot_be_read(write_bundle) -> None:
+    # It would hide a blob that the bundle does not account for.
+    bundle = write_bundle([make_payload([navigator_result()], payload_id=PAYLOAD_ID)])
+    envelope, data = f"client/payloads/{PAYLOAD_ID}.json", b'{"blobs":[],"blobs":[]}'
+    (bundle.root / envelope).write_bytes(data)
+    entry = {"bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()}
+    files = [
+        item | entry if item["path"] == envelope else item for item in bundle.manifest["files"]
+    ]
+    (problem,) = resealed(bundle, files=files).verify().problems
+    assert (problem.kind, problem.path) == ("bad-payload", envelope)
+    assert problem.detail == "member 'blobs' appears more than once in an object"
 
 
 def forged_manifest(genuine: dict, **fields: object) -> dict:
