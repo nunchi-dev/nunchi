@@ -223,7 +223,8 @@ other APIs. The demo relies on the status code alone and never shows the body.
   third-party cookies do not send.
 - **CORS.** When the API has another origin than the demo, it answers credentialed requests from
   an allowlist of exact demo origins only: `Access-Control-Allow-Origin` with that origin (never
-  `*`), `Access-Control-Allow-Credentials: true` and `Vary: Origin`. Preflight requests get
+  `*`), `Access-Control-Allow-Credentials: true`, `Vary: Origin` and
+  `Access-Control-Expose-Headers: Retry-After`. Preflight requests get
   `Access-Control-Allow-Methods: GET, PUT, POST, DELETE`, `Access-Control-Allow-Headers:
   Content-Type` and `Access-Control-Max-Age: 600`. Operator endpoints never answer the demo's
   origin.

@@ -16,7 +16,7 @@ error is a problem document ([Errors](#errors)).
 
 | Endpoint              | Request                                                                                                                                                       | Answers                                                                                                                                                                                                                                                                                                                                       |
 | --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `POST /session`       | No body. The session cookie when the page already has a session.                                                                                              | `200 {sid, nonce, nonceExpiresAt, registryVersion, replaced}` with the session cookie ([Sessions](#sessions)); a new session when the cookie's session is full (_Session limits_ below); `429`.                                                                                                                                               |
+| `POST /session`       | No body. The session cookie when the page already has a session.                                                                                              | `200 {sid, nonce, nonceExpiresAt, registryVersion, replaced}` with the session cookie ([Sessions](#sessions)); a new session when the cookie's session is full (_Session limits_ below); `403 origin-not-allowed` from a page of another site ([cross-origin requests](#cross-origin-requests)); `429`.                                       |
 | `POST /plan`          | Plan request (`schemas/plan-request.schema.json`, at most 64 KiB, gzip allowed).                                                                              | `200` collection plan; when rate-limited, `200` with `mode: none` and `reason: rate-limited`; `400`; `403 unknown-nonce`; `409 nonce-reused` (a used nonce, or another session's); `413`.                                                                                                                                                     |
 | `POST /collect`       | Collect payload ([collect payload](collect-payload.md)); gzip with `Content-Encoding: gzip`, or detected by its magic bytes, as `sendBeacon` sets no headers. | `200 {status: "stored", payloadId, segment, nonce}`; `200 {status: "duplicate", payloadId, nonce?}`; `400`; `403 unknown-nonce`; `409 nonce-reused`; `413`, also `413 session-full` and `413 too-large` (_Session limits_ below); `404 no-session` (the session was deleted meanwhile); `429` and `503 payload-in-flight` with `Retry-After`. |
 | `PUT /blobs/{sha256}` | The raw bytes of a blob sent with `encoding: upload`, at most 16 MiB, and a [session proof](#blob-uploads).                                                   | `201 {status: "stored", sha256}`; `200 {status: "exists", sha256}`; `400 digest-mismatch`; `400 size-mismatch`; `403 no-session`; `410 upload-closed` (the [upload window](#blob-uploads) is over); `413`; `429` with `Retry-After`.                                                                                                          |
@@ -96,9 +96,10 @@ error is a problem document ([Errors](#errors)).
   what each reseal of a session stores new (its manifest and rewritten network files), charged
   to the network that started the session even past the budget.
   Past it, payloads, uploads and opt-ins get `429` with a `Retry-After` that runs to the end of
-  the hour. `POST /session` and opting out still work, but the reseals that connections, uploads
-  and probes cause wait for the next hour. The session limits bound one session; this bounds what
-  the sessions of one network add up to.
+  the hour. `POST /session` still works, and an opt-out takes effect at once, but the reseals that
+  these, uploads and probes cause wait for the next hour. The session limits bound one session;
+  this bounds what the sessions of one network add up to. Opting out of a session that is not
+  contributed changes nothing.
 - **Reseals.** A payload reseals its session at once. So does the first `POST /session` of a
   session in a minute that shows something new, such as a connection; the reseal sweep seals what
   the others show, within about a minute.
@@ -191,8 +192,8 @@ follows it (`dropped`: the bytes removed).
   session's end. `/collect` with that session's cookie and an allowed `Origin` is accepted like an
   open nonce's payload: it consumes the nonce and gets the follow-up nonce, and the next reseal
   joins the payload to the observations sealed under the nonce. Its declared uploads follow the
-  used-nonce rule ([Blob uploads](#blob-uploads)). `/plan`, probe observations, and `/collect` or
-  uploads without both get `403 unknown-nonce`. The SDK drops a payload refused this way, so a
+  used-nonce rule ([Blob uploads](#blob-uploads)). `/plan`, probe observations, and `/collect`
+  without both get `403 unknown-nonce`, and the nonce proves no upload. The SDK drops a payload refused this way, so a
   page whose cookie cannot be sent (a third-party context) loses a payload that arrives after its
   nonce's window. `nonceExpiresAt` is the latest time a nonce can be used.
 
@@ -321,10 +322,16 @@ origin that is not listed gets no CORS headers.
 | Preflights                 | Also `Access-Control-Allow-Methods: GET, POST, PUT, OPTIONS`, `Access-Control-Allow-Headers: Content-Type, Content-Encoding, Nunchi-Sid, Nunchi-Nonce` (the last two for a [blob upload](#blob-uploads) without the cookie) and `Access-Control-Max-Age: 600`. |
 | Other answers              | Also `Access-Control-Expose-Headers: Retry-After`, so a page can wait as long as a `429` or `503` asks.                                                                                                                                                        |
 
-These endpoints have no CSRF rule: they require neither an allowed `Origin` nor
-`Content-Type: application/json`, as `sendBeacon` sets no headers. A page of an unlisted origin can
-read no answer, so it learns none of the visitor's [nonces](#nonces), and `/collect` accepts only
-nonces that the server issued.
+What proves a payload or an upload is its nonce or the session cookie, so these endpoints do not
+require `Content-Type: application/json`. They look at `Origin`, which browsers send with every
+such request, in two cases:
+
+- `POST /session` sets the session cookie, and a page of another site could use that to replace the
+  visitor's session. From an `Origin` that is neither listed nor the API's own, it is answered
+  `403 origin-not-allowed` and sets no cookie. Without an `Origin` it is answered as usual.
+- The late payload of a nonce that the server closed needs a listed `Origin` as well as the cookie
+  ([Nonces](#nonces)): bundles name that nonce. Any other payload's nonce is one that only the
+  visitor's own pages can have read.
 
 **Demo API**: the headers of [cross-origin use](demo-api.md#cross-origin-use-csrf-and-csp). `PUT`,
 `POST` and `DELETE` require an allowed `Origin` and `Content-Type: application/json`.
@@ -380,7 +387,8 @@ The analysis worker and the operator use a separate listener, which is off by de
 ### Pending analysis
 
 - A session's _analysis inputs_ are the files the worker reads (every `client/` file,
-  `network/signals.jsonl`, `derived/network.json`) and the manifest `segments`.
+  `network/signals.jsonl`, `network/css-probes.jsonl`, `network/dropped.json` and
+  `derived/network.json`) and the manifest `segments`.
 - Their digest is the SHA-256 of the canonical JSON `{"files": [[path, sha256], ...], "segments":
   [...]}`, with files sorted by path. When the manifest has `missingBlobs`, the JSON holds them
   too, as `"missingBlobs"`: a blob that arrives, or a reason that changes, is new input.
@@ -421,7 +429,8 @@ The parts of one upload, sealed and unsealed, may hold 32 MiB together: one sess
 ([evidence bundle](evidence-bundle.md#limits-on-bundle-files), "One analysis"). The multipart
 framing around them comes on top. An upload whose parts hold more is `413 too-large`.
 
-New evidence (a payload, a blob, a refused upload or a connection) retires the analysis:
+New evidence (a payload, a blob, a refused upload, a connection, a CSS probe load or an observation
+that a budget refused) retires the analysis:
 
 - the next seal leaves its parts out, and the session is pending again;
 - the demo report keeps showing the retired layers until the next analysis.
