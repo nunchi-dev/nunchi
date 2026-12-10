@@ -5,7 +5,7 @@
  */
 
 import { classifyIceServerUrl } from '../address.ts';
-import type { Confidence, Finding } from '../findings.ts';
+import type { CompleteFinding, Confidence } from '../findings.ts';
 import { list, unique, uniqueSorted } from '../util.ts';
 import { type DetectContext, docScoped, eventsOf, type Indexed, makeFinding } from './common.ts';
 
@@ -16,7 +16,7 @@ interface Peer {
   media: boolean;
 }
 
-export function detectWebrtcProbe(ctx: DetectContext): Finding[] {
+export function detectWebrtcProbe(ctx: DetectContext): CompleteFinding[] {
   const peers = new Map<string, Peer>();
   const peerOf = (item: Indexed): Peer | undefined => {
     const key = docScoped(item.event, item.event.data.pc);

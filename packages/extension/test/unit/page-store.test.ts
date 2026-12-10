@@ -49,6 +49,9 @@ describe('page store', () => {
     const state = newPage(7, PAGE, 'relay-1', 1000);
     expect(addBatch(state, batch(hiddenAudio()), top)).toBe(true);
     expect(state.findings.map((f) => f.id)).toEqual(['audio.hidden-context']);
+    // Stored with the page: without the complete lists of the events a finding rests on.
+    expect(Object.keys(state.findings[0] ?? {})).not.toContain('basis');
+    expect(Object.keys(state.findings[0] ?? {})).not.toContain('events');
     expect(badgeFor(state)).toEqual({ text: '1', color: '#B91C1C', count: 1 });
     const view = toView(state);
     expect(view.techniques).toEqual(['audio']);

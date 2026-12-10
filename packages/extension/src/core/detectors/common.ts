@@ -1,16 +1,16 @@
 import type { EventKind, PageEvent } from '../events.ts';
 import {
+  type CompleteFinding,
   type Confidence,
   type Facts,
   type FactValue,
   FINDINGS,
-  type Finding,
   type FindingId,
   type ScriptEvidence,
 } from '../findings.ts';
 import { withoutFragment } from '../util.ts';
 
-/** Evidence indices kept per finding. `count` keeps the full number. */
+/** Evidence indices kept per finding, for display. `count` keeps the full number. */
 export const MAX_EVIDENCE = 25;
 
 export interface AnalyzeOptions {
@@ -54,11 +54,14 @@ export function makeFinding(
   confidence: Confidence,
   facts: Facts,
   evidence: readonly Indexed[],
-): Finding {
+  /** Events of the findings this one follows from. */
+  follows: readonly number[] = [],
+): CompleteFinding {
   const sorted = [...new Map(evidence.map((e) => [e.index, e])).values()].sort(
     (a, b) => a.index - b.index,
   );
   const meta = FINDINGS[id];
+  const events = sorted.map((e) => e.index);
   return {
     id,
     technique: meta.technique,
@@ -66,7 +69,9 @@ export function makeFinding(
     confidence,
     facts,
     scripts: collectScripts(sorted),
-    evidence: sorted.slice(0, MAX_EVIDENCE).map((e) => e.index),
+    evidence: events.slice(0, MAX_EVIDENCE),
+    events,
+    basis: [...new Set([...events, ...follows])].sort((a, b) => a - b),
     count: sorted.length,
     firstSeen: sorted.reduce((min, e) => Math.min(min, e.event.t), Number.POSITIVE_INFINITY),
     relatedSignals: [...meta.relatedSignals],

@@ -33,7 +33,7 @@
  */
 
 import type { AudioNodeInfo, PageEvent } from '../events.ts';
-import type { Confidence, FactValue, Finding } from '../findings.ts';
+import type { CompleteFinding, Confidence, FactValue } from '../findings.ts';
 import { list, num, record, str, uniqueSorted } from '../util.ts';
 import {
   compactFacts,
@@ -83,7 +83,7 @@ interface Match {
 
 const CONFIDENCE_ORDER: readonly Confidence[] = ['high', 'medium', 'low'];
 
-export function detectAudio(ctx: DetectContext): Finding[] {
+export function detectAudio(ctx: DetectContext): CompleteFinding[] {
   const graphs = new Map<string, Graph[]>();
   for (const item of eventsOf(ctx, 'audio.graph')) {
     const graph = parseGraph(item);
@@ -199,13 +199,13 @@ export function detectAudio(ctx: DetectContext): Finding[] {
     summarize('audio.hidden-context', hidden),
     summarize('audio.oscillator-readback', analysed),
     summarize('audio.offline-render', offline),
-  ].filter((f): f is Finding => f !== undefined);
+  ].filter((f): f is CompleteFinding => f !== undefined);
 }
 
 function summarize(
   id: 'audio.hidden-context' | 'audio.oscillator-readback' | 'audio.offline-render',
   matches: readonly Match[],
-): Finding | undefined {
+): CompleteFinding | undefined {
   // The facts shown are those of the match the finding's confidence comes from.
   const best = CONFIDENCE_ORDER.flatMap((c) => matches.filter((m) => m.confidence === c))[0];
   if (!best) return undefined;

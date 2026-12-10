@@ -5,13 +5,13 @@
  * of commercial fingerprinting scripts (CCS 2026).
  */
 
-import type { Confidence, Finding } from '../findings.ts';
+import type { CompleteFinding, Confidence } from '../findings.ts';
 import { str, uniqueSorted } from '../util.ts';
 import { type DetectContext, eventsOf, makeFinding } from './common.ts';
 
 const SAMPLE_SIZE = 12;
 
-export function detectFontProbing(ctx: DetectContext): Finding[] {
+export function detectFontProbing(ctx: DetectContext): CompleteFinding[] {
   const familyEvents = eventsOf(ctx, 'font.family');
   const localAccess = eventsOf(ctx, 'font.local-access');
   const families = new Map<string, string>();

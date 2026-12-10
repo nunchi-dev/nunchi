@@ -41,6 +41,7 @@ export {
   type ScriptRef,
 } from './events.ts';
 export {
+  type CompleteFinding,
   type Confidence,
   type Facts,
   type FactValue,

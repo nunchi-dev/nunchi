@@ -5,14 +5,14 @@
  * Mozilla's measurement of commercial fingerprinting scripts (CCS 2026).
  */
 
-import type { Confidence, Finding } from '../findings.ts';
+import type { CompleteFinding, Confidence } from '../findings.ts';
 import { str, uniqueSorted } from '../util.ts';
 import { type DetectContext, eventsOf, makeFinding } from './common.ts';
 
 /** Enumeration calls (extension list plus shader precision formats) that count on their own. */
 const ENUMERATION_THRESHOLD = 6;
 
-export function detectWebglParameters(ctx: DetectContext): Finding[] {
+export function detectWebglParameters(ctx: DetectContext): CompleteFinding[] {
   const params = eventsOf(ctx, 'webgl.param');
   const debugExtension = eventsOf(ctx, 'webgl.extension');
   const enumeration = eventsOf(ctx, 'webgl.enumerate');

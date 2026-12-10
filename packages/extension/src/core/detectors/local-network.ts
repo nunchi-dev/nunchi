@@ -6,14 +6,14 @@
  */
 
 import { classifyHost, classifyIceServerUrl, classifyUrl, isLocalTarget } from '../address.ts';
-import type { Finding } from '../findings.ts';
+import type { CompleteFinding } from '../findings.ts';
 import { hostOf } from '../url.ts';
 import { list, str, uniqueSorted } from '../util.ts';
 import { type DetectContext, eventsOf, type Indexed, makeFinding } from './common.ts';
 
 const MAX_TARGETS = 20;
 
-export function detectLocalNetwork(ctx: DetectContext): Finding[] {
+export function detectLocalNetwork(ctx: DetectContext): CompleteFinding[] {
   const pageHost = hostOf(ctx.pageUrl);
   if (!pageHost || isLocalTarget(classifyHost(pageHost))) return [];
 

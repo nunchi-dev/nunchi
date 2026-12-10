@@ -201,7 +201,10 @@ export function addEvents(state: PageState, events: readonly PageEvent[]): void 
   }
   state.chars = chars;
   state.dropped += events.length - added;
-  state.findings = analyze({ pageUrl: state.url, events: state.events });
+  state.findings = analyze({ pageUrl: state.url, events: state.events }).map(
+    // Stored with the page, so without the complete lists of events.
+    ({ events: _events, basis: _basis, ...finding }) => finding,
+  );
 }
 
 /** Findings that should trigger a notification now, given the user's setting. */

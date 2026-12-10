@@ -5,19 +5,24 @@
  * inside the request, so the finding states only that the upload followed the calls.
  */
 
-import type { Finding } from '../findings.ts';
+import type { CompleteFinding } from '../findings.ts';
 import { num, str, uniqueSorted } from '../util.ts';
 import { type DetectContext, eventsOf, type Indexed, makeFinding } from './common.ts';
 
 const MAX_ENDPOINTS = 10;
 const ALWAYS_UPLOAD_APIS = /sendBeacon|WebSocket/;
 
-export function detectServerSideUpload(ctx: DetectContext, prior: readonly Finding[]): Finding[] {
+export function detectServerSideUpload(
+  ctx: DetectContext,
+  prior: readonly CompleteFinding[],
+): CompleteFinding[] {
   // First evidence index per fingerprinting script.
   const fingerprintScripts = new Map<string, number>();
+  const calls: number[] = [];
   for (const finding of prior) {
     if (finding.technique === 'local-network' || finding.confidence === 'low') continue;
-    for (const index of finding.evidence) {
+    calls.push(...finding.basis);
+    for (const index of finding.events) {
       const url = ctx.events[index]?.script?.url;
       if (!url) continue;
       const seen = fingerprintScripts.get(url);
@@ -60,6 +65,7 @@ export function detectServerSideUpload(ctx: DetectContext, prior: readonly Findi
         maxBodyBytes,
       },
       uploads,
+      calls,
     ),
   ];
 }

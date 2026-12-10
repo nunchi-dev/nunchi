@@ -217,6 +217,24 @@ describe('an event that cannot be read', () => {
   });
 });
 
+// Review finding radar-r7-2: once the budget was spent, such calls were dropped without a count.
+describe('Recorder.recordIf', () => {
+  it('counts what it would have kept beyond the budget, and nothing else', () => {
+    const sent: ObserverBatch[] = [];
+    const { rec } = recorder((batch) => {
+      sent.push(batch);
+      return true;
+    });
+    for (let i = 0; i < 60; i++) {
+      rec.recordIf('webgl.param', 'X.y', { i }, () => true);
+      rec.recordIf('webgl.param', 'X.y', { i }, () => false);
+    }
+    rec.flush();
+    expect(sent[0]?.events).toHaveLength(50);
+    expect(sent[0]?.suppressed).toEqual({ 'webgl.param X.y': 10 });
+  });
+});
+
 // Review finding extension-docs-r5-2: the page's `constructor` getter ran inside the observer.
 describe('scheduling', () => {
   it('survives a page that puts a throwing constructor on Promise.prototype', () => {
