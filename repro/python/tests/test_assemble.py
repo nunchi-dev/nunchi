@@ -149,6 +149,53 @@ def test_payloads_of_different_sessions_cannot_share_a_bundle() -> None:
         )
 
 
+def consented(*levels: str | None) -> list[dict]:
+    """A session with a payload of each consent level; None names none."""
+    payloads = []
+    for number, level in enumerate(levels, start=1):
+        mode = "full" if number == 1 else "delta"
+        payload_id = f"0192f4a1-0000-7000-8000-{number:012d}"
+        payload = make_payload([navigator_result()], mode=mode, payload_id=payload_id)
+        del payload["consentLevel"]
+        payloads.append(payload if level is None else payload | {"consentLevel": level})
+    return payloads
+
+
+@pytest.mark.parametrize(
+    ("levels", "highest"),
+    [
+        (["T1", "T3"], "T3"),  # a delta once the visitor consents
+        (["T1", "T3", "T2", "T1"], "T3"),  # and a later page with less: the T3 records stay
+        (["T0"], "T0"),
+        (["T0", None], "T1"),
+        ([None, "T0"], "T1"),
+        (["T4", None], "T4"),
+    ],
+)
+def test_the_consent_level_is_the_highest_of_the_payloads(
+    levels: list[str | None], highest: str, write_bundle
+) -> None:
+    bundle = write_bundle(consented(*levels))
+    assert bundle.manifest["consentLevel"] == highest
+    assert reingest(bundle).manifest() == bundle.manifest
+
+
+def test_a_repeated_payload_does_not_raise_the_consent_level(write_bundle) -> None:
+    (payload,) = consented("T1")
+    bundle = write_bundle([payload, payload | {"attempt": 2, "consentLevel": "T3"}])
+    assert bundle.manifest["consentLevel"] == "T1"
+
+
+@pytest.mark.parametrize("level", ["T5", "", None, 3, ["T1"]], ids=repr)
+def test_an_unknown_consent_level_is_refused(level: object) -> None:
+    # Ingest answers it with 400.
+    (payload,) = consented("T1")
+    with pytest.raises(BundleError, match="unknown consentLevel"):
+        assemble(
+            [payload | {"consentLevel": level}], received_at=["t"], origin="lab", server=SERVER
+        )
+
+
 def test_heartbeats_carry_no_signals() -> None:
     payload = make_payload([navigator_result()], mode="heartbeat")
     with pytest.raises(BundleError, match="heartbeat"):

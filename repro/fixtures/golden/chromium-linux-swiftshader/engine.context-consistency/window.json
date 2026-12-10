@@ -1,0 +1,40 @@
+{
+  "fixtureVersion": 1,
+  "signal": "engine.context-consistency",
+  "ctx": "window",
+  "sha256": "52e68cf523d67144cbc224bab97effd25b7554b1c1c316e0ccc6e5b754ab5c1c",
+  "record": {
+    "v": 1,
+    "ok": true,
+    "err": null,
+    "raw": {
+      "globalScope": "[object Window]",
+      "userAgent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/159.0.0.0 Safari/537.36",
+      "appVersion": "5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/159.0.0.0 Safari/537.36",
+      "platform": "Linux x86_64",
+      "language": "en-US",
+      "languages": [
+        "en-US"
+      ],
+      "hardwareConcurrency": 4,
+      "webdriver": true,
+      "uaBrands": [
+        "Chromium/159",
+        "Not/A)Brand/8"
+      ],
+      "uaPlatform": "Linux",
+      "uaMobile": false,
+      "timeZone": "UTC",
+      "locale": "en-US",
+      "timezoneOffset": 0,
+      "webgl": {
+        "vendor": "WebKit",
+        "renderer": "WebKit WebGL",
+        "unmaskedVendor": "Google Inc. (Google)",
+        "unmaskedRenderer": "ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero) (0x0000C0DE)), SwiftShader driver)"
+      },
+      "webglError": null
+    },
+    "runs": 1
+  }
+}

@@ -25,7 +25,8 @@ loopback server. Two values follow from that and from automation, and are part o
 environment rather than defects: `navigator.onLine` is `false` and `navigator.webdriver` is `true`.
 `navigator.deviceMemory` follows the host's physical memory (cgroups do not change it), so values
 that include it, such as FingerprintJS's `deviceMemory` component, are reproducible per host
-class only; `env.hardware` is not a golden-fixture signal for this reason.
+class only. For this reason `env.hardware` is not a golden-fixture signal, and the golden records of
+`engine.context-consistency` leave the value out.
 
 The image holds no Nunchi code. The driver (`nunchi_repro.runner.driver`), the harness page and the
 SDK build are mounted read-only at run time, so code changes never require an image rebuild.

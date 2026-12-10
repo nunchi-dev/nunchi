@@ -5,7 +5,8 @@ set (``repro: emulator`` signals implicitly, plus ``raw`` signals marked ``golde
 signal without a collector in the SDK build under test is reported as pending, not as a failure.
 
 A golden record is the deterministic projection of one collector result: everything except the
-volatile timing (``ms``), with payload-local blob references replaced by content digests. It is
+volatile timing (``ms``) and the raw values that the environment does not pin
+(:data:`UNPINNED_RAW`), with payload-local blob references replaced by content digests. It is
 stored as ``<fixtures>/<env>/<signal id>/<ctx>.json`` together with its canonical SHA-256.
 """
 
@@ -24,6 +25,7 @@ from nunchi_repro.diff import Change, json_changes
 
 __all__ = [
     "FIXTURE_VERSION",
+    "UNPINNED_RAW",
     "GoldenComparison",
     "GoldenError",
     "GoldenRecord",
@@ -51,6 +53,16 @@ INFORMATIVE_SKIPS = frozenset(
 )
 
 
+# Raw members of golden signals that the pinned environment does not fix, so that no golden record
+# holds them: the physical memory of the host (repro/images/README.md), the clock, and the lines
+# of a stack trace, which give the positions of the SDK's own code and move with its edits.
+UNPINNED_RAW = {
+    "engine.context-consistency": ("deviceMemory",),
+    "engine.errors": ("stackHead",),
+    "env.intl": ("year", "timezoneOffsetNow"),
+}
+
+
 class GoldenError(ValueError):
     """Raised for malformed fixtures or runs that cannot be compared."""
 
@@ -76,6 +88,9 @@ def golden_record(
 ) -> GoldenRecord:
     """Projects a collector result (``SignalResult``) onto its deterministic part."""
     record = {key: value for key, value in result.items() if key not in {"id", "ctx", "ms"}}
+    unpinned = UNPINNED_RAW.get(result["id"], ())
+    if unpinned and isinstance(record.get("raw"), dict):  # null in a failed result
+        record["raw"] = {k: value for k, value in record["raw"].items() if k not in unpinned}
     refs = record.pop("blobRefs", None)
     if refs:
         resolved = []
@@ -84,7 +99,9 @@ def golden_record(
             if blob is None:
                 raise GoldenError(f"{result['id']}: blob reference {ref!r} has no blob entry")
             resolved.append({"sha256": blob["sha256"], "mediaType": blob["mediaType"]})
-        record["blobs"] = resolved
+        # A collector attaches its blobs in the order they get ready; which is which, the raw
+        # values say by digest.
+        record["blobs"] = sorted(resolved, key=lambda blob: (blob["sha256"], blob["mediaType"]))
     return GoldenRecord(signal=str(result["id"]), ctx=str(result["ctx"]), record=record)
 
 

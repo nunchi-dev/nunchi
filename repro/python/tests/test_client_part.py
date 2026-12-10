@@ -49,8 +49,7 @@ def test_the_assembler_makes_the_client_part_of_the_vectors(case: dict, tmp_path
 def test_blobs_are_named_as_the_spec_lists_them() -> None:
     spec = (REPO_ROOT / "docs" / "specs" / "evidence-bundle.md").read_text(encoding="utf-8")
     _, heading, section = spec.partition("\n## Client files\n")
-    if not heading:
-        pytest.skip("the section comes with nunchi-dev/nunchi#32")
+    assert heading
     rows = [line.split("|")[1:3] for line in section.split("\n## ")[0].splitlines() if "|" in line]
     listed = {
         media_type: extension.strip(" `")

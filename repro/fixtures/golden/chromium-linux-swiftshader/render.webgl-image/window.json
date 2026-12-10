@@ -2,7 +2,7 @@
   "fixtureVersion": 1,
   "signal": "render.webgl-image",
   "ctx": "window",
-  "sha256": "3ae84f13269b5efd5ae31c269614aa96aa71f7d22f427005d1ae6026060064ff",
+  "sha256": "c6215ae2f97bace061f08b55d2eaebc21043f533d2b81fca52b6723e3d2d586e",
   "record": {
     "v": 1,
     "ok": true,
@@ -50,6 +50,20 @@
       ]
     },
     "runs": 2,
-    "stableAcrossRuns": true
+    "stableAcrossRuns": true,
+    "blobs": [
+      {
+        "sha256": "4b686d8eef72a9b78bde4b79200fe7de6c3dd5c6cd7e3526c8640c85c6ffbea0",
+        "mediaType": "application/vnd.nunchi.rgba8"
+      },
+      {
+        "sha256": "c825b5c8e6fef759bf244fcf85c9879699ff1cd570a5003a06e97a54a11e6f3b",
+        "mediaType": "image/png"
+      },
+      {
+        "sha256": "e404e81affe1afbd7d90279f60f2331065b868bff97500b24b20aefdde31d082",
+        "mediaType": "application/vnd.nunchi.rgba8"
+      }
+    ]
   }
 }

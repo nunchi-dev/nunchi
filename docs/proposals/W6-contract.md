@@ -72,8 +72,9 @@ uses it since #42 landed) and `analysis/src/nunchi_analysis/canonical.py`.
 ## 3. One writer per derived file (settled in #10)
 
 `derived/network.json` (capture server: `{"algorithms", "derivedVersion", "values"}`),
-`derived/fingerprints.json` and `derived/anomalies.json` (analysis). Recompute runs the network
-adapters first, then the recorded analysis suite. `nunchi recompute` does exactly that:
+`derived/fingerprints.json`, `derived/anomalies.json` and `derived/adapters.json` (analysis).
+Recompute runs the network adapters first, then the recorded analysis suite. `nunchi recompute`
+does exactly that:
 `nunchi-replay recompute` rebuilds `derived/network.json`, and the analysis producer reads the
 recomputed file through a working copy of the bundle.
 

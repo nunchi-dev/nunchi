@@ -284,11 +284,16 @@ class Adapter(abc.ABC):
         except MALFORMED_ERRORS:
             if not self.requires:
                 raise
-            unreadable = (
-                Missing(requirement.signal, "malformed", component=COMBINATION)
-                for requirement in self.requires
-            )
-            return None, _dedupe(unreadable)
+            return None, self._unreadable(COMBINATION)
+
+    def _unreadable(self, component: str | None = None) -> list[Missing]:
+        """``malformed`` for every signal the adapter declares."""
+        return _dedupe(Missing(r.signal, "malformed", component=component) for r in self.requires)
+
+    def exhausted(self) -> AdapterResult:
+        """The result of a computation that ran out of memory, recursion or a number's range
+        where no check stopped it: nothing but gaps."""
+        return self._result(None, {}, self._unreadable())
 
     def _result(
         self,

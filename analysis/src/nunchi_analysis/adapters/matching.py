@@ -194,6 +194,8 @@ def _first_party_id(r: Reader) -> str:
     records = r.evidence.records(COOKIE)
     server = [record for record in records if record.ctx == "server"]
     for record in server:
+        if record.ok and supported_version(record) and r.evidence.too_large(record):
+            raise MissingInput([r.missing(COOKIE, "malformed", "firstPartyId")])
         if record.ok and supported_version(record) and isinstance(record.raw, Mapping):
             value = record.raw.get("firstPartyId")
             if isinstance(value, str) and value:

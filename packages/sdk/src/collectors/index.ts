@@ -22,7 +22,12 @@ export { extCollectors } from './ext/index.js';
 export { hardwareCollectors } from './hardware/index.js';
 export { mediaCollectors } from './media/index.js';
 export { renderCollectors } from './render/index.js';
-export { storageCollectors } from './storage/index.js';
+export {
+  clearPersistenceAudit,
+  type PersistenceStore,
+  RESEARCH_CONTRIBUTION,
+  storageCollectors,
+} from './storage/index.js';
 
 /**
  * Every implemented collector, sorted by registry order.

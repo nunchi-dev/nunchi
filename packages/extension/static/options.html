@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Nunchi</title>
+    <link rel="stylesheet" href="options.css" />
+  </head>
+  <body>
+    <h1 data-i18n="options_title">Nunchi settings</h1>
+    <section>
+      <h2 data-i18n="options_notifications">System notifications</h2>
+      <label><input type="radio" name="notifications" value="off" /> <span data-i18n="options_notify_off">Off</span></label>
+      <label><input type="radio" name="notifications" value="high" /> <span data-i18n="options_notify_high">Only for high-impact findings (hidden audio, local network access)</span></label>
+      <label><input type="radio" name="notifications" value="all" /> <span data-i18n="options_notify_all">For every finding</span></label>
+      <p class="muted" data-i18n="options_badge_note">The toolbar badge always shows how many techniques the current page used.</p>
+    </section>
+    <section>
+      <h2 data-i18n="options_contribute_title">Contribute to Radar</h2>
+      <label><input type="checkbox" id="contribute" disabled /> <span data-i18n="options_contribute_label">Share anonymous findings with Nunchi Radar</span></label>
+      <p class="muted" data-i18n="options_contribute_body">Planned: add which techniques a site uses (the site name and the techniques only, no addresses, pages or browsing history) to the Nunchi Radar dataset. Not available in this version; nothing is sent.</p>
+    </section>
+    <p class="privacy" data-i18n="options_privacy">Without your opt-in, nothing Nunchi observes leaves this device. The extension makes no network requests.</p>
+    <p id="status" role="status"></p>
+    <script src="options.js"></script>
+  </body>
+</html>

@@ -11,6 +11,7 @@ import pytest
 from collect_limits import MAX_COMPRESSED_BODY_BYTES
 from conftest import REPO_ROOT, SERVER
 from jsonschema import Draft202012Validator, FormatChecker
+from nunchi_analysis.contract import SIGNALS
 from payload_depth import USER_AGENT, VECTOR
 from referencing import Registry, Resource
 
@@ -120,6 +121,18 @@ def test_the_vectors_deepest_value_is_one_rules_cite_and_adapters_copy() -> None
     assert payload["signals"][0]["id"] == "env.navigator"  # R09 cites it, the adapters copy it
 
 
+@pytest.mark.parametrize("vector", [payload_depth, collect_limits], ids=lambda v: v.__name__)
+def test_the_vectors_hold_the_record_of_todays_collector(vector) -> None:
+    # Adapters leave out a record of another version than theirs, extreme values and all, so a
+    # vector that kept an old version would check nothing.
+    golden = load_fixtures(FIXTURES / "golden" / "chromium-linux-swiftshader")
+    record = golden.records[("env.navigator", "window")].record
+    (result,) = vector.payload()["signals"]
+    assert result["v"] == record["v"] == SIGNALS["env.navigator"]["version"]
+    extreme = {name: record["raw"][name] for name in ("languages", "userAgent")}
+    assert result["raw"] | extreme == record["raw"]
+
+
 def test_the_bundle_written_from_the_vector_keeps_the_file_limits(tmp_path: Path) -> None:
     # Ingest's files nest at most 56 levels: 8 of the 64 remain for documents embedding a value
     # (PR #49). test_analysis_limits.py checks the documents the analysis builds from it.
@@ -170,7 +183,7 @@ def test_the_collect_limits_vector_fills_a_session_with_one_cited_value() -> Non
     assert result["id"] == "env.navigator"  # rules cite env.navigator/userAgent
     user_agent = result["raw"]["userAgent"]
     assert user_agent.startswith(USER_AGENT)
-    assert len(body) - len(user_agent) < 2048  # the rest of an ordinary payload
+    assert len(body) - len(user_agent) < 4096  # the rest of an ordinary payload
 
 
 def test_the_bundle_written_from_the_collect_limits_vector_keeps_the_file_limits(

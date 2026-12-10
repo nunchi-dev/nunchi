@@ -56,8 +56,8 @@ item 5).
 
 `nunchi recompute --bundle B` checks integrity (file digests, Merkle root), then asks each derived
 file's producer to rebuild it and compares bytes: the analysis package for
-`derived/fingerprints.json` and `derived/anomalies.json`, `nunchi-replay` for
-`derived/network.json` (proposal, items 3 and 4).
+`derived/fingerprints.json`, `derived/anomalies.json` and `derived/adapters.json`, `nunchi-replay`
+for `derived/network.json` (proposal, items 3 and 4).
 
 - A stored file that differs from its recomputation, a producer that raises, and an `--algo`
   override that no recomputed document records fail the run.

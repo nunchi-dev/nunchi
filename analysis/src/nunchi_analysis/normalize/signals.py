@@ -16,7 +16,7 @@ and returns normalized fields. They follow plan §5.2:
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from typing import Any, Final
 
 from nunchi_analysis.canonical import canonical_json
@@ -84,6 +84,18 @@ def _brand_set(value: Any) -> tuple[list[str], list[str]] | None:
     return None
 
 
+def _brand_texts(value: Any) -> tuple[list[str], list[str]] | None:
+    """:func:`_brand_set` of a list whose brands and versions are all strings."""
+    if isinstance(value, list) and all(
+        isinstance(item, Mapping)
+        and isinstance(item.get("brand"), str)
+        and isinstance(item.get("version"), str)
+        for item in value
+    ):
+        return _brand_set(value)
+    return None
+
+
 _UACH_CONTAINERS = ("highEntropy", "highEntropyExtra")
 _UACH_LISTS = ("brands", "fullVersionList", "formFactors")
 
@@ -92,13 +104,14 @@ def _order_name(container: str, name: str) -> str:
     return f"{container}{name[0].upper()}{name[1:]}Order" if container else f"{name}Order"
 
 
-@register(
-    "env.uach",
-    1,
-    raw_versions=(1, 2),
-    aux=tuple(_order_name(c, n) for c in ("", *_UACH_CONTAINERS) for n in _UACH_LISTS),
-)
-def _uach(raw: Mapping[str, Any]) -> dict[str, Any]:
+_UACH_ORDERS = tuple(_order_name(c, n) for c in ("", *_UACH_CONTAINERS) for n in _UACH_LISTS)
+
+
+@register("env.uach", 1, raw_versions=(1, 2), aux=_UACH_ORDERS)
+def _uach(
+    raw: Mapping[str, Any],
+    brands: Callable[[Any], tuple[list[str], list[str]] | None] = _brand_set,
+) -> dict[str, Any]:
     """Brand lists become sorted ``brand/version`` strings; GREASE brands are kept.
 
     Version 2 nests the ``getHighEntropyValues`` answers in ``highEntropy`` and
@@ -108,7 +121,7 @@ def _uach(raw: Mapping[str, Any]) -> dict[str, Any]:
     def sort_lists(source: Mapping[str, Any], container: str) -> dict[str, Any]:
         normalized = dict(source)
         for name in ("brands", "fullVersionList"):
-            brand_set = _brand_set(source.get(name))
+            brand_set = brands(source.get(name))
             if brand_set is not None:
                 normalized[name] = brand_set[0]
                 out[_order_name(container, name)] = brand_set[1]
@@ -124,6 +137,13 @@ def _uach(raw: Mapping[str, Any]) -> dict[str, Any]:
         if isinstance(sub, Mapping):
             out[container] = sort_lists(sub, container)
     return out
+
+
+@register("env.uach", 2, raw_versions=(1, 2), aux=_UACH_ORDERS)
+def _uach_v2(raw: Mapping[str, Any]) -> dict[str, Any]:
+    """Version 1, with a brand list that holds anything but strings copied unchanged. Version 1
+    writes such a value as Python does, which depends on Python's Unicode version."""
+    return _uach(raw, _brand_texts)
 
 
 _SCREEN_VOLATILE = (
@@ -245,20 +265,34 @@ def _voice_key(item: Mapping[str, Any]) -> tuple[bytes, ...]:
     return tuple(utf16_key(str(item.get(name))) for name in ("voiceURI", "name", "lang"))
 
 
-@register(
-    "audio.speech-voices",
-    1,
-    aux=("voicesOrder", "waitedMs", "voicesChangedFired"),
-)
-def _speech_voices(raw: Mapping[str, Any]) -> dict[str, Any]:
+def _voice_texts(item: Mapping[str, Any]) -> tuple[bytes, ...]:
+    texts = (item.get(name) for name in ("voiceURI", "name", "lang"))
+    return tuple(utf16_key(text if isinstance(text, str) else "") for text in texts)
+
+
+_VOICE_AUX = ("voicesOrder", "waitedMs", "voicesChangedFired")
+
+
+@register("audio.speech-voices", 1, aux=_VOICE_AUX)
+def _speech_voices(
+    raw: Mapping[str, Any], key: Callable[[Mapping[str, Any]], tuple[bytes, ...]] = _voice_key
+) -> dict[str, Any]:
     """Voices as a set ordered by ``voiceURI``, ``name`` and ``lang``. Whether the first list was
     empty, and how long the collector waited, depend on the visit, not on the browser."""
     out = dict(raw)
     voices = raw.get("voices")
     if isinstance(voices, list) and all(isinstance(item, Mapping) for item in voices):
-        out["voices"] = sorted((dict(item) for item in voices), key=_voice_key)
+        out["voices"] = sorted((dict(item) for item in voices), key=key)
         out["voicesOrder"] = [item.get("voiceURI", item.get("name")) for item in voices]
     return out
+
+
+@register("audio.speech-voices", 2, aux=_VOICE_AUX)
+def _speech_voices_v2(raw: Mapping[str, Any]) -> dict[str, Any]:
+    """Version 1, where a ``voiceURI``, ``name`` or ``lang`` that is no string sorts like an empty
+    one. Version 1 sorts it by the text Python writes for it, which depends on Python's Unicode
+    version."""
+    return _speech_voices(raw, _voice_texts)
 
 
 # ── Server records (W3, network/signals.jsonl) ──────────────────────────────────────────────────

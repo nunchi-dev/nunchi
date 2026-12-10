@@ -253,6 +253,29 @@ def test_running_out_of_memory_is_an_error(capsys, monkeypatch) -> None:
     assert capsys.readouterr().err.splitlines() == ["nunchi: error: not enough memory"]
 
 
+@pytest.mark.parametrize("command", [["verify"], ["verify", "--json"], ["recompute", "--bundle"]])
+def test_an_envelope_past_the_memory_is_no_verdict(
+    command: list[str], write_bundle, capsys, monkeypatch
+) -> None:
+    # repro-core-r9-1: an envelope that does not fit in memory is not a bundle that was altered.
+    payload = make_payload([navigator_result()])
+    bundle = write_bundle([payload])
+    loads = json.loads
+
+    def exhausted(text: str, **options: object) -> object:
+        if '"payloadVersion"' in text:  # the envelope, and neither the manifest nor the records
+            raise MemoryError
+        return loads(text, **options)
+
+    with monkeypatch.context() as patch:
+        patch.setattr("nunchi_repro.bundle.json.loads", exhausted)
+        assert main([*command, str(bundle.root)]) == 2
+    out, err = capsys.readouterr()
+    envelope = f"client/payloads/{payload['payloadId']}.json"
+    assert err.splitlines() == [f"nunchi: error: {envelope}: not enough memory to read it"]
+    assert out == ""
+
+
 def test_a_runner_error_keeps_its_lines(capsys, monkeypatch) -> None:
     # repro-replay-sim-net-r7-3: what a Docker build or the driver printed comes from the local
     # machine, not from a bundle, and a traceback in one line is hard to read.
