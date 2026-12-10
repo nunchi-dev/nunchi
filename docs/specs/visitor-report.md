@@ -75,8 +75,24 @@ macOS and is counted as `macos`. Countries are ISO 3166-1 alpha-2 codes in upper
 | `tls`    | `ja4`; `ja3` (`null` when not computed); highest offered `version`; `cipherSuites` and `extensions` counted without GREASE; `alpn`; `postQuantum` (a hybrid key share was offered); `family`, the closest known client stack                                                                                                                              |
 | `http2`  | `akamai`, the Akamai HTTP/2 string `SETTINGS\|WINDOW_UPDATE\|PRIORITY\|pseudo-header order`, which clients may parse; `family`                                                                                                                                                                                                                            |
 | `tcp`    | `ja4t` (`null` when JA4+ is not enabled); `ttl` as received and the inferred `initialTtl` (64, 128 or 255); `mss`; `windowSize`; `osGuess` (OS family or `unknown`); `p0f`, the matched signature label or `null`                                                                                                                                         |
-| `dns`    | `resolver`, the address that queried the authoritative server; its `asOrg` and `country`; `operator` of a known public resolver, else `null`; `ecsSubnet`, the EDNS Client Subnet it sent; `dnssecValidating`                                                                                                                                             |
+| `dns`    | `resolver`, the address that queried the authoritative server; its `asOrg` and `country`; `operator` of a known public resolver, else `null`; `ecsSubnet`, the EDNS Client Subnet its query carried, unauthenticated; `dnssecValidating`. All from the first query (`seq` 1); `missing` when the queries came from several operators (below)              |
 | `webrtc` | `publicIp`, the server-reflexive address from the STUN server (`null` when none was gathered); `matchesHttpIp`; `localCandidates` (`mdns`, `private-ip` or `none`)                                                                                                                                                                                        |
+
+DNS observations are not authenticated: anyone who saw a probe name in plaintext can send more
+queries for it, with any ECS. So `dns` comes from the first query (`seq` 1 of its instance), and
+its `country` only when every query network has the same one. `ecsSubnet` is what that query
+carried: evidence that its sender chose and nobody authenticated, never the visitor's network.
+
+The value is `missing` with reason `unavailable` and a `detail` sentence when the visitor's
+resolver cannot be told apart:
+
+- the queries came from several operators (resolver networks of different ASNs, a network of
+  unknown ASN counting on its own), or
+- a DNS query was not recorded, so the visitor's may be the one left out: the session has a DNS
+  observation of type `refused`, or its bundle counts dropped DNS observations
+  (`network/dropped.json`, [evidence bundle](evidence-bundle.md#records)).
+
+The `dns-country-vs-ip` rule gives no verdict in the same cases.
 
 ### Browser layer
 
@@ -244,12 +260,12 @@ example the matching model (C) needs the long-lived first-party id, which only v
 contribute receive: without it the entry has `value: null` and a gap with `detail` `not-issued`,
 `field` `firstPartyId` and `component` `cookie`.
 
-| Adapter reason (`detail`)                                                                  | `reason`      |
-| ------------------------------------------------------------------------------------------ | ------------- |
-| `skipped:consent`, `skipped:permission`                                                    | `consent`     |
-| `skipped:unsupported`                                                                      | `unsupported` |
-| `not-collected`, `not-computed`, `not-issued`, `raw-version:<v>`, other `skipped:` reasons | `unavailable` |
-| `failed:…`, `malformed`, `field-missing`, `variant-missing`, `blob-missing`                | `error`       |
+| Adapter reason (`detail`)                                                                                                         | `reason`      |
+| --------------------------------------------------------------------------------------------------------------------------------- | ------------- |
+| `skipped:consent`, `skipped:permission`                                                                                           | `consent`     |
+| `skipped:unsupported`                                                                                                             | `unsupported` |
+| `not-collected`, `not-computed`, `not-issued`, `raw-version:<v>`, other `skipped:` reasons, `blob-missing` of a blob not received | `unavailable` |
+| `failed:…`, `malformed`, `field-missing`, `variant-missing`, `blob-missing` of a rejected or undeclared blob                      | `error`       |
 
 - `raw-version:<v>`: the record carries registry version `<v>` of the signal, and the adapter reads
   another version. For example, version 1 of `env.navigator` lists the plugins by name, while the
@@ -259,8 +275,13 @@ contribute receive: without it the entry has `value: null` and a gap with `detai
 - `field-missing`: the record has no field that the adapter reads; `field` is its path.
 - `variant-missing`: a list of variants in the record lacks the one the adapter needs; `field` names
   the list and the variant, for example `offers[datachannel-av]`.
-- `blob-missing`: the record points to a blob that is not in the evidence bundle; `field` is its
-  SHA-256.
+- `blob-missing`: the record points to a blob that the evidence bundle lists in its manifest's
+  `missingBlobs`; `field` is its SHA-256. The `reason` follows the entry's: `unavailable` for
+  `not-received` (the upload never came, so collection stopped short; nothing failed), and `error`
+  for `rejected` (the server refused the upload). A digest that is neither in the bundle nor in
+  `missingBlobs` is `blob-missing` too, with `reason` `error`: the record names a blob that its
+  payload did not declare. It is a gap of that one input and never makes the bundle unreadable
+  ([evidence bundle](evidence-bundle.md#records)).
 
 ### Components
 

@@ -65,6 +65,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Capture server API specification (`docs/specs/server-api.md`): the collection and admin APIs,
+  session credentials (public session id, secret cookie token), captures stored without
+  credentials, the nonce chain (only an open nonce adds evidence), the admin listener's
+  DNS-rebinding guard, the visitor cookie, retention and deletion, and problem-detail errors. The
+  collect payload's `sid` is the public session id returned by `POST /session`.
 - Read models for the public demo and the research dashboard: `schemas/visitor-report.schema.json`
   (what `GET /v1/report` returns: network and browser layers, `verdicts-v1` with rule and finding
   ids, visitor uniqueness, service fingerprint adapters, the storage state with earlier

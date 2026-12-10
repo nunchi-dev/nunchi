@@ -11,10 +11,11 @@ The SDK posts one payload per page run to the ingest endpoint. Schema:
   (on `pagehide`, while the payload is unacknowledged) cannot set headers, so a beacon URL carries
   `encoding=gzip` for a compressed body and `transport=beacon`. Ingest also accepts a body that
   starts with the gzip magic number (`1f 8b`) and ignores unknown query parameters.
-- `sid` comes from the server-issued session cookie and `nonce` from the page. The server rejects
-  a reused nonce unless it arrives with the same `payloadId` (a retry). Client-side signing is not
-  trusted on its own: values are cross-checked against server-side observations (T0) and CSS-only
-  probes.
+- `sid` is the public session id returned by `POST /session`, and `nonce` comes from the page. The
+  session cookie holds a separate secret token ([server API](server-api.md#sessions)). The server
+  rejects a reused nonce unless it arrives with the same `payloadId` (a retry). Client-side signing
+  is not trusted on its own: values are cross-checked against server-side observations (T0) and
+  CSS-only probes.
 - The SDK sends `POST /session`, `/plan` and `/collect` with credentials (`fetch` with
   `credentials: 'include'`; beacons always carry them), so the session cookie also reaches an API
   on another origin of the same site. Such an API answers these endpoints for an allowlist of
@@ -151,6 +152,7 @@ Ingest rejects requests above these limits with `413` (`PAYLOAD_LIMITS` in `@nun
 | ---------------------------------- | ------------- |
 | Compressed request body            | 4 MiB         |
 | Decompressed request body          | 16 MiB        |
+| JSON values in the body            | 400000        |
 | Payloads stored for one session    | 64            |
 | Their bodies together              | 16 MiB        |
 | `signals`, `skipped`               | 512 each      |
@@ -158,6 +160,16 @@ Ingest rejects requests above these limits with `413` (`PAYLOAD_LIMITS` in `@nun
 | `rawRuns` per signal               | 16            |
 | Inline blob (`encoding: base64`)   | 4 MiB decoded |
 | Uploaded blob (`encoding: upload`) | 16 MiB        |
+| Any other string                   | 256 bytes     |
+
+The JSON values of a body are counted as the `{`, `[` and `,` outside its strings, while it is
+decompressed: a body with more is refused with `413` before it is parsed. They bound the memory
+that parsing takes, as a few KiB of gzip can hold millions. A full run of the SDK has about
+21,000; with the 14,805 speech voices that a Linux Firefox was seen with, about 110,000.
+
+The last row is every string (in UTF-8) but what the browser measured (`raw`, `rawRuns` and `err`),
+the address of the `page`, and the `data` of blobs: ids, versions, media types and permissions are
+copied into the records of the session and its manifest.
 
 A payload that would take its session past either session limit is answered with `413`
 `session-full`, and no retry in that session can succeed. Uploaded blobs do not count toward

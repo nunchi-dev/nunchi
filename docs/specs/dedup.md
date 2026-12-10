@@ -1,12 +1,13 @@
 # Duplicate-collection prevention
 
-Nunchi collects a browser's signals once and collects them again only when they may have changed.
+Within a session, Nunchi collects a browser's signals once and collects them again only when they
+may have changed. A new session collects everything: each visit has an evidence bundle of its own.
 Duplicates are removed at five layers, so that no single mechanism has to be perfect
 ([ADR 0005](../adr/0005-dedup-layers.md)).
 
 | Duplicate source                                        | Layer that removes it        |
 | ------------------------------------------------------- | ---------------------------- |
-| Full collection on every page view or reload            | 1. Collection plan           |
+| Full collection on every page view or reload of a visit | 1. Collection plan           |
 | Several tabs collecting at the same time                | 2. Cross-tab single flight   |
 | Retries, `fetch` plus `sendBeacon` sending the same run | 3. Idempotent transport      |
 | Identical content stored for many sessions              | 4. Content-addressed storage |
@@ -19,8 +20,8 @@ Schemas: [`plan-request`](../../schemas/plan-request.schema.json) and
 
 1. The SDK reads a cheap environment summary (`env`) and computes `envDigest`.
 2. It sends `POST /plan` with the summary, the digest and the last `planId` it followed.
-3. The server compares the digest and the age of every stored signal with the signal's refresh
-   rule and answers with a plan:
+3. The server compares the digest and the age of every signal that the session has stored with
+   the signal's refresh rule and answers with a plan:
 
 | `mode`      | `reason`                     | SDK action                                         |
 | ----------- | ---------------------------- | -------------------------------------------------- |
@@ -28,6 +29,17 @@ Schemas: [`plan-request`](../../schemas/plan-request.schema.json) and
 | `delta`     | `stale`                      | Collect only the listed signals                    |
 | `heartbeat` | `fresh`                      | Send a payload without signals (records the visit) |
 | `none`      | `rate-limited`               | Send nothing                                       |
+
+A session that has stored no `full` payload yet always gets `full` with reason `new-browser`,
+whatever the same browser delivered in an earlier one: a plan that skipped those signals would
+leave the new bundle without a fingerprint, a report or anything to match. A heartbeat or a delta
+that a full session passed on to it changes nothing in that. A
+[full session](collect-payload.md#limits) gets the same plan, since the payload of the run goes to
+a new session. One case remains: a payload that has no plan of its own (an interaction's or a
+consent's), or that is refused for its size alone, may come after the visit's hour or the session's
+last payload. It is then the first segment of the new session, which lacks a fingerprint until the
+page's next run. `lastPlanId` links nothing to an earlier session. Layers 4 and 5 remove the
+duplicates across visits.
 
 4. The SDK runs its collectors with `only = plan.collect` (`RunOptions.only`); collectors outside
    the plan are skipped with reason `plan`. The payload carries `mode`, `planId` and `envDigest`.
@@ -131,14 +143,21 @@ that the examples follow it.
 
 ### Refresh rules
 
-The registry field `refresh` decides when a returning browser collects a signal again. When it is
-absent, the default for the signal's stability applies:
+The registry field `refresh` decides when a session collects a signal again: on a later page view,
+reload or run, or in another tab. When it is absent, the default for the signal's stability
+applies. A visit lasts an hour, so the intervals matter only for lab sessions, which last longer:
 
 | Stability | Default                                            |
 | --------- | -------------------------------------------------- |
 | `S`       | every 30 days, or earlier when `envDigest` changes |
 | `M`       | every 7 days, or earlier when `envDigest` changes  |
-| `V`       | every session                                      |
+| `V`       | once per session                                   |
+
+A plan lists only signals that the registry marks `implemented`, those it marks `research` when
+the request's `consentLevel` is `T4`, and `media.ice` exactly when the server has ICE servers to
+give (`probes.iceServers`). A signal that a payload does not name stays
+due: a page may run with a collector list of its own, so its silence proves nothing. A page whose
+SDK lacks a listed collector is asked for it again, which costs one small payload a page.
 
 Passive signals (`server` or `css` contexts only) are captured whenever traffic arrives; layer 4
 deduplicates them. A signal is also collected again when its registry `version` changes (its raw

@@ -73,7 +73,9 @@ Body `{"contribute": true}` or `{"contribute": false}`, nothing else. Answers th
 
 - **Opting in** adds the session to the research dataset (`dataset.origin` `opt-in`), sets
   `retainUntil` 30 days later and sets or renews the visitor cookie. Earlier contributions stay as
-  they are. `404`: the session cookie names no session.
+  they are. `404`: the session cookie names no session. An opt-in that fails is taken back. When
+  it took effect before the failure, the answer is an error that sets the visitor cookie: the
+  contribution stands, and the visitor can withdraw it.
 - **Opting out** withdraws every contribution of the visitor at once: the current session's, and
   those of the earlier sessions that the visitor cookie reaches.
   - A withdrawn session leaves the research dataset immediately, and with it the statistics and
@@ -81,6 +83,10 @@ Body `{"contribute": true}` or `{"contribute": false}`, nothing else. Answers th
   - When that hour is already over, an earlier session is deleted at once, within the request. The
     current session is deleted by the next retention sweep (within a minute by default); until
     then the answer shows it, with `retainUntil` at the end of its hour.
+  - An opt-out that overlaps an opt-in of the same visitor wins, whichever was sent first: the
+    opt-in is then answered with a storage state that does not contribute, and sets no cookie.
+    `DELETE /v1/report` wins in the same way; the opt-in may then get `404`. Every answered opt-out
+    clears the visitor cookie, also one whose request had none.
   - The server withdraws the sessions first and clears the visitor cookie last, so no
     contribution is left without a handle.
   - It needs no live session: a request that carries only a visitor cookie withdraws what that
@@ -223,7 +229,8 @@ other APIs. The demo relies on the status code alone and never shows the body.
   third-party cookies do not send.
 - **CORS.** When the API has another origin than the demo, it answers credentialed requests from
   an allowlist of exact demo origins only: `Access-Control-Allow-Origin` with that origin (never
-  `*`), `Access-Control-Allow-Credentials: true` and `Vary: Origin`. Preflight requests get
+  `*`), `Access-Control-Allow-Credentials: true`, `Vary: Origin` and
+  `Access-Control-Expose-Headers: Retry-After`. Preflight requests get
   `Access-Control-Allow-Methods: GET, PUT, POST, DELETE`, `Access-Control-Allow-Headers:
   Content-Type` and `Access-Control-Max-Age: 600`. Operator endpoints never answer the demo's
   origin.
