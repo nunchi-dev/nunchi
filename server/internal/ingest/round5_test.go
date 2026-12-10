@@ -329,3 +329,54 @@ func TestLongCookieHeaderIsShortened(t *testing.T) {
 		t.Errorf("the last header is %v, the entry takes %d bytes", last, size(got))
 	}
 }
+
+// Of a repeated member name in a payload the last one counts, in what is checked as in what is
+// stored: nothing of the others is left in either (contracts-envelopes-r5-1).
+func TestRepeatedNameCountsLast(t *testing.T) {
+	ctx := context.Background()
+	h := newHarness(t, nil)
+	h.openConn(0x0a0a)
+	sess := h.session()
+	body := string(payloadWith(sess.SID, sess.Nonce, uuid(1), []map[string]any{record("env.navigator", map[string]any{"a": 1})}))
+	for _, r := range [][2]string{
+		// The first list has another record with a blob that is not declared, and too many runs.
+		{`"signals":[`, `"signals":[{"id":"env.screen","v":9,"ctx":"worker","ok":true,"err":null,"ms":1,"raw":1,"timedOut":true,"rawRuns":[` + strings.Repeat("1,", 200) + `1],"blobRefs":["` + strings.Repeat("ab", 32) + `"]},{"id":"env.intl","v":7,"ctx":"window","ok":true,"err":null,"ms":1,"raw":2}],"signals":[`},
+		{`"mode":"full"`, `"mode":"heartbeat","mode":"full"`},
+		{`"a":1`, `"a":{"gone":1},"z":2,"a":1`},
+		{`"page":{`, `"page":{"origin":"https://first.example","path":"/first"},"page":{"path":"/mid",`},
+	} {
+		if strings.Count(body, r[0]) != 1 {
+			t.Fatalf("the body has %q %d times", r[0], strings.Count(body, r[0]))
+		}
+		body = strings.Replace(body, r[0], r[1], 1)
+	}
+	if _, stored, raw := h.collect([]byte(body), nil); stored.Status != "stored" {
+		t.Fatalf("payload = %s", raw)
+	}
+	m := h.manifest(sess.SID)
+	read := func(path string) string {
+		f, ok := fileEntry(m, path)
+		if !ok {
+			t.Fatalf("no %s", path)
+		}
+		data, err := h.st.Blobs().Get(ctx, f.SHA256)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
+	lines := read("client/signals.jsonl")
+	if strings.Count(lines, "\n") != 1 || !strings.Contains(lines, `"id":"env.navigator"`) || !strings.Contains(lines, `"raw":{"a":1,"z":2}`) {
+		t.Errorf("client/signals.jsonl = %s", lines)
+	}
+	if doc := read("client/payloads/" + uuid(1) + ".json"); strings.Contains(doc, "first") || strings.Contains(doc, "heartbeat") || strings.Contains(doc, "env.screen") || !strings.Contains(doc, `"path":"/"`) {
+		t.Errorf("the stored payload = %s", doc)
+	}
+	st, _, err := h.st.Collected(ctx, sess.SID)
+	if err != nil || len(st.Signals) != 1 || st.Signals["env.navigator"].Outcome != "ok" || st.Signals["env.navigator"].Version != 1 {
+		t.Errorf("collected %+v, %v", st.Signals, err)
+	}
+	if segs, _ := h.st.Segments(ctx, sess.SID); len(segs) != 1 || segs[0].Mode != "full" || len(segs[0].Collectors) != 1 {
+		t.Errorf("segments %+v", segs)
+	}
+}

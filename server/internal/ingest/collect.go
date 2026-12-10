@@ -62,7 +62,8 @@ func (s *Service) handleCollect(w http.ResponseWriter, r *http.Request) {
 		s.respondErr(w, r, err)
 		return
 	}
-	if err := s.checkPayloadLimits(body); err != nil {
+	typed := lastMembers(body)
+	if err := s.checkPayloadLimits(typed); err != nil {
 		s.respondErr(w, r, err)
 		return
 	}
@@ -75,7 +76,7 @@ func (s *Service) handleCollect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var p contract.CollectPayload
-	if err := json.Unmarshal(body, &p); err != nil {
+	if err := json.Unmarshal(typed, &p); err != nil {
 		s.respondErr(w, r, fail(http.StatusBadRequest, "invalid-payload", "%v", err))
 		return
 	}
@@ -346,6 +347,25 @@ func (s *Service) sessionExists(ctx context.Context, sid string) (bool, error) {
 	}
 	_, ok, err := s.st.RetainUntil(ctx, sid)
 	return ok, err
+}
+
+// lastMembers returns a JSON body in which no object repeats a member name: of a repeated one, the
+// last counts, as in what is stored (docs/specs/collect-payload.md). encoding/json would mix the
+// repeated arrays and objects when it decodes them into typed values, so that the record checks
+// see other records than the bundle holds. A body that does not decode is returned as it is, for
+// the checks to report.
+func lastMembers(body []byte) []byte {
+	dec := json.NewDecoder(bytes.NewReader(body))
+	dec.UseNumber()
+	var doc any
+	if dec.Decode(&doc) != nil || dec.More() {
+		return body
+	}
+	out, err := json.Marshal(doc)
+	if err != nil {
+		return body
+	}
+	return out
 }
 
 // checkPayloadLimits answers 413 for payloads over PAYLOAD_LIMITS before schema validation, which
