@@ -2,9 +2,9 @@
   "fixtureVersion": 1,
   "signal": "env.navigator",
   "ctx": "window",
-  "sha256": "73267ec991a520b4a1fb1671889279a82f9adba582cbf83fdb16208daf156a0a",
+  "sha256": "b41c132d0317a9dc04050040bbac36394599b382de7ccc038047cebbba984d27",
   "record": {
-    "v": 1,
+    "v": 2,
     "ok": true,
     "err": null,
     "raw": {
@@ -15,22 +15,117 @@
       "vendorSub": "",
       "product": "Gecko",
       "productSub": "20030107",
-      "oscpu": null,
+      "javaEnabled": false,
       "language": "en-US",
       "languages": [
         "en-US"
       ],
+      "userLanguage": {
+        "$js": "undefined"
+      },
+      "browserLanguage": {
+        "$js": "undefined"
+      },
+      "systemLanguage": {
+        "$js": "undefined"
+      },
+      "oscpu": {
+        "$js": "undefined"
+      },
+      "cpuClass": {
+        "$js": "undefined"
+      },
       "cookieEnabled": true,
+      "pdfViewerEnabled": true,
       "doNotTrack": null,
       "globalPrivacyControl": null,
       "webdriver": true,
-      "pdfViewerEnabled": true,
       "plugins": [
-        "PDF Viewer",
-        "Chrome PDF Viewer",
-        "Chromium PDF Viewer",
-        "Microsoft Edge PDF Viewer",
-        "WebKit built-in PDF"
+        {
+          "name": "PDF Viewer",
+          "filename": "internal-pdf-viewer",
+          "description": "Portable Document Format",
+          "mimeTypes": [
+            {
+              "type": "application/pdf",
+              "suffixes": "pdf",
+              "description": "Portable Document Format"
+            },
+            {
+              "type": "text/pdf",
+              "suffixes": "pdf",
+              "description": "Portable Document Format"
+            }
+          ]
+        },
+        {
+          "name": "Chrome PDF Viewer",
+          "filename": "internal-pdf-viewer",
+          "description": "Portable Document Format",
+          "mimeTypes": [
+            {
+              "type": "application/pdf",
+              "suffixes": "pdf",
+              "description": "Portable Document Format"
+            },
+            {
+              "type": "text/pdf",
+              "suffixes": "pdf",
+              "description": "Portable Document Format"
+            }
+          ]
+        },
+        {
+          "name": "Chromium PDF Viewer",
+          "filename": "internal-pdf-viewer",
+          "description": "Portable Document Format",
+          "mimeTypes": [
+            {
+              "type": "application/pdf",
+              "suffixes": "pdf",
+              "description": "Portable Document Format"
+            },
+            {
+              "type": "text/pdf",
+              "suffixes": "pdf",
+              "description": "Portable Document Format"
+            }
+          ]
+        },
+        {
+          "name": "Microsoft Edge PDF Viewer",
+          "filename": "internal-pdf-viewer",
+          "description": "Portable Document Format",
+          "mimeTypes": [
+            {
+              "type": "application/pdf",
+              "suffixes": "pdf",
+              "description": "Portable Document Format"
+            },
+            {
+              "type": "text/pdf",
+              "suffixes": "pdf",
+              "description": "Portable Document Format"
+            }
+          ]
+        },
+        {
+          "name": "WebKit built-in PDF",
+          "filename": "internal-pdf-viewer",
+          "description": "Portable Document Format",
+          "mimeTypes": [
+            {
+              "type": "application/pdf",
+              "suffixes": "pdf",
+              "description": "Portable Document Format"
+            },
+            {
+              "type": "text/pdf",
+              "suffixes": "pdf",
+              "description": "Portable Document Format"
+            }
+          ]
+        }
       ],
       "mimeTypes": [
         "application/pdf",

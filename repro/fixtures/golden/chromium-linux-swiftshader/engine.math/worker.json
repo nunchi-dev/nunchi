@@ -1,0 +1,50 @@
+{
+  "fixtureVersion": 1,
+  "signal": "engine.math",
+  "ctx": "worker",
+  "sha256": "52a4aba24ba637d3e3186640ecfb339a196b9a2fa94774d32a8af6ea9dffeebf",
+  "record": {
+    "v": 1,
+    "ok": true,
+    "err": null,
+    "raw": {
+      "results": {
+        "fpjs.acos": 1.4473588658278522,
+        "fpjs.acosh": 709.889355822726,
+        "fpjs.acoshPf": 355.291251501643,
+        "fpjs.asin": 0.12343746096704435,
+        "fpjs.asinh": 0.881373587019543,
+        "fpjs.asinhPf": 0.8813735870195429,
+        "fpjs.atanh": 0.5493061443340549,
+        "fpjs.atanhPf": 0.5493061443340549,
+        "fpjs.atan": 0.4636476090008061,
+        "fpjs.sin": 0.8178819121159085,
+        "fpjs.sinh": 1.1752011936438014,
+        "fpjs.sinhPf": 2.534342107873324,
+        "fpjs.cos": -0.8390715290095377,
+        "fpjs.cosh": 1.5430806348152437,
+        "fpjs.coshPf": 1.5430806348152437,
+        "fpjs.tan": -1.4214488238747245,
+        "fpjs.tanh": 0.7615941559557649,
+        "fpjs.tanhPf": 0.7615941559557649,
+        "fpjs.exp": 2.718281828459045,
+        "fpjs.expm1": 1.7182818284590453,
+        "fpjs.expm1Pf": 1.718281828459045,
+        "fpjs.log1p": 2.3978952727983707,
+        "fpjs.log1pPf": 2.3978952727983707,
+        "fpjs.powPI": 1.9275814160560206e-50,
+        "thumbmark.acos": 1.0471975511965979,
+        "thumbmark.asin": -1.0072126408970492e-16,
+        "thumbmark.cos": -4.854249971455313e-16,
+        "thumbmark.largeCos": 0.7639704044417283,
+        "thumbmark.largeSin": -0.6452512852657808,
+        "thumbmark.largeTan": -0.8446024630198843,
+        "thumbmark.sin": -1.9461946644816207e-16,
+        "thumbmark.tan": 6.980860926542689e-14
+      },
+      "nanSignByte": 255,
+      "nanSignByteFloat64": 255
+    },
+    "runs": 1
+  }
+}

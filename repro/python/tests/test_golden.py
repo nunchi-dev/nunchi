@@ -2,10 +2,11 @@ import json
 from pathlib import Path
 
 import pytest
-from conftest import navigator_result
+from conftest import REPO_ROOT, navigator_result
 from nunchi_analysis.contract import SIGNALS
 
 from nunchi_repro.golden import (
+    UNPINNED_RAW,
     GoldenError,
     compare,
     golden_record,
@@ -37,6 +38,41 @@ def test_golden_records_drop_timing_and_resolve_blobs() -> None:
     assert record.record["blobs"] == [{"sha256": "ab" * 32, "mediaType": "image/png"}]
     with pytest.raises(GoldenError, match="blob reference"):
         golden_record(result, {})
+
+
+def test_the_order_in_which_blobs_got_ready_is_not_golden() -> None:
+    blobs = {
+        ref: {"ref": ref, "sha256": ref, "mediaType": "image/png"} for ref in ("cd" * 32, "ab" * 32)
+    }
+    records = [
+        golden_record(navigator_result() | {"blobRefs": refs}, blobs)
+        for refs in (list(blobs), list(reversed(blobs)))
+    ]
+    assert records[0] == records[1]
+    assert [blob["sha256"] for blob in records[0].record["blobs"]] == ["ab" * 32, "cd" * 32]
+
+
+def test_golden_records_leave_out_what_the_environment_does_not_pin() -> None:
+    # Host memory, the clock and the positions of the SDK's code: on another machine, next year or
+    # after an edit of the SDK, the same browser reports other values.
+    raw = {"deviceMemory": 16, "hardwareConcurrency": 4}
+    result = navigator_result() | {"id": "engine.context-consistency", "raw": raw}
+    assert golden_record(result).record["raw"] == {"hardwareConcurrency": 4}
+    assert result["raw"] == raw == {"deviceMemory": 16, "hardwareConcurrency": 4}  # as it was
+    failed = result | {"ok": False, "raw": None}
+    assert golden_record(failed).record["raw"] is None
+    # Only in the signals listed.
+    assert golden_record(result | {"id": "env.navigator"}).record["raw"] == raw
+
+
+def test_the_unpinned_members_are_those_of_golden_signals() -> None:
+    assert set(UNPINNED_RAW) <= set(golden_signal_ids())
+    # The registry names their raw members. PyYAML cannot read it, so it is searched as text.
+    registry = (REPO_ROOT / "registry" / "signals.yaml").read_text(encoding="utf-8")
+    for signal, members in UNPINNED_RAW.items():
+        entry = registry.partition(f"\n  - id: {signal}\n")[2].partition("\n  - id: ")[0]
+        for member in members:
+            assert f" name: {member}," in entry, (signal, member)
 
 
 def test_golden_set_tracks_contexts_skips_and_pending() -> None:

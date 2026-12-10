@@ -2,7 +2,7 @@
   "fixtureVersion": 1,
   "signal": "audio.offline.variants",
   "ctx": "window",
-  "sha256": "51e667377869d6584c98a8b9b9f2284fbdb293c3106157aedbd5caaaee4a3cff",
+  "sha256": "0da895855306d66d4a008f19be511146ca3a67681ccdfc78e116f898a491b8e6",
   "record": {
     "v": 2,
     "ok": true,
@@ -313,6 +313,68 @@
       }
     },
     "runs": 2,
-    "stableAcrossRuns": true
+    "stableAcrossRuns": true,
+    "blobs": [
+      {
+        "sha256": "0d6f33df90bb7c70e12339d9c128f988eee40e58e1c53912b0df4445f927e95e",
+        "mediaType": "application/vnd.nunchi.pcm-f32le"
+      },
+      {
+        "sha256": "3c2e461f5a943e77eec881503d9919135970397f63710d7c01833eac685459b8",
+        "mediaType": "application/vnd.nunchi.pcm-f32le"
+      },
+      {
+        "sha256": "420011581045ca1ce076c834b43d5f768d6d0e387f0db7203c07eed46890e759",
+        "mediaType": "application/vnd.nunchi.f32le"
+      },
+      {
+        "sha256": "5ffca43679e310a0415c0a65f719e38c32004b0da9cd53d9b6ad0deb2d7e69af",
+        "mediaType": "application/vnd.nunchi.pcm-f32le"
+      },
+      {
+        "sha256": "72c08e8d9a0218d5bd851944eadae56bb9216dcfbe869e83a52e15fee830ce07",
+        "mediaType": "application/vnd.nunchi.pcm-f32le"
+      },
+      {
+        "sha256": "8159eb731e458e81791897f062fa4f3abcbf0d35b990f1b65090389100227759",
+        "mediaType": "application/vnd.nunchi.pcm-f32le"
+      },
+      {
+        "sha256": "8574d7497905816ed89613d0b565cd530bd944f2cee1c9f69f2d483c72336606",
+        "mediaType": "application/vnd.nunchi.pcm-f32le"
+      },
+      {
+        "sha256": "9f7cb2541746806e3044163acf30ba616a89dbb50019c805480e66f54c7aba9d",
+        "mediaType": "application/vnd.nunchi.pcm-f32le"
+      },
+      {
+        "sha256": "a49b4f5d8ab8d804f383a04db937b2af1d69e1e8e7d70fd16363360152844786",
+        "mediaType": "application/vnd.nunchi.pcm-f32le"
+      },
+      {
+        "sha256": "a8e0b35562a8ea8016bae6446996760f920ec99082ac9a6dc11d51348dc59412",
+        "mediaType": "application/vnd.nunchi.pcm-f32le"
+      },
+      {
+        "sha256": "ab103da7ab82f6e9ca175d9c8cfe6d6459836a2d4d011c80af79846f51ea18bd",
+        "mediaType": "application/vnd.nunchi.pcm-f32le"
+      },
+      {
+        "sha256": "affb4f92bb8e60db5b54f94d51d7941340871e4a9abfb9eb2af573c373d99279",
+        "mediaType": "application/vnd.nunchi.pcm-f32le"
+      },
+      {
+        "sha256": "bbce5c387ee9edca050b8f541f4e9a2d772bdc4105bf025bd9a8df13b2944f38",
+        "mediaType": "application/vnd.nunchi.f32le"
+      },
+      {
+        "sha256": "eac23feaa203e9a509069577bbd2845e5d8d3a2202c055f57cecee62697a7c4a",
+        "mediaType": "application/vnd.nunchi.pcm-f32le"
+      },
+      {
+        "sha256": "f1f8c8f16df63b458f7858c45dd224abd7e9c39527c996fbcc6a0f0b5de56253",
+        "mediaType": "application/vnd.nunchi.pcm-f32le"
+      }
+    ]
   }
 }

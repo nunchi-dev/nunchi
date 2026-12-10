@@ -1,0 +1,503 @@
+{
+  "fixtureVersion": 1,
+  "signal": "engine.lie-detection",
+  "ctx": "window",
+  "sha256": "398f77960ac3b5a7480c8606307183a1177ef495c6dc24c968aa1d535f0dc8ee",
+  "record": {
+    "v": 1,
+    "ok": true,
+    "err": null,
+    "raw": {
+      "members": [
+        {
+          "member": "Navigator.prototype.userAgent",
+          "present": true,
+          "native": true,
+          "name": "get userAgent",
+          "length": 0,
+          "hasPrototype": false,
+          "shadowedOnInstance": false,
+          "foreignReceiver": {
+            "name": "TypeError",
+            "message": "Illegal invocation"
+          },
+          "stackNamesExtension": false
+        },
+        {
+          "member": "Navigator.prototype.appVersion",
+          "present": true,
+          "native": true,
+          "name": "get appVersion",
+          "length": 0,
+          "hasPrototype": false,
+          "shadowedOnInstance": false,
+          "foreignReceiver": {
+            "name": "TypeError",
+            "message": "Illegal invocation"
+          },
+          "stackNamesExtension": false
+        },
+        {
+          "member": "Navigator.prototype.platform",
+          "present": true,
+          "native": true,
+          "name": "get platform",
+          "length": 0,
+          "hasPrototype": false,
+          "shadowedOnInstance": false,
+          "foreignReceiver": {
+            "name": "TypeError",
+            "message": "Illegal invocation"
+          },
+          "stackNamesExtension": false
+        },
+        {
+          "member": "Navigator.prototype.vendor",
+          "present": true,
+          "native": true,
+          "name": "get vendor",
+          "length": 0,
+          "hasPrototype": false,
+          "shadowedOnInstance": false,
+          "foreignReceiver": {
+            "name": "TypeError",
+            "message": "Illegal invocation"
+          },
+          "stackNamesExtension": false
+        },
+        {
+          "member": "Navigator.prototype.language",
+          "present": true,
+          "native": true,
+          "name": "get language",
+          "length": 0,
+          "hasPrototype": false,
+          "shadowedOnInstance": false,
+          "foreignReceiver": {
+            "name": "TypeError",
+            "message": "Illegal invocation"
+          },
+          "stackNamesExtension": false
+        },
+        {
+          "member": "Navigator.prototype.languages",
+          "present": true,
+          "native": true,
+          "name": "get languages",
+          "length": 0,
+          "hasPrototype": false,
+          "shadowedOnInstance": false,
+          "foreignReceiver": {
+            "name": "TypeError",
+            "message": "Illegal invocation"
+          },
+          "stackNamesExtension": false
+        },
+        {
+          "member": "Navigator.prototype.hardwareConcurrency",
+          "present": true,
+          "native": true,
+          "name": "get hardwareConcurrency",
+          "length": 0,
+          "hasPrototype": false,
+          "shadowedOnInstance": false,
+          "foreignReceiver": {
+            "name": "TypeError",
+            "message": "Illegal invocation"
+          },
+          "stackNamesExtension": false
+        },
+        {
+          "member": "Navigator.prototype.deviceMemory",
+          "present": true,
+          "native": true,
+          "name": "get deviceMemory",
+          "length": 0,
+          "hasPrototype": false,
+          "shadowedOnInstance": false,
+          "foreignReceiver": {
+            "name": "TypeError",
+            "message": "Illegal invocation"
+          },
+          "stackNamesExtension": false
+        },
+        {
+          "member": "Navigator.prototype.maxTouchPoints",
+          "present": true,
+          "native": true,
+          "name": "get maxTouchPoints",
+          "length": 0,
+          "hasPrototype": false,
+          "shadowedOnInstance": false,
+          "foreignReceiver": {
+            "name": "TypeError",
+            "message": "Illegal invocation"
+          },
+          "stackNamesExtension": false
+        },
+        {
+          "member": "Navigator.prototype.webdriver",
+          "present": true,
+          "native": true,
+          "name": "get webdriver",
+          "length": 0,
+          "hasPrototype": false,
+          "shadowedOnInstance": false,
+          "foreignReceiver": {
+            "name": "TypeError",
+            "message": "Illegal invocation"
+          },
+          "stackNamesExtension": false
+        },
+        {
+          "member": "Navigator.prototype.plugins",
+          "present": true,
+          "native": true,
+          "name": "get plugins",
+          "length": 0,
+          "hasPrototype": false,
+          "shadowedOnInstance": false,
+          "foreignReceiver": {
+            "name": "TypeError",
+            "message": "Illegal invocation"
+          },
+          "stackNamesExtension": false
+        },
+        {
+          "member": "Navigator.prototype.userAgentData",
+          "present": true,
+          "native": true,
+          "name": "get userAgentData",
+          "length": 0,
+          "hasPrototype": false,
+          "shadowedOnInstance": false,
+          "foreignReceiver": {
+            "name": "TypeError",
+            "message": "Illegal invocation"
+          },
+          "stackNamesExtension": false
+        },
+        {
+          "member": "Screen.prototype.width",
+          "present": true,
+          "native": true,
+          "name": "get width",
+          "length": 0,
+          "hasPrototype": false,
+          "shadowedOnInstance": false,
+          "foreignReceiver": {
+            "name": "TypeError",
+            "message": "Illegal invocation"
+          },
+          "stackNamesExtension": false
+        },
+        {
+          "member": "Screen.prototype.height",
+          "present": true,
+          "native": true,
+          "name": "get height",
+          "length": 0,
+          "hasPrototype": false,
+          "shadowedOnInstance": false,
+          "foreignReceiver": {
+            "name": "TypeError",
+            "message": "Illegal invocation"
+          },
+          "stackNamesExtension": false
+        },
+        {
+          "member": "Screen.prototype.availWidth",
+          "present": true,
+          "native": true,
+          "name": "get availWidth",
+          "length": 0,
+          "hasPrototype": false,
+          "shadowedOnInstance": false,
+          "foreignReceiver": {
+            "name": "TypeError",
+            "message": "Illegal invocation"
+          },
+          "stackNamesExtension": false
+        },
+        {
+          "member": "Screen.prototype.availHeight",
+          "present": true,
+          "native": true,
+          "name": "get availHeight",
+          "length": 0,
+          "hasPrototype": false,
+          "shadowedOnInstance": false,
+          "foreignReceiver": {
+            "name": "TypeError",
+            "message": "Illegal invocation"
+          },
+          "stackNamesExtension": false
+        },
+        {
+          "member": "Screen.prototype.colorDepth",
+          "present": true,
+          "native": true,
+          "name": "get colorDepth",
+          "length": 0,
+          "hasPrototype": false,
+          "shadowedOnInstance": false,
+          "foreignReceiver": {
+            "name": "TypeError",
+            "message": "Illegal invocation"
+          },
+          "stackNamesExtension": false
+        },
+        {
+          "member": "HTMLCanvasElement.prototype.toDataURL",
+          "present": true,
+          "native": true,
+          "name": "toDataURL",
+          "length": 0,
+          "hasPrototype": false,
+          "shadowedOnInstance": null,
+          "foreignReceiver": {
+            "name": "TypeError",
+            "message": "Illegal invocation"
+          },
+          "stackNamesExtension": false
+        },
+        {
+          "member": "HTMLCanvasElement.prototype.toBlob",
+          "present": true,
+          "native": true,
+          "name": "toBlob",
+          "length": 1,
+          "hasPrototype": false,
+          "shadowedOnInstance": null,
+          "foreignReceiver": {
+            "name": "TypeError",
+            "message": "Illegal invocation"
+          },
+          "stackNamesExtension": false
+        },
+        {
+          "member": "HTMLCanvasElement.prototype.getContext",
+          "present": true,
+          "native": true,
+          "name": "getContext",
+          "length": 1,
+          "hasPrototype": false,
+          "shadowedOnInstance": null,
+          "foreignReceiver": {
+            "name": "TypeError",
+            "message": "Illegal invocation"
+          },
+          "stackNamesExtension": false
+        },
+        {
+          "member": "CanvasRenderingContext2D.prototype.getImageData",
+          "present": true,
+          "native": true,
+          "name": "getImageData",
+          "length": 4,
+          "hasPrototype": false,
+          "shadowedOnInstance": null,
+          "foreignReceiver": {
+            "name": "TypeError",
+            "message": "Illegal invocation"
+          },
+          "stackNamesExtension": false
+        },
+        {
+          "member": "CanvasRenderingContext2D.prototype.measureText",
+          "present": true,
+          "native": true,
+          "name": "measureText",
+          "length": 1,
+          "hasPrototype": false,
+          "shadowedOnInstance": null,
+          "foreignReceiver": {
+            "name": "TypeError",
+            "message": "Illegal invocation"
+          },
+          "stackNamesExtension": false
+        },
+        {
+          "member": "CanvasRenderingContext2D.prototype.fillText",
+          "present": true,
+          "native": true,
+          "name": "fillText",
+          "length": 3,
+          "hasPrototype": false,
+          "shadowedOnInstance": null,
+          "foreignReceiver": {
+            "name": "TypeError",
+            "message": "Illegal invocation"
+          },
+          "stackNamesExtension": false
+        },
+        {
+          "member": "WebGLRenderingContext.prototype.getParameter",
+          "present": true,
+          "native": true,
+          "name": "getParameter",
+          "length": 1,
+          "hasPrototype": false,
+          "shadowedOnInstance": null,
+          "foreignReceiver": {
+            "name": "TypeError",
+            "message": "Illegal invocation"
+          },
+          "stackNamesExtension": false
+        },
+        {
+          "member": "WebGLRenderingContext.prototype.readPixels",
+          "present": true,
+          "native": true,
+          "name": "readPixels",
+          "length": 7,
+          "hasPrototype": false,
+          "shadowedOnInstance": null,
+          "foreignReceiver": {
+            "name": "TypeError",
+            "message": "Illegal invocation"
+          },
+          "stackNamesExtension": false
+        },
+        {
+          "member": "WebGL2RenderingContext.prototype.getParameter",
+          "present": true,
+          "native": true,
+          "name": "getParameter",
+          "length": 1,
+          "hasPrototype": false,
+          "shadowedOnInstance": null,
+          "foreignReceiver": {
+            "name": "TypeError",
+            "message": "Illegal invocation"
+          },
+          "stackNamesExtension": false
+        },
+        {
+          "member": "AudioBuffer.prototype.getChannelData",
+          "present": true,
+          "native": true,
+          "name": "getChannelData",
+          "length": 1,
+          "hasPrototype": false,
+          "shadowedOnInstance": null,
+          "foreignReceiver": {
+            "name": "TypeError",
+            "message": "Illegal invocation"
+          },
+          "stackNamesExtension": false
+        },
+        {
+          "member": "AnalyserNode.prototype.getFloatFrequencyData",
+          "present": true,
+          "native": true,
+          "name": "getFloatFrequencyData",
+          "length": 1,
+          "hasPrototype": false,
+          "shadowedOnInstance": null,
+          "foreignReceiver": {
+            "name": "TypeError",
+            "message": "Illegal invocation"
+          },
+          "stackNamesExtension": false
+        },
+        {
+          "member": "Element.prototype.getBoundingClientRect",
+          "present": true,
+          "native": true,
+          "name": "getBoundingClientRect",
+          "length": 0,
+          "hasPrototype": false,
+          "shadowedOnInstance": null,
+          "foreignReceiver": {
+            "name": "TypeError",
+            "message": "Illegal invocation"
+          },
+          "stackNamesExtension": false
+        },
+        {
+          "member": "Element.prototype.getClientRects",
+          "present": true,
+          "native": true,
+          "name": "getClientRects",
+          "length": 0,
+          "hasPrototype": false,
+          "shadowedOnInstance": null,
+          "foreignReceiver": {
+            "name": "TypeError",
+            "message": "Illegal invocation"
+          },
+          "stackNamesExtension": false
+        },
+        {
+          "member": "Date.prototype.getTimezoneOffset",
+          "present": true,
+          "native": true,
+          "name": "getTimezoneOffset",
+          "length": 0,
+          "hasPrototype": false,
+          "shadowedOnInstance": null,
+          "foreignReceiver": {
+            "name": "TypeError",
+            "message": "this is not a Date object."
+          },
+          "stackNamesExtension": false
+        },
+        {
+          "member": "Intl.DateTimeFormat.prototype.resolvedOptions",
+          "present": true,
+          "native": true,
+          "name": "resolvedOptions",
+          "length": 0,
+          "hasPrototype": false,
+          "shadowedOnInstance": null,
+          "foreignReceiver": {
+            "name": "TypeError",
+            "message": "Method UnwrapDateTimeFormat called on incompatible receiver [object Object]"
+          },
+          "stackNamesExtension": false
+        },
+        {
+          "member": "Function.prototype.toString",
+          "present": true,
+          "native": true,
+          "name": "toString",
+          "length": 0,
+          "hasPrototype": false,
+          "shadowedOnInstance": null,
+          "foreignReceiver": {
+            "name": "TypeError",
+            "message": "Function.prototype.toString requires that 'this' be a Function"
+          },
+          "stackNamesExtension": false
+        },
+        {
+          "member": "Permissions.prototype.query",
+          "present": true,
+          "native": true,
+          "name": "query",
+          "length": 1,
+          "hasPrototype": false,
+          "shadowedOnInstance": null,
+          "foreignReceiver": "promise",
+          "stackNamesExtension": false
+        },
+        {
+          "member": "MediaDevices.prototype.enumerateDevices",
+          "present": true,
+          "native": true,
+          "name": "enumerateDevices",
+          "length": 0,
+          "hasPrototype": false,
+          "shadowedOnInstance": null,
+          "foreignReceiver": "promise",
+          "stackNamesExtension": false
+        }
+      ],
+      "toStringNative": true,
+      "cleanFrameMismatches": [],
+      "cleanFrameError": null
+    },
+    "runs": 1
+  }
+}

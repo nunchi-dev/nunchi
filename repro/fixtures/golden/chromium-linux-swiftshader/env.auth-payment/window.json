@@ -1,0 +1,55 @@
+{
+  "fixtureVersion": 1,
+  "signal": "env.auth-payment",
+  "ctx": "window",
+  "sha256": "53e580a1101cec324e1c6ae3e3a5243504d26ce634e9847416ebc1fb294369c5",
+  "record": {
+    "v": 1,
+    "ok": true,
+    "err": null,
+    "raw": {
+      "applePay": {
+        "constructorIsFunction": false,
+        "canMakePaymentsIsFunction": false,
+        "canMakePayments": null,
+        "canMakePaymentsError": null,
+        "supportsVersionMax": null,
+        "supportsVersionError": null
+      },
+      "webauthn": {
+        "publicKeyCredential": true,
+        "uvpaa": false,
+        "clientCapabilities": {
+          "conditionalCreate": true,
+          "conditionalGet": true,
+          "extension:appid": true,
+          "extension:appidExclude": true,
+          "extension:cmtgKey": false,
+          "extension:credBlob": true,
+          "extension:credProps": true,
+          "extension:credentialProtectionPolicy": true,
+          "extension:crossDeviceFallbackUrl": false,
+          "extension:enforceCredentialProtectionPolicy": true,
+          "extension:getCredBlob": true,
+          "extension:hmacCreateSecret": true,
+          "extension:largeBlob": true,
+          "extension:minPinLength": true,
+          "extension:payment": false,
+          "extension:prf": true,
+          "hybridTransport": false,
+          "immediateGet": true,
+          "passkeyPlatformAuthenticator": false,
+          "relatedOrigins": true,
+          "signalAllAcceptedCredentials": true,
+          "signalCurrentUserDetails": true,
+          "signalUnknownCredential": true,
+          "userVerifyingPlatformAuthenticator": false
+        }
+      },
+      "conditionalMediation": true,
+      "paymentRequest": true,
+      "errors": {}
+    },
+    "runs": 1
+  }
+}
