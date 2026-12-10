@@ -207,8 +207,12 @@ How the rules read the raw shapes of the SDK and capture-server collectors:
   as the srcdoc frame of the scrollbar measurement (`control.frame`), and the decoder already
   leaves out every probe whose own control did not load. The media probes need
   `control.background` alone; without it they are absent, and R25 skips for want of a feature
-  to compare. A `css-probes` count in `network/dropped.json` skips it too (`ambiguous-input`):
-  a dropped load decodes as false, which can hide a disagreement.
+  to compare. A session can hold several pages, and the device may change state between them,
+  as when it turns to dark mode. So R25 compares only when the page that ran the media queries
+  has CSS loads of its own: the nonce of the payload with the latest `css.media-queries` record
+  requested `control.background` (`network/css-probes.jsonl`, `missing-input` otherwise). A page
+  that outlives its nonce's probe window has none, since ingest refuses them uncounted. A
+  `css-probes` count in `network/dropped.json` skips R25 too (`ambiguous-input`).
 
 ## Reference data (`reference-v1`)
 

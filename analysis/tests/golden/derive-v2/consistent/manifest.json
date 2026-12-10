@@ -20,7 +20,13 @@
       "version": 1
     }
   ],
-  "segments": [],
+  "segments": [
+    {
+      "payloadId": "p_golden",
+      "mode": "full",
+      "receivedAt": "2026-12-02T09:15:00.000Z"
+    }
+  ],
   "files": [
     {
       "path": "client/signals.jsonl",
@@ -42,6 +48,20 @@
       "mediaType": "application/json",
       "bytes": 631,
       "role": "derived-cache"
+    },
+    {
+      "path": "network/css-probes.jsonl",
+      "sha256": "381c08aecfc9e4b29d8908276c6d462bdb99f34e4b86c79e5e680d45b85bd15d",
+      "mediaType": "application/x-ndjson",
+      "bytes": 267,
+      "role": "network-raw"
+    },
+    {
+      "path": "client/payloads/p_golden.json",
+      "sha256": "b5b5fafa8f45f706c165f3516a557b330938f45f811e960bead20744361a21ad",
+      "mediaType": "application/json",
+      "bytes": 14193,
+      "role": "client-raw"
     }
   ],
   "merkleRoot": "0000000000000000000000000000000000000000000000000000000000000000"

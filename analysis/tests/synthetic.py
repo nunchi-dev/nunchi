@@ -901,9 +901,11 @@ def write_bundle(
     session_id: str = "s_synthetic",
     envelopes: Iterable[Mapping[str, Any]] = (),
     dropped: Mapping[str, int] | None = None,
+    css_probes: Iterable[Mapping[str, Any]] = (),
 ) -> Path:
     """Write a synthetic bundle directory (manifest, client and optional server records).
-    ``dropped`` writes ``network/dropped.json`` with those counts by observation kind.
+    ``dropped`` writes ``network/dropped.json`` with those counts by observation kind, and
+    ``css_probes`` writes those observations to ``network/css-probes.jsonl``.
 
     ``envelopes`` are payload envelopes in segment order, written to
     ``client/payloads/<payloadId>.json`` and listed as manifest segments.
@@ -939,6 +941,9 @@ def write_bundle(
             "application/json",
             "network-raw",
         )
+    css_probes = list(css_probes)
+    if css_probes:
+        put("network/css-probes.jsonl", jsonl(css_probes), "application/x-ndjson", "network-raw")
     envelopes = list(envelopes)
     for envelope in envelopes:
         put(
@@ -1270,6 +1275,39 @@ def consistent_session(
         signal(signal_id, raw, ctx="server") for signal_id, raw in server_raws.items()
     ]
     return client_records, server_records_
+
+
+PAGE_NONCE = "n_synthetic_page"
+
+CSS_PAGE: dict[str, Any] = {
+    "record_nonces": {("css.media-queries", "window"): PAGE_NONCE},
+    "css_hits": {PAGE_NONCE: frozenset({("nunchi-css", 1, 0)})},
+}
+"""``Evidence`` arguments of a session whose media queries and CSS probe loads are one page's:
+bit 0 of the catalog is ``control.background``."""
+
+
+def page_payload(
+    payload_id: str, nonce: str, records: Iterable[Mapping[str, Any]], **fields: Any
+) -> dict[str, Any]:
+    """A payload as ``client/payloads/<payloadId>.json`` stores it, its signals included."""
+    examples = Path(__file__).resolve().parents[2] / "schemas" / "examples"
+    payload = json.loads((examples / "collect-payload.example.json").read_text(encoding="utf-8"))
+    payload.update(payloadId=payload_id, nonce=nonce, mode="full", skipped=[])
+    return {**payload, "signals": list(records), **fields}
+
+
+def css_probe(nonce: str, bit: int = 0, **data: Any) -> dict[str, Any]:
+    """A line of ``network/css-probes.jsonl``: the page of ``nonce`` requested the URL of
+    ``bit``."""
+    load = {"type": "hit", "instance": "ns1", "catalog": "nunchi-css", "version": 1, "bit": bit}
+    return {
+        "kind": "css-probes",
+        "signal": "css.nojs-probes",
+        "at": "2026-12-02T09:15:00.200Z",
+        "nonce": nonce,
+        "data": {**load, "path": "/", "client": "203.0.113.7:51516", "headers": {}, **data},
+    }
 
 
 SESSION_BODY_BYTES = 16 * 2**20

@@ -7,6 +7,7 @@ from typing import Any
 from synthetic import (
     CHROME_WIN_UA,
     CONSISTENT_NETWORK,
+    CSS_PAGE,
     FIREFOX_WIN_UA,
     SAFARI_MAC_UA,
     consistent_session,
@@ -39,7 +40,8 @@ def judge(
     network: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     client_records, server_records = consistent_session(client, server)
-    ev = evidence([*client_records, *server_records], network=network or CONSISTENT_NETWORK)
+    records = [*client_records, *server_records]
+    ev = evidence(records, network=network or CONSISTENT_NETWORK, **CSS_PAGE)
     return verdicts(evaluate(ev), ev)
 
 
@@ -84,7 +86,7 @@ def test_bot_and_spoofing_outcomes_follow_severity_thresholds() -> None:
     )
     assert outcomes(two_medium)["spoofing"] == "detected"
     client_records, server_records = consistent_session()
-    ev = evidence([*client_records, *server_records], network=CONSISTENT_NETWORK)
+    ev = evidence([*client_records, *server_records], network=CONSISTENT_NETWORK, **CSS_PAGE)
     passes = [result for result in evaluate(ev) if result.rule.id not in {"ua-chrome-without-pq"}]
     one_low = verdicts([*passes, fake_hit("ua-chrome-without-pq", "pq-key-share-missing")], ev)
     assert one_low["spoofing"]["outcome"] == "not-detected"

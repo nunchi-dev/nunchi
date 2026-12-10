@@ -14,6 +14,8 @@ Bundle files read (docs/specs/evidence-bundle.md):
 - ``network/signals.jsonl``: server-side signal records (``ctx: server``), when present;
 - ``network/dropped.json``: how many probe observations of each kind the session's budgets
   refused (``Evidence.dropped``), when present;
+- ``network/css-probes.jsonl``: the requests for CSS probe URLs, of which only each page nonce's
+  hits are kept (``Evidence.css_hits``), when present;
 - ``derived/network.json``: network adapter outputs computed by the capture server (JA4, Akamai
   HTTP/2, JA4T, JA4H), when present. They are inputs to the network layer (L4).
 
@@ -44,6 +46,9 @@ adapters use the same rules through this module.
    this package. A record whose id the registry does not know goes to ``Evidence.unknown`` (kept as
    stored, used by nothing); a ``skipped`` entry for such an id stays in ``Evidence.skips`` but
    gives no absence reason. Neither makes the bundle unreadable.
+5. **Fields kept as a digest**: the capture server replaces a connection's fields that are too
+   large for a record, which only a crafted capture is, by ``{connId, $digest, bytes}``. A server
+   record whose raw value has that form tells nothing about the signal, so it is set aside too.
 """
 
 from __future__ import annotations
@@ -111,6 +116,7 @@ PLAN_REASON: Final = "plan"
 CLIENT_RECORDS: Final = "client/signals.jsonl"
 SERVER_RECORDS: Final = "network/signals.jsonl"
 DROPPED_OBSERVATIONS: Final = "network/dropped.json"
+CSS_PROBES: Final = "network/css-probes.jsonl"
 NETWORK_VALUES_FILE: Final = "derived/network.json"
 
 MAX_BUNDLE_FILE_BYTES: Final = 64 * 1024 * 1024
@@ -212,11 +218,15 @@ def read_json(text: str | bytes) -> Any:
 def record_context(record: SignalResult) -> str:
     """Execution context a record is filed under (rule 1): its ``ctx``, except ``sharedworker``
     for a ``worker`` record whose raw ``globalScope`` names a ``SharedWorkerGlobalScope``."""
-    if record.ctx == "worker" and isinstance(record.raw, Mapping):
-        scope = record.raw.get("globalScope")
+    return _filed_under(record.ctx, record.raw)
+
+
+def _filed_under(ctx: str, raw: Any) -> str:
+    if ctx == "worker" and isinstance(raw, Mapping):
+        scope = raw.get("globalScope")
         if isinstance(scope, str) and "SharedWorkerGlobalScope" in scope:
             return SHARED_WORKER
-    return record.ctx
+    return ctx
 
 
 def _registry_contexts(signal_id: str) -> tuple[str, ...]:
@@ -238,6 +248,11 @@ def _misplaced(record: SignalResult) -> bool:
     """A record of a server-captured signal in a context the registry does not list for it."""
     contexts = _registry_contexts(record.id)
     return SERVER in contexts and record.ctx not in contexts
+
+
+def _digest_only(record: SignalResult) -> bool:
+    """A server record whose fields the capture server kept as a digest only (rule 5)."""
+    return record.ctx == SERVER and isinstance(record.raw, Mapping) and "$digest" in record.raw
 
 
 @dataclass(frozen=True, slots=True)
@@ -296,10 +311,14 @@ class Evidence:
     the payload envelopes (without their ``signals``), when the source provided them.
     ``set_aside`` holds the records rule 3 refuses: those the source refused (a client record
     claiming the ``server`` context) and, moved out of ``signals``, records of a server-captured
-    signal in a context the registry does not list for it. ``unknown`` holds, as stored, the
+    signal in a context the registry does not list for it; and the records of rule 5, moved out
+    of ``signals`` as well. ``unknown`` holds, as stored, the
     records whose signal id the registry does not know (rule 4). ``dropped`` counts, by kind,
     the probe observations the session's budgets refused, which no record or file holds
-    (``network/dropped.json``).
+    (``network/dropped.json``). ``record_nonces`` gives the page nonce of the payload that holds
+    the latest record of a signal id in a context, and ``css_hits`` the (catalog, version, bit)
+    of the CSS probe URLs requested under a page nonce; both are empty when the source does not
+    tell.
     """
 
     session_id: str
@@ -311,21 +330,25 @@ class Evidence:
     set_aside: tuple[SignalResult, ...] = ()
     unknown: tuple[Mapping[str, Any], ...] = ()
     dropped: Mapping[str, int] = field(default_factory=dict)
+    record_nonces: Mapping[tuple[str, str], str] = field(default_factory=dict)
+    css_hits: Mapping[str, frozenset[tuple[str, int, int]]] = field(default_factory=dict)
     _latest: Mapping[str, Mapping[str, SignalResult]] = field(
         init=False, repr=False, compare=False, hash=False
     )
     _absent: Mapping[str, str] = field(init=False, repr=False, compare=False, hash=False)
 
     def __post_init__(self) -> None:
-        accepted = tuple(record for record in self.signals if not _misplaced(record))
-        misplaced = tuple(record for record in self.signals if _misplaced(record))
+        refused = tuple(r for r in self.signals if _misplaced(r) or _digest_only(r))
+        accepted = tuple(r for r in self.signals if not (_misplaced(r) or _digest_only(r)))
         object.__setattr__(self, "signals", accepted)
-        object.__setattr__(self, "set_aside", (*tuple(self.set_aside), *misplaced))
+        object.__setattr__(self, "set_aside", (*tuple(self.set_aside), *refused))
         object.__setattr__(
             self, "unknown", tuple(MappingProxyType(dict(item)) for item in self.unknown)
         )
         object.__setattr__(self, "network", MappingProxyType(dict(self.network)))
         object.__setattr__(self, "dropped", MappingProxyType(dict(self.dropped)))
+        object.__setattr__(self, "record_nonces", MappingProxyType(dict(self.record_nonces)))
+        object.__setattr__(self, "css_hits", MappingProxyType(dict(self.css_hits)))
         object.__setattr__(self, "skips", tuple(self.skips))
         object.__setattr__(
             self,
@@ -393,6 +416,33 @@ def _envelope(payload: Mapping[str, Any]) -> dict[str, Any]:
     return {key: value for key, value in payload.items() if key != "signals"}
 
 
+def _recorded(payload: Mapping[str, Any]) -> list[tuple[str, str]]:
+    """The (signal id, context) of every record in a payload as stored."""
+    items = payload.get("signals")
+    return [
+        (item["id"], _filed_under(item["ctx"], item.get("raw")))
+        for item in (items if isinstance(items, list) else ())
+        if isinstance(item, Mapping)
+        and isinstance(item.get("id"), str)
+        and isinstance(item.get("ctx"), str)
+    ]
+
+
+def _record_nonces(
+    payloads: Iterable[tuple[Any, Iterable[tuple[str, str]]]],
+) -> dict[tuple[str, str], str]:
+    """The nonce of the payload behind each latest record, from every payload's nonce and
+    (signal id, context) pairs in segment order."""
+    out: dict[tuple[str, str], str] = {}
+    for nonce, recorded in payloads:
+        for key in recorded:
+            if isinstance(nonce, str):
+                out[key] = nonce
+            else:
+                out.pop(key, None)
+    return out
+
+
 def evidence_from_payloads(
     payloads: Iterable[CollectPayload | Mapping[str, Any]],
     *,
@@ -446,6 +496,10 @@ def evidence_from_payloads(
         envelopes=tuple(_envelope(payload) for payload in raw_payloads),
         set_aside=refused,
         unknown=tuple(unknown),
+        record_nonces=_record_nonces(
+            (payload.nonce, [(r.id, record_context(r)) for r in payload.signals])
+            for payload in parsed
+        ),
     )
 
 
@@ -551,14 +605,20 @@ def _parse_object(path: Path, raw: bytes) -> dict[str, Any]:
     return data
 
 
-def _read_envelopes(root: Path, manifest: BundleManifest | None) -> list[dict[str, Any]]:
+def _read_envelopes(
+    root: Path, manifest: BundleManifest | None
+) -> tuple[list[dict[str, Any]], dict[tuple[str, str], str]]:
     """Payload envelopes in segment order (manifest order, else by ``startedAt``), without
     their ``signals``: the records are read from ``client/signals.jsonl``, and an envelope
-    keeps only its other fields. Each envelope is a bundle file with the limits of one."""
+    keeps only its other fields. Each envelope is a bundle file with the limits of one.
+
+    Also the nonce behind each latest record (``Evidence.record_nonces``): none when a segment
+    has no envelope, since that one may hold the latest record."""
     folder = root / "client" / "payloads"
     if not folder.is_dir():
-        return []
+        return [], {}
     envelopes: dict[str, dict[str, Any]] = {}
+    recorded: dict[str, list[tuple[str, str]]] = {}
     for path in sorted(folder.glob("*.json")):
         raw = read_bundle_file(root, path)
         if raw is None:  # removed while listing
@@ -567,15 +627,45 @@ def _read_envelopes(root: Path, manifest: BundleManifest | None) -> list[dict[st
         if envelope.get("payloadId") != path.stem:
             raise BundleFormatError(f"{path}: payloadId does not match the file name")
         envelopes[path.stem] = _envelope(envelope)
+        recorded[path.stem] = _recorded(envelope)
+    missing = False
     if manifest is not None and manifest.segments:
         order = [segment.payload_id for segment in manifest.segments]
         stray = sorted(set(envelopes) - set(order))
         if stray:
             raise BundleFormatError(f"payload envelopes without a manifest segment: {stray}")
-        return [envelopes[payload_id] for payload_id in order if payload_id in envelopes]
-    return sorted(
-        envelopes.values(), key=lambda e: (str(e.get("startedAt", "")), str(e["payloadId"]))
-    )
+        ordered = [envelopes[payload_id] for payload_id in order if payload_id in envelopes]
+        missing = not envelopes.keys() >= set(order)
+    else:
+        ordered = sorted(
+            envelopes.values(), key=lambda e: (str(e.get("startedAt", "")), str(e["payloadId"]))
+        )
+    if missing:
+        return ordered, {}
+    return ordered, _record_nonces((e.get("nonce"), recorded[e["payloadId"]]) for e in ordered)
+
+
+def _css_hits(path: Path, data: bytes) -> dict[str, frozenset[tuple[str, int, int]]]:
+    """The (catalog, version, bit) of the CSS probe URLs requested under each page nonce
+    (``network/css-probes.jsonl``). A line of another shape, such as a stylesheet request, is
+    none."""
+    hits: dict[str, set[tuple[str, int, int]]] = {}
+    for number, line in enumerate(data.split(b"\n"), start=1):
+        if not line.strip():
+            continue
+        try:
+            item = read_json(line.decode("utf-8"))
+        except ValueError as error:
+            raise BundleFormatError(f"{path}:{number}: {_describe(error)}") from error
+        load = item.get("data") if isinstance(item, dict) else None
+        if not isinstance(load, dict) or load.get("type") != "hit":
+            continue
+        nonce, catalog = item.get("nonce"), load.get("catalog")
+        version, bit = load.get("version"), load.get("bit")
+        named = isinstance(nonce, str) and isinstance(catalog, str)
+        if named and type(version) is int and type(bit) is int:
+            hits.setdefault(nonce, set()).add((catalog, version, bit))
+    return {nonce: frozenset(bits) for nonce, bits in hits.items()}
 
 
 def _dropped_counts(path: Path, data: bytes) -> dict[str, int]:
@@ -627,7 +717,7 @@ def load_bundle(path: str | os.PathLike[str]) -> Evidence:
         raise BundleFormatError(f"{root} holds no bundle: manifest.json and {client} are missing")
     # A bundle without client records has no client/signals.jsonl and does not list it: the
     # capture server's seal before the first payload, or a replay whose payloads carry no records.
-    envelopes = _read_envelopes(root, manifest)
+    envelopes, record_nonces = _read_envelopes(root, manifest)
     server = root / "network" / "signals.jsonl"
     server_data = read(SERVER_RECORDS)
     client_records, client_unknown = _read_jsonl(client, client_data) if client_data else ([], [])
@@ -649,6 +739,7 @@ def load_bundle(path: str | os.PathLike[str]) -> Evidence:
     dropped: dict[str, int] = {}
     if dropped_data is not None:
         dropped = _dropped_counts(root / DROPPED_OBSERVATIONS, dropped_data)
+    css_data = read(CSS_PROBES)
     skips: list[Skip] = []
     for envelope in envelopes:
         try:
@@ -668,4 +759,6 @@ def load_bundle(path: str | os.PathLike[str]) -> Evidence:
         set_aside=refused,
         unknown=(*client_unknown, *server_unknown),
         dropped=dropped,
+        record_nonces=record_nonces,
+        css_hits=_css_hits(root / CSS_PROBES, css_data) if css_data is not None else {},
     )

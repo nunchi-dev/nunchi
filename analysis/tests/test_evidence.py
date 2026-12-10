@@ -5,7 +5,14 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from synthetic import chrome_windows_session, navigator_raw, signal, write_bundle
+from synthetic import (
+    chrome_windows_session,
+    css_probe,
+    navigator_raw,
+    page_payload,
+    signal,
+    write_bundle,
+)
 
 from nunchi_analysis import evidence as evidence_module
 from nunchi_analysis.contract import ContractError
@@ -378,6 +385,72 @@ def test_a_malformed_dropped_file_is_refused(tmp_path: Path, document: bytes) ->
     (root / "network" / "dropped.json").write_bytes(document)
     with pytest.raises(BundleFormatError):
         load_bundle(root)
+
+
+def test_a_bundle_tells_the_page_behind_each_record_and_css_load(tmp_path: Path) -> None:
+    """The latest record of a signal is the last payload's that holds one, whatever later
+    payloads leave out. A CSS probe load is a page's by its nonce."""
+    media = signal("css.media-queries", {"matches": {}})
+    shared = signal(
+        "engine.context-consistency",
+        {"globalScope": "[object SharedWorkerGlobalScope]"},
+        ctx="worker",
+    )
+    payloads = [
+        page_payload("p1", "n_first", [media, signal("env.intl", {})]),
+        page_payload("p2", "n_second", [media, shared]),
+        page_payload("p3", "n_third", [signal("env.intl", {})]),
+    ]
+    probes = [
+        css_probe("n_first"),
+        css_probe("n_first", 22),
+        css_probe("n_second", type="stylesheet", bit=None),
+        {"kind": "css-probes", "data": css_probe("n_third")["data"]},  # no nonce
+    ]
+    records = [record for payload in payloads for record in payload["signals"]]
+    root = write_bundle(tmp_path / "b", records, envelopes=payloads, css_probes=probes)
+    evidence = load_bundle(root)
+    assert evidence.record_nonces == {
+        ("css.media-queries", "window"): "n_second",
+        ("engine.context-consistency", "sharedworker"): "n_second",
+        ("env.intl", "window"): "n_third",
+    }
+    assert evidence.css_hits == {"n_first": {("nunchi-css", 1, 0), ("nunchi-css", 1, 22)}}
+    # Without one segment's envelope, no record's page is certain.
+    (root / "client" / "payloads" / "p3.json").unlink()
+    assert load_bundle(root).record_nonces == {}
+
+
+def test_a_broken_css_probe_line_is_refused(tmp_path: Path) -> None:
+    root = write_bundle(tmp_path / "b", [signal("env.intl", {})], css_probes=[css_probe("n")])
+    path = root / "network" / "css-probes.jsonl"
+    path.write_bytes(path.read_bytes() + b"{")
+    with pytest.raises(BundleFormatError, match=r"css-probes\.jsonl:2"):
+        load_bundle(root)
+
+
+def test_payloads_in_memory_tell_the_page_behind_each_record() -> None:
+    payloads = [page_payload("p1", "n_first", []), page_payload("p2", "n_second", [])]
+    record = signal("env.intl", {"timeZone": "UTC"})
+    payloads[0]["signals"] = payloads[1]["signals"] = [record]
+    assert evidence_from_payloads(payloads).record_nonces == {("env.intl", "window"): "n_second"}
+
+
+def test_a_server_record_kept_as_a_digest_is_no_observation(tmp_path: Path) -> None:
+    """A connection's fields too large for a record are replaced by {connId, $digest, bytes}
+    (#46): nothing of the signal was observed, so it has no hash and no absence is guessed."""
+    cut = signal(
+        "net.http.headers",
+        {"connId": "c1", "$digest": "0" * 64, "bytes": 20000, "connections": [{"connId": "c1"}]},
+        ctx="server",
+    )
+    own = signal("env.intl", {"$digest": "0" * 64, "bytes": 1})  # a client's own member
+    evidence = load_bundle(write_bundle(tmp_path / "b", [own], server=[cut]))
+    assert evidence.signal_ids() == ("env.intl",)
+    assert evidence.raw("net.http.headers") is None and evidence.absent() == {}
+    assert [record.id for record in evidence.set_aside] == ["net.http.headers"]
+    for suite in ("derive-v1", "derive-v2"):
+        assert list(recompute(evidence, suite=suite).fingerprints["signals"]) == ["env.intl"]
 
 
 def test_a_directory_without_manifest_or_client_records_is_not_a_bundle(tmp_path: Path) -> None:

@@ -46,6 +46,7 @@ _POLYFILL_GLOBALS: Final = frozenset({"Buffer", "emit", "spawn"})
 # features the JavaScript collector (W1, css.media-queries params.queries) also queries. Pinned:
 # R25 never parses a client-supplied string.
 CSS_CATALOG: Final = ("nunchi-css", 1)
+_CSS_BACKGROUND_BIT: Final = 0  # control.background, the control of every media probe
 _CSS_MEDIA_PROBES: Final = {
     f"media.{feature}.{value}": (feature, value)
     for feature, values in (
@@ -1426,8 +1427,14 @@ def _r25(ctx: RuleContext) -> Outcome:
     ``controlsLoaded`` is not read: it is false when any control did not load, such as the
     srcdoc frame of the scrollbar measurement, and the decoder already leaves out every probe
     whose own control did not load. The media probes need ``control.background`` alone; without
-    it they are absent, and nothing is compared. A load the session's budgets dropped decodes
-    as false, which can hide a disagreement, so a dropped one leaves no verdict."""
+    it they are absent, and nothing is compared.
+
+    A session can hold several pages, and a device's state may change between them, as when it
+    turns to dark mode. JavaScript's answers are one page's, so they are compared only when CSS
+    loads of that page are among the decoded ones: the nonce of its payload must have requested
+    ``control.background``. It has none when the page outlived its nonce's probe window, whose
+    later loads are refused uncounted. Loads the session's budgets refused are counted, and any
+    of them leaves no verdict."""
     bits = ctx.network("cssBits")
     matches = ctx.fact("css.media-queries", "matches")
     decoded = bits.value if bits is not None and isinstance(bits.value, Mapping) else None
@@ -1437,6 +1444,9 @@ def _r25(ctx: RuleContext) -> Outcome:
         return skip(["every CSS probe load (dropped)"], bits, finding="ambiguous-input")
     if (decoded.get("catalog"), decoded.get("version")) != CSS_CATALOG:
         return skip(["CSS probe catalog nunchi-css v1"], bits, finding="no-reference")
+    page = ctx.evidence.record_nonces.get(("css.media-queries", matches.citation.ctx))
+    if (*CSS_CATALOG, _CSS_BACKGROUND_BIT) not in ctx.evidence.css_hits.get(page, ()):
+        return skip(["CSS probe loads of the page that ran the media queries"], bits, matches)
     values = decoded.get("values")
     if decoded.get("preload") is not False:
         # The client loads every URL (or none), so the bits carry no condition values.

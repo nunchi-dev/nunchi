@@ -10,10 +10,12 @@ import pytest
 from synthetic import (
     CHROME_WIN_UA,
     CONSISTENT_NETWORK,
+    CSS_PAGE,
     CSS_PROBE_ORIGINAL,
     CSS_PROBE_VECTORS,
     FIREFOX_WIN_UA,
     NETWORK_VALUES,
+    PAGE_NONCE,
     SAFARI_MAC_UA,
     consistent_session,
     css_bits,
@@ -59,7 +61,8 @@ def run(
 ) -> dict[str, RuleResult]:
     client_records, server_records = consistent_session(client, server)
     records = [*client_records, *server_records, *extra]
-    ev = evidence(records, network=CONSISTENT_NETWORK if network is None else network)
+    given = CONSISTENT_NETWORK if network is None else network
+    ev = evidence(records, network=given, **CSS_PAGE)
     return {result.rule.ref: result for result in evaluate(ev, reference=reference)}
 
 
@@ -1099,26 +1102,56 @@ def test_r25_needs_only_the_control_of_the_media_probes() -> None:
         assert (skipped.status, skipped.params) == ("skipped", nothing)
 
 
-def test_r25_gives_no_verdict_once_css_probes_were_dropped() -> None:
-    """A CSS probe load the session's budgets dropped decodes as false, which can hide a
-    disagreement: neither a hit nor a pass can be trusted. Dropped observations of another kind
-    change nothing."""
+DARK_CSS = {
+    **CONSISTENT_NETWORK,
+    "cssBits": css_bits(
+        {
+            "media.prefers-color-scheme.light": False,
+            "media.prefers-color-scheme.dark": True,
+            "media.pointer.fine": True,
+        }
+    ),
+}
+
+
+def r25(network: dict[str, Any] = CONSISTENT_NETWORK, **given: Any) -> RuleResult:
     client, server = consistent_session()
+    ev = evidence([*client, *server], network=network, **{**CSS_PAGE, **given})
+    return {result.rule.ref: result for result in evaluate(ev)}["R25"]
 
-    def r25_with(
-        dropped: dict[str, int], network: dict[str, Any] = CONSISTENT_NETWORK
-    ) -> RuleResult:
-        ev = evidence([*client, *server], network=network, dropped=dropped)
-        return {result.rule.ref: result for result in evaluate(ev)}["R25"]
 
-    result = r25_with({"css-probes": 1})
-    assert (result.status, result.finding) == ("skipped", "ambiguous-input")
-    assert result.params == {"missing": ["every CSS probe load (dropped)"]}
-    dark = {"media.prefers-color-scheme.light": False, "media.prefers-color-scheme.dark": True}
-    spoofed = {**CONSISTENT_NETWORK, "cssBits": css_bits({**dark, "media.pointer.fine": True})}
-    assert r25_with({"css-probes": 1}, spoofed).status == "skipped"
-    assert r25_with({"dns": 3, "stun": 2}).status == "pass"
-    assert r25_with({"dns": 3}, spoofed).status == "hit"
+def test_r25_gives_no_verdict_once_css_probes_were_dropped() -> None:
+    """A CSS probe load the session's budgets dropped decodes as false, so what is left may be
+    another page's state or hide a disagreement: neither a hit nor a pass can be trusted.
+    Dropped observations of another kind change nothing."""
+    for network in (CONSISTENT_NETWORK, DARK_CSS):
+        result = r25(network, dropped={"css-probes": 1})
+        assert (result.status, result.finding) == ("skipped", "ambiguous-input")
+        assert result.params == {"missing": ["every CSS probe load (dropped)"]}
+    assert r25(dropped={"dns": 3, "stun": 2}).status == "pass"
+    assert r25(DARK_CSS, dropped={"dns": 3}).status == "hit"
+
+
+def test_r25_compares_only_with_css_loads_of_the_same_page() -> None:
+    """W3's contract review: a session can hold two pages and two states, as when the device
+    turned to dark mode between them. When ingest refused the second page's CSS loads, because
+    its nonce's probe window had ended, the decoded bits are the first page's, and JavaScript's
+    answers the second's: no spoofing, and no verdict."""
+    background = ("nunchi-css", 1, 0)
+    first = {"n_first_page": frozenset({background})}
+    missing = {"missing": ["CSS probe loads of the page that ran the media queries"]}
+    for hits in (
+        {},
+        first,
+        {**first, PAGE_NONCE: frozenset({("nunchi-css", 1, 1)})},  # control.font alone
+        {**first, PAGE_NONCE: frozenset({("nunchi-css", 2, 0)})},  # another catalog version
+    ):
+        result = r25(DARK_CSS, css_hits=hits)
+        assert (result.status, result.params) == ("skipped", missing)
+    assert r25(DARK_CSS, css_hits=first, record_nonces={}).status == "skipped"
+    both = {**first, PAGE_NONCE: frozenset({background})}
+    assert r25(DARK_CSS, css_hits=both).status == "hit"
+    assert r25(css_hits=both).status == "pass"
 
 
 def test_r25_never_parses_client_strings() -> None:

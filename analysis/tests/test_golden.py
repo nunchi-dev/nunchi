@@ -9,14 +9,18 @@ change on an unmerged suite, run ``NUNCHI_UPDATE_GOLDEN=1 uv run pytest tests/te
 import os
 import shutil
 from pathlib import Path
+from typing import Any
 
 import pytest
 from synthetic import (
     CONSISTENT_NETWORK,
     NETWORK_VALUES,
+    PAGE_NONCE,
     chrome_windows_session,
     consistent_session,
+    css_probe,
     fonts_raw,
+    page_payload,
     resolver_network,
     server_records,
     uach_raw,
@@ -38,11 +42,24 @@ def build_chrome_windows(root: Path) -> None:
     )
 
 
+def write_one_page(
+    root: Path, client: list[dict[str, Any]], server: list[dict[str, Any]], session_id: str
+) -> None:
+    """A bundle of one page: one payload, and the CSS probe loads its page requested."""
+    write_bundle(
+        root,
+        client,
+        server=server,
+        network=CONSISTENT_NETWORK,
+        session_id=session_id,
+        envelopes=[page_payload("p_golden", PAGE_NONCE, client, sid=session_id)],
+        css_probes=[css_probe(PAGE_NONCE)],
+    )
+
+
 def build_consistent(root: Path) -> None:
     client, server = consistent_session()
-    write_bundle(
-        root, client, server=server, network=CONSISTENT_NETWORK, session_id="s_golden_consistent"
-    )
+    write_one_page(root, client, server, "s_golden_consistent")
 
 
 def build_spoofed(root: Path) -> None:
@@ -65,9 +82,7 @@ def build_spoofed(root: Path) -> None:
             },
         },
     )
-    write_bundle(
-        root, client, server=server, network=CONSISTENT_NETWORK, session_id="s_golden_spoofed"
-    )
+    write_one_page(root, client, server, "s_golden_spoofed")
 
 
 BUNDLES = {
