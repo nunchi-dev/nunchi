@@ -4,7 +4,8 @@
 // the nonce the previous answer handed over. Without an unused nonce no payload is sent: ingest
 // answers a consumed nonce with 409 and the payload would be lost. The chain also knows the page's
 // session: a payload that found its session full moves the page to the session the server started
-// instead, and the page's later payloads follow it there.
+// instead, and the page's later payloads follow it there. And it knows the page's main run, whose
+// plan and environment the consent phase belongs to.
 
 export interface NonceStep<T> {
   readonly value: T;
@@ -17,7 +18,19 @@ export interface NonceStep<T> {
   readonly sid?: string;
 }
 
+/** The main run of a page, as its follow-up payloads name it. */
+export interface MainRunContext {
+  readonly envDigest: string;
+  /** Absent when the run got no plan. */
+  readonly planId?: string;
+}
+
 export class NonceChain {
+  /**
+   * The page's last main run: the consent phase sends its `planId` and `envDigest`, whatever the
+   * environment is by then (docs/specs/collect-payload.md, "Answer"). `null` before any.
+   */
+  mainRun: MainRunContext | null = null;
   #sid: string;
   #current: string | null;
   #tail: Promise<unknown> = Promise.resolve();

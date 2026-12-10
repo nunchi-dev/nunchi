@@ -1,12 +1,17 @@
 #!/usr/bin/env node
-// Generates signal constants for TypeScript, Go and Python from registry/signals.yaml.
+// Generates signal constants for TypeScript, Go and Python from registry/signals.yaml, with the
+// signal -> service fingerprint adapter index from the adapters' requires.json.
 //   node scripts/codegen.mjs          write the generated files
 //   node scripts/codegen.mjs --check  exit 1 if any generated file is out of date
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import {
+  ADAPTER_REQUIRES_PATH,
+  adapterRequiresProblems,
+  adaptersBySignal,
   effectiveGoldenFixture,
   effectiveRefresh,
+  loadAdapterRequires,
   loadRegistry,
   loadRegistrySchema,
   ROOT,
@@ -40,9 +45,34 @@ const signals = registry.signals.map((s) => ({
   refresh: effectiveRefresh(s),
 }));
 
-// Registry ids, refs and enum values are restricted to [A-Za-z0-9.-], so quoting is trivial.
+// Signal -> adapter ids, in registry order; empty while requires.json does not exist.
+const adapterRequires = loadAdapterRequires();
+if (adapterRequires !== null) {
+  const problems = adapterRequiresProblems(
+    adapterRequires,
+    new Set(signals.map((s) => s.id)),
+    new Map(signals.map((s) => [s.id, s])),
+  );
+  if (problems.length > 0) {
+    console.error(`${ADAPTER_REQUIRES_PATH} does not match the registry:`);
+    for (const problem of problems) console.error(`  - ${problem}`);
+    process.exit(1);
+  }
+}
+const adapters = adaptersBySignal(adapterRequires, signals);
+
+// Registry ids, refs and enum values are restricted to [A-Za-z0-9.-] and adapter ids to [a-z0-9-],
+// so quoting is trivial.
 const sq = (value) => `'${value}'`;
 const dq = (value) => `"${value}"`;
+const ADAPTERS_DOC = [
+  'Service fingerprint adapters that read each signal, generated from their requirements',
+  `(${ADAPTER_REQUIRES_PATH}). Signals no adapter reads are absent.`,
+];
+
+/** A literal's lines: `open`, one line per entry and `close`; `open` + `close` when empty. */
+const literal = (open, entries, close) =>
+  entries.length === 0 ? [`${open}${close}`] : [open, ...entries, close];
 
 function typescript() {
   const union = (values) => values.map(sq).join(' | ');
@@ -95,6 +125,15 @@ function typescript() {
     ...signals.map((s) => `  ${sq(s.id)}: ${meta(s)},`),
     '};',
     '',
+    '/**',
+    ...ADAPTERS_DOC.map((line) => ` * ${line}`),
+    ' */',
+    ...literal(
+      'export const ADAPTERS_BY_SIGNAL: { readonly [K in SignalId]?: readonly string[] } = {',
+      adapters.map(([id, ids]) => `  ${sq(id)}: [${ids.map(sq).join(', ')}],`),
+      '};',
+    ),
+    '',
   ].join('\n');
 }
 
@@ -124,6 +163,8 @@ function go() {
     `Contexts: []string{${s.contexts.map(dq).join(', ')}}, GoldenFixture: ${s.goldenFixture}, ` +
     `RefreshEverySession: ${s.refresh.everySession}, RefreshTTLDays: ${s.refresh.ttlDays ?? 0}, ` +
     `RefreshOnEnvChange: ${s.refresh.onEnvChange}}`;
+  // gofmt aligns the values of consecutive key: value lines one column after the longest key.
+  const keyWidth = Math.max(0, ...adapters.map(([id]) => dq(id).length + 1)) + 1;
   return [
     `// ${HEADER}`,
     '',
@@ -143,6 +184,15 @@ function go() {
     'var Signals = []SignalMeta{',
     ...signals.map((s) => `\t${entry(s)},`),
     '}',
+    '',
+    '// AdaptersBySignal lists the service fingerprint adapters that read each signal, generated from',
+    `// their requirements (${ADAPTER_REQUIRES_PATH}). Signals no adapter`,
+    '// reads are absent.',
+    ...literal(
+      'var AdaptersBySignal = map[string][]string{',
+      adapters.map(([id, ids]) => `\t${`${dq(id)}:`.padEnd(keyWidth)}{${ids.map(dq).join(', ')}},`),
+      '}',
+    ),
     '',
   ].join('\n');
 }
@@ -191,6 +241,13 @@ function python() {
     '}',
     '',
     'SIGNAL_IDS: Final[tuple[str, ...]] = tuple(SIGNALS)',
+    '',
+    ...ADAPTERS_DOC.map((line) => `# ${line}`),
+    ...literal(
+      'ADAPTERS_BY_SIGNAL: Final[dict[str, tuple[str, ...]]] = {',
+      adapters.map(([id, ids]) => `    ${dq(id)}: ${tuple(ids)},`),
+      '}',
+    ),
     '',
   ].join('\n');
 }

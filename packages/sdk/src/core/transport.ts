@@ -16,6 +16,12 @@ import { toWire } from './wire.js';
 export const KEEPALIVE_MAX_BYTES = 60 * 1024;
 const RETRY_DELAYS_MS = [1000, 3000];
 /**
+ * The longest `Retry-After` of a 429 or 503 that a page waits for before it sends a payload again
+ * (docs/specs/collect-payload.md, "Answer"). After a longer one the page sends it no more, by a
+ * beacon either: a later page of the tab does once the time is over, if the tab keeps it.
+ */
+export const MAX_RETRY_AFTER_MS = 60_000;
+/**
  * A collect request that has not answered by then counts as a network failure and is retried. An
  * unbounded fetch would hold the follow-up payloads of the page. The limit grows with the body,
  * so a large payload on a slow uplink still arrives: FETCH_TIMEOUT_MS plus FETCH_MS_PER_KIB per
@@ -125,6 +131,8 @@ export interface Ack {
   readonly nonce?: string;
   /** The stable id of an error answer (problem details `code`), such as `session-full`. */
   readonly code?: string;
+  /** How long a 429 or 503 asks to wait before the payload is sent again (`Retry-After`). */
+  readonly retryAfterMs?: number;
 }
 
 /**
@@ -133,6 +141,14 @@ export interface Ack {
  */
 export function isSessionFull(ack: Ack | null): boolean {
   return ack?.status === 413 && ack.code === 'session-full';
+}
+
+/** The `Retry-After` of a 429 or 503, which the API gives in seconds. */
+function retryAfterMs(response: Response): number | undefined {
+  if (response.status !== 429 && response.status !== 503) return undefined;
+  // Readable across origins only when the API exposes it; without it the fixed delays apply.
+  const value = response.headers.get('Retry-After');
+  return value !== null && /^[0-9]+$/.test(value) ? Number(value) * 1000 : undefined;
 }
 
 export async function sendWithFetch(
@@ -162,6 +178,7 @@ export async function sendWithFetch(
     }
     const nonce = typeof parsed.nonce === 'string' ? parsed.nonce : undefined;
     const code = !response.ok && typeof parsed.code === 'string' ? parsed.code : undefined;
+    const retryAfter = retryAfterMs(response);
     return {
       ok: response.ok,
       status: response.status,
@@ -169,6 +186,7 @@ export async function sendWithFetch(
       retryable: !response.ok && (response.status === 429 || response.status >= 500),
       ...(nonce ? { nonce } : {}),
       ...(code ? { code } : {}),
+      ...(retryAfter !== undefined ? { retryAfterMs: retryAfter } : {}),
     };
   } catch {
     return { ok: false, status: 0, duplicate: false, retryable: true };
@@ -215,6 +233,8 @@ export class PayloadSender {
   #acked = false;
   /** The session answered `session-full`: nothing more goes to it. */
   #refused = false;
+  /** The server asked to wait longer than a page does: the payload is a later page's. */
+  #deferred = false;
   #beaconed = false;
   /** `send` was called or a beacon went out: the body under this payload id no longer changes. */
   #fixed = false;
@@ -226,6 +246,11 @@ export class PayloadSender {
 
   get acknowledged(): boolean {
     return this.#acked;
+  }
+
+  /** This page sends the payload no more; only a later page may, if the tab keeps it. */
+  get deferred(): boolean {
+    return this.#deferred;
   }
 
   /** A beacon went out: the payload may have reached the server, and its nonce with it. */
@@ -266,7 +291,10 @@ export class PayloadSender {
     return true;
   }
 
-  /** Sends with fetch, retrying retryable failures; resolves with the last answer. */
+  /**
+   * Sends with fetch, retrying retryable failures after a while, and after the `Retry-After` of a
+   * 429 or 503; resolves with the last answer.
+   */
   async send(): Promise<Ack | null> {
     this.#fixed = true;
     this.#listen();
@@ -292,8 +320,15 @@ export class PayloadSender {
         this.#settle();
         return last;
       }
+      const retryAfter = last.retryAfterMs ?? 0;
+      if (retryAfter > 0) this.options.pending.holdUntil(Date.now() + retryAfter);
+      if (retryAfter > MAX_RETRY_AFTER_MS) {
+        this.#defer();
+        break;
+      }
       const delay = delays[i];
-      if (delay !== undefined) await new Promise((resolve) => setTimeout(resolve, delay));
+      if (delay === undefined) break;
+      await new Promise((resolve) => setTimeout(resolve, Math.max(delay, retryAfter)));
     }
     return last;
   }
@@ -301,6 +336,7 @@ export class PayloadSender {
   /** Sends the pre-encoded body with sendBeacon if the payload is still unacknowledged. */
   flushWithBeacon(): boolean {
     if (this.#acked || this.#refused || !this.#beacon) return false;
+    if (this.options.pending.notBefore > Date.now()) return false;
     const { body, attempt } = this.#beacon;
     const params: Record<string, string> = { transport: 'beacon' };
     if (body.gzip) params.encoding = 'gzip';
@@ -330,7 +366,7 @@ export class PayloadSender {
   }
 
   async #prepareBeacon(attempt: number): Promise<void> {
-    if (attempt > MAX_ATTEMPTS || this.#refused) {
+    if (attempt > MAX_ATTEMPTS || this.#refused || this.#deferred) {
       this.#beacon = null;
       return;
     }
@@ -353,6 +389,13 @@ export class PayloadSender {
     this.#refused = true;
     this.#beacon = null;
     this.options.pending.markSessionFull();
+    this.#unlisten();
+  }
+
+  /** Sends nothing more from this page. */
+  #defer(): void {
+    this.#deferred = true;
+    this.#beacon = null;
     this.#unlisten();
   }
 
