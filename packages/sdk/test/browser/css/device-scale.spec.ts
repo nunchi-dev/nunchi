@@ -42,12 +42,13 @@ test('css: a plain page passes the gate in Chromium at 175%, and a scaled one do
   const plain = await harness.run({ ids: GEOMETRY_IDS });
   for (const id of GEOMETRY_IDS) {
     const record = recordOf(plain, id);
-    expect.soft(comparable(record, dpr), `${id} ${JSON.stringify(record.probeBox)}`).toBe(true);
+    expect.soft(record.devicePixelRatio, id).toBe(dpr);
+    expect.soft(comparable(record), `${id} ${JSON.stringify(record.probeBox)}`).toBe(true);
   }
   for (const css of TINY_SCALING) {
     const scaled = await runWithStyle(harness, css);
     for (const id of GEOMETRY_IDS) {
-      expect.soft(comparable(recordOf(scaled, id), dpr), `${id}, ${css}`).toBe(false);
+      expect.soft(comparable(recordOf(scaled, id)), `${id}, ${css}`).toBe(false);
     }
   }
   await harness.expectClean();
@@ -66,20 +67,15 @@ test('css: a scrolled page gives the records of an unscrolled one in Firefox at 
       document.body.style.minHeight = '5000px';
     });
   });
-  const reload = async () => {
-    await page.reload();
-    await page.waitForFunction(() => window.__nunchiSdk !== undefined);
-  };
   await harness.open();
   expect(await pixelRatio(harness)).toBe(1.5);
-  // Firefox looks for a font that has the probes' Hangul in the background: in a browser just
-  // launched, the first reading of `math` on Linux is that of another font (509 instead of 531px).
-  await harness.run({ ids: GEOMETRY_IDS });
-  await reload();
+  // Also the first reading of a browser just launched: Hangul in the probes' text made it another
+  // than the next one on Linux (review finding sdk-env-css-r6-2).
   const top = await harness.run({ ids: GEOMETRY_IDS });
   // One wheel notch at 150%. The browser restores the position when the page is loaded again.
   await page.evaluate(() => scrollTo(0, 66.667));
-  await reload();
+  await page.reload();
+  await page.waitForFunction(() => window.__nunchiSdk !== undefined);
   await expect.poll(() => page.evaluate(() => scrollY)).toBeCloseTo(66.667, 2);
   const scrolled = await harness.run({ ids: GEOMETRY_IDS });
   for (const id of GEOMETRY_IDS) {

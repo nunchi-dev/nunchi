@@ -245,15 +245,18 @@ Add `sdk-browser` to `ci-ok.needs`. No `.gitignore` change is needed.
   comparable only where `framed` is false and the box is unscaled:
   `|width - 1000| <= 1/64/devicePixelRatio + 2^-14` and
   `|height - 100| <= 1/64/devicePixelRatio + 2^-17`, that is one layout unit and a float32 ulp of
-  the size (review finding sdk-env-css-r5-1). `devicePixelRatio` is the one of `env.screen` in the
-  same payload; without it the records are not comparable. The box is not exact on every plain page:
+  the size (review finding sdk-env-css-r5-1). `devicePixelRatio` is the field of the same record,
+  read with the probes, because a payload of a delta plan may come without `env.screen` (review
+  finding sdk-env-css-r6-1); where it is `null` the record is not comparable. The box is not exact
+  on every plain page:
   Chromium lays out in device pixels and converts back in float32, so it measures 1000.0000610351562
   x 100.00000762939453 at 175% display scaling and at 90% zoom, and 999.98126 x 99.97938 at a device
   scale of 0.6667.
 - **W5**: known blind spot of this gate (review finding sdk-env-css-r4-3). At `devicePixelRatio` 1
   these on the root element pass as unscaled: `zoom` from about 0.999984 to 1.000031, a scale within
   about 1.6e-5 of 1, a rotation or `skewY` under about 0.0009deg and a `skewX` under about 0.009deg;
-  the limits shrink in proportion as `devicePixelRatio` grows. Firefox stays below them from
+  the limits shrink in proportion as `devicePixelRatio` grows, and grow in proportion below 1 (a
+  page zoomed out in the browser): at 0.8, `rotate(0.001deg)` passes. Firefox stays below them from
   `devicePixelRatio` 1 up (about 8e-6): there a box off by one 1/60 px unit already fails. Inside
   the band a transform changes sizes by half a layout unit or less, and a zoom changes text widths
   by less than one unit (WebKit) and font sizes by their rounding residue. A zoom just below 1 does
@@ -264,11 +267,12 @@ Add `sdk-browser` to `ci-ok.needs`. No `.gitignore` change is needed.
   finding sdk-env-css-r5-2). A translation of the root element moves the probes without scaling
   them: `probeBox` does not show it, and other sizes change by float rounding
   (`html { transform: translateY(0.1px) }`: Chromium's input-text height 21 becomes
-  20.999998092651367). The probes do not move when the page scrolls, except under a root element
-  with a transform. Round size / unit to the nearest integer, where the unit is 1/60 px in Firefox,
-  1/64 px divided by `devicePixelRatio` in Chromium (its layout units are 1/64 of a device pixel)
-  and 1/128 px in WebKit (its layout units are 1/64 px, but text widths can lie halfway between two
-  of them: the keyword width 185.3203125 is 11860.5/64).
+  20.999998092651367). The probes do
+  not move when the page scrolls, except under a root element with a transform. Round size / unit to
+  the nearest integer, where the unit is 1/60 px in Firefox, 1/64 px divided by the record's
+  `devicePixelRatio` in Chromium (its layout units are 1/64 of a device pixel) and 1/128 px in
+  WebKit (its layout units are 1/64 px, but text widths can lie halfway between two of them: the
+  keyword width 145.1015625 is 9286.5/64).
 - **W5**: `skippedFonts` in these two records (review finding sdk-env-css-r5-3). `@font-face`
   rules and faces that scripts add apply inside shadow trees too, so a page face named like a font of a
   probe would replace it in the measurement, and laying the probe out would download it. Such probes

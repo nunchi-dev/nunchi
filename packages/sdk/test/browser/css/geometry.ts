@@ -9,6 +9,7 @@ export const GEOMETRY_IDS: SignalId[] = ['css.system-fonts', 'css.layout-default
 /** A record of css.system-fonts or css.layout-defaults. */
 export interface GeometryRecord {
   readonly probeBox: { readonly width: number; readonly height: number } | null;
+  readonly devicePixelRatio: number | null;
   readonly framed: boolean;
   readonly [field: string]: unknown;
 }
@@ -24,8 +25,9 @@ const float32Ulp = (size: number) => 2 ** (Math.floor(Math.log2(size)) - 23);
  * outside frames. The box may be off by one layout unit of 1/64 device pixel and a float32 ulp: at
  * some device scales Chromium measures it so on a plain page (review finding sdk-env-css-r5-1).
  */
-export function comparable(record: GeometryRecord, devicePixelRatio: number): boolean {
-  const box = record.probeBox;
+export function comparable(record: GeometryRecord): boolean {
+  const { probeBox: box, devicePixelRatio } = record;
+  if (!devicePixelRatio) return false;
   const unscaled = (measured: number, size: number) =>
     Math.abs(measured - size) <= 1 / 64 / devicePixelRatio + float32Ulp(size);
   return (
@@ -36,7 +38,7 @@ export function comparable(record: GeometryRecord, devicePixelRatio: number): bo
   );
 }
 
-/** The page's devicePixelRatio, which W5 takes from env.screen of the same payload. */
+/** The page's devicePixelRatio, as each record should hold it. */
 export const pixelRatio = (harness: Harness) =>
   harness.page.evaluate(() => window.devicePixelRatio);
 
@@ -81,8 +83,8 @@ const unitsPerPx = (browserName: string, devicePixelRatio: number) =>
   browserName === 'firefox' ? 60 : browserName === 'chromium' ? 64 * devicePixelRatio : 128;
 
 /** The record with every number (all of them are sizes or counts) in whole layout units. */
-export function snapped(record: GeometryRecord, browserName: string, devicePixelRatio: number) {
-  const units = unitsPerPx(browserName, devicePixelRatio);
+export function snapped(record: GeometryRecord, browserName: string) {
+  const units = unitsPerPx(browserName, record.devicePixelRatio ?? Number.NaN);
   return JSON.parse(
     JSON.stringify(record, (_, value: unknown) =>
       typeof value === 'number' ? Math.round(value * units) : value,

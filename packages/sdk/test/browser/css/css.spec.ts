@@ -6,7 +6,6 @@ import {
   comparable,
   GEOMETRY_IDS,
   type GeometryRecord,
-  pixelRatio,
   recordOf,
   runWithStyle,
   snapped,
@@ -317,16 +316,15 @@ test.describe('css collectors (C1–C5)', () => {
     // and changes other sizes by float rounding (Chromium: input-text height 21 to 20.999998px), so
     // W5 compares sizes snapped to layout units, not bit for bit.
     await harness.open();
-    const dpr = await pixelRatio(harness);
     const plain = await harness.run({ ids: GEOMETRY_IDS });
     for (const css of ['translateY(0.1px)', 'translate(0.3px, 0.77px)']) {
       const moved = await runWithStyle(harness, `html { transform: ${css} }`);
       for (const id of GEOMETRY_IDS) {
         const record = recordOf(moved, id);
-        expect.soft(comparable(record, dpr), `${id}, ${css}`).toBe(true);
+        expect.soft(comparable(record), `${id}, ${css}`).toBe(true);
         expect
-          .soft(snapped(record, browserName, dpr), `${id}, ${css}`)
-          .toEqual(snapped(recordOf(plain, id), browserName, dpr));
+          .soft(snapped(record, browserName), `${id}, ${css}`)
+          .toEqual(snapped(recordOf(plain, id), browserName));
       }
     }
     await harness.expectClean();
@@ -336,15 +334,14 @@ test.describe('css collectors (C1–C5)', () => {
     harness,
   }) => {
     await harness.open();
-    const dpr = await pixelRatio(harness);
     const plain = await harness.run({ ids: GEOMETRY_IDS });
     for (const id of GEOMETRY_IDS) {
-      expect(comparable(recordOf(plain, id), dpr), `${id} unscaled`).toBe(true);
+      expect(comparable(recordOf(plain, id)), `${id} unscaled`).toBe(true);
     }
     for (const css of TINY_SCALING) {
       const scaled = await runWithStyle(harness, css);
       for (const id of GEOMETRY_IDS) {
-        expect.soft(comparable(recordOf(scaled, id), dpr), `${id}, ${css}`).toBe(false);
+        expect.soft(comparable(recordOf(scaled, id)), `${id}, ${css}`).toBe(false);
       }
     }
     await harness.expectClean();
@@ -354,10 +351,9 @@ test.describe('css collectors (C1–C5)', () => {
     harness,
   }, testInfo) => {
     await harness.open();
-    const dpr = await pixelRatio(harness);
     const plain = await harness.run({ ids: GEOMETRY_IDS });
     for (const id of GEOMETRY_IDS) {
-      expect(comparable(recordOf(plain, id), dpr), `${id} unscaled`).toBe(true);
+      expect(comparable(recordOf(plain, id)), `${id} unscaled`).toBe(true);
     }
     for (const zoom of ROOT_ZOOMS) {
       const zoomed = await runWithStyle(harness, `html { zoom: ${zoom} }`);
@@ -368,7 +364,7 @@ test.describe('css collectors (C1–C5)', () => {
         // The gate flags every zoomed record, the ones whose computed fonts changed among them: W5
         // compares no field of them.
         const changed = !isDeepStrictEqual(fonts, fontValues(id, recordOf(plain, id)));
-        expect.soft(comparable(record, dpr), `${label}, fonts changed: ${changed}`).toBe(false);
+        expect.soft(comparable(record), `${label}, fonts changed: ${changed}`).toBe(false);
         testInfo.annotations.push({ type: label, description: JSON.stringify(fonts) });
       }
     }
@@ -379,11 +375,10 @@ test.describe('css collectors (C1–C5)', () => {
     harness,
   }) => {
     await harness.open();
-    const dpr = await pixelRatio(harness);
     const top = await harness.run({ ids: GEOMETRY_IDS });
     for (const id of GEOMETRY_IDS) {
       expect(recordOf(top, id).framed, id).toBe(false);
-      expect(comparable(recordOf(top, id), dpr), id).toBe(true);
+      expect(comparable(recordOf(top, id)), id).toBe(true);
     }
     const frame = await openFrame(harness);
     for (const css of ['', ...EMBEDDER_ZOOM]) {
@@ -401,7 +396,7 @@ test.describe('css collectors (C1–C5)', () => {
         const label = `${id}, ${css || 'no zoom'}`;
         expect.soft(framed.results.find((r) => r.id === id)?.ok, label).toBe(true);
         expect.soft(recordOf(framed, id).framed, label).toBe(true);
-        expect.soft(comparable(recordOf(framed, id), dpr), label).toBe(false);
+        expect.soft(comparable(recordOf(framed, id)), label).toBe(false);
       }
     }
     // A page script can replace window.parent ([Replaceable]), not window.top: the SDK of the top

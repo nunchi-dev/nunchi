@@ -268,7 +268,7 @@ function fakeWindow(options: FakeDomOptions = {}) {
     getPropertyValue: (property: string) => `${property} of ${node.style.font}`,
   });
   // A top-level window: `top` and `parent` are the window itself.
-  const global: Record<string, unknown> = { document, getComputedStyle };
+  const global: Record<string, unknown> = { document, getComputedStyle, devicePixelRatio: 1.75 };
   global.top = global;
   global.parent = global;
   return {
@@ -361,6 +361,7 @@ describe('DOM-based CSS collectors', () => {
       computedStyleLength: 2,
       controls: controls.map((control) => ({ control, width: 100, height: 20 })),
       probeBox: { width: 1000, height: 100 },
+      devicePixelRatio: 1.75,
       framed: false,
       skippedFonts: [],
     });
@@ -392,6 +393,21 @@ describe('DOM-based CSS collectors', () => {
       const dom = fakeWindow({ referenceBox: { width: 1000.0009, height: 100.0017 } });
       const raw = (await collector.collect(fakeContext(dom.global))) as { probeBox: unknown };
       expect(raw.probeBox, collector.id).toEqual({ width: 1000.0009, height: 100.0017 });
+    }
+  });
+
+  // Review finding sdk-env-css-r6-1: the gate took the ratio from env.screen of the same payload,
+  // which a delta plan can leave out.
+  it('record the devicePixelRatio that the gate on the reference box needs', async () => {
+    for (const collector of [systemFontsCollector, layoutDefaultsCollector]) {
+      const ratio = async (devicePixelRatio: unknown) => {
+        const { global } = fakeWindow();
+        const raw = await collector.collect(fakeContext({ ...global, devicePixelRatio }));
+        return (raw as { devicePixelRatio: unknown }).devicePixelRatio;
+      };
+      expect(await ratio(0.8), collector.id).toBe(0.8);
+      expect(await ratio(undefined), collector.id).toBeNull();
+      expect(await ratio('2'), collector.id).toBeNull();
     }
   });
 
@@ -496,6 +512,7 @@ describe('DOM-based CSS collectors', () => {
     const families = systemFontsCollector.params?.families as string[];
     expect(fonts.families).toEqual(families.map((family) => ({ family, width: 100, height: 20 })));
     expect(fonts.probeBox).toEqual({ width: 1000, height: 100 });
+    expect(fonts.devicePixelRatio).toBe(1.75);
     expect(fonts.framed).toBe(false);
     const colors = await systemColorsCollector.collect(fakeContext(fakeWindow().global));
     expect(colors.light.Canvas).toBe('light Canvas');

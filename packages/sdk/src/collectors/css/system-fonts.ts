@@ -7,6 +7,7 @@ import {
   measureProbeBox,
   PROBE_LANG,
   type ProbeBox,
+  readPixelRatio,
   shadowProbeSupported,
   withShadowProbe,
 } from './shadow-probe.js';
@@ -33,7 +34,11 @@ const FAMILIES = [
   'fangsong',
 ] as const;
 
-const TEXT = 'mmmmmmmmmmlli 가나다 0123';
+/**
+ * Latin only. With Hangul, the first reading of a Firefox just launched on Linux was that of
+ * another fallback font than the later ones (review finding sdk-env-css-r6-2).
+ */
+const TEXT = 'mmmmmmmmmmlli 0123';
 const SIZE = '32px';
 
 export interface FontKeywordStyle {
@@ -67,6 +72,8 @@ export interface SystemFontsRaw {
   readonly families: FontFamilySize[];
   /** The reference box: every field is comparable only where it is unscaled (see ProbeBox). */
   readonly probeBox: ProbeBox | null;
+  /** The window's devicePixelRatio when the probes were measured, which the gate needs. */
+  readonly devicePixelRatio: number | null;
   /** The SDK's window is a frame: every field is comparable only where this is false. */
   readonly framed: boolean;
   /**
@@ -108,6 +115,7 @@ export const systemFontsCollector: Collector<SystemFontsRaw> = {
     const framed = isFramed(env.global);
     return withShadowProbe(document, (root) => {
       const probeBox = measureProbeBox(document, root);
+      const devicePixelRatio = readPixelRatio(env.global);
       const plain = document.createElement('div');
       root.appendChild(plain);
       const plainStyle = computed(plain);
@@ -154,7 +162,14 @@ export const systemFontsCollector: Collector<SystemFontsRaw> = {
         element.style.fontFamily = family;
         return { family, ...measure(element, family + fallback) };
       });
-      return { keywords, families, probeBox, framed, skippedFonts: pageFonts.skipped() };
+      return {
+        keywords,
+        families,
+        probeBox,
+        devicePixelRatio,
+        framed,
+        skippedFonts: pageFonts.skipped(),
+      };
     });
   },
 };

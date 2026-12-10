@@ -1,4 +1,4 @@
-import { attempt, documentOf, hasMethod, removeQuietly } from '../../core/probe.js';
+import { attempt, documentOf, finiteOrNull, hasMethod, removeQuietly } from '../../core/probe.js';
 import { readProp } from '../../core/read.js';
 
 /**
@@ -78,8 +78,8 @@ export function withShadowProbe<T>(document: Document, build: (root: ShadowRoot)
 }
 
 /**
- * CSS size of the reference box: about twice as wide and tall as the largest probe (a family span
- * at 32px, under 500px wide and 44px high in all three engines). A scale, skew or rotation then
+ * CSS size of the reference box: more than twice as wide and tall as the largest probe (a family
+ * span at 32px, under 400px wide and 44px high in all three engines). A scale, skew or rotation then
  * moves the box's edges at least as far as any probe's, so less of it is lost in the engines'
  * layout units (1/64px in Chromium and WebKit, 1/60px in Firefox). A 100 × 50 box stayed exact
  * under rotate(0.001deg) in Firefox while the system-ui span grew from 43 to 43.0167px, and under
@@ -92,17 +92,26 @@ const REFERENCE_HEIGHT = 100;
 /**
  * The laid-out size of a box of REFERENCE_WIDTH × REFERENCE_HEIGHT CSS px in the probe root,
  * exactly as getBoundingClientRect measures it. Raw, neither a ratio nor rounded (ADR 0002): the
- * server derives the scale and decides with devicePixelRatio whether the box is unscaled. At
- * identity the size can be off by up to 1/64px / devicePixelRatio and a float32 ulp, because
- * Chromium lays out in device pixels (1000.0000610351562 × 100.00000762939453 at 175% display
- * scaling); a larger difference shows zoom or a transform that scales, skews or rotates the probes.
- * A root scale too close to 1 hides in that tolerance (W1-contract §7). A translation does not
+ * server derives the scale and decides with the record's devicePixelRatio whether the box is
+ * unscaled. At identity the size can be off by up to 1/64px / devicePixelRatio and a float32 ulp,
+ * because Chromium lays out in device pixels (1000.0000610351562 × 100.00000762939453 at 175%
+ * display scaling); a larger difference shows zoom or a transform that scales, skews or rotates
+ * the probes. A root scale too close to 1 hides in that tolerance (W1-contract §7). A translation does not
  * show: it leaves the box as it is and changes other sizes only by the rounding of their edges, so
  * the server compares sizes in whole layout units.
  */
 export interface ProbeBox {
   readonly width: number;
   readonly height: number;
+}
+
+/**
+ * The window's devicePixelRatio, which the gate on the reference box and the engines' layout units
+ * depend on. Each record holds its own, read with its probes: a payload of a delta plan may come
+ * without env.screen (review finding sdk-env-css-r6-1).
+ */
+export function readPixelRatio(scope: object): number | null {
+  return finiteOrNull(readProp(scope, 'devicePixelRatio'));
 }
 
 /**

@@ -7,6 +7,7 @@ import {
   measureProbeBox,
   PROBE_LANG,
   type ProbeBox,
+  readPixelRatio,
   shadowProbeSupported,
   withShadowProbe,
 } from './shadow-probe.js';
@@ -59,6 +60,8 @@ export interface LayoutDefaultsRaw {
   readonly controls: ControlGeometry[];
   /** The reference box: every field is comparable only where it is unscaled (see ProbeBox). */
   readonly probeBox: ProbeBox | null;
+  /** The window's devicePixelRatio when the probes were measured, which the gate needs. */
+  readonly devicePixelRatio: number | null;
   /** The SDK's window is a frame: every field is comparable only where this is false. */
   readonly framed: boolean;
   /**
@@ -98,6 +101,7 @@ export const layoutDefaultsCollector: Collector<LayoutDefaultsRaw> = {
     const framed = isFramed(env.global);
     return withShadowProbe(document, (root) => {
       const probeBox = measureProbeBox(document, root);
+      const devicePixelRatio = readPixelRatio(env.global);
       const plain = document.createElement('div');
       root.appendChild(plain);
       // Fonts are read, and probes of a page font left out, before anything that uses the font.
@@ -147,6 +151,7 @@ export const layoutDefaultsCollector: Collector<LayoutDefaultsRaw> = {
         computedStyleLength: style.ok ? standardPropertyCount(style.value) : null,
         controls,
         probeBox,
+        devicePixelRatio,
         framed,
         skippedFonts: pageFonts.skipped(),
       };
