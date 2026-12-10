@@ -143,8 +143,9 @@ Covered, in documents where the content scripts start before the page's scripts:
   observer reached send what it holds before they erase its listeners.
 - **The document's start and end.** Only the browser's own `pagehide`, `pageshow` and
   `prerenderingchange` count, and the observer and relay listen for them before any page script
-  runs. A page that stops the last two from reaching the relay (after `document.open()` erased its
-  listeners) is found out with the next message, when the tab's URL changes, and by the popup.
+  runs. A page that keeps the last two from its relay (by stopping them after `document.open()`
+  erased the relay's listeners) is found out with the document's next report, and the top-level
+  document also when the tab's URL changes or the popup opens.
 - **Attribution to pages.** Batches of one document do not land on another page of the tab, also
   when a prerendered page's frames report before its top-level document does.
 - **Audio graphs.** Which node is which, and every gain the page set, are read through the

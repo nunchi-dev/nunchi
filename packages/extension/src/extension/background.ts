@@ -30,7 +30,6 @@ import type {
   ExtensionMessage,
   PageView,
   RelayMessage,
-  WakeMessage,
   WhoAnswer,
   WhoMessage,
 } from './messages.ts';
@@ -646,12 +645,10 @@ try {
 
 // A URL change is a new document, a return from the back/forward cache, the activation of a
 // prerendered page, or a same-document navigation; the first three normally announce themselves,
-// and this covers the ones that cannot.
+// and this covers the ones that cannot. Only the top-level document is asked: a message to a
+// document in the back/forward cache makes some browsers drop it from there.
 ext.tabs.onUpdated.addListener((tabId, changeInfo) => {
-  if (changeInfo.url === undefined) return;
-  const wake: WakeMessage = { type: 'nunchi:wake' };
-  ext.tabs.sendMessage(tabId, wake).catch(() => {});
-  void confirmShown(tabId);
+  if (changeInfo.url !== undefined) void confirmShown(tabId);
 });
 
 ext.tabs.onRemoved.addListener((tabId) => {

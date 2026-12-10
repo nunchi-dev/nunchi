@@ -5,7 +5,7 @@
  */
 
 import { ext } from './api.ts';
-import type { WakeMessage, WhoAnswer, WhoMessage } from './messages.ts';
+import type { WhoAnswer, WhoMessage } from './messages.ts';
 import { startRelay } from './relay-core.ts';
 
 // getRandomValues, unlike randomUUID, also works on pages that are not a secure context.
@@ -54,18 +54,14 @@ const relay = startRelay(
   },
 );
 
-// The background asks a tab's top-level document which document the tab shows, and tells every
-// document of a tab when its URL changed. Unlike the DOM listeners the relay uses for the same
-// purposes, the page can neither erase this listener nor stop its events.
-ext.runtime.onMessage.addListener(
-  (message: WhoMessage | WakeMessage | undefined, sender, sendResponse) => {
-    if (sender.id !== ext.runtime.id) return false;
-    if (message?.type !== 'nunchi:who' && message?.type !== 'nunchi:wake') return false;
-    // A prerendered page that was activated without the relay hearing of it.
+if (top) {
+  // The background asks which document the tab shows. Unlike the DOM listeners the relay uses for
+  // the same purpose, the page can neither erase this listener nor stop its event.
+  ext.runtime.onMessage.addListener((message: WhoMessage | undefined, sender, sendResponse) => {
+    if (sender.id !== ext.runtime.id || message?.type !== 'nunchi:who') return false;
+    // It may be a prerendered page that was activated without the relay hearing of it.
     relay.wake();
-    if (top && message.type === 'nunchi:who') {
-      sendResponse({ relayDocId, url: location.href } satisfies WhoAnswer);
-    }
+    sendResponse({ relayDocId, url: location.href } satisfies WhoAnswer);
     return false;
-  },
-);
+  });
+}

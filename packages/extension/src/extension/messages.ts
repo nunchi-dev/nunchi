@@ -44,14 +44,6 @@ export interface WhoMessage {
   type: 'nunchi:who';
 }
 
-/**
- * Sent by the background to every document of a tab whose URL changed: one that was prerendering
- * may have been activated, and a page can stop the event that says so.
- */
-export interface WakeMessage {
-  type: 'nunchi:wake';
-}
-
 /** The top-level relay's answer to `WhoMessage`. */
 export interface WhoAnswer {
   relayDocId: string;
