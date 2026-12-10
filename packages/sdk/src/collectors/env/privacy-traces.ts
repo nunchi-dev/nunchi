@@ -1,0 +1,106 @@
+import { errorOf, settle } from '../../core/probe.js';
+import { asBoolean, asNumber, asString, readProp } from '../../core/read.js';
+import type { Collector, SignalError } from '../../core/types.js';
+import { crossOriginAncestor } from './frames.js';
+
+/**
+ * Raw privacy-setting traces (registry: env.privacy-traces, catalog B10). Only direct traces are
+ * read here; a private-mode verdict is derived on the server from env.storage and others, so
+ * `privateMode` is always `null` from the SDK (ADR 0002). Fields from W9 contract §2 and W5.
+ */
+export interface PrivacyTracesRaw {
+  /** `navigator.brave` exists. */
+  readonly brave: boolean;
+  /** `navigator.brave.isBrave()`. */
+  readonly isBrave: boolean | null;
+  readonly globalPrivacyControl: boolean | null;
+  readonly doNotTrack: string | null;
+  /** `window.doNotTrack` (legacy location, Safari and old Edge). */
+  readonly windowDoNotTrack: string | null;
+  readonly cookieEnabled: boolean | null;
+  /**
+   * FingerprintJS `areCookiesEnabled`: writes `cookietest=1; SameSite=Strict;`, reads it back and
+   * deletes it; `false` on error.
+   */
+  readonly cookieWriteTest: boolean;
+  /** `attributionSourceId ?? attributionsourceid` of a new `<a>` (Safari ad attribution). */
+  readonly attributionSourceId: string | number | null;
+  /** `window.top !== window`. */
+  readonly framed: boolean;
+  /** An ancestor frame has another origin. */
+  readonly crossOriginAncestor: boolean;
+  /** Always `null` from the SDK: the private-mode verdict is derived on the server. */
+  readonly privateMode: null;
+  /** `document.hasStorageAccess()`: false in partitioned or blocked third-party contexts. */
+  readonly hasStorageAccess: boolean | null;
+  readonly storageAccessError: SignalError | null;
+}
+
+function cookieWriteTest(document: Document | undefined): boolean {
+  if (!document) return false;
+  try {
+    document.cookie = 'cookietest=1; SameSite=Strict;';
+    const found = document.cookie.indexOf('cookietest=') !== -1;
+    document.cookie = 'cookietest=1; SameSite=Strict; expires=Thu, 01-Jan-1970 00:00:01 GMT';
+    return found;
+  } catch {
+    return false;
+  }
+}
+
+function attributionSourceId(document: Document | undefined): string | number | null {
+  if (!document) return null;
+  try {
+    const link = document.createElement('a') as HTMLAnchorElement & Record<string, unknown>;
+    const camel = link.attributionSourceId;
+    const value = camel !== undefined && camel !== null ? camel : link.attributionsourceid;
+    return asString(value) ?? asNumber(value);
+  } catch {
+    return null;
+  }
+}
+
+export const privacyTracesCollector: Collector<PrivacyTracesRaw> = {
+  id: 'env.privacy-traces',
+  version: 1,
+  tier: 'T1',
+  stability: 'M',
+  cost: 'cheap',
+  contexts: ['window'],
+  timeoutMs: 1000,
+  async collect({ env }) {
+    const scope = env.global;
+    const navigator = readProp(scope, 'navigator');
+    const brave = readProp(navigator, 'brave');
+    const isBraveFn = readProp(brave, 'isBrave');
+    const isBrave =
+      typeof isBraveFn === 'function'
+        ? await settle((isBraveFn as () => Promise<boolean>).call(brave), 500, 'isBrave')
+        : null;
+    const document = readProp(scope, 'document') as Document | undefined;
+    const hasAccessFn = readProp(document, 'hasStorageAccess');
+    const access =
+      typeof hasAccessFn === 'function'
+        ? await settle(
+            (hasAccessFn as () => Promise<boolean>).call(document),
+            500,
+            'hasStorageAccess',
+          )
+        : null;
+    return {
+      brave: brave !== undefined,
+      isBrave: isBrave?.ok ? asBoolean(isBrave.value) : null,
+      globalPrivacyControl: asBoolean(readProp(navigator, 'globalPrivacyControl')),
+      doNotTrack: asString(readProp(navigator, 'doNotTrack')),
+      windowDoNotTrack: asString(readProp(scope, 'doNotTrack')),
+      cookieEnabled: asBoolean(readProp(navigator, 'cookieEnabled')),
+      cookieWriteTest: cookieWriteTest(document),
+      attributionSourceId: attributionSourceId(document),
+      framed: readProp(scope, 'top') !== scope,
+      crossOriginAncestor: crossOriginAncestor(scope),
+      privateMode: null,
+      hasStorageAccess: access?.ok ? asBoolean(access.value) : null,
+      storageAccessError: access ? errorOf(access) : null,
+    };
+  },
+};
