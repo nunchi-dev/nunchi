@@ -83,6 +83,8 @@ Body `{"contribute": true}` or `{"contribute": false}`, nothing else. Answers th
     then the answer shows it, with `retainUntil` at the end of its hour.
   - An opt-out that overlaps an opt-in of the same visitor wins, whichever was sent first: the
     opt-in is then answered with a storage state that does not contribute, and sets no cookie.
+    `DELETE /v1/report` wins in the same way; the opt-in may then get `404`. Every answered opt-out
+    clears the visitor cookie, also one whose request had none.
   - The server withdraws the sessions first and clears the visitor cookie last, so no
     contribution is left without a handle.
   - It needs no live session: a request that carries only a visitor cookie withdraws what that

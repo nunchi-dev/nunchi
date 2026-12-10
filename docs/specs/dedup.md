@@ -35,7 +35,10 @@ whatever the same browser delivered in an earlier one: a plan that skipped those
 leave the new bundle without a fingerprint, a report or anything to match. A heartbeat or a delta
 that a full session passed on to it changes nothing in that. A
 [full session](collect-payload.md#limits) gets the same plan, since the payload of the run goes to
-a new session. `lastPlanId` links nothing to an earlier session. Layers 4 and 5 remove the
+a new session. One case remains: a payload that has no plan of its own (an interaction's or a
+consent's), or that is refused for its size alone, may come after the visit's hour or the session's
+last payload. It is then the first segment of the new session, which lacks a fingerprint until the
+page's next run. `lastPlanId` links nothing to an earlier session. Layers 4 and 5 remove the
 duplicates across visits.
 
 4. The SDK runs its collectors with `only = plan.collect` (`RunOptions.only`); collectors outside
@@ -150,12 +153,10 @@ applies. A visit lasts an hour, so the intervals matter only for lab sessions, w
 | `M`       | every 7 days, or earlier when `envDigest` changes  |
 | `V`       | once per session                                   |
 
-The payload of a run names every signal that its plan asked for and its SDK collects, as a result
-or in `skipped`. The server takes a signal that it does not name as one the SDK has no collector
-for, and later plans of the session do not ask for it. This holds for the payload that uses the
-nonce of the plan request, whatever the plan's `mode`; a follow-up payload that names the same
-`planId` says nothing about the others. A `full` payload without a plan names everything that its
-SDK collects at the consented tier.
+A plan lists only signals that the registry marks `implemented`, and `media.ice` exactly when the
+server has ICE servers to give (`probes.iceServers`). A signal that a payload does not name stays
+due: a page may run with a collector list of its own, so its silence proves nothing. A page whose
+SDK lacks a listed collector is asked for it again, which costs one small payload a page.
 
 Passive signals (`server` or `css` contexts only) are captured whenever traffic arrives; layer 4
 deduplicates them. A signal is also collected again when its registry `version` changes (its raw
