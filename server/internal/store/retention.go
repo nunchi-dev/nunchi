@@ -58,10 +58,11 @@ func (s *Store) fileRetention(ctx context.Context, sid string, until, now time.T
 	if until.Before(now) {
 		ttl, hour = retainSlack, now.Truncate(time.Hour)
 	}
-	if err := s.b.Set(ctx, sessKey(sid, ":retain"), []byte(until.Format(time.RFC3339Nano)), ttl); err != nil {
+	// The bucket first: a session is never due without a sweep that finds it.
+	if err := s.b.AddMembers(ctx, retainBucket(hour), ttl, sid); err != nil {
 		return err
 	}
-	return s.b.AddMembers(ctx, retainBucket(hour), ttl, sid)
+	return s.b.Set(ctx, sessKey(sid, ":retain"), []byte(until.Format(time.RFC3339Nano)), ttl)
 }
 
 // RetainUntil returns when a session's retention ends.
@@ -207,19 +208,19 @@ func (s *Store) ForgetLiveBundle(ctx context.Context, sid string) error {
 // session's entries leave the browser's collection state, so a later plan does not skip signals whose evidence is
 // gone. Blobs are content-addressed and shared; the ingest service collects the unreferenced ones.
 //
-// The deletion marks the session first (Deleting): from then on the session is gone for everything
-// that stores, though a step fails. Such a session is filed for the next retention sweep, and its
-// tokens still name it, so the visitor can finish the deletion too.
+// The deletion files the session for the next retention sweep and then marks it (Deleting): from
+// the mark on, the session is gone for everything that stores. So a deletion that stops at any
+// step, or whose process does, is finished by the sweep, or by the visitor before it: the
+// session's tokens still name it.
 func (s *Store) DeleteSession(ctx context.Context, sid string) error {
-	err := s.b.Set(ctx, sessKey(sid, deletingSuffix), []byte("1"), s.evidenceTTL())
-	if err == nil {
-		err = s.deleteMarked(ctx, sid)
+	now := s.now()
+	if err := s.fileRetention(ctx, sid, now, now); err != nil {
+		return err
 	}
-	if err != nil {
-		now := s.now()
-		return errors.Join(err, s.fileRetention(context.WithoutCancel(ctx), sid, now, now))
+	if err := s.b.Set(ctx, sessKey(sid, deletingSuffix), []byte("1"), s.evidenceTTL()); err != nil {
+		return err
 	}
-	return nil
+	return s.deleteMarked(ctx, sid)
 }
 
 const deletingSuffix = ":deleting"
