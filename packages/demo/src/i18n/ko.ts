@@ -75,6 +75,8 @@ export const ko: Messages = {
     revisitKept: (time: string) => `재방문 테스트를 위해 ${time}까지 내 지문을 보관합니다.`,
     earlier: (_count: number, formatted: string, date: string) =>
       `이전 방문 ${formatted}회에서 기여한 결과가 ${date}까지 연구 데이터셋에 있습니다.`,
+    contributingLastListed: (date: string, withdraw: string, del: string) =>
+      `서버가 마지막으로 알려 준 바로는 이 방문의 결과가 ${date}까지 연구 데이터셋에 보관됩니다. 그 뒤로 달라졌을 수 있습니다. 이 브라우저의 쿠키가 아직 닿는다면 ‘${withdraw}’나 ‘${del}’로 없앨 수 있습니다.`,
     earlierLastListed: (_count: number, formatted: string, date: string) =>
       `서버가 마지막으로 알려 준 바로는 이전 방문 ${formatted}회에서 기여한 결과가 ${date}까지 연구 데이터셋에 있습니다. 그 뒤로 달라졌을 수 있습니다.`,
     withdraw: '내 기여 모두 철회',

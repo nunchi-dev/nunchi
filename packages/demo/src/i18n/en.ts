@@ -76,6 +76,8 @@ export const en = {
       count === 1
         ? `Results you contributed on an earlier visit are in the research dataset until ${date}.`
         : `Results you contributed on ${formatted} earlier visits are in the research dataset until ${date}.`,
+    contributingLastListed: (date: string, withdraw: string, del: string) =>
+      `The server last said that it keeps these results in the research dataset until ${date}. That may have changed since. “${withdraw}” or “${del}” removes them if this browser's cookies still reach them.`,
     earlierLastListed: (count: number, formatted: string, date: string) =>
       count === 1
         ? `The server last listed results you contributed on an earlier visit, kept in the research dataset until ${date}. That may have changed since.`

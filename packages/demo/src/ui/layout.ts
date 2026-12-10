@@ -194,9 +194,12 @@ export function contributeOffered(state: TrustState): boolean {
   return state.storage !== null && state.ended === null;
 }
 
-/** Withdrawing is offered while the panel lists earlier contributions, once the visit ended too. */
-export function withdrawOffered(state: TrustState): boolean {
-  return Boolean(state.storage?.earlierContributions);
+/**
+ * Withdrawing is offered while the panel lists contributions that the box cannot withdraw: those
+ * of earlier visits, and this visit's once it has ended.
+ */
+export function withdrawOffered({ storage, ended }: TrustState): boolean {
+  return Boolean(storage?.earlierContributions || (ended && storage?.contributing));
 }
 
 /**
@@ -257,9 +260,16 @@ export function trustPanel(
   const { storage } = state;
   const earlier = storage?.earlierContributions ?? null;
   // Once the visit has ended, the panel says nothing about what the server keeps for it, and shows
-  // the earlier contributions only as the server last listed them.
-  const visitLines =
-    storage && !state.ended
+  // contributions, this visit's included, only as the server last listed them.
+  const contributedUntil =
+    storage?.contributing && storage.retainUntil ? f.date(storage.retainUntil) : null;
+  const visitLines = state.ended
+    ? [
+        contributedUntil
+          ? tt.contributingLastListed(contributedUntil, tt.withdraw, tt.delete)
+          : null,
+      ]
+    : storage
       ? [
           storage.stored && !storage.contributing && storage.retainUntil
             ? // Past its hour, the next retention sweep deletes the visit (demo API).
@@ -267,9 +277,7 @@ export function trustPanel(
               ? tt.deletingSoon
               : tt.keptBriefly(f.time(storage.retainUntil))
             : null,
-          storage.contributing && storage.retainUntil
-            ? tt.contributing(f.date(storage.retainUntil))
-            : null,
+          contributedUntil ? tt.contributing(contributedUntil) : null,
           storage.revisitTest ? tt.revisitKept(f.time(storage.revisitTest.expiresAt)) : null,
         ]
       : [];
@@ -311,8 +319,9 @@ export function trustPanel(
     ),
     h('p', { id: 'trust-contribute-hint', class: 'muted' }, tt.contributeHint),
     // Earlier contributions belong to other sessions, so the checkbox above cannot withdraw them
-    // while it is unticked; this button can. It stays once the visit has ended, because the visitor
-    // cookie may still reach them, and its answer says whether it did (withTrust).
+    // while it is unticked; this button can. Once the visit has ended, the box is off and the
+    // button is there for this visit's contribution too: the visitor cookie may still reach them,
+    // and the answer says whether it did (withTrust).
     withdrawOffered(state)
       ? h(
           'button',

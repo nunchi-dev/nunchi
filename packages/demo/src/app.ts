@@ -179,12 +179,18 @@ export function startApp(root: HTMLElement, config: DemoConfig, env: AppEnv): Ap
   };
 
   /**
-   * What the page may still show once the visit has ended: the earlier contributions, as the
-   * server last listed them, and nothing else.
+   * What the page may still show once the visit has ended: the contributions, this visit's and
+   * the earlier ones, as the server last listed them, and nothing else.
    */
   const lastListed = (storage: StorageState | null): StorageState | null =>
-    storage?.earlierContributions
-      ? { ...NOTHING_STORED, stored: true, earlierContributions: storage.earlierContributions }
+    storage && (storage.contributing || storage.earlierContributions)
+      ? {
+          ...NOTHING_STORED,
+          stored: true,
+          contributing: storage.contributing,
+          retainUntil: storage.contributing ? storage.retainUntil : null,
+          earlierContributions: storage.earlierContributions,
+        }
       : null;
 
   /**
@@ -193,19 +199,20 @@ export function startApp(root: HTMLElement, config: DemoConfig, env: AppEnv): Ap
    * From then on these hold, in whatever order answers still arrive:
    * - loading has stopped, and no report, test or storage state that arrives later brings the
    *   visit back;
-   * - the page shows nothing as kept for this visit (no deletion time, contribution or test), and
-   *   it claims nothing about what the server keeps. An answer proves only what this browser's
-   *   cookies reach, and cookies can be cleared or blocked while the server keeps the data;
+   * - the page no longer shows this visit's deletion time or test, and it claims nothing about
+   *   what the server keeps. An answer proves only what this browser's cookies reach, and cookies
+   *   can be cleared or blocked while the server keeps the data;
    * - contributing and the re-visit test are no longer offered;
    * - the verdict is page state, set once: no later answer changes it. It is `gone` only when the
    *   server answered this page's own deletion for a session the page had proof of. Anything else
    *   is `unreached`: "not found" tells the page only that the cookies no longer reach the visit,
    *   not why (its hour may have ended, the cookies may have been cleared, or another tab deleted
    *   it), and a deletion answered without proof may have reached nothing;
-   * - earlier contributions stay on the page only as the server last listed them, which may have
-   *   changed since: another tab may have deleted them, and cleared cookies no longer reach them.
-   *   When only the session has expired, the visitor cookie still reaches them, so withdrawing and
-   *   deleting stay offered, and their answers say what they found (withTrust);
+   * - contributions, this visit's included, stay on the page only as the server last listed them,
+   *   which may have changed since: another tab may have deleted them, and cleared cookies no
+   *   longer reach them. So the box of a visit that contributed is not shown unticked, as if it
+   *   did not. The visitor cookie alone may still reach them, so withdrawing and deleting stay
+   *   offered, and their answers say what they found (withTrust);
    * - what the last storage action came to stays on the page: what its answer said, or that it
    *   failed, in words that ask to try again only what is still offered (failureMessage). So the
    *   page reads the same whether that came before the end or after it.
@@ -237,7 +244,7 @@ export function startApp(root: HTMLElement, config: DemoConfig, env: AppEnv): Ap
       trust: {
         ...state.trust,
         ...patch,
-        // What the page last heard of the earlier contributions: this answer, or what the panel
+        // What the page last heard of the contributions: this answer, or what the panel
         // shows (the first report sets it, and every later answer replaces it).
         storage: reachesNothing ? null : lastListed(answer ?? state.trust.storage),
         message: said,
