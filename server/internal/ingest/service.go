@@ -265,7 +265,7 @@ func New(cfg Config, st *store.Store) (*Service, error) {
 
 func isClientContext(ctx string) bool {
 	switch ctx {
-	case "window", "worker", "serviceworker", "iframe":
+	case "window", "worker", "sharedworker", "serviceworker", "iframe":
 		return true
 	}
 	return false

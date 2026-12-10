@@ -302,3 +302,30 @@ func TestDroppedFileCountsBudgetsOnly(t *testing.T) {
 	}
 	dropped(`{"observations":{"css-probes":1,"dns":2,"rtt":1}}`)
 }
+
+// A skip in a worker says nothing about the window: the signal stays due, and the report does not
+// give the worker's reason (docs/specs/collect-payload.md, "skipped").
+func TestWorkerSkipsAreNotTheWindows(t *testing.T) {
+	h := demoHarness(t)
+	h.openConn(0x0a0a)
+	sess := h.session()
+	first := h.plan(sess.SID, sess.Nonce, "", exampleEnv)
+	worker := map[string]string{"id": "env.screen", "reason": "unsupported", "ctx": "worker"}
+	window := map[string]string{"id": "env.intl", "reason": "unsupported"}
+	_, stored, raw := h.collect(payload(sess.SID, sess.Nonce, payloadOpts{payloadID: uuid(1), planID: first.PlanID, signals: []string{"env.navigator"}, skipped: []map[string]string{worker, window}}), nil)
+	if stored.Status != "stored" {
+		t.Fatalf("payload = %s", raw)
+	}
+	next := h.plan(sess.SID, stored.Nonce, first.PlanID, exampleEnv)
+	if !slices.Contains(next.Collect, "env.screen") || slices.Contains(next.Collect, "env.intl") {
+		t.Errorf("the next plan asks for %v", next.Collect)
+	}
+	digest, _, _ := h.st.BundleOf(context.Background(), sess.SID)
+	ev, err := h.svc.evidence(context.Background(), sess.SID)
+	if err != nil || digest == "" {
+		t.Fatal(digest, err)
+	}
+	if _, has := ev.skipped["env.screen"]; has || ev.skipped["env.intl"] != "unsupported" {
+		t.Errorf("skip reasons %v", ev.skipped)
+	}
+}

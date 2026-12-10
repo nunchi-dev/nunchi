@@ -155,6 +155,9 @@ func (s *Service) evidence(ctx context.Context, sid string) (*evidenceView, erro
 		}
 		if json.Unmarshal(data, &env) == nil {
 			for _, sk := range env.Skipped {
+				if !inWindow(sk) {
+					continue
+				}
 				ev.skipped[sk.ID] = sk.Reason
 			}
 		}

@@ -513,6 +513,10 @@ func (s *Service) storePrepared(ctx context.Context, pp *preparedPayload) (store
 // ask again for such signals.
 var skipReasonsFinal = []string{"unsupported", "context", "secure-context", "cross-origin-isolation"}
 
+// inWindow reports whether the page itself skipped a collector. A skip in another context, such as
+// a worker, says nothing about the window's result for the same signal.
+func inWindow(sk contract.Skipped) bool { return sk.Ctx == "" || sk.Ctx == "window" }
+
 // updateBrowser records which signals the browser delivered (dedup layer 1 state).
 func (s *Service) updateBrowser(ctx context.Context, p *contract.CollectPayload, at time.Time) error {
 	key, ok, err := s.st.SessionBrowser(ctx, p.SID)
@@ -539,7 +543,7 @@ func (s *Service) updateBrowser(ctx context.Context, p *contract.CollectPayload,
 		states[sig.ID] = store.SignalState{CollectedAt: at, Version: sig.V, SID: p.SID, Outcome: outcome}
 	}
 	for _, sk := range p.Skipped {
-		if slices.Contains(skipReasonsFinal, sk.Reason) {
+		if inWindow(sk) && slices.Contains(skipReasonsFinal, sk.Reason) {
 			if _, done := states[sk.ID]; !done {
 				states[sk.ID] = store.SignalState{CollectedAt: at, Version: s.registry[sk.ID].Version, SID: p.SID, Outcome: "skipped:" + sk.Reason}
 			}
