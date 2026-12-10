@@ -17,7 +17,11 @@ type stepHook struct {
 	Backend
 	n    int
 	hook func(n int) error
+	// down makes every further call fail without an effect.
+	down func() bool
 }
+
+func (b *stepHook) out() bool { return b.down != nil && b.down() }
 
 func (b *stepHook) step(err error) error {
 	b.n++
@@ -28,65 +32,107 @@ func (b *stepHook) step(err error) error {
 }
 
 func (b *stepHook) Get(ctx context.Context, key string) ([]byte, bool, error) {
+	if b.out() {
+		return nil, false, errStep
+	}
 	v, ok, err := b.Backend.Get(ctx, key)
 	return v, ok, b.step(err)
 }
 
 func (b *stepHook) Set(ctx context.Context, key string, value []byte, ttl time.Duration) error {
+	if b.out() {
+		return errStep
+	}
 	return b.step(b.Backend.Set(ctx, key, value, ttl))
 }
 
 func (b *stepHook) SetNX(ctx context.Context, key string, value []byte, ttl time.Duration) (bool, error) {
+	if b.out() {
+		return false, errStep
+	}
 	ok, err := b.Backend.SetNX(ctx, key, value, ttl)
 	return ok, b.step(err)
 }
 
 func (b *stepHook) Del(ctx context.Context, keys ...string) error {
+	if b.out() {
+		return errStep
+	}
 	return b.step(b.Backend.Del(ctx, keys...))
 }
 
 func (b *stepHook) IncrBy(ctx context.Context, key string, n int64, ttl time.Duration) (int64, error) {
+	if b.out() {
+		return 0, errStep
+	}
 	v, err := b.Backend.IncrBy(ctx, key, n, ttl)
 	return v, b.step(err)
 }
 
 func (b *stepHook) List(ctx context.Context, key string) ([][]byte, error) {
+	if b.out() {
+		return nil, errStep
+	}
 	v, err := b.Backend.List(ctx, key)
 	return v, b.step(err)
 }
 
 func (b *stepHook) AddMembers(ctx context.Context, key string, ttl time.Duration, members ...string) error {
+	if b.out() {
+		return errStep
+	}
 	return b.step(b.Backend.AddMembers(ctx, key, ttl, members...))
 }
 
 func (b *stepHook) Members(ctx context.Context, key string) ([]string, error) {
+	if b.out() {
+		return nil, errStep
+	}
 	v, err := b.Backend.Members(ctx, key)
 	return v, b.step(err)
 }
 
 func (b *stepHook) RemoveMembers(ctx context.Context, key string, members ...string) error {
+	if b.out() {
+		return errStep
+	}
 	return b.step(b.Backend.RemoveMembers(ctx, key, members...))
 }
 
 func (b *stepHook) AddMemberIf(ctx context.Context, guard, set, member string, ttl time.Duration) (bool, error) {
+	if b.out() {
+		return false, errStep
+	}
 	ok, err := b.Backend.AddMemberIf(ctx, guard, set, member, ttl)
 	return ok, b.step(err)
 }
 
 func (b *stepHook) RemoveLastMember(ctx context.Context, set, member string, keys ...string) (bool, error) {
+	if b.out() {
+		return false, errStep
+	}
 	ok, err := b.Backend.RemoveLastMember(ctx, set, member, keys...)
 	return ok, b.step(err)
 }
 
 func (b *stepHook) Expire(ctx context.Context, key string, ttl time.Duration) error {
+	if b.out() {
+		return errStep
+	}
 	return b.step(b.Backend.Expire(ctx, key, ttl))
 }
 
 func (b *stepHook) DelFields(ctx context.Context, key string, fields ...string) error {
+	if b.out() {
+		return errStep
+	}
 	return b.step(b.Backend.DelFields(ctx, key, fields...))
 }
 
 func (b *stepHook) IncrAppendAt(ctx context.Context, counter, list string, ttl time.Duration, item []byte, at int) (int64, error) {
+	if b.out() {
+		return 0, errStep
+	}
 	v, err := b.Backend.IncrAppendAt(ctx, counter, list, ttl, item, at)
 	return v, b.step(err)
 }
@@ -318,23 +364,22 @@ func TestFailedDeletionIsRepeated(t *testing.T) {
 		if !errors.Is(err, errStep) {
 			t.Errorf("step %d: the deletion answers %v", at, err)
 		}
-		// An operation may have taken effect and still report a failure: the first one, the mark,
-		// or the last one, after which only the new filing for the sweep is left.
-		if got, ok, _ := plain.TokenSession(ctx, token); ok != (len(keysOf(mem, tokenKey(token))) > 0) || ok && got != sid {
-			t.Errorf("step %d: the visitor's cookie finds %q, %v", at, got, ok)
-		} else if keys := keysOf(mem, sid, nonce, conn); !ok && !slices.Equal(keys, []string{sessKey(sid, ":retain")}) {
-			t.Errorf("step %d: the visitor's cookie does not find the session, and %v are left", at, keys)
+		// An operation may have taken effect and still report a failure: the last one too, after
+		// which nothing is left.
+		left := keysOf(mem, sid, nonce, conn)
+		if got, ok, _ := plain.TokenSession(ctx, token); ok != (len(left) > 0) || ok && got != sid {
+			t.Errorf("step %d: the visitor's cookie finds %q, %v, and %v are left", at, got, ok, left)
 		}
 		if due, err := plain.DueRetentions(ctx); err != nil || len(due) != 1 || !slices.Contains(due[0].SIDs, sid) {
 			t.Errorf("step %d: the next sweep reads %v, %v", at, due, err)
 		}
-		if until, ok, _ := plain.RetainUntil(ctx, sid); !ok || until.After(plain.now()) {
+		if until, ok, _ := plain.RetainUntil(ctx, sid); ok != (len(left) > 0) || at > 1 && until.After(plain.now()) {
 			t.Errorf("step %d: the session is kept until %v, %v", at, until, ok)
 		}
 		// Nothing more is stored for it: no reseal can keep it for longer, and no connection, page
 		// or visit joins it (server-store-bundle-r6-1).
-		if marked, _ := plain.Deleting(ctx, sid); at > 1 && marked != (len(keysOf(mem, sessKey(sid, ""))) > 1) {
-			t.Errorf("step %d: marked %v beside %v", at, marked, keysOf(mem, sid))
+		if marked, _ := plain.Deleting(ctx, sid); marked != (at > 2 && len(left) > 0) {
+			t.Errorf("step %d: marked %v beside %v", at, marked, left)
 		} else if marked {
 			if _, ok, err := plain.Session(ctx, sid); ok || err != nil {
 				t.Errorf("step %d: the session is still there, %v", at, err)
@@ -354,6 +399,63 @@ func TestFailedDeletionIsRepeated(t *testing.T) {
 		}
 		if keys := keysOf(mem, sid, nonce, conn); len(keys) > 0 {
 			t.Errorf("step %d: left %v", at, keys)
+		}
+	}
+}
+
+// A deletion that stops after any step, with its process or the backend, is finished by the next
+// sweep: nothing is marked, or due, that no sweep finds (server-store-bundle-r7-1).
+func TestStoppedDeletionIsSwept(t *testing.T) {
+	ctx := context.Background()
+	for after := 0; ; after++ {
+		s, plain, steps, mem := steppedStore(func(int) error { return nil })
+		sid := NewID("s")
+		startSessions(t, plain, sid)
+		if _, err := plain.IssueToken(ctx, sid); err != nil {
+			t.Fatal(err)
+		}
+		nonce, err := plain.IssueNonce(ctx, sid)
+		if err != nil {
+			t.Fatal(err)
+		}
+		until := plain.now().Add(30 * 24 * time.Hour) // its visitor contributed it
+		if err := plain.ScheduleRetention(ctx, sid, until); err != nil {
+			t.Fatal(err)
+		}
+		steps.n = 0
+		steps.down = func() bool { return steps.n >= after }
+		err = s.DeleteSession(ctx, sid)
+		if err == nil {
+			if after < 10 {
+				t.Errorf("the deletion took %d steps", after)
+			}
+			if keys := keysOf(mem, sid, nonce); len(keys) > 0 {
+				t.Errorf("the deletion left %v", keys)
+			}
+			return
+		}
+		marked, _ := plain.Deleting(ctx, sid)
+		end, kept, _ := plain.RetainUntil(ctx, sid)
+		if !kept {
+			t.Fatalf("after %d steps: no retention record beside %v", after, keysOf(mem, sid, nonce))
+		}
+		if due := !end.After(plain.now()); due != (after >= 2) || marked != (after >= 3) || !due && !end.Equal(until) {
+			t.Errorf("after %d steps: kept until %v, marked %v", after, end, marked)
+		} else if !due { // not begun
+			if _, ok, _ := plain.Session(ctx, sid); !ok {
+				t.Errorf("after %d steps: the session is gone", after)
+			}
+			continue
+		}
+		buckets, err := plain.DueRetentions(ctx)
+		if err != nil || len(buckets) != 1 || !slices.Contains(buckets[0].SIDs, sid) {
+			t.Fatalf("after %d steps: the next sweep reads %v, %v", after, buckets, err)
+		}
+		if err := plain.DeleteSession(ctx, sid); err != nil {
+			t.Error(err)
+		}
+		if keys := keysOf(mem, sid, nonce); len(keys) > 0 {
+			t.Errorf("after %d steps: the sweep left %v", after, keys)
 		}
 	}
 }
