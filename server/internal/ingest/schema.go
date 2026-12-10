@@ -78,12 +78,6 @@ func NewValidator() (*Validator, error) {
 	return v, nil
 }
 
-// Declares reports whether the schema with the given id declares a top-level property.
-func (v *Validator) Declares(schemaID, property string) bool {
-	sch, ok := v.schemas[schemaID]
-	return ok && sch.Properties[property] != nil
-}
-
 // Validate checks a JSON document against the schema with the given id.
 func (v *Validator) Validate(schemaID string, doc []byte) error {
 	value, err := jsonschema.UnmarshalJSON(bytes.NewReader(doc))

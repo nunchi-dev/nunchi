@@ -149,7 +149,7 @@ func (s *Service) rebuild(ctx context.Context, sid string) (int, string, error) 
 	if err != nil {
 		return 0, "", err
 	}
-	if err := s.validateManifest(m, data); err != nil {
+	if err := s.v.Validate(SchemaEvidenceBundle, data); err != nil {
 		return 0, "", fmt.Errorf("ingest: assembled manifest violates the schema: %w", err)
 	}
 	prev, hadPrev, err := s.st.BundleOf(ctx, sid)
@@ -206,33 +206,6 @@ func (s *Service) chargeReseal(ctx context.Context, sid string, n int64) {
 	if err != nil {
 		s.log.Warn("charge a reseal to the storage budget", "sid", sid, "err", err)
 	}
-}
-
-// validateManifest checks an assembled manifest against the evidence-bundle schema. An embedded
-// schema that predates missingBlobs (evidence-bundle.md, "Manifest") checks the manifest without
-// it, and the entries are checked here as that schema states them; go generate brings the schema
-// that declares it.
-func (s *Service) validateManifest(m *contract.BundleManifest, data []byte) error {
-	if len(m.MissingBlobs) == 0 || s.v.Declares(SchemaEvidenceBundle, "missingBlobs") {
-		return s.v.Validate(SchemaEvidenceBundle, data)
-	}
-	for i, mb := range m.MissingBlobs {
-		switch {
-		case !store.ValidDigest(mb.SHA256), i > 0 && m.MissingBlobs[i-1].SHA256 >= mb.SHA256:
-		case mb.Bytes < 0:
-		case mb.Reason != contract.MissingNotReceived && mb.Reason != contract.MissingRejected:
-		default:
-			continue
-		}
-		return fmt.Errorf("missingBlobs[%d] is malformed: %+v", i, mb)
-	}
-	rest := *m
-	rest.MissingBlobs = nil
-	data, err := bundle.EncodeManifest(&rest)
-	if err != nil {
-		return err
-	}
-	return s.v.Validate(SchemaEvidenceBundle, data)
 }
 
 // checkNoShrink refuses a reseal that would hold less evidence than the bundle it replaces: a
