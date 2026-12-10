@@ -3,11 +3,15 @@ package ingest
 import (
 	"bytes"
 	"embed"
+	"encoding/json"
 	"fmt"
 	"io/fs"
 	"slices"
+	"strconv"
 
 	"github.com/santhosh-tekuri/jsonschema/v6"
+
+	"github.com/nunchi-dev/nunchi/server/internal/canonjson"
 )
 
 // The schemas are copies of schemas/*.schema.json (the normative contract), embedded so the
@@ -84,10 +88,49 @@ func (v *Validator) Validate(schemaID string, doc []byte) error {
 	if err != nil {
 		return err
 	}
+	if err := roundNumbers(value); err != nil {
+		return err
+	}
 	return v.ValidateValue(schemaID, value)
 }
 
-// ValidateValue is Validate for a document that is decoded already, its numbers as json.Number.
+// roundNumbers replaces the numbers of a decoded document by the doubles they mean, in canonical
+// form: 1e-999999 is 0, and 1e400 is an error. The schema library computes with a number as it is
+// written, exactly, which takes milliseconds for a few characters such as 1e-999999 and panics
+// for 1e1000001.
+func roundNumbers(value any) error {
+	round := func(v any) (any, error) {
+		number, ok := v.(json.Number)
+		if !ok {
+			return v, roundNumbers(v)
+		}
+		f, err := strconv.ParseFloat(string(number), 64)
+		if err != nil {
+			return nil, fmt.Errorf("the number %.32s is not a double", number)
+		}
+		text, err := canonjson.FormatNumber(f)
+		return json.Number(text), err
+	}
+	var err error
+	switch v := value.(type) {
+	case []any:
+		for i := range v {
+			if v[i], err = round(v[i]); err != nil {
+				return err
+			}
+		}
+	case map[string]any:
+		for name := range v {
+			if v[name], err = round(v[name]); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// ValidateValue is Validate for a document that is decoded already, its numbers as json.Number in
+// canonical form (roundNumbers).
 func (v *Validator) ValidateValue(schemaID string, value any) error {
 	sch, ok := v.schemas[schemaID]
 	if !ok {

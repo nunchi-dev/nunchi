@@ -203,22 +203,17 @@ func TestOptOutWinsOverAnOptInOnItsWay(t *testing.T) {
 	}
 }
 
-// A body is parsed only for a session that has the nonce it names, and only so much at once
-// (server-ingest-api-r6-3).
-func TestPayloadsAreParsedWithinTheGate(t *testing.T) {
+// A body is parsed only for a session that has the nonce it names (server-ingest-api-r6-3).
+func TestPayloadsAreParsedForTheirNonce(t *testing.T) {
 	h := newHarness(t, nil)
 	h.openConn(0x0a0a)
 	sess, other := h.session(), h.session()
-	h.svc.parseWait = 10 * time.Millisecond
-	leave := h.svc.parsing.enter(context.Background(), h.svc.cfg.Limits.MaxBody*parsedAtOnce, time.Second)
-	if leave == nil {
-		t.Fatal("the gate is not open")
+	// While other payloads take every place, a valid one waits; none of the others comes so far.
+	for range cap(h.svc.parsing) {
+		h.svc.parsing <- struct{}{}
 	}
 	post := func(body []byte) reply { return h.do(http.MethodPost, "/collect", body, nil) }
 	valid := payload(sess.SID, sess.Nonce, payloadOpts{payloadID: uuid(1), signals: []string{"env.navigator"}})
-	if r := post(valid); r.status != http.StatusServiceUnavailable || r.header.Get("Retry-After") != "2" || !strings.Contains(string(r.body), `"busy"`) {
-		t.Errorf("while other payloads are parsed = %d %s, Retry-After %q", r.status, r.body, r.header.Get("Retry-After"))
-	}
 	for _, tc := range []struct {
 		name, body string
 		status     int
@@ -235,12 +230,21 @@ func TestPayloadsAreParsedWithinTheGate(t *testing.T) {
 			t.Errorf("%s = %d %s", tc.name, r.status, r.body)
 		}
 	}
-	leave()
-	if r := post(valid); r.status != http.StatusOK {
+	waiting := make(chan reply)
+	go func() { waiting <- post(valid) }()
+	select {
+	case r := <-waiting:
+		t.Fatalf("a payload was parsed without a place: %d %s", r.status, r.body)
+	case <-time.After(50 * time.Millisecond):
+	}
+	for range cap(h.svc.parsing) {
+		<-h.svc.parsing
+	}
+	if r := <-waiting; r.status != http.StatusOK {
 		t.Errorf("payload = %d %s", r.status, r.body)
 	}
-	if h.svc.parsing.free != h.svc.parsing.total {
-		t.Errorf("%d of %d bytes are still taken", h.svc.parsing.total-h.svc.parsing.free, h.svc.parsing.total)
+	if n := len(h.svc.parsing); n > 0 {
+		t.Errorf("%d places are still taken", n)
 	}
 	// A repeated send stays a duplicate, whatever nonce it names now.
 	again := payload(sess.SID, "n_0123456789abcdef0123456789abcdef", payloadOpts{payloadID: uuid(1), signals: []string{"env.navigator"}})
@@ -324,94 +328,6 @@ func TestPeekPayload(t *testing.T) {
 		if peek, err := peekPayload(bytes.NewReader(text)); err != nil || peek.sid != str("sid") || peek.nonce != str("nonce") || peek.payloadID != str("payloadId") {
 			t.Fatalf("%s: %+v, %v", text, peek, err)
 		}
-	}
-}
-
-func TestGate(t *testing.T) {
-	ctx := context.Background()
-	g := newGate(10)
-	a, b := g.enter(ctx, 6, 0), g.enter(ctx, 4, 0)
-	if a == nil || b == nil || g.enter(ctx, 1, time.Millisecond) != nil {
-		t.Fatal("the gate does not hold its weight")
-	}
-	// The one that waits longest goes first, however little those behind it weigh.
-	order := make(chan string, 2)
-	wait := func(name string, weight int64, n int) {
-		go func() {
-			leave := g.enter(ctx, weight, 5*time.Second)
-			order <- name
-			leave()
-		}()
-		for {
-			g.mu.Lock()
-			queued := len(g.queue)
-			g.mu.Unlock()
-			if queued == n {
-				return
-			}
-			time.Sleep(time.Millisecond)
-		}
-	}
-	wait("heavy", 99, 1) // all of it
-	wait("light", 1, 2)
-	b()
-	if g.enter(ctx, 1, time.Millisecond) != nil {
-		t.Error("one passed before those that wait")
-	}
-	select {
-	case name := <-order:
-		t.Errorf("%s passed while the gate was taken", name)
-	case <-time.After(20 * time.Millisecond):
-	}
-	a()
-	a() // twice gives nothing more back
-	if first, second := <-order, <-order; first != "heavy" || second != "light" {
-		t.Errorf("%s passed before %s", first, second)
-	}
-	// One that gives up lets those behind it in.
-	a = g.enter(ctx, 9, 0)
-	gone, cancel := context.WithCancel(ctx)
-	refused := make(chan bool)
-	go func() { refused <- g.enter(gone, 5, time.Minute) == nil }()
-	for queued := 0; queued == 0; time.Sleep(time.Millisecond) {
-		g.mu.Lock()
-		queued = len(g.queue)
-		g.mu.Unlock()
-	}
-	go func() {
-		leave := g.enter(ctx, 1, 5*time.Second)
-		order <- "behind"
-		leave()
-	}()
-	cancel()
-	if !<-refused || <-order != "behind" {
-		t.Error("the one behind did not pass")
-	}
-	a()
-	// Never more than the whole, and everything comes back.
-	var held, most atomic.Int64
-	var wg sync.WaitGroup
-	for i := range 200 {
-		wg.Go(func() {
-			weight := int64(i%7) + 1
-			leave := g.enter(ctx, weight, time.Duration(i%3)*time.Millisecond)
-			if leave == nil {
-				return
-			}
-			now := held.Add(weight)
-			for old := most.Load(); now > old && !most.CompareAndSwap(old, now); old = most.Load() {
-			}
-			time.Sleep(time.Millisecond)
-			held.Add(-weight)
-			leave()
-		})
-	}
-	wg.Wait()
-	if most.Load() > 10 {
-		t.Errorf("%d passed at once", most.Load())
-	}
-	if leave := g.enter(ctx, 10, time.Second); leave == nil || len(g.queue) > 0 {
-		t.Errorf("free %d, waiting %d", g.free, len(g.queue))
 	}
 }
 
@@ -514,67 +430,4 @@ func TestPlansAreFullUntilAFullPayload(t *testing.T) {
 		h.now = h.now.Add(61 * time.Minute)
 		isFull(t, "a contributed session", h.plan(sess.SID, stored.Nonce, "", exampleEnv), p.Collect)
 	})
-}
-
-// What a payload's own plan asked for and the payload does not name has no collector in its SDK,
-// whatever the mode of the plan (contracts-api-r6-2, server-ingest-api-r6-4).
-func TestAnyPlanTellsWhatHasNoCollector(t *testing.T) {
-	h := newHarness(t, func(c *Config) { c.Rates = Rates{} })
-	h.openConn(0x0a0a)
-	sess := h.session()
-	tier := func(nonce, level string) contract.CollectionPlan {
-		t.Helper()
-		var req map[string]any
-		json.Unmarshal(planRequest(t, sess.SID, nonce, "", exampleEnv), &req)
-		req["consentLevel"] = level
-		body, _ := json.Marshal(req)
-		var p contract.CollectionPlan
-		h.do(http.MethodPost, "/plan", body, nil).decode(t, &p)
-		return p
-	}
-	without := func(list []string, missing ...string) []string {
-		return slices.DeleteFunc(slices.Clone(list), func(id string) bool { return slices.Contains(missing, id) })
-	}
-	n := 0
-	send := func(nonce string, o payloadOpts) string {
-		t.Helper()
-		n++
-		o.payloadID = uuid(n)
-		_, stored, raw := h.collect(payload(sess.SID, nonce, o), nil)
-		if stored.Status != "stored" {
-			t.Fatalf("payload = %s", raw)
-		}
-		return stored.Nonce
-	}
-	waiting := []map[string]string{{"id": "css.supports", "reason": "user-activation"}}
-	p := tier(sess.Nonce, "T1")
-	nonce := send(sess.Nonce, payloadOpts{planID: p.PlanID, signals: without(p.Collect, "media.ice", "css.supports"), skipped: waiting})
-	// The visitor consents to T3: the plan asks for what T3 adds, and its delta names two of them.
-	p = tier(nonce, "T3")
-	if p.Mode != "delta" || slices.Contains(p.Collect, "media.ice") || !slices.Contains(p.Collect, "audio.mic-track") {
-		t.Fatalf("plan with T3 consent = %+v", p)
-	}
-	missing := []string{"audio.mic-track", "storage.push-endpoint"}
-	plan := p
-	nonce = send(nonce, payloadOpts{mode: "delta", planID: plan.PlanID, signals: without(plan.Collect, append(missing, "css.supports")...), skipped: waiting})
-	if p = tier(nonce, "T3"); p.Mode != "delta" || !slices.Equal(p.Collect, []string{"css.supports"}) {
-		t.Fatalf("plan after the delta = %+v", p)
-	}
-	// The interaction's payload names the same plan, with a nonce of its own, and says nothing
-	// about the rest of it.
-	nonce = send(nonce, payloadOpts{mode: "delta", planID: plan.PlanID, signals: []string{"env.navigator"}})
-	if p = tier(nonce, "T3"); p.Mode != "delta" || !slices.Equal(p.Collect, []string{"css.supports"}) {
-		t.Errorf("plan after the interaction = %+v", p)
-	}
-	nonce = send(nonce, payloadOpts{mode: "delta", planID: p.PlanID, signals: []string{"css.supports"}})
-	if p = tier(nonce, "T3"); p.Mode != "heartbeat" {
-		t.Errorf("plan when everything is there = %+v", p)
-	}
-	// What was kept of the plans goes with the session.
-	if err := h.svc.DeleteSession(context.Background(), sess.SID); err != nil {
-		t.Fatal(err)
-	}
-	if _, ok, err := h.st.NoncePlan(context.Background(), nonce); ok || err != nil {
-		t.Errorf("a plan is left: %v", err)
-	}
 }

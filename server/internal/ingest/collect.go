@@ -62,7 +62,7 @@ func (s *Service) handleCollect(w http.ResponseWriter, r *http.Request) {
 		s.respondErr(w, r, err)
 		return
 	}
-	peek, err := s.admitPayload(ctx, body, replay)
+	peek, err := s.admitPayload(r, body, replay)
 	if err != nil {
 		s.respondErr(w, r, err)
 		return
@@ -176,13 +176,27 @@ func (s *Service) handleCollect(w http.ResponseWriter, r *http.Request) {
 // admitPayload decides from a payload's session id and nonce whether its body is parsed at all. It
 // is not without a nonce that the server issued to that session, however little it took to send;
 // ClaimPayload then decides whether the nonce takes the payload. The session's payload rate
-// counts here, before the body costs anything.
-func (s *Service) admitPayload(ctx context.Context, body *requestBody, replay bool) (payloadPeek, error) {
-	r, err := body.open()
+// counts here, before the body costs anything. The sender's network pays for every decompressed byte
+// as it is read, those of a refused body too.
+func (s *Service) admitPayload(r *http.Request, body *requestBody, replay bool) (payloadPeek, error) {
+	ctx := r.Context()
+	in, err := body.open()
 	if err != nil {
 		return payloadPeek{}, body.problem(err)
 	}
-	peek, err := peekPayload(r)
+	if !replay {
+		prefix := clientPrefix(r)
+		in = &meter{r: in, charge: func(n int64) error {
+			ok, err := s.st.AllowN(ctx, "inflated-prefix", prefix, n, s.cfg.Rates.InflatedPerPrefix, s.cfg.Rates.Window)
+			if err != nil { // like every rate limit, it fails open
+				s.log.Warn("rate limit check failed", "limit", "inflated-prefix", "err", err)
+			} else if !ok {
+				return fail(http.StatusTooManyRequests, "rate-limited", "too many bytes of payloads from this network; retry later")
+			}
+			return nil
+		}}
+	}
+	peek, err := peekPayload(in)
 	if err != nil {
 		return payloadPeek{}, body.problem(err)
 	}
@@ -572,46 +586,7 @@ func (s *Service) updateCollected(ctx context.Context, p *contract.CollectPayloa
 			}
 		}
 	}
-	// A payload holds a result or a skip for everything that its plan asked for and its SDK
-	// collects. A signal it does not mention is one its SDK has no collector for, such as one the
-	// registry only plans: asking for it again would turn every later page of the visit into a
-	// delta that delivers nothing.
-	asked, err := s.askedFor(ctx, p)
-	if err != nil {
-		return err
-	}
-	mentioned := map[string]bool{}
-	for _, sk := range p.Skipped {
-		mentioned[sk.ID] = true
-	}
-	for _, id := range asked {
-		if _, done := states[id]; !done && !mentioned[id] {
-			states[id] = store.SignalState{CollectedAt: at, Version: s.registry[id].Version, Outcome: outcomeAbsent}
-		}
-	}
 	return s.st.UpdateCollected(ctx, p.SID, p.EnvDigest, states)
-}
-
-// askedFor lists the signals that the run of a payload was to collect: those of the plan that was
-// asked for with the payload's nonce, or, for a full run that got no plan, all. It is empty for a
-// payload that follows another one of its page, such as an interaction's: the plan it names was
-// asked for with that one's nonce.
-func (s *Service) askedFor(ctx context.Context, p *contract.CollectPayload) ([]string, error) {
-	plan, ok, err := s.st.NoncePlan(ctx, p.Nonce)
-	if err != nil {
-		return nil, err
-	}
-	if ok && plan.ID == p.PlanID {
-		return plan.Collect, nil
-	}
-	if p.Mode != "full" {
-		return nil, nil
-	}
-	var all []string
-	for _, m := range s.eligibleAt(p.ConsentLevel) {
-		all = append(all, m.ID)
-	}
-	return all, nil
 }
 
 // checkBlobRefs checks what a payload says about its blobs, without any I/O: each ref is its

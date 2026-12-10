@@ -18,10 +18,6 @@ const (
 	outcomeTimeout = "timeout"
 )
 
-// outcomeAbsent is the outcome of a signal that a payload does not mention though its plan asked
-// for it: its SDK has no collector for it, and the plans of the session do not ask again.
-const outcomeAbsent = "absent"
-
 var tierRank = map[string]int{"T0": 0, "T1": 1, "T2": 2, "T3": 3, "T4": 4}
 
 // defaultConsent applies when a request names no consent level: T0 and T1 (plan §11).
@@ -80,12 +76,7 @@ func (s *Service) handlePlan(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	plan := s.decide(req.EnvDigest, req.ConsentLevel, state, known && !fullRun)
-	s.withLive(ctx, req.SID, func() {
-		s.bindConn(ctx, req.SID)
-		if err := s.st.SetNoncePlan(ctx, req.Nonce, store.NoncePlan{ID: plan.PlanID, Collect: plan.Collect}); err != nil {
-			s.log.Warn("keep what a plan asked for", "sid", req.SID, "err", err)
-		}
-	})
+	s.bindLive(ctx, req.SID)
 	writeJSON(w, http.StatusOK, plan)
 }
 

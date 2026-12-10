@@ -8,8 +8,6 @@ import (
 	"errors"
 	"io"
 	"net/http"
-	"slices"
-	"sync"
 	"time"
 
 	"github.com/nunchi-dev/nunchi/server/internal/canonjson"
@@ -18,8 +16,8 @@ import (
 
 // A request body costs far more memory and time to parse than to send: a few KiB of gzip can hold
 // millions of JSON values. So a payload is parsed only for a session that the server issued its
-// nonce to, which is read from the body first without keeping any of it (peekPayload), and only so
-// many bytes of payloads are parsed at once (gate).
+// nonce to, which is read from the body first without keeping any of it (peekPayload). What one
+// network makes the server read is bounded by the decompressed bytes (Rates.InflatedPerPrefix).
 
 // errBodyTooLarge reports a body that decompresses to more than its limit.
 var errBodyTooLarge = errors.New("the decompressed body is too large")
@@ -87,7 +85,11 @@ func (b *requestBody) bytes(size int64) ([]byte, error) {
 
 // problem is the answer to a body that cannot be read.
 func (b *requestBody) problem(err error) error {
-	if errors.Is(err, errBodyTooLarge) {
+	var refused *httpError
+	switch {
+	case errors.As(err, &refused):
+		return err
+	case errors.Is(err, errBodyTooLarge):
 		return fail(http.StatusRequestEntityTooLarge, "too-large", "decompressed body exceeds %d bytes", b.max)
 	}
 	return fail(http.StatusBadRequest, "bad-encoding", "%v", err)
@@ -108,6 +110,29 @@ func (l *limitReader) Read(p []byte) (int, error) {
 	n, err := l.r.Read(p)
 	if l.left -= int64(n); l.left < 0 {
 		return 0, errBodyTooLarge
+	}
+	return n, err
+}
+
+// meter charges the bytes that are read through it, in steps of meterStep, the last ones too when
+// the reading ends or fails. It ends with the error of a charge.
+type meter struct {
+	r       io.Reader
+	charge  func(n int64) error
+	pending int64
+}
+
+const meterStep = 256 << 10
+
+func (m *meter) Read(p []byte) (int, error) {
+	n, err := m.r.Read(p)
+	m.pending += int64(n)
+	if m.pending >= meterStep || err != nil && m.pending > 0 {
+		pending := m.pending
+		m.pending = 0
+		if cerr := m.charge(pending); cerr != nil {
+			return 0, cerr
+		}
 	}
 	return n, err
 }
@@ -208,91 +233,17 @@ func peekPayload(r io.Reader) (payloadPeek, error) {
 	}
 }
 
-// gate admits work up to a total weight at once. Work that does not fit waits its turn.
-type gate struct {
-	mu          sync.Mutex
-	free, total int64
-	queue       []*gateWaiter
-}
-
-type gateWaiter struct {
-	weight int64
-	ready  chan struct{}
-}
-
-func newGate(total int64) *gate {
-	total = max(total, 1)
-	return &gate{free: total, total: total}
-}
-
-// enter waits until weight fits, for at most wait, and returns the function that gives it back. It
-// is nil when there was no room in that time. Work heavier than the whole gate takes all of it.
-func (g *gate) enter(ctx context.Context, weight int64, wait time.Duration) (leave func()) {
-	weight = min(max(weight, 1), g.total)
-	leave = sync.OnceFunc(func() { g.leave(weight) })
-	g.mu.Lock()
-	if len(g.queue) == 0 && weight <= g.free {
-		g.free -= weight
-		g.mu.Unlock()
-		return leave
-	}
-	w := &gateWaiter{weight: weight, ready: make(chan struct{})}
-	g.queue = append(g.queue, w)
-	g.mu.Unlock()
-	timer := time.NewTimer(wait)
-	defer timer.Stop()
-	select {
-	case <-w.ready:
-		return leave
-	case <-ctx.Done():
-	case <-timer.C:
-	}
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	select {
-	case <-w.ready: // admitted just now
-		return leave
-	default:
-	}
-	g.queue = slices.DeleteFunc(g.queue, func(other *gateWaiter) bool { return other == w })
-	g.admit() // those behind may fit
-	return nil
-}
-
-func (g *gate) leave(weight int64) {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	g.free += weight
-	g.admit()
-}
-
-// admit lets in what fits, in order. The caller holds mu.
-func (g *gate) admit() {
-	for len(g.queue) > 0 && g.queue[0].weight <= g.free {
-		w := g.queue[0]
-		g.free -= w.weight
-		g.queue = g.queue[1:]
-		close(w.ready)
-	}
-}
-
-// parsedAtOnce is how many of the largest payloads are parsed at once, and parseWait how long a
-// payload waits for its turn before it is answered 503.
-const (
-	parsedAtOnce = 2
-	parseWait    = 10 * time.Second
-)
-
 // parsePayload decompresses, checks and prepares a payload of peek.size bytes. It writes nothing.
 // Of a member name that the body repeats, the last one counts, in what it returns and in what is
 // stored (docs/specs/collect-payload.md).
 func (s *Service) parsePayload(ctx context.Context, body *requestBody, peek payloadPeek, receivedAt time.Time) (*contract.CollectPayload, *preparedPayload, error) {
-	leave := s.parsing.enter(ctx, peek.size, s.parseWait)
-	if leave == nil {
-		return nil, nil, &httpError{status: http.StatusServiceUnavailable, code: "busy",
-			detail: "the server is busy with other payloads; retry", retryAfter: 2 * time.Second}
+	// More at once than there are CPUs would not be done sooner, and take more memory.
+	select {
+	case s.parsing <- struct{}{}:
+		defer func() { <-s.parsing }()
+	case <-ctx.Done():
+		return nil, nil, ctx.Err()
 	}
-	defer leave()
 	text, err := body.bytes(peek.size)
 	if err != nil {
 		return nil, nil, err
@@ -321,6 +272,10 @@ func (s *Service) decodePayload(text []byte) (*contract.CollectPayload, map[stri
 	}
 	if len(bytes.TrimLeft(text[dec.InputOffset():], " \t\r\n")) > 0 {
 		return nil, nil, invalid("data follows the payload")
+	}
+	// Everything below sees each number as the double it means, never as it is written.
+	if err := roundNumbers(value); err != nil {
+		return nil, nil, invalid("%v", err)
 	}
 	doc, _ := value.(map[string]any)
 	if err := s.checkPayloadLimits(doc); err != nil {

@@ -260,7 +260,7 @@ func (s *Store) deleteMarked(ctx context.Context, sid string) error {
 	}
 	var records []string // of its nonces
 	for _, n := range nonces {
-		records = append(records, nonceKey(n, ""), nonceKey(n, ":obs"), nonceKey(n, ":use"), nonceKey(n, ":late"), nonceKey(n, ":obscount"), nonceKey(n, ":obsbytes"), nonceKey(n, ":plan"))
+		records = append(records, nonceKey(n, ""), nonceKey(n, ":obs"), nonceKey(n, ":use"), nonceKey(n, ":late"), nonceKey(n, ":obscount"), nonceKey(n, ":obsbytes"))
 	}
 	tokens, err := s.b.Members(ctx, sessKey(sid, ":tokens"))
 	if err != nil {

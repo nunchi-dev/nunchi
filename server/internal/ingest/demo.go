@@ -221,21 +221,43 @@ func (s *Service) handleContribution(w http.ResponseWriter, r *http.Request, sid
 			}
 		}
 		if errors.Is(err, errWithdrawn) {
-			// The answer shows what became of the choice, and sets no visitor cookie.
-			state, stored, serr := s.storageState(ctx, sid, "")
-			if serr == nil && stored {
-				writeDemoJSON(w, http.StatusOK, state)
-				return
-			}
-			err = cmp.Or(serr, errNoSession)
+			s.answerWithdrawn(ctx, w, r, sid)
+			return
 		}
+		s.adminErr(w, r, err)
+		return
+	}
+	if choice.settle() {
+		// An opt-out came while the bundle was sealed. It waits for the session, or has withdrawn
+		// it already: either way the answer is that of a session that does not contribute.
+		if err := s.setContribution(ctx, sid, false, "", nil); err != nil && !errors.Is(err, errNoSession) {
+			s.adminErr(w, r, err)
+			return
+		}
+		if err := s.st.RemoveVisitorSession(ctx, vid, sid); err != nil {
+			s.log.Warn("drop the list entry of an overlapped opt-in", "sid", sid, "err", err)
+		}
+		s.answerWithdrawn(ctx, w, r, sid)
+		return
+	}
+	state, stored, err := s.storageState(ctx, sid, vid)
+	if err == nil && !stored {
+		err = errNoSession
+	}
+	if err != nil {
 		s.adminErr(w, r, err)
 		return
 	}
 	cookie := s.visitorCookie(r)
 	cookie.Value, cookie.MaxAge = token, int(s.cfg.RetentionContributed.Seconds()) // set or renewed
 	http.SetCookie(w, cookie)
-	state, stored, err := s.storageState(ctx, sid, vid)
+	writeDemoJSON(w, http.StatusOK, state)
+}
+
+// answerWithdrawn answers an opt-in that an opt-out overlapped: with what became of the visitor's
+// choice, and without a visitor cookie.
+func (s *Service) answerWithdrawn(ctx context.Context, w http.ResponseWriter, r *http.Request, sid string) {
+	state, stored, err := s.storageState(ctx, sid, "")
 	if err == nil && !stored {
 		err = errNoSession
 	}
@@ -289,8 +311,10 @@ func (s *Service) withdraw(w http.ResponseWriter, r *http.Request, sid, vid stri
 			s.adminErr(w, r, err)
 			return
 		}
-		http.SetCookie(w, s.visitorCookie(r)) // cleared last
 	}
+	// Cleared last, and also when the request has none: an opt-in of the visitor that was answered
+	// meanwhile may have set one.
+	http.SetCookie(w, s.visitorCookie(r))
 	state, _, err := s.storageState(ctx, sid, "")
 	if err != nil {
 		s.adminErr(w, r, err)
@@ -334,6 +358,15 @@ func (c *choices) optIn(keys ...string) *optInChoice {
 func (in *optInChoice) withdrawn() bool {
 	in.c.mu.Lock()
 	defer in.c.mu.Unlock()
+	return in.overruled
+}
+
+// settle ends the opt-in, and reports whether an opt-out overlapped it. One that comes later finds
+// its outcome.
+func (in *optInChoice) settle() (overruled bool) {
+	in.c.mu.Lock()
+	defer in.c.mu.Unlock()
+	delete(in.c.ins, in)
 	return in.overruled
 }
 
@@ -526,10 +559,16 @@ func (s *Service) setContribution(ctx context.Context, sid string, contributes b
 func (s *Service) handleDeleteReport(w http.ResponseWriter, r *http.Request, sid string) {
 	ctx := context.WithoutCancel(r.Context()) // the deletion completes although the page is left
 	_, vid, hasVisitor := requestVisitor(r)
+	defer s.choices.optOut(sid, vid)() // a deletion overrides every opt-in of the visitor, too
 	targets, err := s.visitorSessions(ctx, sid, vid, hasVisitor)
 	if err != nil {
 		s.adminErr(w, r, err)
 		return
+	}
+	// The cookie's session goes last: it alone knows the full sessions that it replaced, so a
+	// deletion that fails before can be repeated.
+	if i := slices.Index(targets, sid); i >= 0 {
+		targets = append(slices.Delete(targets, i, i+1), sid)
 	}
 	if len(targets) > 0 && !s.limit(w, r, "demo", cmp.Or(sid, vid), s.cfg.Rates.DemoPerSession) {
 		return

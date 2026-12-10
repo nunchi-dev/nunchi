@@ -13,6 +13,7 @@ import (
 	"net/netip"
 	"net/url"
 	"regexp"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -83,6 +84,10 @@ type Rates struct {
 	SessionPerPrefix int
 	PlanPerPrefix    int
 	PayloadPerPrefix int
+	// InflatedPerPrefix bounds the decompressed bytes of the POST /collect bodies that a client
+	// prefix sends per Window, the refused ones included. They are what the server parses, however
+	// few bytes they took to send.
+	InflatedPerPrefix int64
 	// StoredPerPrefix bounds the bytes a client prefix makes the server store per StoredWindow:
 	// the stored bytes of its payloads and the bytes of its uploads. The per-session limits bound
 	// one session; this bounds what the sessions of one network add together, and with the
@@ -101,7 +106,7 @@ type Rates struct {
 func DefaultRates() Rates {
 	return Rates{
 		Window: time.Minute, PlanPerSession: 10, PayloadPerSession: 20, BlobPerSession: 128,
-		SessionPerPrefix: 600, PlanPerPrefix: 1200, PayloadPerPrefix: 2400,
+		SessionPerPrefix: 600, PlanPerPrefix: 1200, PayloadPerPrefix: 2400, InflatedPerPrefix: 64 * mib,
 		StoredPerPrefix: 1024 * mib, StoredWindow: time.Hour,
 		ReportPerSession: 120, DemoPerSession: 30, SessionPerSession: 30,
 	}
@@ -123,6 +128,9 @@ type Config struct {
 	// BlobGrace keeps a blob that no bundle references for this long after it was last stored
 	// (default one hour), so uploads and captures on their way to a bundle survive collection.
 	BlobGrace time.Duration
+	// ICEServers says that the server gives pages ICE servers of its own, so that plans ask for
+	// media.ice. Without them its candidates show only the page's own host.
+	ICEServers bool
 	// Server identifies this build in manifests.
 	Server contract.Build
 	// Signer signs bundle Merkle roots; nil leaves bundles unsigned.
@@ -171,9 +179,8 @@ type Service struct {
 	log       *slog.Logger
 	eligible  []contract.SignalMeta
 	registry  map[string]contract.SignalMeta
-	parsing   *gate // of payload bytes (parsePayload)
-	parseWait time.Duration
-	choices   choices // of visitors, on their way (demo.go)
+	parsing   chan struct{} // holds one value for each payload that is being parsed
+	choices   choices       // of visitors, on their way (demo.go)
 	rebuildMu sync.Mutex
 	rebuilds  map[string]*rebuildLock
 	boundMu   sync.Mutex
@@ -253,17 +260,26 @@ func New(cfg Config, st *store.Store) (*Service, error) {
 	}
 	s := &Service{
 		cfg: cfg, st: st, v: v, log: cfg.Logger, registry: map[string]contract.SignalMeta{},
-		parsing: newGate(parsedAtOnce * cfg.Limits.MaxBody), parseWait: parseWait,
+		parsing:  make(chan struct{}, runtime.GOMAXPROCS(0)),
 		rebuilds: map[string]*rebuildLock{}, bound: map[string]map[string]bool{}, reserved: map[string]roomUse{},
 		derivedCache: boundedCache[ConnDerived]{max: 4096}, evidenceCache: boundedCache[*evidenceView]{max: 256},
 	}
 	for _, m := range contract.Signals {
 		s.registry[m.ID] = m
-		if m.Status != "excluded" && slices.ContainsFunc(m.Contexts, isClientContext) {
+		if cfg.planned(m) && slices.ContainsFunc(m.Contexts, isClientContext) {
 			s.eligible = append(s.eligible, m)
 		}
 	}
 	return s, nil
+}
+
+// planned reports whether plans ask for a signal: one that the registry marks implemented, and
+// media.ice exactly when the plans carry ICE servers for it.
+func (c *Config) planned(m contract.SignalMeta) bool {
+	if m.ID == "media.ice" {
+		return c.ICEServers
+	}
+	return m.Status == "implemented"
 }
 
 func isClientContext(ctx string) bool {
@@ -351,7 +367,7 @@ type httpError struct {
 	status int
 	code   string
 	detail string
-	// retryAfter is when a 429 (default: the rate window) or a 503 may be retried.
+	// retryAfter is when a 429 may be retried (default: the rate window).
 	retryAfter time.Duration
 }
 
@@ -369,7 +385,7 @@ func retryAfter(d time.Duration) string {
 func (s *Service) respondErr(w http.ResponseWriter, r *http.Request, err error) {
 	var he *httpError
 	if errors.As(err, &he) {
-		if he.status == http.StatusTooManyRequests || he.retryAfter > 0 {
+		if he.status == http.StatusTooManyRequests {
 			after := cmp.Or(he.retryAfter, s.cfg.Rates.Window)
 			w.Header().Set("Retry-After", retryAfter(after))
 		}
@@ -521,15 +537,10 @@ func (s *Service) bindConn(ctx context.Context, sid string) bool {
 // bindLive is bindConn for a request that does not hold the session lock: it takes the lock and
 // binds only to a session that still exists, so a deletion that came first is not undone.
 func (s *Service) bindLive(ctx context.Context, sid string) {
-	s.withLive(ctx, sid, func() { s.bindConn(ctx, sid) })
-}
-
-// withLive runs f under the lock of a session that still exists.
-func (s *Service) withLive(ctx context.Context, sid string, f func()) {
 	unlock := s.lockSession(sid)
 	defer unlock()
 	if exists, err := s.sessionExists(ctx, sid); err == nil && exists {
-		f()
+		s.bindConn(ctx, sid)
 	}
 }
 

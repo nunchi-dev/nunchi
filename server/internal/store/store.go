@@ -387,23 +387,6 @@ func (s *Store) NonceState(ctx context.Context, nonce string) (NonceInfo, bool, 
 	return info, issued || used, nil
 }
 
-// NoncePlan is the collection plan that a page asked for with a nonce: what the payload that uses
-// the nonce is to collect.
-type NoncePlan struct {
-	ID      string   `json:"id"`
-	Collect []string `json:"collect"`
-}
-
-// SetNoncePlan keeps the last plan that a page asked for with a nonce, for NonceTTL.
-func (s *Store) SetNoncePlan(ctx context.Context, nonce string, p NoncePlan) error {
-	return s.b.Set(ctx, nonceKey(nonce, ":plan"), mustJSON(p), s.opt.NonceTTL)
-}
-
-// NoncePlan returns the plan that a page asked for with a nonce.
-func (s *Store) NoncePlan(ctx context.Context, nonce string) (NoncePlan, bool, error) {
-	return getJSON[NoncePlan](ctx, s.b, nonceKey(nonce, ":plan"))
-}
-
 // Claim is the outcome of ClaimPayload.
 type Claim int
 
