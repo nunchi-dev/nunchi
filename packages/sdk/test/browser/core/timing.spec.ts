@@ -6,8 +6,8 @@ import { expect, test } from '../harness.js';
 // completion criterion is t1 done within 1.5 s at p95). CI only guards against regressions: the P1
 // criterion still stands and is measured on real hardware (nunchi-dev/nunchi#63). Runs every
 // registered T1 collector with all execution contexts. The first run includes loading the SDK
-// modules and starting the workers, so the median is asserted. Set NUNCHI_TIMING_OUT to also write
-// the numbers to JSON.
+// modules and starting the workers, so the median is asserted. The Playwright projects run this
+// file alone, after all others. Set NUNCHI_TIMING_OUT to also write the numbers to JSON.
 const RUNS = 5;
 
 /**
