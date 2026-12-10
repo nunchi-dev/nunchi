@@ -66,13 +66,20 @@ test('css: a scrolled page gives the records of an unscrolled one in Firefox at 
       document.body.style.minHeight = '5000px';
     });
   });
+  const reload = async () => {
+    await page.reload();
+    await page.waitForFunction(() => window.__nunchiSdk !== undefined);
+  };
   await harness.open();
   expect(await pixelRatio(harness)).toBe(1.5);
+  // Firefox looks for a font that has the probes' Hangul in the background: in a browser just
+  // launched, the first reading of `math` on Linux is that of another font (509 instead of 531px).
+  await harness.run({ ids: GEOMETRY_IDS });
+  await reload();
   const top = await harness.run({ ids: GEOMETRY_IDS });
   // One wheel notch at 150%. The browser restores the position when the page is loaded again.
   await page.evaluate(() => scrollTo(0, 66.667));
-  await page.reload();
-  await page.waitForFunction(() => window.__nunchiSdk !== undefined);
+  await reload();
   await expect.poll(() => page.evaluate(() => scrollY)).toBeCloseTo(66.667, 2);
   const scrolled = await harness.run({ ids: GEOMETRY_IDS });
   for (const id of GEOMETRY_IDS) {
