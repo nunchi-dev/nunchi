@@ -13,6 +13,7 @@ from typing import Any
 import pytest
 
 from nunchi_analysis import evidence as w5
+from nunchi_analysis.adapters import evidence as adapter_evidence
 from nunchi_analysis.adapters.__main__ import main
 from nunchi_analysis.adapters.base import DETAIL_MAX, TEXT_MAX
 from nunchi_analysis.adapters.evidence import RawEvidence, Reader
@@ -316,10 +317,67 @@ def test_derive_v1_neither_writes_the_adapters_document_nor_reads_the_blobs(
     assert set(derived.documents) == {"derived/fingerprints.json"} and derived.adapters is None
     for name, data in derived.files().items():
         (tmp_path / name).write_bytes(data)
-    (tmp_path / "client" / "blobs" / f"{'0' * 64}.png").write_bytes(b"not its content")
+    asked = _blob_path(tmp_path, "render.canvas2d", "fpjs-text")
+    asked.write_bytes(b"not its content")
     assert verify(tmp_path) == []
     with pytest.raises(BundleFormatError, match="content hash"):
         recompute(tmp_path, suite="derive-v2")
+
+
+def _blob_path(bundle: Path, signal: str, variant: str) -> Path:
+    """The file of the image a record of the bundle names."""
+    variants = RawEvidence.from_bundle(bundle).signals[signal].raw["variants"]
+    (digest,) = {entry["pngSha256"] for entry in variants if entry["name"] == variant}
+    (path,) = (bundle / "client" / "blobs").glob(f"{digest}.*")
+    return path
+
+
+def test_only_the_blobs_an_adapter_asks_for_are_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A session may hold a GiB of blobs (r13-2).
+    _bundle_from_golden("chromium", tmp_path)
+    blobs = tmp_path / "client" / "blobs"
+    named = {path.name for path in blobs.iterdir()}
+    sealed = recompute(tmp_path, suite="derive-v2").files()
+    for index in range(3):
+        data = bytes([index])
+        (blobs / f"{hashlib.sha256(data).hexdigest()}.bin").write_bytes(data)
+    (blobs / f"{'0' * 64}.png").write_bytes(b"not its content")
+    read: list[str] = []
+    original = adapter_evidence.read_bundle_file
+
+    def tracked(root: Path, path: Path) -> bytes | None:
+        read.append(path.name)
+        return original(root, path)
+
+    monkeypatch.setattr(adapter_evidence, "read_bundle_file", tracked)
+    assert recompute(tmp_path, suite="derive-v2").files() == sealed
+    assert read and set(read) <= named
+
+
+def test_a_blob_the_manifest_lists_must_be_there(tmp_path: Path) -> None:
+    # A copy without client/blobs used to be recomputed into null identifiers (r13-5).
+    _bundle_from_golden("chromium", tmp_path)
+    path = _blob_path(tmp_path, "render.canvas2d", "fpjs-text")
+    data = path.read_bytes()
+    manifest = json.loads((tmp_path / "manifest.json").read_text(encoding="utf-8"))
+    entry = {
+        "path": f"client/blobs/{path.name}",
+        "sha256": hashlib.sha256(data).hexdigest(),
+        "mediaType": "image/png",
+        "bytes": len(data),
+        "role": "client-raw",
+    }
+    path.unlink()
+    unlisted = recompute(tmp_path, suite="derive-v2").adapters  # the server never received it
+    assert unlisted is not None and unlisted["adapters"][0]["value"] is None
+    manifest["files"] = [entry]
+    (tmp_path / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    for read in (RawEvidence.from_bundle, lambda root: recompute(root, suite="derive-v2")):
+        with pytest.raises(BundleFormatError, match="missing although the manifest lists it"):
+            read(tmp_path)
+    recompute(tmp_path, suite="derive-v1")  # reads no blob
 
 
 LONE_SURROGATE = {"$js": "string", "v": [0xD800]}  # how the SDK sends a lone surrogate
@@ -549,8 +607,9 @@ def test_a_bundle_blob_that_is_no_file_of_the_bundle_is_refused(tmp_path: Path) 
         link.symlink_to(outside)
     except OSError:  # Windows without the privilege: a directory is no regular file either
         link.mkdir()
+    blobs = RawEvidence.from_bundle(bundle).blobs  # read when an adapter asks for it
     with pytest.raises(BundleFormatError, match=r"outside the bundle|not a regular file"):
-        RawEvidence.from_bundle(bundle)
+        blobs.get(link.stem)
 
 
 def test_network_algorithms_must_be_an_object(tmp_path: Path) -> None:
@@ -612,6 +671,37 @@ def test_skip_reasons_follow_evidence_merge_v1() -> None:
     assert evidence.signals["env.navigator"].raw == {"platform": "A"}
     assert evidence.skipped == {}
     assert Reader(evidence).status("env.navigator") == "ok"
+
+
+@pytest.mark.parametrize(
+    ("skips", "reason"),
+    [
+        ([{"reason": "unsupported"}], "skipped:unsupported"),
+        ([{"reason": "unsupported", "ctx": "window"}], "skipped:unsupported"),
+        ([{"reason": "unsupported", "ctx": "worker"}], "not-collected"),
+        (
+            [{"reason": "consent"}, {"reason": "unsupported", "ctx": "worker"}],
+            "skipped:consent",
+        ),
+        ([{"reason": "unsupported", "ctx": None}], "not-collected"),
+        ([{"reason": "unsupported", "ctx": ["window"]}], "not-collected"),
+    ],
+)
+def test_only_a_skip_in_the_window_explains_an_absence(
+    skips: list[dict[str, Any]], reason: str
+) -> None:
+    # r13-3: a worker without a 2D canvas sealed the identifier of a browser without one.
+    payload = _golden_payload("chromium")
+    payload["signals"] = [s for s in payload["signals"] if s["id"] != "render.canvas2d"]
+    payload["skipped"] = [{"id": "render.canvas2d", **skip} for skip in skips]
+    evidence = RawEvidence.from_payloads([payload])
+    assert Reader(evidence).status("render.canvas2d") == reason
+    result = FingerprintJS().compute(evidence)
+    gaps = [(m.signal, m.reason) for m in result.missing if m.signal == "render.canvas2d"]
+    if reason == "skipped:unsupported":
+        assert gaps == [] and result.components["canvas"]["geometry"] == "unsupported"
+    else:
+        assert gaps == [("render.canvas2d", reason)] and result.value is None
 
 
 def _segment(payload_id: str, started_at: str, *skipped: tuple[str, str]) -> dict[str, Any]:
@@ -782,10 +872,12 @@ def test_a_blob_is_opaque_bytes_checked_against_its_digest_only(tmp_path: Path) 
     blobs.mkdir()
     for data in (_nested(5000).encode(), b"\xff\xfe not JSON", b""):
         (blobs / f"{hashlib.sha256(data).hexdigest()}.json").write_bytes(data)
-    assert len(RawEvidence.from_bundle(tmp_path).blobs) == 3
+    read = RawEvidence.from_bundle(tmp_path).blobs
+    assert sorted(map(len, read.values())) == sorted([0, 11, len(_nested(5000))])
+    assert read.get("0" * 64) is None
     (blobs / ("0" * 64 + ".bin")).write_bytes(b"x")
     with pytest.raises(BundleFormatError, match="does not match its content hash"):
-        RawEvidence.from_bundle(tmp_path)
+        RawEvidence.from_bundle(tmp_path).blobs.get("0" * 64)
 
 
 def test_a_padded_navigator_value_leaves_the_document_small(tmp_path: Path) -> None:

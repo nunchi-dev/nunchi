@@ -18,6 +18,7 @@ import json
 import math
 import re
 import struct
+from collections import Counter
 from collections.abc import Mapping
 from functools import cache
 from importlib import resources
@@ -34,13 +35,14 @@ from nunchi_analysis.adapters.evidence import (
     MissingInput,
     Reader,
     failed_reason,
+    png_data_url,
     webgl_params_context,
 )
 from nunchi_analysis.adapters.fpjs_engine import REQUIREMENTS as ENGINE
 from nunchi_analysis.adapters.fpjs_engine import Engine
 from nunchi_analysis.adapters.hashing import murmur3_x64_128_hex
 from nunchi_analysis.adapters.jsvalue import (
-    JS_REGEX_DOT,
+    JS_LINE_TERMINATORS,
     UNDEFINED,
     JsError,
     js_math_round,
@@ -100,6 +102,9 @@ VALID_CONTEXT_PARAMETERS = frozenset({
 VALID_EXTENSION_PARAMETERS = frozenset(
     {34047, 35723, 36063, 34852, 34853, 34854, 34229, 36392, 36795, 38449}
 )
+CONSTANT_NAMES_MAX = 4
+"""The most names one parameter may have. WebGL gives at most two to one (``BLEND_EQUATION`` and
+``BLEND_EQUATION_RGB``), and every name repeats the parameter's value."""
 SHADER_TYPES = ("FRAGMENT_SHADER", "VERTEX_SHADER")
 PRECISION_TYPES = ("LOW_FLOAT", "MEDIUM_FLOAT", "HIGH_FLOAT", "LOW_INT", "MEDIUM_INT", "HIGH_INT")
 
@@ -141,9 +146,20 @@ def _api_present(r: Reader, name: str) -> bool:
 
 # The library's regular expressions have no u flag: \b and /i see ASCII letters only, as under
 # re.ASCII (Python would also fold dotless i or the long s onto ASCII letters), and . stops at
-# every LineTerminator (JS_REGEX_DOT; Python's stops at LF only).
+# every LineTerminator (Python's stops at LF only).
 _GREASE_BRAND = re.compile("not", re.IGNORECASE | re.ASCII)
-_INSECURE_CONTEXT = re.compile(rf"\bfrom\b{JS_REGEX_DOT}*\binsecure\b", re.IGNORECASE | re.ASCII)
+_FROM = re.compile(r"\bfrom\b", re.IGNORECASE | re.ASCII)
+_INSECURE = re.compile(r"\binsecure\b", re.IGNORECASE | re.ASCII)
+
+
+def _from_insecure(message: str) -> bool:
+    r"""``/\bfrom\b.*\binsecure\b/i.test(message)``. Each line is searched once, where one regular
+    expression would search the rest of it again from every ``from`` the client wrote."""
+    for line in re.split(f"[{JS_LINE_TERMINATORS}]", message):
+        start = _FROM.search(line)
+        if start and _INSECURE.search(line, start.end()):
+            return True
+    return False
 
 
 # ── components ──────────────────────────────────────────────────────────────────────────────
@@ -173,11 +189,11 @@ def user_agent_data(r: Reader) -> Any:
 
 def fonts(r: Reader) -> Any:
     probes = r.get(FONTS, "probeSets", "fpjs-52")
-    baseline = probes["baseline"]
+    baseline = [tuple(probes["baseline"][base]) for base in BASE_FONTS]
     available = []
     for font in FONT_LIST:
         sizes = probes["fonts"][font]
-        if any(tuple(sizes[i]) != tuple(baseline[base]) for i, base in enumerate(BASE_FONTS)):
+        if any(tuple(sizes[i]) != base for i, base in enumerate(baseline)):
             available.append(font)
     return available
 
@@ -300,8 +316,8 @@ def canvas(r: Reader) -> Any:
         return {"winding": winding, "geometry": "unstable", "text": "unstable"}
     return {
         "winding": winding,
-        "geometry": _data_url(r.variant_blob(CANVAS, "fpjs-geometry", "pngSha256")),
-        "text": _data_url(r.variant_blob(CANVAS, "fpjs-text", "pngSha256")),
+        "geometry": png_data_url(r.variant_blob(CANVAS, "fpjs-geometry", "pngSha256")),
+        "text": png_data_url(r.variant_blob(CANVAS, "fpjs-text", "pngSha256")),
     }
 
 
@@ -312,10 +328,6 @@ def sum_abs(pcm: bytes, start: int = 0) -> float:
     for sample in samples[start:]:
         total += abs(sample)
     return total
-
-
-def _data_url(png: bytes) -> str:
-    return "data:image/png;base64," + base64.b64encode(png).decode("ascii")
 
 
 def os_cpu(r: Reader) -> Any:
@@ -520,7 +532,7 @@ def apple_pay(r: Reader) -> Any:
         return -3
     error = pay.get("canMakePaymentsError")
     if error:
-        if error["name"] == "InvalidAccessError" and _INSECURE_CONTEXT.search(error["message"]):
+        if error["name"] == "InvalidAccessError" and _from_insecure(error["message"]):
             return -2
         return JsError(error["name"], error["message"])
     if pay.get("canMakePayments") is None:
@@ -614,13 +626,20 @@ def webgl_extensions(r: Reader) -> Any:
     )
     context_attributes = [f"{name}={js_string(value)}" for name, value in attributes or ()]
     parameter_list = []
+    uses: Counter[int] = Counter()
     for name, code in constants:
         entry = f"{name}={js_string(code)}"
         if code in VALID_CONTEXT_PARAMETERS:
+            uses[code] += 1
             entry += f"={js_string(parameters[str(code)])}"
         parameter_list.append(entry)
+        if uses[code] > CONSTANT_NAMES_MAX:
+            raise MissingInput([r.missing(WEBGL, "malformed", "constants")])
     extension_parameters = []
     unsupported = []
+    if len(set(extensions or ())) < len(extensions or ()):
+        # A browser lists an extension once. Each name adds all the constants of its extension.
+        raise MissingInput([r.missing(WEBGL, "malformed", "extensions")])
     for name in extensions or ():
         if (name == "WEBGL_debug_renderer_info" and engine.is_gecko()) or (
             name == "WEBGL_polygon_mode" and (engine.is_chromium() or engine.is_webkit())

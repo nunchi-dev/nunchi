@@ -33,7 +33,6 @@ from nunchi_analysis.adapters.base import (
     Missing,
     Requirement,
     Target,
-    checked,
 )
 from nunchi_analysis.adapters.evidence import (
     MALFORMED_ERRORS,
@@ -46,7 +45,9 @@ from nunchi_analysis.adapters.evidence import (
 )
 from nunchi_analysis.adapters.jsvalue import UNDEFINED, encode_js
 from nunchi_analysis.adapters.normalize import (
-    digest,
+    canonical_bytes,
+    canonical_object,
+    digest_bytes,
     header_values,
     network_prefix,
     strip_versions,
@@ -128,6 +129,8 @@ class Observation:
     private_mode: bool | None = False
     """The private-browsing verdict; ``None`` when no detector decided, which the policy treats
     like normal mode (no leniency)."""
+    canonical: bytes | None = field(default=None, repr=False, compare=False)
+    """The canonical JSON of ``attributes``, when :func:`observe` wrote it."""
 
     def subnet(self) -> ipaddress.IPv4Network | ipaddress.IPv6Network | None:
         """The /24 (IPv4) or /48 (IPv6, an assumption: the paper only tested IPv4)."""
@@ -219,21 +222,26 @@ def observe(evidence: RawEvidence) -> tuple[Observation, tuple[Missing, ...]]:
     """Extract the model's view of one visit, and what was missing for it."""
     missing: list[Missing] = []
     cache: dict[str, Any] = {}
+    canonical: dict[str, bytes] = {}
 
     def take(name: str, read: Any, *, attribute: bool = True) -> Any:
         """``read``'s value. A fingerprint attribute the browser lacks is observed as
         ``undefined``; every other gap is recorded as missing."""
         reader = Reader(evidence, component=name, cache=cache)
+        value = None
         try:
-            return checked(read(reader))
+            found = read(reader)
+            canonical[name] = reader.canonical(found)
+            return found
         except MissingInput as gap:
             if attribute and gap.unsupported():
-                return UNDEFINED
-            missing.extend(gap.missing)
-            return None
+                value = UNDEFINED
+            else:
+                missing.extend(gap.missing)
         except MALFORMED_ERRORS as error:
             missing.append(reader.malformed(error))
-            return None
+        canonical[name] = reader.canonical(value)
+        return value
 
     attributes = {
         "uaVersion": take("uaVersion", lambda r: r.get(NAV, "userAgent")),
@@ -273,13 +281,14 @@ def observe(evidence: RawEvidence) -> tuple[Observation, tuple[Missing, ...]]:
         "acceptHeader": take("acceptHeader", lambda r: _header(r, "accept")),
         "contentLanguage": take("contentLanguage", lambda r: _header(r, "accept-language")),
     }  # fmt: skip
+    written = canonical_object({name: canonical[name] for name in attributes})
     ip = take("ip", lambda r: r.get(IP, "ip"), attribute=False)
     cookie = take("cookie", _first_party_id, attribute=False)
     private = take("privateMode", lambda r: r.get(PRIVACY, "privateMode"), attribute=False)
     # privateMode null means no detector decided (the SDK leaves the verdict to one): unknown,
     # which is neither a gap nor a reason for leniency.
     private_mode = private if isinstance(private, bool) else None
-    return Observation(attributes, ip, cookie, private_mode), tuple(missing)
+    return Observation(attributes, ip, cookie, private_mode, written), tuple(missing)
 
 
 # ── adapter and session ─────────────────────────────────────────────────────────────────────
@@ -303,7 +312,10 @@ class MatchingSession:
             if decision.same_visitor:
                 visitor.last = observation
                 return visitor.id, decision
-        label = digest(MODEL_ID, encode_js(dict(observation.attributes)), size=8)
+        data = observation.canonical
+        if data is None:
+            data = canonical_bytes(encode_js(dict(observation.attributes)))
+        label = digest_bytes(MODEL_ID, data, size=8)
         visitor = _Visitor(id=f"model-{label}", last=observation)
         self.visitors.append(visitor)
         return visitor.id, None
@@ -351,4 +363,5 @@ class FingerprintProMatching(Adapter):
             "cookie": observation.cookie,
             "privateMode": observation.private_mode,
         }
-        return self._result(visitor_id, components, missing)
+        known = {} if observation.canonical is None else {"attributes": observation.canonical}
+        return self._result(visitor_id, components, missing, canonical=known)

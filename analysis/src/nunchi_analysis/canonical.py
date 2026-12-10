@@ -34,6 +34,7 @@ __all__ = [
     "canonical_bytes",
     "canonical_json",
     "digest",
+    "digest_bytes",
     "format_number",
     "sha256_hex",
 ]
@@ -183,11 +184,16 @@ def digest(domain: str, value: Any, *, size: int = 16) -> str:
     equal inputs hashed by different algorithms never collide. The default 16 bytes (128 bits)
     keeps identifiers compact while making accidental collisions negligible.
     """
+    return digest_bytes(domain, canonical_bytes(value), size=size)
+
+
+def digest_bytes(domain: str, data: bytes, *, size: int = 16) -> str:
+    """:func:`digest` of the JSON value whose canonical form is ``data``."""
     if "\x00" in domain:
         raise ValueError("domain must not contain NUL")
     if not 1 <= size <= 32:
         raise ValueError("size must be between 1 and 32 bytes")
     hasher = hashlib.sha256(domain.encode("utf-8"))
     hasher.update(b"\x00")
-    hasher.update(canonical_bytes(value))
+    hasher.update(data)
     return hasher.hexdigest()[: size * 2]

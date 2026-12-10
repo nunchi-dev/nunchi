@@ -14,7 +14,8 @@ may change without notice.
    stored bundles still recompute bit for bit. Bug fixes are behaviour changes. A record of a
    signal for which `main` has no collector and no capture module is not an input yet. How an id
    reads such a record may change in place, as long as its output for every bundle without one
-   stays byte-identical.
+   stays byte-identical. The service adapters freeze with `derive-v2`, the first suite to pin
+   them: until it is on `main`, no sealed document can depend on one.
 3. **Suites.** A suite (`derive-v<N>`) pins one id per slot: the normalizer of every signal, the
    signal hash, the identifier layers, the registry-declared derivations, the rule set, the rules
    that merge a session's records and the service adapters. Adding or changing a slot creates a
@@ -36,6 +37,7 @@ may change without notice.
 | `canonical_bytes(value) -> bytes`       | UTF-8 of the above.                                                                                   |
 | `format_number(x) -> str`               | ECMAScript `Number#toString` for finite numbers (`1`, `0.1`, `1e-7`, `1e+21`).                        |
 | `digest(domain, value, *, size=16)`     | Lowercase hex of the first `size` bytes of `SHA-256(domain ‖ 0x00 ‖ canonical_bytes(value))`.         |
+| `digest_bytes(domain, data, *, size=16)` | `digest` of the value whose canonical form is `data`.                                                |
 | `sha256_hex(data) -> str`               | Plain SHA-256.                                                                                        |
 
 Non-finite numbers, integers a double cannot hold exactly (beyond 2**53) and non-JSON values
@@ -72,7 +74,7 @@ class Evidence:
     def absent(self) -> Mapping[str, str]                         # every explained absence
 
 @dataclass(frozen=True)
-class Skip: signal_id: str; reason: str; payload_id: str | None
+class Skip: signal_id: str; reason: str; payload_id: str | None; ctx: str = "window"
 
 def load_bundle(path) -> Evidence
 def evidence_from_payloads(payloads, *, session_id=None, server_signals=(), network=None,
@@ -100,7 +102,8 @@ use these rules through this module:
    what happened) has no absence reason, whatever any `skipped` list says; a later skip never
    hides a record. For a signal without records, the latest segment's reason wins, except that
    `plan` (left out by the collection plan) only counts when no segment gave another reason: it
-   says the signal was not attempted, not why it is missing.
+   says the signal was not attempted, not why it is missing. Only a skip in the window counts (an
+   entry without `ctx`, or with `window`): what a worker lacks tells nothing of the page.
 3. **Server captures**: a client cannot stand in for what the server observed. A signal whose
    registry `contexts` include `server` takes its `server` record first. A record of such a signal
    in a context the registry does not list for it (a client-sent `net.tcp.syn`), and a record from
@@ -109,7 +112,8 @@ use these rules through this module:
 4. **Unregistered ids** never make a bundle unreadable (ingest accepts any pattern-valid id, and an
    SDK can be newer than this package). Their records go to `unknown`, as stored; their `skipped`
    entries stay in `skips` but give no absence reason. A `skipped` entry without a string id and
-   a non-empty string reason is ignored (the empty id is kept, as unregistered).
+   a non-empty string reason is ignored (the empty id is kept, as unregistered), and so is one
+   whose `ctx` is not a string.
 
 `evidence-merge-v2` adds one rule. `recompute`, `normalize_evidence` and the rules apply it where
 their suite or rule set pins it; the adapters stay on `evidence-merge-v1`, where such a record is a
@@ -196,15 +200,18 @@ GENERIC_NORMALIZER = "norm-generic-v1"
   The server-record normalizers use it, so connection bookkeeping (`connId`, `connections`),
   per-connection values and members a capture adds later never reach a hash
   ([derivations.md](derivations.md), "Server records").
-- Shared helpers, versioned with the ids that use them: `parse_user_agent(ua) -> UserAgent`
-  (`ua-parse-v1`: browser, browser_version, browser_major, engine, os, os_version, mobile,
-  headless, chromium; it reads the first `UA_PARSE_CHARS` = 8192 characters), `gpu_vendor(*texts)` (`gpu-vendor-v1`), `gpu_backend(renderer)`,
+- Shared helpers, versioned with the ids that use them: `parse_user_agent(ua, algo=UA_PARSE)
+  -> UserAgent` (`ua-parse-v1`: browser, browser_version, browser_major, engine, os, os_version,
+  mobile, headless, chromium; it reads the first `UA_PARSE_CHARS` = 8192 characters),
+  `gpu_vendor(*texts, algo=GPU_VENDOR)` (`gpu-vendor-v1`), `gpu_backend(renderer)`,
   `is_grease(code)`, `normalize_grease(codes)`, `sorted_strings(values)`, `utf16_key(text)`,
   `round_decimal(x, places)`, `snap_refresh_rate(hz)`, `split_version(version)`,
   `initial_ttl(ttl)` (the observed TTL rounded up to 32, 64, 128 or 255),
   `webgl_identity(raw) -> WebglIdentity` (vendor, renderer and their paths in
   `render.webgl-params`), `font_probe(raw) -> FontProbe` (families probed and installed,
-  `fonts-detected-v1`) and `detected_fonts(raw)`.
+  `fonts-detected-v1`) and `detected_fonts(raw)`. `UA_PARSE_V2` and `GPU_VENDOR_V2` read ASCII
+  digits, letters and spaces only, for `device-fp-v2` and the rules: under version 1 a text with
+  others, which no browser sends, parses by the Unicode version of the Python that runs it.
 - The normalizers of suite `derive-v1` and the identifier layers are described in
   [derivations.md](derivations.md); `nunchi_analysis.layers` exposes `signal_hash`,
   `browser_fingerprint`, `device_fingerprint`, `network_fingerprint`,
@@ -238,10 +245,11 @@ from nunchi_analysis.versioning import SUITES, LATEST_SUITE, get_suite, Suite, A
 
 - A recompute CLI (`nunchi recompute --bundle <path> --algo <suite>`) wraps `recompute` and
   `verify`; `--algo` is a suite name such as `derive-v1`.
-- The adapters also read blobs. A bundle directory has its own (`client/blobs/`, each checked
-  against its digest: a wrong one is a `BundleFormatError`), read only when the suite pins
-  adapters. An `Evidence` holds none, so pass them by SHA-256 as `blobs`; one that is not given
-  is a gap in `derived/adapters.json` (`blob-missing`).
+- The adapters also read blobs. A bundle directory has its own (`client/blobs/`): when the
+  suite pins adapters, each blob an adapter asks for is read and checked against its digest. One
+  that does not match, or that the manifest lists and the directory lacks, is a
+  `BundleFormatError`. An `Evidence` holds none, so pass them by SHA-256 as `blobs`; one that is
+  not given is a gap in `derived/adapters.json` (`blob-missing`).
 - `verify` uses the suite recorded in the stored `derived/fingerprints.json`, else the manifest's
   `algorithms.suite`, else the latest, unless one is given; a stored file that is not JSON is a
   mismatch (`stored` `"<not JSON>"`), never an exception.
@@ -262,7 +270,7 @@ from nunchi_analysis.versioning import SUITES, LATEST_SUITE, get_suite, Suite, A
 | Suite       | Contents                                                                 |
 | ----------- | ------------------------------------------------------------------------ |
 | `derive-v1` | normalizers, L1 hashes, registry derivations, L2–L4 layers ([derivations.md](derivations.md)) |
-| `derive-v2` | `derive-v1` plus rule set `rules-v1` → `derived/anomalies.json` ([rules.md](rules.md)) and the service adapters → `derived/adapters.json` ([adapters](../../docs/adapters/README.md)); latest |
+| `derive-v2` | `derive-v1` with `device-fp-v2`, plus rule set `rules-v1` → `derived/anomalies.json` ([rules.md](rules.md)) and the service adapters → `derived/adapters.json` ([adapters](../../docs/adapters/README.md)); latest |
 
 ### `derived/fingerprints.json` (`derivedVersion` 1)
 

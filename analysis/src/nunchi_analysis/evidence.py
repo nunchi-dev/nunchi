@@ -36,7 +36,9 @@ adapters use the same rules through this module.
    segment's ``skipped`` list says (a later collection overrides an earlier skip, and a later skip
    never hides a record). For a signal without records, the reason is that of the latest segment
    that skipped it, where ``plan`` (left out by the collection plan) only counts when no segment
-   gave another reason: it says that the signal was not attempted, not why it is missing.
+   gave another reason: it says that the signal was not attempted, not why it is missing. Only a
+   skip in the window counts (an entry without ``ctx``, or with ``window``): what a worker lacks
+   tells nothing of the page.
 3. **Server captures**: the client cannot stand in for what the server observed. A signal whose
    registry ``contexts`` include ``server`` takes its ``server`` record first; a record of such a
    signal in a context the registry does not list for it is set aside (``Evidence.set_aside``), and
@@ -120,6 +122,7 @@ EVIDENCE_MERGE: Final = "evidence-merge-v1"
 EVIDENCE_MERGE_V2: Final = "evidence-merge-v2"
 """Rules 1 to 5, which ``merged`` applies to an ``Evidence``."""
 
+_WINDOW: Final = "window"
 PLAN_REASON: Final = "plan"
 
 CLIENT_RECORDS: Final = "client/signals.jsonl"
@@ -266,19 +269,22 @@ def _digest_only(record: SignalResult) -> bool:
 
 @dataclass(frozen=True, slots=True)
 class Skip:
-    """One ``skipped`` entry of a payload envelope: a collector that did not run, and why."""
+    """One ``skipped`` entry of a payload envelope: a collector that did not run in the execution
+    context ``ctx``, and why."""
 
     signal_id: str
     reason: str
     payload_id: str | None = None
+    ctx: str = _WINDOW
 
 
 def skips_from_envelope(envelope: Mapping[str, Any]) -> list[Skip]:
     """The ``skipped`` entries of one payload envelope, in their order. Entries with a string id
     are kept whether or not the registry knows the id, the empty string included (rule 4: they
-    give no absence reason). Entries without a string id and a non-empty string reason are
+    give no absence reason). An entry that names no context skipped the collector in the window.
+    Entries without a string id, a non-empty string reason and, if any, a string context are
     ignored, as is a ``skipped`` member that is not an array: a skip only explains an absence,
-    which no derivation reads, so it never makes a bundle unreadable."""
+    so it never makes a bundle unreadable."""
     entries = envelope.get("skipped", [])
     if not isinstance(entries, list):
         return []
@@ -288,8 +294,14 @@ def skips_from_envelope(envelope: Mapping[str, Any]) -> list[Skip]:
         if not isinstance(entry, Mapping):
             continue
         signal_id, reason = entry.get("id"), entry.get("reason")
-        if isinstance(signal_id, str) and isinstance(reason, str) and reason:
-            out.append(Skip(signal_id=signal_id, reason=reason, payload_id=payload_id))
+        ctx = entry.get("ctx", _WINDOW)
+        if (
+            isinstance(signal_id, str)
+            and isinstance(reason, str)
+            and reason
+            and isinstance(ctx, str)
+        ):
+            out.append(Skip(signal_id, reason, payload_id, ctx))
     return out
 
 
@@ -297,12 +309,13 @@ def merge_skip_reasons(skips: Iterable[Skip], recorded: Iterable[str] = ()) -> d
     """Absence reason per signal (rule 2 of ``evidence-merge-v1``).
 
     ``skips`` are the ``skipped`` entries of all segments in segment order; ``recorded`` the ids
-    that have at least one record. Returns ``{signal id: reason}`` for absent signals only.
+    that have at least one record. Returns ``{signal id: reason}`` for absent signals only. Only
+    the window's skips explain an absence: a worker without an API tells nothing of the page.
     """
     have_records = set(recorded)
     reasons: dict[str, str] = {}
     for skip in skips:
-        if skip.signal_id in have_records:
+        if skip.signal_id in have_records or skip.ctx != _WINDOW:
             continue
         if skip.reason == PLAN_REASON and reasons.get(skip.signal_id, PLAN_REASON) != PLAN_REASON:
             continue  # "not attempted this time" never hides why the signal is missing

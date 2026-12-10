@@ -634,6 +634,7 @@ def test_malformed_skipped_entries_never_fail_a_bundle(tmp_path: Path) -> None:
         {"reason": "plan"},
         {"id": "env.hardware"},
         {"id": "env.intl", "reason": ""},
+        {"id": "env.intl", "reason": "plan", "ctx": None},
         "text",
     ]
     root = write_bundle(tmp_path / "b", [], envelopes=[dict(SEGMENTS[0], skipped=entries)])

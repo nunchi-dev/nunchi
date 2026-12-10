@@ -31,14 +31,23 @@ adapter.compute(evidence) -> AdapterResult(value, components, missing, notes)
   context order is window, server, worker, shared worker, service worker, iframe, CSS (a worker
   record from a `SharedWorkerGlobalScope` is filed as shared worker); a signal with a record has
   no skip reason, and otherwise the latest segment's reason wins, where `plan` (not attempted)
-  only counts when no segment gave another reason. A signal the server captures takes its
-  `server` record first, and a client record claiming `server` (or a server-captured signal in a
-  context the registry does not list) is set aside, unread; a record or skip of an id the
-  registry does not know is kept apart and gives no gap. Bundle files are strict I-JSON, JSON
+  only counts when no segment gave another reason, and a skip outside the window (its `ctx`)
+  never does. A signal the server captures takes its `server` record first, and a client record
+  claiming `server` (or a server-captured signal in a context the registry does not list) is set
+  aside, unread; a record or skip of an id the registry does not know is kept apart and gives no
+  gap. Bundle files are strict I-JSON, JSON
   lines end at `\n` only, and a bundle sealed before the first payload loads without records.
   Each JSON or JSON Lines file may nest 64 levels and hold 64 MiB (evidence-bundle.md, limits on
   bundle files): a file past either limit is malformed, and no tighter limit is set. Blobs are
-  opaque bytes, checked against their digest only.
+  opaque bytes, read when an adapter asks for one and checked against their digest only; one the
+  manifest lists must be in the bundle.
+- An adapter costs time in the length of what the client sent: a client chooses every value, up
+  to 16 MiB of them, and `recompute()` runs the adapters. So a step that reads a value again for
+  each of its parts is written to read it once, with the library's result. Where the library's
+  result itself grows faster than its input, on values no browser sends, the value is `malformed`:
+  a WebGL extension listed twice, a WebGL parameter with more than four names, a codec descriptor
+  listed twice or two codec attributes on one line of an offer, and an image larger than the
+  canvas the library draws (`test_adapters_cost.py`).
 - When a required input is absent, `value` is `None` and `missing` lists every gap as
   `Missing(signal, reason, field, component)`. Reasons: `not-collected`, `skipped:<reason>` (the
   SDK's skip reason, e.g. `skipped:consent`), `failed:<ErrorName>` (also for a variant whose drawing

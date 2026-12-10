@@ -40,11 +40,13 @@ component passes for a digest; :func:`encode_js` never writes a plain object wit
 from __future__ import annotations
 
 import math
+import operator
 import re
 from collections.abc import Iterable, Mapping
 from typing import Any, Final
 
 __all__ = [
+    "JS_LINE_TERMINATORS",
     "JS_REGEX_DOT",
     "JS_REGEX_SPACE",
     "JS_WHITESPACE",
@@ -183,6 +185,7 @@ def decode_js(value: Any) -> Any:
       and joins surrogate pairs.
 
     Every other value is returned unchanged, with nested lists and dicts decoded recursively.
+    One without a tag is returned as it is, not copied.
 
     A raw object uses ``$js`` as a member name for these tags only (W9 contract, section 1.2), so
     any other object with a ``$js`` member raises ``ValueError``: an unknown tag (``Array``,
@@ -198,9 +201,11 @@ def decode_js(value: Any) -> Any:
             raise ValueError("$digest is reserved for the digest form, not a member of a raw value")
         if "$js" in value:
             return _decode_tag(value)
-        return {key: decode_js(item) for key, item in value.items()}
+        members = {key: decode_js(item) for key, item in value.items()}
+        return value if all(members[key] is item for key, item in value.items()) else members
     if isinstance(value, list):
-        return [decode_js(item) for item in value]
+        items = [decode_js(item) for item in value]
+        return value if all(map(operator.is_, items, value)) else items
     return value
 
 
@@ -375,7 +380,10 @@ JS_REGEX_SPACE: Final = re.escape(JS_WHITESPACE)
 class: ``[JS_REGEX_SPACE]`` is JavaScript's ``\\s`` and ``[^JS_REGEX_SPACE]`` its ``\\S``.
 Python's ``\\s`` is :meth:`str.isspace`, or ASCII only under :data:`re.ASCII`."""
 
-JS_REGEX_DOT: Final = "[^" + re.escape("\n\r" + chr(0x2028) + chr(0x2029)) + "]"
+JS_LINE_TERMINATORS: Final = "\n\r" + chr(0x2028) + chr(0x2029)
+"""JavaScript's LineTerminator characters (ECMA-262 §12.3)."""
+
+JS_REGEX_DOT: Final = "[^" + re.escape(JS_LINE_TERMINATORS) + "]"
 """``.`` in a JavaScript regular expression without the ``s`` flag, as a Python character class:
 anything but a LineTerminator. Python's ``.`` excludes ``\\n`` only."""
 

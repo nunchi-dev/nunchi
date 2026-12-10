@@ -16,14 +16,16 @@ from __future__ import annotations
 
 import ipaddress
 import re
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from typing import Any
 
+from nunchi_analysis.adapters.jsvalue import js_sort
 from nunchi_analysis.canonical import (
     CANONICAL_JSON,
     canonical_bytes,
     canonical_json,
     digest,
+    digest_bytes,
     format_number,
 )
 
@@ -31,7 +33,9 @@ __all__ = [
     "CANONICAL_JSON",
     "canonical_bytes",
     "canonical_json",
+    "canonical_object",
     "digest",
+    "digest_bytes",
     "format_number",
     "header_values",
     "network_prefix",
@@ -39,7 +43,14 @@ __all__ = [
 ]
 
 
-_VERSION = re.compile(r"\d+(?:[._]\d+)*")
+_VERSION = re.compile(r"[0-9]+(?:[._][0-9]+)*")  # \d would depend on Python's Unicode version
+
+
+def canonical_object(members: Mapping[str, bytes]) -> bytes:
+    """The canonical JSON of an object, from the canonical JSON of its members."""
+    return b"{%s}" % b",".join(
+        b"%s:%s" % (canonical_bytes(name), members[name]) for name in js_sort(members)
+    )
 
 
 def strip_versions(user_agent: str) -> str:

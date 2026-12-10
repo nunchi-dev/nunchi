@@ -335,7 +335,7 @@ def recompute(
         documents[ANOMALIES_FILE] = _anomalies(evidence, chosen)
     if chosen.adapters:
         if not isinstance(source, Evidence):
-            blobs = load_blobs(Path(source))
+            blobs = load_blobs(Path(source), loaded.manifest)
         documents[ADAPTERS_FILE] = _adapters(loaded, chosen, blobs or {})
     return Derived(suite=chosen.name, documents=documents)
 
