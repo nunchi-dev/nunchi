@@ -45,13 +45,14 @@ about their documents, since any frame can call the observer's binding with any 
 - Any other document of a frame, one without a URL of its own (`about:blank`, `srcdoc`, `data:`)
   or one whose claimed URL Radar did not see, belongs to the document that contains the frame, and
   only when nothing else could have made it. Radar records which of the frame's documents was
-  current when a document first reported. A frame's first document (its initial `about:blank`,
-  its `srcdoc` or `data:` source) is its container's. A later one could also have been made by
-  any document the frame held before it (a widget that navigated itself to `data:`), so a frame
-  that held another site's document before it leaves it to no one Radar can tell; what the frame
-  held afterwards (a 3-D Secure return page of the site, an ad loaded into a helper frame) never
-  counts. A document whose claim Radar did not see, sent while its frame showed another site's
-  document, is placed nowhere either.
+  current when a document first reported. A frame's first document (the `about:blank` it starts
+  with, as in the usual empty ad frame) and its `srcdoc` are its container's. Any other could also
+  have been made by a document the frame held until then (a widget that navigated itself to
+  `data:`), so a frame that held another site's document leaves it to no one Radar can tell; what
+  the frame held afterwards (a 3-D Secure return page of the site, an ad loaded into a helper
+  frame) never counts. And it could have been put there by any page above the container, which may
+  navigate every frame below its own: it is the container's only when all of those are of the
+  container's site, so a `data:` frame inside another site's widget is no one's.
 - Code is the site's own (`inline`) only in a document of the same site as the top-level page that
   contained it, when the site's own documents contain its frame all the way up (a page may navigate
   every frame below its own, so what is anywhere inside another site's frame could have been put
@@ -75,6 +76,27 @@ about their documents, since any frame can call the observer's binding with any 
   (`frameParents`) report all their inline code as in a document whose site Radar cannot tell;
   runs that kept frames but not each document's place in its frame's history (review round 4)
   place only documents whose own URL Radar saw.
+
+## What Radar withstands
+
+A page written against Radar may hide from it, and Radar does not promise otherwise: the observer
+runs in the page's own realm (see the [extension's threat model](../packages/extension/README.md#threat-model)).
+What Radar must not do is publish a false statement about who fingerprints. So:
+
+- On ordinary pages, what the report says about a site, a vendor or a script is what that party's
+  own code did (below).
+- Where a page forges a placement, or could have, the answer is a document whose site Radar cannot
+  tell, never a named party.
+- A visit that lost events does not read as clean: `droppedEvents` is in `site.json`, `report.json`
+  and `report.md`.
+
+The detectors pool all the calls of a page to tell whether it is fingerprinted. The site
+(`firstPartyFingerprinting`), a vendor or a script URL is named only when the detectors, run on that
+party's calls alone, give the same finding at a confidence that counts: one font the site measures
+next to a widget that probes sixty is not "served from the site itself". Calls of code that does
+not make the finding alone are counted (`otherCalls`) without naming it. A timed snapshot of an
+audio graph, which no script made, belongs to a party only when that party alone used the audio
+context.
 
 ## Safety
 
@@ -280,8 +302,12 @@ need the response (`header=`) are not evaluated.
 
 Code that a script writes into an `about:blank` frame of the page counts as the page's own, like
 code passed to `eval`: Radar cannot tell which script of a document made a frame. A document
-without a URL in a frame that held another site's document before it is placed nowhere, even when
-its container made it; so is a page of the site that another site's frame contains. A document
+without a URL in a frame that held another site's document before it, or inside another site's
+frame beyond that frame's first document and `srcdoc`, is placed nowhere, even when its container
+made it; so is a page of the site that another site's frame contains. Radar takes the first
+`about:blank` of a frame for the one it starts with unless it saw the frame request a page before:
+a page that sends a child frame with a `javascript:` source, which requests none, to an
+`about:blank` of its own is not told apart from the frame's container. A document
 whose first batch arrives after its frame moved on to another document is placed by the document
 its frame showed then, which can leave it unknown (the observer sends its first batch 200 ms after
 the first event). Scripts of documents Radar cannot place are compared with the page the target

@@ -4,7 +4,7 @@
  */
 
 import type { FactValue, FindingId, Technique } from '@nunchi/extension/core';
-import type { Report, ReportScript, ReportSite } from './report.ts';
+import type { Report, ReportFinding, ReportScript, ReportSite } from './report.ts';
 
 export const TECHNIQUE_LABELS: Record<Technique, string> = {
   audio: 'Audio',
@@ -76,9 +76,10 @@ export function renderMarkdown(report: Report): string {
   out.push(
     '- A finding records API calls that page scripts made during one automated visit of the home page, together with the script that made them. It describes observed behaviour. It does not establish the purpose of the calls and is not a legal assessment.',
     '- Sites can behave differently for automated browsers, for other pages, regions and consent choices, and over time. A site without findings may still fingerprint elsewhere.',
+    '- The detectors look at all the calls of a page together to tell whether it is fingerprinted. The site, a vendor or a script is named only when the calls of its own code, taken alone, are the finding too; calls of other code are counted without naming it.',
     '- A vendor name means that a script matched a published URL pattern, a configured code signature, or the bytes of a script that did. The rules used are stored in the run directory.',
     '- Block-list facts compare script URLs (and, for code inline in a third-party frame, the frame URL) with the lists supplied to this run, and nothing else.',
-    "- Inline code counts as the site's own only in documents of the site: the visited page, the pages its redirects and navigations led to on the same site, and same-site frames. Code inline in a frame from another site, including the srcdoc, about:blank, data: and blob: documents such a frame contains, is that site's; code in a document Radar cannot attribute is not counted as the site's own.",
+    "- Inline code counts as the site's own only in documents of the site: the visited page, the pages its redirects and navigations led to on the same site, and same-site frames. Code inline in a frame from another site, including the srcdoc, about:blank, data: and blob: documents such a frame contains, is that site's unless a page further up, of another site, could have put it there; code in a document Radar cannot attribute is not counted as the site's own.",
     '- Visit status: `ok`; `http-error` (loaded, with an HTTP error status); `timeout`; `error`; `skipped-robots` (robots.txt disallows the site, a redirect hop or a page the visit reached; in the last case the evidence was discarded); `robots-unreachable` (robots.txt could not be fetched, which disallows crawling); `robots-tls-error` (the same, because the certificate of the robots.txt host did not verify; a server that leaves out an intermediate certificate is not one of these, Radar fetches the intermediate as browsers do); `blocked-by-policy` (the site, a redirect hop or robots.txt led to a local address).',
     '',
   );
@@ -94,6 +95,12 @@ export function renderMarkdown(report: Report): string {
     .map(([status, count]) => `${status} ${count}`)
     .join(', ');
   out.push(`Visit status: ${statuses || 'none'}.`, '');
+  if (summary.sitesWithDroppedEvents > 0) {
+    out.push(
+      `On ${summary.sitesWithDroppedEvents} site(s) some API calls were seen but not recorded (marked "events lost" below): what they were is not known, so a site without findings among these may have had some.`,
+      '',
+    );
+  }
   if (summary.reportErrors > 0) {
     out.push(
       `The evidence of ${summary.reportErrors} site(s) could not be analysed; they are listed below and not counted as visited.`,
@@ -140,7 +147,7 @@ export function renderMarkdown(report: Report): string {
   );
   for (const site of report.sites) {
     out.push(
-      `| ${site.rank} | ${cell(site.domain)} | ${site.status}${site.httpStatus ? ` (${site.httpStatus})` : ''}${site.reportError !== undefined ? ', not analysed' : ''} | ${site.techniques.map((t) => TECHNIQUE_LABELS[t]).join(', ') || '–'} | ${site.vendors.map((v) => cell(v.name)).join(', ') || '–'} | ${site.firstPartyFingerprinting ? 'yes' : 'no'} |`,
+      `| ${site.rank} | ${cell(site.domain)} | ${site.status}${site.httpStatus ? ` (${site.httpStatus})` : ''}${site.reportError !== undefined ? ', not analysed' : ''}${site.droppedEvents > 0 ? `, ${site.droppedEvents} events lost` : ''} | ${site.techniques.map((t) => TECHNIQUE_LABELS[t]).join(', ') || '–'} | ${site.vendors.map((v) => cell(v.name)).join(', ') || '–'} | ${site.firstPartyFingerprinting ? 'yes' : 'no'} |`,
     );
   }
   out.push('');
@@ -177,6 +184,7 @@ export function renderMarkdown(report: Report): string {
         `- Block list \`${tick(b.file)}\`: ${b.rules} network rules evaluated, ${b.ignored} ignored (options Radar does not model, rules that modify rather than block requests, rules for element hiding only, and hosts-file lines).`,
     ),
     '- Evidence per site: `site.json` (visit record), `events.jsonl` (API calls; finding line numbers refer to it), `scripts.json` (script and document hashes, bodies under `blobs/`), `network.har`. This report is recomputed from them with `radar report <run directory>`.',
+    "- A page written against Radar can hide from it: that a page was not seen to fingerprint says nothing about such a page. Radar must not name someone else for what such a page does, so where a page could have put code into another site's frame, the code is reported as in a document whose site Radar cannot tell, and neither the site nor a vendor is named for it.",
     '- Known limits: one visit per site, home page only, no consent interaction, no logged-in state, workers are not observed.',
     '',
   );
@@ -208,12 +216,18 @@ function renderSite(site: ReportSite): string[] {
       .filter(([, value]) => !(Array.isArray(value) && value.length === 0))
       .map(([key, value]) => `${key}: ${formatFact(key, value)}`);
     if (facts.length > 0) lines.push(`  - ${facts.join('; ')}`);
-    for (const script of finding.scripts) lines.push(`  - ${formatScript(script)}`);
+    for (const script of finding.scripts) lines.push(`  - ${formatScript(script, finding)}`);
+    if (finding.otherCalls !== undefined) {
+      const which = finding.scripts.length > 0 ? 'other code, whose' : 'several scripts, whose';
+      lines.push(
+        `  - ${finding.otherCalls} call(s) by ${which} calls alone would not be a finding`,
+      );
+    }
   }
   return lines;
 }
 
-function formatScript(script: ReportScript): string {
+function formatScript(script: ReportScript, finding: ReportFinding): string {
   const position = script.line !== undefined ? `:${script.line}:${script.col ?? 0}` : '';
   const parts = [`\`${tick(script.url)}${position}\``, servingLabel(script)];
   if (script.documentUrl && script.documentUrl !== script.url) {
@@ -223,6 +237,9 @@ function formatScript(script: ReportScript): string {
   if (script.cnameUnknown) parts.push('CNAME not known (the lookup ran out of time)');
   if (script.sha256) parts.push(`sha256 \`${script.sha256.slice(0, 16)}\``);
   if (script.vendor) parts.push(`${script.vendor.name} (${script.vendor.matchedBy})`);
+  if (script.confidence !== finding.confidence) {
+    parts.push(`${script.confidence} confidence from its calls alone`);
+  }
   if (script.blocklist) parts.push(formatBlocklist(script));
   return parts.join(', ');
 }

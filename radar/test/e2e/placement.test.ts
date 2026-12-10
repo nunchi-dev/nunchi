@@ -33,6 +33,15 @@ const CANVAS_PROBE = `(() => {
   canvas.toDataURL();
 })();`;
 
+/** Measures text in this many font families. */
+const fontProbe = (families: number) => `(() => {
+  const ctx = document.createElement('canvas').getContext('2d');
+  for (let i = 0; i < ${families}; i++) {
+    ctx.font = '12px "Family ' + i + '"';
+    ctx.measureText('mmmm');
+  }
+})();`;
+
 const html = (body: string) =>
   `<!doctype html><html><head><title>t</title></head><body>${body}</body></html>`;
 const attr = (s: string) => s.replace(/&/g, '&amp;').replace(/"/g, '&quot;');
@@ -68,6 +77,12 @@ const SITES = [
   'nest-blank.test',
   'nest-forged.test',
   'tojson.test',
+  'hide-blank.test',
+  'hide-data.test',
+  'credpop.test',
+  'mix-fonts.test',
+  'mix-canvas.test',
+  'mix-vendor.test',
 ];
 const SITE_HOSTS = new Set([
   ...SITES,
@@ -356,6 +371,74 @@ function handleWeb(req: IncomingMessage, res: ServerResponse) {
         </script>`),
       );
     // radar-r5-3: Prototype.js 1.6 defines this; Playwright's own binding function fails on it.
+    // radar-r6-3: the page sends the empty child of a widget's frame to a document of its own.
+    case 'hide-blank.test/':
+      return send(
+        200,
+        html(`<iframe src="${widget('emptychild.html')}"></iframe><script>
+          setTimeout(() => {
+            frames[0].frames[0].location = 'about:blank';
+            setTimeout(() => {
+              const d = frames[0].frames[0].document;
+              const s = d.createElement('script');
+              s.textContent = ${JSON.stringify(CANVAS_PROBE)};
+              d.body.append(s);
+            }, 400);
+          }, 600);
+        </script>`),
+      );
+    case 'hide-data.test/':
+      return send(
+        200,
+        html(`<iframe src="${widget('emptychild.html')}"></iframe><script>
+          setTimeout(() => { frames[0].frames[0].location = '${PROBE_DATA}'; }, 600);
+        </script>`),
+      );
+    case 'widget.vendor.test/emptychild.html':
+      return send(200, html('<iframe></iframe>'));
+    // radar-r4-1: an ad opens a popup whose URL starts with credentials that look like the site.
+    case 'credpop.test/':
+      return send(
+        200,
+        html(`<iframe src="http://frames.adnet.test:${webPort}/credpop.html"></iframe>`),
+      );
+    case 'frames.adnet.test/credpop.html':
+      return send(
+        200,
+        html(
+          `<script>window.open('http://credpop.test:' + '0'.repeat(2200) + '@frames.adnet.test:${webPort}/credchild.html');</script>`,
+        ),
+      );
+    case 'frames.adnet.test/credchild.html':
+      return send(
+        200,
+        html(`<iframe srcdoc="${attr(PROBE_DOC)}"></iframe><iframe src="${PROBE_DATA}"></iframe>`),
+      );
+    // radar-2: one harmless call of the site, or of a vendor, beside code that fingerprints.
+    case 'mix-fonts.test/':
+      return send(200, html(`<script>${fontProbe(1)}</script>${frame('fonts.html')}`));
+    case 'widget.vendor.test/fonts.html':
+      return send(200, html(`<script>${fontProbe(60)}</script>`));
+    case 'mix-canvas.test/':
+      return send(
+        200,
+        html(`<canvas id="chart" width="120" height="40"></canvas><script>
+          const chart = document.getElementById('chart');
+          chart.getContext('2d').fillRect(0, 0, 60, 20);
+          chart.toDataURL();
+        </script>${frame('frame.html')}`),
+      );
+    case 'mix-vendor.test/':
+      return send(
+        200,
+        html(
+          `<script src="${widget('label.js')}"></script><script src="http://frames.adnet.test:${webPort}/fonts.js"></script>`,
+        ),
+      );
+    case 'widget.vendor.test/label.js':
+      return send(200, fontProbe(1), { 'content-type': 'text/javascript' });
+    case 'frames.adnet.test/fonts.js':
+      return send(200, fontProbe(60), { 'content-type': 'text/javascript' });
     case 'tojson.test/':
       return send(
         200,
@@ -471,7 +554,7 @@ describe('placement of inline code (radar-2, radar-r3-3)', () => {
   });
 
   it("places a widget frame's code, and code it ran in documents it made, with the widget", () => {
-    for (const host of ['v1.test', 'v2.test', 'v4.test', 'v6.test', 'v10.test', 'v12.test']) {
+    for (const host of ['v1.test', 'v2.test', 'v4.test', 'v6.test']) {
       expect(canvas(host).length, host).toBeGreaterThan(0);
       for (const script of canvas(host)) {
         expect(script, host).toMatchObject({
@@ -483,9 +566,10 @@ describe('placement of inline code (radar-2, radar-r3-3)', () => {
     }
   });
 
-  // Round 4: the widget or the page could have sent the frame to data:, so neither is named.
-  it("leaves a frame's data: document after the widget's to no one (path a)", () => {
-    for (const host of ['v3.test', 'v11.test']) {
+  // Round 4: the widget or the page could have sent the frame to data:, so neither is named; nor
+  // is the widget for one in its child frame, which the page may navigate too (radar-r6-3).
+  it("leaves a frame's data: document after the widget's, or inside it, to no one (path a)", () => {
+    for (const host of ['v3.test', 'v11.test', 'v10.test', 'v12.test', 'hide-data.test']) {
       expect(canvas(host), host).toEqual([
         expect.objectContaining({ url: PROBE_DATA, serving: 'unknown-document' }),
       ]);
@@ -507,6 +591,45 @@ describe('placement of inline code (radar-2, radar-r3-3)', () => {
     expect(scripts).toContainEqual(
       expect.objectContaining({ url: at('3ds.test', 'return.html'), serving: 'unknown-document' }),
     );
+  });
+
+  it("names no one for a page's code in the child of a widget's frame (radar-r6-3)", () => {
+    expect(canvas('hide-blank.test')).toEqual([
+      expect.objectContaining({ url: at('hide-blank.test', ''), serving: 'unknown-document' }),
+    ]);
+    for (const host of ['hide-blank.test', 'hide-data.test']) {
+      expect(site(host)?.vendors, host).toEqual([]);
+    }
+  });
+
+  it("does not take a popup's credentials for the site (radar-r4-1)", async () => {
+    const held = (await record('credpop.test')).frames ?? [];
+    expect(held.filter((f) => f.page > 0).length).toBeGreaterThan(1);
+    for (const frame of held) {
+      for (const url of [...frame.urls, frame.container ?? '', frame.top ?? '']) {
+        expect(url).not.toContain('credpop.test:0');
+      }
+    }
+    const scripts = canvas('credpop.test');
+    expect(scripts.length).toBeGreaterThan(0);
+    for (const script of scripts) {
+      expect(['third-party-page', 'unknown-document']).toContain(script.serving);
+      expect(JSON.stringify(script)).not.toContain('credpop.test:0');
+    }
+  });
+
+  it('names neither the site nor a vendor for a harmless call beside a fingerprinter (radar-2)', () => {
+    for (const host of ['mix-fonts.test', 'mix-canvas.test']) {
+      const s = site(host);
+      expect(s?.findings[0], host).toMatchObject({ confidence: 'high', otherCalls: 1 });
+      expect(s?.findings[0]?.scripts, host).toMatchObject([{ serving: 'third-party-frame' }]);
+      expect(s?.vendors, host).toMatchObject([{ id: 'widget' }]);
+      expect(s?.firstPartyFingerprinting, host).toBe(false);
+    }
+    expect(site('mix-vendor.test')?.vendors).toMatchObject([{ id: 'adnet' }]);
+    expect(site('mix-vendor.test')?.findings[0]?.scripts).toMatchObject([
+      { url: at('frames.adnet.test', 'fonts.js') },
+    ]);
   });
 
   it('hears the observer on a page that defines Array.prototype.toJSON', () => {

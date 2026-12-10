@@ -23,11 +23,18 @@ import {
 } from '@nunchi/extension/core';
 import { Blocklist, type RequestType } from './blocklist.ts';
 import type { RunInfo } from './crawl.ts';
+import { isFingerprinting, Parties } from './parties.ts';
 import { type DocumentPlacement, Placements, UNKNOWN_PLACEMENT } from './placement.ts';
 import { renderMarkdown } from './report-markdown.ts';
 import type { RobotsDecision } from './robots.ts';
 import type { ScriptRecord } from './scripts.ts';
-import { classifyServing, cnameChain, FIRST_PARTY_SERVINGS, type Serving } from './serving.ts';
+import {
+  classifyServing,
+  cnameChain,
+  FIRST_PARTY_SERVINGS,
+  type Serving,
+  withoutCredentials,
+} from './serving.ts';
 import type { RunStore } from './store.ts';
 import { type MatchedBy, type VendorMatch, VendorMatcher, validateVendorRules } from './vendors.ts';
 import { REPORT_SCHEMA } from './version.ts';
@@ -61,6 +68,8 @@ export interface ReportScript {
   col?: number;
   inline: boolean;
   calls: number;
+  /** Of the finding in this code's calls alone (parties.ts). */
+  confidence: Confidence;
   sha256?: string;
   bytes?: number;
   serving: Serving;
@@ -81,6 +90,9 @@ export interface ReportScript {
   blocklist?: BlocklistFacts;
 }
 
+/** A script as placed, before its calls are looked at on their own. */
+type PlacedScript = Omit<ReportScript, 'confidence'>;
+
 export interface ReportFinding {
   id: FindingId;
   technique: Technique;
@@ -90,13 +102,20 @@ export interface ReportFinding {
   count: number;
   /** 1-based line numbers in the site's events.jsonl. */
   eventLines: number[];
+  /** The code whose calls alone are this finding (parties.ts). */
   scripts: ReportScript[];
+  /** Calls of other code, which alone would not be this finding; nobody is named for them. */
+  otherCalls?: number;
 }
 
 export interface ReportVendor {
   id: string;
   name: string;
   matchedBy: MatchedBy[];
+  /**
+   * Where the vendor's code that fingerprints was served from. Empty when only its calls from
+   * several of them together are fingerprinting.
+   */
   servings: Serving[];
   avoidsListByFirstParty: boolean | null;
 }
@@ -110,10 +129,14 @@ export interface ReportSite {
   httpStatus?: number;
   error?: string;
   techniques: Technique[];
+  /** The vendors whose code's calls alone are fingerprinting. */
   vendors: ReportVendor[];
+  /** The calls of the code served from the site itself alone are fingerprinting. */
   firstPartyFingerprinting: boolean;
   findings: ReportFinding[];
   blockedLocalRequests: number;
+  /** API calls the observer recorded or saw but could not deliver: what they were is not known. */
+  droppedEvents: number;
   /** The robots.txt decision that applied: allowed, or why the site was skipped. */
   robots: RobotsDecision;
   /** The visit's evidence was discarded because robots.txt disallows a page it reached. */
@@ -137,6 +160,8 @@ export interface ReportSummary {
   techniques: Record<Technique, number>;
   sitesWithFingerprinting: number;
   firstPartyFingerprintingSites: number;
+  /** Visited sites with `droppedEvents`: one without findings may have had some. */
+  sitesWithDroppedEvents: number;
   vendors: {
     id: string;
     name: string;
@@ -321,6 +346,7 @@ function failedSite(key: string, record: SiteRecord, error: unknown): ReportSite
     firstPartyFingerprinting: false,
     findings: [],
     blockedLocalRequests: Array.isArray(record.blockedRequests) ? record.blockedRequests.length : 0,
+    droppedEvents: count(record.droppedEvents),
     robots: record.robots,
     reportError: errorText(error),
     evidence: {
@@ -337,6 +363,9 @@ function failedSite(key: string, record: SiteRecord, error: unknown): ReportSite
   if (record.discarded) site.discarded = true;
   return site;
 }
+
+const count = (value: unknown): number =>
+  typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : 0;
 
 function errorText(error: unknown): string {
   const message = error instanceof Error ? error.message : String(error);
@@ -367,15 +396,33 @@ async function assembleSite(site: LoadedSite, ctx: AssembleContext): Promise<Rep
   // (review finding radar-r4-2); without one, against the page the target led to. Runs without
   // frame records keep the page the visit ended on.
   const fallbackPage = placements.recorded ? (placements.landingUrl ?? record.url) : site.pageUrl;
+  const placed = async (group: ScriptGroup): Promise<PlacedScript> =>
+    reportScript(
+      group,
+      site,
+      group.placement?.pageUrl ?? fallbackPage,
+      scriptIndex,
+      uncheckedCnames,
+      ctx,
+    );
+  // The page's events by the code that made them, to tell whose calls alone are a finding.
+  const units = new Map<string, ScriptGroup>();
+  const parties = new Parties(site.events, site.pageUrl, (event, url) => {
+    const placement = placements.recorded ? placements.of(event.doc.id) : undefined;
+    const key = unitKey(url, placement);
+    addCall(units, key, event, url, placement);
+    return key;
+  });
+
   const findings: ReportFinding[] = [];
   for (const finding of site.findings) {
     const scripts: ReportScript[] = [];
+    let otherCalls = 0;
     for (const evidence of finding.scripts) {
       for (const group of scriptGroups(finding, evidence, site, placements)) {
-        const page = group.placement?.pageUrl ?? fallbackPage;
-        scripts.push(
-          await reportScript(evidence, group, site, page, scriptIndex, uncheckedCnames, ctx),
-        );
+        const own = parties.own(unitKey(group.url, group.placement), finding);
+        if (own) scripts.push({ ...(await placed(group)), confidence: own.confidence });
+        else otherCalls += group.calls;
       }
     }
     findings.push({
@@ -387,32 +434,48 @@ async function assembleSite(site: LoadedSite, ctx: AssembleContext): Promise<Rep
       count: finding.count,
       eventLines: finding.evidence.map((index) => index + 1),
       scripts,
+      ...(otherCalls > 0 ? { otherCalls } : {}),
     });
   }
 
-  const fingerprinting = findings.filter(
-    (f) => f.confidence !== 'low' && f.technique !== 'local-network',
-  );
-  const vendors = new Map<string, ReportVendor>();
-  for (const finding of fingerprinting) {
-    for (const script of finding.scripts) {
+  // The site and the vendors, each by the calls of its own code alone.
+  const page = new Set(site.findings.filter(isFingerprinting).map((f) => f.id));
+  const own = new Set<string>();
+  const byVendor = new Map<string, { unit: string; script: PlacedScript }[]>();
+  if (page.size > 0) {
+    for (const [unit, group] of units) {
+      const script = await placed(group);
+      if (FIRST_PARTY_SERVINGS.includes(script.serving)) own.add(unit);
       if (!script.vendor) continue;
-      const entry = vendors.get(script.vendor.id) ?? {
-        id: script.vendor.id,
-        name: script.vendor.name,
-        matchedBy: [],
-        servings: [],
-        avoidsListByFirstParty: null,
-      };
-      if (!entry.matchedBy.includes(script.vendor.matchedBy))
-        entry.matchedBy.push(script.vendor.matchedBy);
-      if (!entry.servings.includes(script.serving)) entry.servings.push(script.serving);
-      const avoids = script.blocklist?.avoidsListByFirstParty ?? null;
-      if (avoids === true || (avoids === false && entry.avoidsListByFirstParty === null)) {
-        entry.avoidsListByFirstParty = avoids;
-      }
-      vendors.set(entry.id, entry);
+      const code = byVendor.get(script.vendor.id) ?? [];
+      byVendor.set(script.vendor.id, code);
+      code.push({ unit, script });
     }
+  }
+  const vendors: ReportVendor[] = [];
+  for (const [id, code] of byVendor) {
+    const fingerprints = (some: typeof code) =>
+      parties.fingerprint(new Set(some.map((c) => c.unit)), page);
+    if (!fingerprints(code)) continue;
+    const entry: ReportVendor = {
+      id,
+      name: code[0]?.script.vendor?.name ?? id,
+      matchedBy: distinct(code.flatMap((c) => c.script.vendor?.matchedBy ?? [])).sort(),
+      servings: [],
+      avoidsListByFirstParty: null,
+    };
+    for (const serving of distinct(code.map((c) => c.script.serving)).sort()) {
+      const served = code.filter((c) => c.script.serving === serving);
+      if (!fingerprints(served)) continue;
+      entry.servings.push(serving);
+      for (const { script } of served) {
+        const avoids = script.blocklist?.avoidsListByFirstParty ?? null;
+        if (avoids === true || (avoids === false && entry.avoidsListByFirstParty === null)) {
+          entry.avoidsListByFirstParty = avoids;
+        }
+      }
+    }
+    vendors.push(entry);
   }
 
   const dir = `sites/${site.key}`;
@@ -422,14 +485,11 @@ async function assembleSite(site: LoadedSite, ctx: AssembleContext): Promise<Rep
     url: record.url,
     status: record.status,
     techniques: observedTechniques(site.findings),
-    vendors: [...vendors.values()]
-      .map((v) => ({ ...v, matchedBy: v.matchedBy.sort(), servings: v.servings.sort() }))
-      .sort((a, b) => compare(a.id, b.id)),
-    firstPartyFingerprinting: fingerprinting.some((f) =>
-      f.scripts.some((s) => FIRST_PARTY_SERVINGS.includes(s.serving)),
-    ),
+    vendors: vendors.sort((a, b) => compare(a.id, b.id)),
+    firstPartyFingerprinting: parties.fingerprint(own, page),
     findings,
     blockedLocalRequests: record.blockedRequests.length,
+    droppedEvents: count(record.droppedEvents),
     robots: record.robots,
     evidence: {
       dir,
@@ -446,8 +506,11 @@ async function assembleSite(site: LoadedSite, ctx: AssembleContext): Promise<Rep
   return result;
 }
 
-/** Calls of one script URL in one finding from documents placed alike (review finding radar-r3-3). */
+/** Calls of one script URL from documents placed alike (review finding radar-r3-3). */
 interface ScriptGroup {
+  url: string;
+  /** The code is inline in its documents: it has their URL. */
+  inline: boolean;
   /** Where those documents are; undefined for runs recorded before frames were. */
   placement: DocumentPlacement | undefined;
   calls: number;
@@ -465,6 +528,41 @@ function groupKey(placement: DocumentPlacement | undefined): string {
     : `${placement.serving} ${placement.documentUrl ?? ''}`;
 }
 
+/** The unit (parties.ts) of a script URL's calls from documents placed like this. */
+const unitKey = (url: string, placement: DocumentPlacement | undefined): string =>
+  JSON.stringify([url, groupKey(placement)]);
+
+const seenAs = (url: string, placement: DocumentPlacement | undefined): boolean =>
+  placement?.url !== undefined && withoutFragment(placement.url) === withoutFragment(url);
+
+/** Counts an event's call under `key`. */
+function addCall(
+  groups: Map<string, ScriptGroup>,
+  key: string,
+  event: PageEvent,
+  url: string,
+  placement: DocumentPlacement | undefined,
+): void {
+  const seenInline = seenAs(url, placement);
+  const group = groups.get(key);
+  if (group) {
+    group.calls += 1;
+    group.seenInline &&= seenInline;
+    return;
+  }
+  const line = event.script?.line;
+  const col = event.script?.col;
+  groups.set(key, {
+    url,
+    inline: withoutFragment(url) === withoutFragment(event.doc.url),
+    placement,
+    calls: 1,
+    ...(typeof line === 'number' ? { line } : {}),
+    ...(typeof col === 'number' ? { col } : {}),
+    seenInline,
+  });
+}
+
 /**
  * The calls of `evidence` split by where the documents that made them are, read from the
  * finding's own evidence events rather than from every document that ran code under the same URL
@@ -478,53 +576,45 @@ function scriptGroups(
   site: LoadedSite,
   placements: Placements,
 ): ScriptGroup[] {
+  const { url, inline } = evidence;
   const position = {
     ...(evidence.line !== undefined ? { line: evidence.line } : {}),
     ...(evidence.col !== undefined ? { col: evidence.col } : {}),
   };
   if (!placements.recorded) {
-    return [{ placement: undefined, calls: evidence.calls, ...position, seenInline: false }];
+    const { calls } = evidence;
+    return [{ url, inline, placement: undefined, calls, ...position, seenInline: false }];
   }
-  const seenAs = (placement: DocumentPlacement) =>
-    placement.url !== undefined && withoutFragment(placement.url) === withoutFragment(evidence.url);
   const groups = new Map<string, ScriptGroup>();
   let covered = 0;
   for (const index of finding.evidence) {
     const event = site.events[index];
-    if (!event || event.script?.url !== evidence.url) continue;
+    if (!event || event.script?.url !== url) continue;
     covered += 1;
     const placement = placements.of(event.doc.id);
-    const key = groupKey(placement);
-    const group = groups.get(key);
-    if (group) {
-      group.calls += 1;
-      group.seenInline &&= seenAs(placement);
-    } else {
-      const line = event.script?.line;
-      const col = event.script?.col;
-      groups.set(key, {
-        placement,
-        calls: 1,
-        ...(typeof line === 'number' ? { line } : {}),
-        ...(typeof col === 'number' ? { col } : {}),
-        seenInline: seenAs(placement),
-      });
-    }
+    addCall(groups, groupKey(placement), event, url, placement);
   }
   const rest = evidence.calls - covered;
   if (rest > 0) {
     const candidates = new Map<string, DocumentPlacement>();
     let allSeen = true;
     for (const event of site.events) {
-      if (event.script?.url !== evidence.url) continue;
+      if (event.script?.url !== url) continue;
       const placement = placements.of(event.doc.id);
       candidates.set(groupKey(placement), placement);
-      allSeen &&= seenAs(placement);
+      allSeen &&= seenAs(url, placement);
     }
     const only = candidates.size === 1 ? [...candidates.values()][0] : undefined;
     const placement = only ?? UNKNOWN_PLACEMENT;
     const key = groupKey(placement);
-    const group = groups.get(key) ?? { placement, calls: 0, ...position, seenInline: allSeen };
+    const group = groups.get(key) ?? {
+      url,
+      inline,
+      placement,
+      calls: 0,
+      ...position,
+      seenInline: allSeen,
+    };
     group.calls += rest;
     group.seenInline &&= allSeen;
     groups.set(key, group);
@@ -534,23 +624,24 @@ function scriptGroups(
 
 /** One entry of a finding's script list: a script URL as placed for one group of its calls. */
 async function reportScript(
-  evidence: ScriptEvidence,
   group: ScriptGroup,
   site: LoadedSite,
   pageUrl: string,
   scriptIndex: ReadonlyMap<string, ScriptRecord>,
   uncheckedCnames: ReadonlySet<string>,
   ctx: AssembleContext,
-): Promise<ReportScript> {
+): Promise<PlacedScript> {
   const { record } = site;
   const { placement } = group;
+  // What stands before an `@` is for the page to choose, and no part of where the code is from.
+  const url = withoutCredentials(group.url);
   let serving: Serving;
   let documentUrl: string | undefined;
-  if (evidence.inline) {
+  if (group.inline) {
     serving = placement?.serving ?? 'unknown-document';
     if (serving !== 'inline') documentUrl = placement?.documentUrl;
   } else {
-    serving = classifyServing(evidence.url, pageUrl, record.cnames);
+    serving = classifyServing(url, pageUrl, record.cnames);
     // Code that ran in a document of another site, or in one Radar cannot place, is not served
     // by the site, whatever URL its stack names: any frame can name any URL.
     if (placement && placement.serving !== 'inline' && FIRST_PARTY_SERVINGS.includes(serving)) {
@@ -558,9 +649,9 @@ async function reportScript(
       documentUrl = placement.documentUrl;
     }
   }
-  const script: ReportScript = {
-    url: evidence.url,
-    inline: evidence.inline,
+  const script: PlacedScript = {
+    url,
+    inline: group.inline,
     calls: group.calls,
     serving,
   };
@@ -569,12 +660,12 @@ async function reportScript(
   if (group.col !== undefined) script.col = group.col;
   // Inline code is known by the bytes of its document only when Radar saw that document's URL.
   const stored =
-    evidence.inline && placement && !group.seenInline
+    group.inline && placement && !group.seenInline
       ? undefined
-      : (scriptIndex.get(evidence.url) ?? scriptIndex.get(withoutFragment(evidence.url)));
+      : (scriptIndex.get(group.url) ?? scriptIndex.get(withoutFragment(group.url)));
   if (stored?.sha256) script.sha256 = stored.sha256;
   if (stored?.bytes !== undefined) script.bytes = stored.bytes;
-  const host = hostname(evidence.url);
+  const host = hostname(url);
   const chain = host ? cnameChain(record.cnames, host) : [];
   const cname = chain.length > 0 ? [...chain] : undefined;
   if (cname && serving === 'cname-cloaked') script.cname = cname;
@@ -583,7 +674,7 @@ async function reportScript(
   }
   // Code inline in the site's own documents (or in one Radar cannot attribute) is known only by
   // its content; code inline in another site's frame or page also by that document's location.
-  const location = script.documentUrl ?? evidence.url;
+  const location = script.documentUrl ?? url;
   const vendor =
     serving === 'inline' || serving === 'unknown-document'
       ? await ctx.codeMatch(stored?.sha256)
@@ -683,6 +774,7 @@ function summarize(sites: readonly ReportSite[]): ReportSummary {
     sitesWithFingerprinting: sites.filter((s) => s.techniques.some((t) => t !== 'local-network'))
       .length,
     firstPartyFingerprintingSites: sites.filter((s) => s.firstPartyFingerprinting).length,
+    sitesWithDroppedEvents: sites.filter((s) => s.droppedEvents > 0).length,
     vendors: [...vendors.values()].sort((a, b) => b.sites - a.sites || compare(a.id, b.id)),
   };
 }
@@ -709,6 +801,10 @@ function hostname(url: string): string | undefined {
   } catch {
     return undefined;
   }
+}
+
+function distinct<T>(values: readonly T[]): T[] {
+  return [...new Set(values)];
 }
 
 function compare(a: string, b: string): number {

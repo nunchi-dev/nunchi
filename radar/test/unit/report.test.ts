@@ -660,8 +660,8 @@ describe('buildReport', () => {
     expect(seventeen?.findings[0]?.scripts.map((s) => [s.serving, s.calls])).toEqual([
       ['inline', 20],
       ['third-party-frame', 5],
-      ['unknown-document', 5],
     ]);
+    expect(seventeen?.findings[0]?.otherCalls).toBe(5);
   });
 
   it("does not take a site URL named by another site's frame as served by the site (radar-2)", async () => {
@@ -1153,5 +1153,197 @@ describe('evidence a page shaped against the report (radar-r3-1)', () => {
     expect(markdown).toContain(
       'Visit records that could not be read: `sites/0000004-gone.example`',
     );
+  });
+
+  // Review finding radar-2, sixth round: the detectors pool every script's calls.
+  describe('names a party only for a finding in its own calls', () => {
+    const PAGE = 'https://mixed.example/';
+    const WIDGET = 'https://w.other.test/w.html';
+    const fonts = (script: string, n: number, doc: string, from = 0) =>
+      Array.from({ length: n }, (_, i) =>
+        event(
+          i + 1,
+          script,
+          'font.family',
+          { family: `f${from + i}`, via: 'canvas' },
+          doc,
+          doc === PAGE,
+        ),
+      );
+    /** One export of a canvas the page shows. */
+    const chart = (script: string) => ({
+      ...canvas(1, script, PAGE),
+      data: { ...canvas(1, script, PAGE).data, canvas: 2, text: false, connected: true },
+    });
+    const frames = visitFrames(PAGE, [[0, WIDGET]], {
+      [docId(PAGE)]: [0, PAGE],
+      [docId(WIDGET)]: [1, WIDGET],
+    });
+    const build = async (events: PageEvent[]) => {
+      await writeSite(1, 'mixed.example', events, [], frames);
+      await writeRun('||vendor.test^\n');
+      const report = await buildReport(store);
+      return { report, site: report.sites[0] };
+    };
+
+    it('not the site for one font measured or one chart exported beside a widget', async () => {
+      for (const events of [
+        [...fonts(PAGE, 1, PAGE), ...fonts(WIDGET, 60, WIDGET, 1)],
+        [chart(PAGE), canvas(2, WIDGET, WIDGET, false)],
+      ]) {
+        const { site, report } = await build(events);
+        expect(site?.findings[0]?.confidence).toBe('high');
+        expect(site?.firstPartyFingerprinting).toBe(false);
+        expect(report.summary).toMatchObject({
+          sitesWithFingerprinting: 1,
+          firstPartyFingerprintingSites: 0,
+        });
+        expect(site?.findings[0]?.scripts.map((s) => s.url)).toEqual([WIDGET]);
+        expect(site?.findings[0]?.otherCalls).toBe(1);
+        const markdown = await readFile(join(dir, 'report.md'), 'utf8');
+        expect(markdown).toContain('1 call(s) by other code, whose calls alone would not be');
+        expect(markdown).not.toContain(`\`${PAGE}:`);
+      }
+    });
+
+    it('not a vendor either', async () => {
+      const probe = 'https://mixed.example/probe.js';
+      for (const events of [
+        [...fonts(VENDOR_URL, 1, PAGE), ...fonts(probe, 60, PAGE, 1)],
+        [chart(VENDOR_URL), canvas(2, probe, PAGE)],
+      ]) {
+        const { site, report } = await build(events);
+        expect(site?.vendors).toEqual([]);
+        expect(report.summary.vendors).toEqual([]);
+        expect(site?.firstPartyFingerprinting).toBe(true);
+        expect(site?.findings[0]?.scripts.map((s) => s.url)).toEqual([probe]);
+      }
+    });
+
+    it('a party whose scripts fingerprint together, without naming one of them', async () => {
+      const parts = ['https://cdn.vendor.test/a.js', 'https://cdn.vendor.test/b.js'];
+      const { site } = await build(parts.flatMap((part, i) => fonts(part, 15, PAGE, i * 15)));
+      expect(site?.vendors).toMatchObject([{ id: 'vendor', servings: ['third-party'] }]);
+      expect(site?.findings[0]).toMatchObject({
+        confidence: 'medium',
+        scripts: [],
+        otherCalls: 30,
+      });
+      expect(site?.firstPartyFingerprinting).toBe(false);
+    });
+
+    it('counts where a vendor was served from by that code alone', async () => {
+      const own = 'https://mixed.example/vendor.js';
+      const sha = await store.putBlob(new TextEncoder().encode(VENDOR_CODE));
+      const script = (url: string): ScriptRecord => ({
+        url,
+        type: 'script',
+        status: 200,
+        sha256: sha,
+        bytes: 1,
+      });
+      // The site's copy of the vendor's script measures one font, the vendor's own copy sixty.
+      await writeSite(
+        1,
+        'mixed.example',
+        [...fonts(own, 1, PAGE), ...fonts(VENDOR_URL, 60, PAGE, 1)],
+        [script(own), script(VENDOR_URL)],
+        frames,
+      );
+      await writeRun('||vendor.test^\n');
+      const report = await buildReport(store);
+      expect(report.sites[0]?.vendors).toMatchObject([{ id: 'vendor', servings: ['third-party'] }]);
+      expect(report.summary.vendors).toMatchObject([{ sites: 1, firstPartySites: 0 }]);
+    });
+
+    it('shows the confidence of a script whose calls alone give less', async () => {
+      const a = 'https://a.other.test/a.js';
+      const b = 'https://b.other.test/b.js';
+      const { site } = await build([...fonts(a, 25, PAGE), ...fonts(b, 25, PAGE, 25)]);
+      expect(site?.findings[0]?.confidence).toBe('high');
+      expect(site?.findings[0]?.scripts.map((s) => [s.url, s.confidence])).toEqual([
+        [a, 'medium'],
+        [b, 'medium'],
+      ]);
+      const markdown = await readFile(join(dir, 'report.md'), 'utf8');
+      expect(markdown).toContain('medium confidence from its calls alone');
+    });
+
+    it('keeps the timed snapshots of an audio context with the only party that used it', async () => {
+      const graph = (
+        seq: number,
+        script: string | undefined,
+        reason: string,
+        ctx: number,
+      ): PageEvent => {
+        const e = event(
+          seq,
+          script ?? '',
+          'audio.graph',
+          {
+            ctx,
+            offline: false,
+            state: 'running',
+            reason,
+            destination: 4,
+            nodes: [
+              { id: 1, type: 'OscillatorNode' },
+              { id: 2, type: 'AnalyserNode' },
+              { id: 3, type: 'GainNode', gain: 0, gainMax: 0 },
+              { id: 4, type: 'AudioDestinationNode' },
+            ],
+            edges: [
+              [1, 2],
+              [2, 3],
+              [3, 4],
+            ],
+          },
+          PAGE,
+        );
+        if (script === undefined) delete e.script;
+        return e;
+      };
+      const alone = await build([
+        graph(1, VENDOR_URL, 'connect-destination', 1),
+        graph(2, undefined, 'timer', 1),
+      ]);
+      expect(alone.site?.findings[0]?.id).toBe('audio.hidden-context');
+      expect(alone.site?.vendors).toMatchObject([{ id: 'vendor' }]);
+      // Two parties on one context: what it ended up as is not one's alone.
+      const shared = await build([
+        graph(1, VENDOR_URL, 'connect-destination', 1),
+        graph(2, 'https://mixed.example/app.js', 'connect-destination', 1),
+        graph(3, undefined, 'timer', 1),
+      ]);
+      expect(shared.site?.findings[0]?.id).toBe('audio.hidden-context');
+      expect(shared.site?.vendors).toEqual([]);
+      expect(shared.site?.firstPartyFingerprinting).toBe(false);
+    });
+  });
+
+  // Review finding radar-r6-1: a visit that lost events read as clean.
+  it('says which visits lost events', async () => {
+    await writeSite(1, 'lost.example', [], [], { droppedEvents: 7 });
+    await writeSite(2, 'clean.example', [], []);
+    await writeRun(undefined);
+    const report = await buildReport(store);
+    expect(report.sites.map((s) => s.droppedEvents)).toEqual([7, 0]);
+    expect(report.summary.sitesWithDroppedEvents).toBe(1);
+    const markdown = await readFile(join(dir, 'report.md'), 'utf8');
+    expect(markdown).toContain('| 1 | lost.example | ok (200), 7 events lost |');
+    expect(markdown).toContain('On 1 site(s) some API calls were seen but not recorded');
+    expect(markdown).toContain('| 2 | clean.example | ok (200) |');
+  });
+
+  it('takes no host or vendor from the credentials of a URL (radar-r4-1)', async () => {
+    const url = 'https://cdn.vendor.test:akam@ads.example/akam/13/x.js';
+    await writeSite(1, 'one.example', [canvas(1, url, 'https://one.example/')], []);
+    await writeRun('||vendor.test^\n');
+    const report = await buildReport(store);
+    expect(report.sites[0]?.findings[0]?.scripts[0]).toMatchObject({
+      url: 'https://ads.example/akam/13/x.js',
+      serving: 'third-party',
+    });
+    expect(report.sites[0]?.vendors).toEqual([]);
   });
 });

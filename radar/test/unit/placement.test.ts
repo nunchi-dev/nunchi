@@ -10,11 +10,11 @@ import {
   type FrameRecord,
   FrameTracker,
   MAX_FRAME_URLS,
-  MAX_URL_LENGTH,
   type TrackedFrame,
   type TrackedPage,
 } from '../../src/frames.ts';
 import { Placements } from '../../src/placement.ts';
+import { MAX_URL_LENGTH } from '../../src/serving.ts';
 
 const PAGE = 'https://shop.example/';
 const WIDGET = 'https://widget.vendor.test/frame.html';
@@ -211,6 +211,47 @@ describe('FrameTracker (radar-2)', () => {
 
   // Review finding radar-r4-3: a document URL cut shorter than the URLs of its code no longer
   // matches them, and its code loses its hash and vendor match.
+  it('records every document without a URL, and whether a frame had a source', () => {
+    const { tracker, tab } = visitedTab();
+    const blank = framed(tracker, tab, tab.main, 'about:blank');
+    // A move within the document is not another document.
+    for (const url of ['about:blank#top', 'about:blank', 'about:blank']) {
+      blank.go(url);
+      tracker.navigated(blank);
+    }
+    expect(tracker.frames[1]).toMatchObject({
+      urls: ['about:blank', 'about:blank', 'about:blank'],
+    });
+    expect(tracker.frames[1]?.sourced).toBeUndefined();
+    const sourced = tab.attach(tab.main);
+    tracker.frame(sourced);
+    tracker.requested(sourced);
+    expect(tracker.frames[2]?.sourced).toBe(true);
+    // A frame first seen when it commits is registered once.
+    const late = tab.attach(tab.main, 'about:blank');
+    tracker.navigated(late);
+    expect(tracker.frames[3]?.urls).toEqual(['about:blank']);
+    tracker.requested(late);
+    tracker.requested(tab.main);
+    expect(tracker.frames[3]?.sourced).toBeUndefined();
+    expect(tracker.frames[0]?.sourced).toBeUndefined();
+  });
+
+  // Review finding radar-r4-1, sixth round.
+  it('keeps no credentials of a URL, so a cut leaves the host', () => {
+    const { tracker, tab } = visitedTab();
+    const popup = new FakePage(`http://shop.example:${'0'.repeat(2200)}@ads.example/p.html`);
+    tracker.page(popup);
+    const child = popup.attach(popup.main, 'about:srcdoc');
+    tracker.frame(child);
+    framed(tracker, tab, tab.main, 'http://user@ads.example/x');
+    expect(tracker.frames.slice(1)).toMatchObject([
+      { urls: ['http://ads.example/p.html'] },
+      { container: 'http://ads.example/p.html', top: 'http://ads.example/p.html' },
+      { urls: ['http://ads.example/x'] },
+    ]);
+  });
+
   it('keeps a document URL as long as the observer sends it, and cuts frame URLs', () => {
     const { tracker, tab } = visitedTab();
     const long = framed(tracker, tab, tab.main, `https://long.example/${'a'.repeat(3000)}`);
@@ -285,33 +326,99 @@ describe('Placements (radar-2, radar-r3-3, radar-r4-1)', () => {
     expect(p.of('initial')).toMatchObject({ serving: 'inline', documentUrl: PAGE });
   });
 
-  it("gives a frame's first document, and later ones nothing else came before, to its container", () => {
+  it("gives a frame's first document, its srcdoc, and what the page's own frames hold, to its container", () => {
     const p = placements(
       [
         top(PAGE),
         inFrame(0, PAGE, ['about:srcdoc']),
         inFrame(1, 'about:srcdoc', ['about:blank'], 0),
         inFrame(0, PAGE, [WIDGET]),
-        inFrame(3, WIDGET, ['about:srcdoc', DATA]),
-        inFrame(4, DATA, ['about:blank'], 1),
+        inFrame(3, WIDGET, ['about:srcdoc']),
+        inFrame(4, 'about:srcdoc', ['about:blank']),
+        inFrame(0, PAGE, ['about:blank', DATA]),
       ],
       [
         { id: 'own-srcdoc', frame: 1, entry: 0, url: 'about:srcdoc' },
         { id: 'own-blank', frame: 2, entry: 0, url: 'about:blank' },
-        { id: 'widget-data', frame: 4, entry: 1, url: DATA },
+        { id: 'widget-srcdoc', frame: 4, entry: 0, url: 'about:srcdoc' },
         { id: 'widget-blank', frame: 5, entry: 0, url: 'about:blank' },
+        // An empty ad frame its container wrote into: document.open() gave it another URL.
+        { id: 'widget-written', frame: 5, entry: 0 },
+        { id: 'own-data', frame: 6, entry: 1, url: DATA },
       ],
     );
     expect(p.of('own-srcdoc')).toMatchObject({ serving: 'inline', documentUrl: PAGE });
     expect(p.of('own-blank')).toMatchObject({ serving: 'inline', documentUrl: PAGE });
-    expect(p.of('widget-data')).toMatchObject({
-      serving: 'third-party-frame',
-      documentUrl: WIDGET,
-    });
-    expect(p.of('widget-blank')).toMatchObject({
-      serving: 'third-party-frame',
-      documentUrl: WIDGET,
-    });
+    expect(p.of('own-data')).toMatchObject({ serving: 'inline', documentUrl: PAGE });
+    for (const id of ['widget-srcdoc', 'widget-blank', 'widget-written']) {
+      expect(p.of(id), id).toMatchObject({ serving: 'third-party-frame', documentUrl: WIDGET });
+    }
+  });
+
+  // Review finding radar-r6-3: a page above the container may navigate the frame too.
+  it('gives a later document without a URL to no one when a page above is of another site', () => {
+    const blank = 'about:blank';
+    const p = placements(
+      [
+        top(PAGE),
+        inFrame(0, PAGE, [WIDGET]),
+        // The page sent the widget's child to a blank document of its own, or to data:.
+        inFrame(1, WIDGET, [blank, blank]),
+        inFrame(1, WIDGET, [blank, DATA]),
+        inFrame(1, WIDGET, [DATA]),
+        // Or before the child's own source was there.
+        { ...inFrame(1, WIDGET, [blank]), sourced: true },
+        // Below a child like that, nothing is known either.
+        inFrame(2, blank, [blank], 1),
+      ],
+      [
+        { id: 'blank', frame: 2, entry: 1, url: blank },
+        { id: 'unseen', frame: 2, entry: 1 },
+        { id: 'data', frame: 3, entry: 1, url: DATA },
+        { id: 'only-data', frame: 4, entry: 0, url: DATA },
+        { id: 'sourced', frame: 5, entry: 0, url: blank },
+        { id: 'below', frame: 6, entry: 0, url: blank },
+      ],
+    );
+    for (const id of ['blank', 'unseen', 'data', 'only-data', 'sourced', 'below']) {
+      expect(p.of(id), id).toEqual({ serving: 'unknown-document' });
+    }
+  });
+
+  it('looks at what a frame held before the document it shows, also for a claim Radar did not see', () => {
+    const p = placements(
+      [top(PAGE), inFrame(0, PAGE, [WIDGET, `${PAGE}return`])],
+      [{ id: 'late', frame: 1, entry: 1 }],
+    );
+    expect(p.of('late').serving).toBe('unknown-document');
+  });
+
+  it('places documents below many frames without a URL in bounded time', () => {
+    const blanks = ['about:blank', 'about:blank'];
+    const frames: FrameRecord[] = [top(PAGE), inFrame(0, PAGE, blanks)];
+    for (let i = 1; i < 40; i++) frames.push(inFrame(i, 'about:blank', blanks, 1));
+    const p = placements(frames, [{ id: 'deep', frame: 40, entry: 1, url: 'about:blank' }]);
+    const started = Date.now();
+    expect(p.of('deep').serving).toBe('inline');
+    expect(Date.now() - started).toBeLessThan(1000);
+  });
+
+  // Review finding radar-r4-1, sixth round: credentials can take up all of a URL that is cut.
+  it('attributes nothing to a URL cut before its host ended', () => {
+    const forged = `http://shop.example:${'0'.repeat(MAX_URL_LENGTH)}`.slice(0, MAX_URL_LENGTH);
+    const p = placements(
+      [
+        top(PAGE),
+        { page: 1, urls: [forged] },
+        { page: 1, parent: 1, containerEntry: 0, container: forged, top: forged, urls: [] },
+      ],
+      [
+        { id: 'popup', frame: 1, entry: 0, url: forged },
+        { id: 'child', frame: 2, entry: -1, url: 'about:blank' },
+      ],
+    );
+    expect(p.of('popup').serving).toBe('unknown-document');
+    expect(p.of('child').serving).toBe('unknown-document');
   });
 
   it("leaves a document to no one when its frame held another site's document before it (path a)", () => {

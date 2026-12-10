@@ -81,9 +81,22 @@ export type InlineServing = Extract<
   'inline' | 'third-party-frame' | 'third-party-page' | 'unknown-document'
 >;
 
-/** The URL a document can be attributed to by its own URL: http(s), or a blob:'s origin. */
+/** URLs of frames are stored up to this length (frames.ts). */
+export const MAX_URL_LENGTH = 2048;
+/** An http(s) URL whose host part ends: what follows the scheme, then a delimiter. */
+const COMPLETE_HOST = /^https?:[/\\]*[^/\\?#]+[/\\?#]/i;
+
+/**
+ * The URL a document can be attributed to by its own URL: http(s), without credentials, or a
+ * blob:'s origin. A URL that was cut before its host ended names no one: credentials come first
+ * and can be as long as a page likes, so what is left of `http://shop.example:000…@ads.example/`
+ * would name a host the page chose (review finding radar-r4-1).
+ */
 export function attributableUrl(url: string): string | undefined {
-  if (/^https?:/i.test(url)) return url;
+  if (/^https?:/i.test(url)) {
+    if (url.length >= MAX_URL_LENGTH && !COMPLETE_HOST.test(url)) return undefined;
+    return withoutCredentials(url);
+  }
   if (/^blob:/i.test(url)) {
     try {
       const origin = new URL(url).origin;
@@ -93,6 +106,20 @@ export function attributableUrl(url: string): string | undefined {
     }
   }
   return undefined;
+}
+
+/** An http(s) URL without its user name and password; anything else as it is. */
+export function withoutCredentials(url: string): string {
+  if (!/^https?:/i.test(url) || !url.includes('@')) return url;
+  try {
+    const parsed = new URL(url);
+    if (parsed.username === '' && parsed.password === '') return url;
+    parsed.username = '';
+    parsed.password = '';
+    return parsed.href;
+  } catch {
+    return url;
+  }
 }
 
 /** Follows CNAME records from `host`, at most five steps. Returns the chain without `host`. */

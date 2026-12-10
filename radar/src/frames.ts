@@ -10,13 +10,12 @@
  */
 
 import { BATCH_LIMITS, siteOf } from '@nunchi/extension/core';
-import { attributableUrl } from './serving.ts';
+import { attributableUrl, MAX_URL_LENGTH, withoutCredentials } from './serving.ts';
 
-/** Bounds on the record: frames, documents, sites per frame and URL length. */
+/** Bounds on the record: frames, documents and sites per frame (and MAX_URL_LENGTH per URL). */
 export const MAX_FRAMES = 1000;
 export const MAX_DOCUMENTS = 1000;
 export const MAX_FRAME_URLS = 32;
-export const MAX_URL_LENGTH = 2048;
 /** Containers walked up from a frame; Chromium nests far less deep. */
 const MAX_DEPTH = 64;
 
@@ -38,10 +37,15 @@ export interface FrameRecord {
    */
   containerEntry?: number;
   /**
-   * The documents the frame committed, in order: their URLs, one per change of site (or from
-   * a site to a document without a URL of its own: about:blank, about:srcdoc, data:).
+   * The documents the frame committed, in order: their URLs, one per change of site, and every
+   * document without a URL of its own (about:blank, about:srcdoc, data:).
    */
   urls: string[];
+  /**
+   * The frame requested a page before it committed anything, so it has a source: an about:blank
+   * it then commits is not the one a frame without a source starts with.
+   */
+  sourced?: true;
   /** The frame changed site more often than `urls` holds. */
   urlsCut?: true;
 }
@@ -135,23 +139,38 @@ export class FrameTracker {
     }
     const index = this.frames.push(entry) - 1;
     this.#byFrame.set(frame, index);
-    this.navigated(frame);
+    this.#committed(entry, frame.url());
     return index;
   }
 
   /** Notes the document a frame committed (Playwright's framenavigated). */
   navigated(frame: TrackedFrame): void {
+    const known = this.#byFrame.get(frame);
+    const entry = known === undefined ? undefined : this.frames[known];
+    // A frame Radar did not know yet is registered with the document it shows.
+    if (entry) this.#committed(entry, frame.url());
+    else this.frame(frame);
+  }
+
+  /** Notes that a frame requested a page. */
+  requested(frame: TrackedFrame): void {
     const index = this.frame(frame);
     const entry = index === undefined ? undefined : this.frames[index];
-    if (!entry) return;
-    const url = frame.url();
+    if (entry && entry.container !== undefined && entry.urls.length === 0) entry.sourced = true;
+  }
+
+  #committed(entry: FrameRecord, url: string): void {
     if (!url) return;
     // The visited tab opens on Radar's own blank page, where no page code runs.
     if (entry.page === 0 && entry.container === undefined && entry.urls.length === 0) {
       if (url === 'about:blank') return;
     }
     const last = entry.urls.at(-1);
-    if (last !== undefined && siteKey(last) === siteKey(url)) return;
+    if (last !== undefined && siteKey(last) === siteKey(url)) {
+      // Another document of the site. One without a URL can have been made by anyone who may
+      // navigate the frame, so each counts (review finding radar-r6-3).
+      if (siteKey(url) !== NO_URL || sameDocument(last, cut(url))) return;
+    }
     if (entry.urls.length >= MAX_FRAME_URLS) {
       entry.urlsCut = true;
       return;
@@ -206,11 +225,22 @@ export class FrameTracker {
 /** The site a URL's document belongs to, or one key for every document without a URL of its own. */
 function siteKey(url: string): string {
   const attributable = attributableUrl(url);
-  return (attributable && siteOf(attributable)) ?? '(no url)';
+  return (attributable && siteOf(attributable)) ?? NO_URL;
 }
 
+const NO_URL = '(no url)';
+
+/** Whether going from one URL to the other is a move within one document. */
+function sameDocument(from: string, to: string): boolean {
+  return to.includes('#') && withoutFragment(from) === withoutFragment(to);
+}
+
+/**
+ * A URL as the record keeps it: without credentials, which could take up all of it and leave a
+ * host the page chose (review finding radar-r4-1), and cut.
+ */
 function cut(url: string): string {
-  return url.slice(0, MAX_URL_LENGTH);
+  return withoutCredentials(url).slice(0, MAX_URL_LENGTH);
 }
 
 function withoutFragment(url: string): string {

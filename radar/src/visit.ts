@@ -18,14 +18,19 @@ import { rm } from 'node:fs/promises';
 import { type PageEvent, parseBatch, RADAR_BINDING_NAME } from '@nunchi/extension/core';
 import type { Browser, BrowserContext, BrowserContextOptions, Page, Request } from 'playwright';
 import type { EgressPolicy } from './egress.ts';
-import { type DocumentFrame, type FrameRecord, FrameTracker, MAX_URL_LENGTH } from './frames.ts';
+import { type DocumentFrame, type FrameRecord, FrameTracker } from './frames.ts';
 import { applyNetworkPolicy, type BlockedRequest, type NetworkPolicy } from './network-policy.ts';
 import type { ObserverScript } from './observer.ts';
 import { preflight } from './preflight.ts';
 import { type Connection, PROXY_MARKER, startFilteringProxy } from './proxy.ts';
 import type { RobotsChecker, RobotsDecision, RobotsView } from './robots.ts';
 import { ScriptCollector } from './scripts.ts';
-import { attributableUrl, type CnameResolver, sameSiteSubhosts } from './serving.ts';
+import {
+  attributableUrl,
+  type CnameResolver,
+  MAX_URL_LENGTH,
+  sameSiteSubhosts,
+} from './serving.ts';
 import type { RunStore } from './store.ts';
 import type { Target } from './targets.ts';
 
@@ -383,6 +388,7 @@ export async function visitSite(
     await created.addInitScript({ content: options.observer.code });
     created.on('request', (request) => {
       if (isTopNavigation(request)) record.navigations.push(request.url());
+      else if (request.isNavigationRequest()) frames.requested(request.frame());
     });
     created.on('response', (response) => {
       collector.onResponse(response);
