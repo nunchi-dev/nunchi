@@ -189,42 +189,107 @@ func TestStoreFailureAtAdmissionLeavesAMark(t *testing.T) {
 	}
 }
 
-// A store that fails every mark costs at most maxMarkRetries waiting tries, and a log line every
-// 10 s for the marks beyond them.
-func TestWaitingMarksAreBounded(t *testing.T) {
-	m := newRefusedMarks(1)
-	now := time.Now()
+// markTriesOver waits until no mark waits for another try, and returns how many tries failed of
+// the failures st was given.
+func (f *seriesFixture) markTriesOver(t *testing.T, st *flakyStore, failures int32) int32 {
+	t.Helper()
+	m := f.srvs[0].refused
+	for deadline := time.Now().Add(3 * time.Second); ; time.Sleep(time.Millisecond) {
+		m.mu.Lock()
+		_, claimed := m.nonces.Get(f.nonce)
+		waiting := m.waiting
+		m.mu.Unlock()
+		if !claimed && waiting == 0 {
+			return failures - st.failMarks.Load()
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("claimed %v, %d marks waiting", claimed, waiting)
+		}
+	}
+}
+
+// Review round 7, server-probes-r7-2: a mark the store keeps refusing was tried about 120 times.
+// It is tried five times and given up, and a later refused query marks the nonce.
+func TestRefusalMarkIsGivenUp(t *testing.T) {
+	f, st := flakyFixture(t, Config{Budget: probe.Budget{Records: 1, Bytes: 1 << 20}})
+	f.ask(t, 0, "198.51.100.7:5353")
+	st.failMarks.Store(100)
+	f.ask(t, 0, resolver)
+	if n := f.markTriesOver(t, st, 100); n != markTries {
+		t.Fatalf("%d tries, want %d", n, markTries)
+	}
+	f.marks(t, 0)
+	st.failMarks.Store(0)
+	f.ask(t, 0, resolver)
+	f.marks(t, 1)
+}
+
+// Review round 7, server-probes-r7-1: marks of nonces the store takes nothing for any more held
+// the waiting places for the whole window. The store is asked before each try.
+func TestMarkEndsWhenItsNonceCloses(t *testing.T) {
+	f, st := flakyFixture(t, Config{})
+	srv := f.srvs[0]
+	st.failMarks.Store(100)
+	srv.markDelay = 100 * time.Millisecond
+	srv.markRefused(f.nonce, time.Now()) // fails, and waits
+	f.rec.ConsumeNonce(f.nonce)
+	waiting := func() int {
+		srv.refused.mu.Lock()
+		defer srv.refused.mu.Unlock()
+		return srv.refused.waiting
+	}
+	if waiting() != 1 {
+		t.Fatalf("%d marks wait, want 1", waiting())
+	}
+	for deadline := time.Now().Add(3 * time.Second); waiting() > 0; time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the mark of a closed nonce still waits")
+		}
+	}
+	time.Sleep(50 * time.Millisecond)
+	if n := 100 - st.failMarks.Load(); n != 1 || waiting() != 0 {
+		t.Fatalf("%d writes, %d waiting; want the first write only", n, waiting())
+	}
+	// Later queries cost no further tries.
+	srv.markRefused(f.nonce, time.Now())
+	if waiting() != 0 {
+		t.Fatal("a closed nonce's mark waits again")
+	}
+}
+
+// A mark that finds no waiting place is given up, and a later refused query marks the nonce.
+func TestMarkWithoutAWaitingPlaceIsGivenUp(t *testing.T) {
+	f, st := flakyFixture(t, Config{})
+	srv := f.srvs[0]
 	for range maxMarkRetries {
-		if ok, _ := m.wait(now); !ok {
+		if !srv.refused.wait() {
 			t.Fatal("a mark within the limit may not wait")
 		}
 	}
-	if ok, warn := m.wait(now); ok || !warn {
-		t.Fatalf("a mark over the limit: ok %v, warn %v", ok, warn)
+	st.failMarks.Store(1)
+	srv.markRefused(f.nonce, time.Now())
+	f.marks(t, 0)
+	if srv.refused.waiting != maxMarkRetries {
+		t.Fatalf("%d marks wait, over the limit", srv.refused.waiting)
 	}
-	if ok, warn := m.wait(now.Add(9 * time.Second)); ok || warn {
-		t.Fatalf("logged again within 10 s: ok %v, warn %v", ok, warn)
-	}
-	m.done()
-	if ok, _ := m.wait(now); !ok {
+	srv.markRefused(f.nonce, time.Now())
+	f.marks(t, 1)
+	srv.refused.done()
+	if !srv.refused.wait() {
 		t.Fatal("a mark may not wait after another ended")
 	}
 }
 
-// A mark of a nonce that has closed is given up after the store's grace for late observations, so
-// it does not hold a waiting place for the whole window.
-func TestMarksOfClosedNoncesEndSoon(t *testing.T) {
-	f, _ := flakyFixture(t, Config{})
+// Marks given up are logged at most every markLogEvery, with how many there were.
+func TestMarksGivenUpAreLoggedRarely(t *testing.T) {
+	m := newRefusedMarks(0)
 	now := time.Now()
-	until := now.Add(probe.DefaultProbeWindow)
-	if got := f.srvs[0].markUntil(f.nonce, now, until); !got.Equal(until) {
-		t.Fatalf("an open nonce's mark ends at %v, want %v", got, until)
-	}
-	closed := f.srvs[0].markUntil("n_closed", now, until)
-	if !closed.Equal(now.Add(markGrace)) {
-		t.Fatalf("a closed nonce's mark ends at %v, want %v", closed, now.Add(markGrace))
-	}
-	if got := f.srvs[0].markUntil("n_closed", now.Add(time.Second), closed); !got.Equal(closed) {
-		t.Fatalf("a later try moved the end to %v", got)
+	for _, c := range []struct {
+		after time.Duration
+		want  int
+	}{{0, 1}, {time.Second, 0}, {markLogEvery - 1, 0}, {markLogEvery, 3}} {
+		if n := m.giveUp("n", now.Add(c.after)); n != c.want {
+			t.Fatalf("after %v: %d to log, want %d", c.after, n, c.want)
+		}
 	}
 }

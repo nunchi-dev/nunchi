@@ -167,17 +167,18 @@ bound sockets for tests and for hosts that bind them early.
     query that goes unrecorded, over a budget, from a ninth network or because the store failed,
     leaves a `dns` record of type `refused` with the probe's host name and the instance. So does a
     query whose nonce the store fails to judge, which is answered SERVFAIL so that the resolver asks
-    again. Each name server marks a nonce once, outside the budgets, and tries again until the store
-    takes the mark or the nonce takes no more evidence. R11 and the report conclude nothing about a
-    probe that has one.
+    again. Each name server marks a nonce once, outside the budgets. A mark the store does not take
+    is tried five times over about 30 s, or until the nonce takes no more evidence, and then given
+    up, so that the next query to go unrecorded marks the nonce anew. R11 and the report conclude
+    nothing about a probe that has one.
 
   So an observer can withhold a conclusion about the resolver, but not turn it. The marks do not
   reach four cases. A flood that keeps every DNS worker busy drops queries before they are admitted
-  or marked; the resolver retries. A store that keeps failing until the nonce's window is over takes
-  no mark, and as a rule not the payload that would seal the records either. While the store fails,
-  a name server loses the marks that wait for another try when it stops, and those beyond the 4096
-  that may wait. And whoever controls the path from the resolver to the name servers, and so can
-  drop or replace its packets, can make the records show any resolver: plain DNS does not tell.
+  or marked; the resolver retries. A store that fails for longer than a mark's tries takes no mark
+  unless another query goes unrecorded later. While the store fails, a name server also loses the
+  marks that wait for another try when it stops, and those beyond the 4096 that may wait. And
+  whoever controls the path from the resolver to the name servers, and so can drop or replace its
+  packets, can make the records show any resolver: plain DNS does not tell.
 - **Unattributed records.** STUN Binding requests that no authenticated TURN request claims within
   the hold window, and failed TURN authentications, are dropped (`stun.Server.Dropped` counts them):
   the recorder has no place for evidence without a session.
@@ -457,7 +458,8 @@ keeps it out of review diffs.
   and with a shrink-wrapped one, so v1 leaves it out.
 - After #41 is on `main`: match `store.ErrNonceClosed`, `store.ErrNonceFull` and
   `store.ErrSessionFull` with `errors.Is` in `probe.Gate`; drop the `ProbeNoncer` assertion, since
-  `store.Recorder` has `ProbeNonce`, and use W3's `store.SeriesRecorder` and `store.ErrSeriesFull`,
-  also for the refusal marks, in place of `probe.SeriesRecorder`; have `probe.MemoryRecorder` return
-  those errors and follow the store's grace after the probe window; test that the module budgets fit
-  the store's caps, and run the review's burst against the store itself.
+  `store.Recorder` has `ProbeNonce`, and use W3's `store.SeriesRecorder` and `store.ErrSeriesFull`
+  in place of `probe.SeriesRecorder`; give a refusal mark up at once on the three errors; have
+  `probe.MemoryRecorder` return those errors and follow the store's grace after the probe window;
+  test that the module budgets fit the store's caps, and run the review's burst against the store
+  itself.

@@ -2,6 +2,7 @@ package dnsauth
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"time"
 
@@ -9,17 +10,16 @@ import (
 )
 
 const (
-	// A mark whose write failed is tried again markFirstRetry later, then after twice as long each
-	// time up to markMaxRetry, until probe.DefaultProbeWindow after the first try or, once the
-	// nonce has closed, for markGrace: the store takes late observations for 10 s after that
-	// (W3), so markMaxRetry is well under it. A try lasts at most markTimeout.
-	markFirstRetry = time.Second
-	markMaxRetry   = 5 * time.Second
-	markGrace      = 10 * time.Second
+	// A mark that the store did not take is tried markTries times in all, after pauses that start
+	// at markFirstRetry and double: about 30 s. A try lasts at most markTimeout.
+	markTries      = 5
+	markFirstRetry = 2 * time.Second
 	markTimeout    = time.Second
 	// maxMarkRetries bounds the marks that wait for another try, so that a failing store brings
 	// no more than that many tries at a time.
 	maxMarkRetries = 4096
+	// markLogEvery spaces the log lines about marks given up.
+	markLogEvery = 10 * time.Second
 )
 
 // Refused is the data of a "dns" observation with type "refused", the mark of a probe whose
@@ -29,7 +29,7 @@ const (
 // because the store failed. Someone who sees the probe name before the resolver's query gets here
 // can use up the budget or the networks first, and then only its own queries are recorded; with a
 // mark, the analysis concludes nothing about the resolver. Every server that leaves a query
-// unrecorded marks the nonce once; a mark joins no series, so it has no seq.
+// unrecorded marks the nonce; a mark joins no series, so it has no seq.
 type Refused struct {
 	Type     string `json:"type"`
 	Instance string `json:"instance"`
@@ -45,7 +45,8 @@ type refusedMarks struct {
 	mu      sync.Mutex
 	nonces  *probe.Bounded[string, struct{}, struct{}]
 	waiting int
-	warned  time.Time // when the limit of waiting marks was last logged
+	lost    int       // marks given up since the last log line
+	logged  time.Time // when that was
 }
 
 func newRefusedMarks(max int) *refusedMarks {
@@ -66,20 +67,15 @@ func (m *refusedMarks) claim(nonce string) bool {
 	return true
 }
 
-// wait reports whether a mark may wait for another try, and counts it; done ends its wait. When
-// it may not, warn reports whether to log that, at most every 10 s.
-func (m *refusedMarks) wait(now time.Time) (ok, warn bool) {
+// wait reports whether a mark may wait for another try, and counts it; done ends its wait.
+func (m *refusedMarks) wait() bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.waiting < maxMarkRetries {
-		m.waiting++
-		return true, false
+	if m.waiting >= maxMarkRetries {
+		return false
 	}
-	if now.Sub(m.warned) < 10*time.Second {
-		return false, false
-	}
-	m.warned = now
-	return false, true
+	m.waiting++
+	return true
 }
 
 func (m *refusedMarks) done() {
@@ -88,55 +84,59 @@ func (m *refusedMarks) done() {
 	m.mu.Unlock()
 }
 
+// giveUp releases the claim on nonce, so that the next query to go unrecorded marks it. At most
+// every markLogEvery it returns how many marks were given up, to log, and otherwise 0.
+func (m *refusedMarks) giveUp(nonce string, now time.Time) int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.nonces.Delete(nonce)
+	m.lost++
+	if now.Sub(m.logged) < markLogEvery {
+		return 0
+	}
+	n := m.lost
+	m.lost, m.logged = 0, now
+	return n
+}
+
+// errMarkClosed reports a mark of a nonce that takes no more evidence.
+var errMarkClosed = errors.New("dnsauth: the nonce takes no more evidence")
+
 // markRefused marks a nonce whose query, made at at, was answered but not recorded, once per nonce
-// and process.
+// and process unless the mark is given up.
 func (s *Server) markRefused(nonce string, at time.Time) {
 	if s.refused.claim(nonce) {
-		s.mark(nonce, at, time.Now().Add(probe.DefaultProbeWindow), s.markDelay)
+		s.mark(nonce, at, 1, s.markDelay)
 	}
 }
 
-// mark writes the nonce's mark, and when the store fails, tries again after delay and then less
-// and less often, until the time until or until the nonce takes no more evidence.
-func (s *Server) mark(nonce string, at, until time.Time, delay time.Duration) {
+// mark makes the given try, from 1, to write the nonce's mark. After a failure it tries again
+// after delay, until markTries.
+func (s *Server) mark(nonce string, at time.Time, try int, delay time.Duration) {
 	err := s.writeMark(nonce, at)
 	if err == nil || s.isClosed() {
 		return
 	}
-	s.log.Debug("dnsauth: mark a probe's unrecorded queries", "instance", s.cfg.Instance, "err", err)
-	now := time.Now()
-	if until = s.markUntil(nonce, now, until); !now.Before(until) {
-		s.log.Warn("dnsauth: a probe's unrecorded queries stay unmarked", "instance", s.cfg.Instance, "err", err)
-		return
+	s.log.Debug("dnsauth: mark a probe's unrecorded queries", "instance", s.cfg.Instance, "try", try, "err", err)
+	if errors.Is(err, errMarkClosed) {
+		return // for good: the claim stays, so the nonce costs no further tries
 	}
-	ok, warn := s.refused.wait(now)
-	if warn {
-		s.log.Warn("dnsauth: too many probes with unrecorded queries wait for the store; some stay unmarked", "instance", s.cfg.Instance, "waiting", maxMarkRetries)
-	}
-	if !ok {
+	if try >= markTries || !s.refused.wait() {
+		if n := s.refused.giveUp(nonce, time.Now()); n > 0 {
+			s.log.Warn("dnsauth: the store takes no mark of probes with unrecorded queries", "instance", s.cfg.Instance, "marks", n, "err", err)
+		}
 		return
 	}
 	time.AfterFunc(delay, func() {
 		s.refused.done()
 		if !s.isClosed() {
-			s.mark(nonce, at, until, min(2*delay, markMaxRetry))
+			s.mark(nonce, at, try+1, 2*delay)
 		}
 	})
 }
 
-// markUntil returns when to give up on the nonce's mark: at until, or markGrace from now when the
-// nonce has closed, if that is sooner.
-func (s *Server) markUntil(nonce string, now, until time.Time) time.Time {
-	ctx, cancel := context.WithTimeout(context.Background(), markTimeout)
-	defer cancel()
-	_, open, err := s.rec.NonceSession(ctx, nonce)
-	if grace := now.Add(markGrace); err == nil && !open && grace.Before(until) {
-		return grace
-	}
-	return until
-}
-
-// writeMark tries once to write the nonce's mark, outside the gate's budgets.
+// writeMark tries once to write the nonce's mark, outside the gate's budgets, if the nonce may
+// still add evidence.
 func (s *Server) writeMark(nonce string, at time.Time) error {
 	host, ok := s.ProbeHost(nonce)
 	if !ok {
@@ -148,5 +148,10 @@ func (s *Server) writeMark(nonce string, at time.Time) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), markTimeout)
 	defer cancel()
+	if _, ok, err := s.nonces.ProbeNonce(ctx, nonce); err != nil {
+		return err
+	} else if !ok {
+		return errMarkClosed
+	}
 	return s.rec.ObserveNonce(ctx, nonce, obs)
 }
