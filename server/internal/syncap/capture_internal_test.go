@@ -140,7 +140,7 @@ func lookupNow(t *testing.T, c *Capturer, remote netip.AddrPort) []Packet {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	start := time.Now()
-	pkts := c.Lookup(ctx, remote, testServer.Port())
+	pkts := c.Lookup(ctx, remote, testServer)
 	if d := time.Since(start); d > 2*time.Second {
 		t.Errorf("Lookup(%v) waited %v", remote, d)
 	}
@@ -160,7 +160,7 @@ func TestRunReopensAfterReadError(t *testing.T) {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 		defer cancel()
-		waiting <- c.Lookup(ctx, testClient(1000), 443)
+		waiting <- c.Lookup(ctx, testClient(1000), testServer)
 	}()
 	waitFor(t, "the waiting lookup", func() bool { return c.table.has(testClient(1000), 443) })
 	first.reads <- fakeRead{pkt: testSYN(1001)}
@@ -198,7 +198,7 @@ func TestRunReopensAfterReadError(t *testing.T) {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 		defer cancel()
-		got <- c.Lookup(ctx, testClient(1003), 443)
+		got <- c.Lookup(ctx, testClient(1003), testServer)
 	}()
 	waitFor(t, "the lookup to wait", func() bool { return c.table.has(testClient(1003), 443) })
 	second.reads <- fakeRead{pkt: testSYN(1003)}
@@ -359,16 +359,6 @@ func TestRunWarnsWhenBoundCaptureKeepsNone(t *testing.T) {
 			src.reads <- fakeRead{pkt: testSYN(3000), info: packetInfo{pkttype: packetHost}} // the last packet
 			waitFor(t, "the last SYN", func() bool { return c.table.has(testClient(3000), 443) })
 			out := logs.String()
-			// SYNs to another host are no cause for a warning, but dropping all of them is said once:
-			// the host may take that address by a local route or by DNAT (server-tcp-interfaces-r4-1).
-			said := strings.Count(out, "level=INFO")
-			if tc.pkttype == packetOtherHost {
-				if said != 1 || !strings.Contains(out, fmt.Sprintf("interface=eth1 read=%d latest=%s", dropsBeforeWarning, tc.to)) {
-					t.Errorf("dropped SYNs to another host: logs:\n%s", out)
-				}
-			} else if said != 0 {
-				t.Errorf("logs:\n%s", out)
-			}
 			want := 0
 			if tc.warns {
 				want = 1
@@ -393,12 +383,12 @@ func otherHostSYN(port uint16, dst netip.AddrPort) fakeRead {
 	return fakeRead{pkt: syntest.LinuxSYN(testClient(port), dst).Bytes(), info: packetInfo{pkttype: packetOtherHost}}
 }
 
-// TestRunBoundDropsSYNsToOtherHosts feeds a capture bound to eth0 what a bridge port in
+// TestRunBoundKeepsOtherHostsApart feeds a capture bound to eth0 what a bridge port in
 // promiscuous mode shows when clients behind one NAT address and port connect to port 443 on a
 // guest behind the bridge and on the server: first maxPacketsPerKey SYNs to the guest, which the
 // kernel marks as addressed to another host, then one to the server. Lookup returns the server's
-// SYN alone, as the capture drops the guest's.
-func TestRunBoundDropsSYNsToOtherHosts(t *testing.T) {
+// SYN alone.
+func TestRunBoundKeepsOtherHostsApart(t *testing.T) {
 	src := newFakeSource()
 	opens := make(chan openResult, 1)
 	opens <- openResult{src: src}
@@ -422,9 +412,64 @@ func TestRunBoundDropsSYNsToOtherHosts(t *testing.T) {
 	}
 }
 
+// TestLookupFindsSYNsToUnheldAddresses: a host also accepts connections to addresses that none of
+// its interfaces holds, so a capture bound to a lower device keeps the SYNs to them
+// (server-tcp-interfaces-r4-1). Lookup returns such a SYN at once when it was sent to the address
+// the connection was accepted on (a local route), and otherwise only after a wait that brought no
+// other (DNAT: the SYN names the address before the translation).
+func TestLookupFindsSYNsToUnheldAddresses(t *testing.T) {
+	src := newFakeSource()
+	opens := make(chan openResult, 1)
+	opens <- openResult{src: src}
+	c, _ := startCapture(t, Config{Interface: "eth0"}, opens)
+	anyIP := netip.MustParseAddrPort("10.9.9.7:443")
+	at := time.Date(2026, 12, 4, 9, 0, 0, 0, time.UTC)
+	for i, r := range []fakeRead{
+		otherHostSYN(1000, anyIP), otherHostSYN(1000, testGuest), // the same client to both
+		otherHostSYN(1001, testGuest), otherHostSYN(1001, anyIP), otherHostSYN(1001, anyIP),
+		otherHostSYN(1002, testGuest),
+		{pkt: testSYN(2000), info: packetInfo{pkttype: packetHost}}, // the last packet
+	} {
+		r.info.at = at.Add(time.Duration(i) * time.Second)
+		src.reads <- r
+	}
+	waitFor(t, "the last SYN", func() bool { return c.table.has(testClient(2000), 443) })
+	dsts := func(pkts []Packet) (out []netip.Addr) {
+		for _, p := range pkts {
+			s, err := ParseSYN(p.Data)
+			if err != nil {
+				t.Fatal(err)
+			}
+			out = append(out, s.Dst)
+		}
+		return out
+	}
+	soon := func(port uint16, local netip.AddrPort) ([]netip.Addr, time.Duration) {
+		ctx, cancel := context.WithTimeout(context.Background(), 400*time.Millisecond)
+		defer cancel()
+		start := time.Now()
+		return dsts(c.Lookup(ctx, testClient(port), local)), time.Since(start)
+	}
+	if got, d := soon(1000, anyIP); !slices.Equal(got, []netip.Addr{anyIP.Addr()}) || d > 300*time.Millisecond {
+		t.Errorf("accepted on an unheld address: SYNs to %v after %v", got, d)
+	}
+	// Behind DNAT: accepted on the server's own address, and the client's last SYNs are taken.
+	if got, d := soon(1001, testServer); !slices.Equal(got, []netip.Addr{anyIP.Addr(), anyIP.Addr()}) || d < 390*time.Millisecond {
+		t.Errorf("accepted behind DNAT: SYNs to %v after %v", got, d)
+	}
+	// The server's own SYN, read while Lookup waits, is preferred to another host's.
+	go func() {
+		time.Sleep(20 * time.Millisecond)
+		src.reads <- fakeRead{pkt: testSYN(1002), info: packetInfo{pkttype: packetHost}}
+	}()
+	if got := dsts(lookupNow(t, c, testClient(1002))); !slices.Equal(got, []netip.Addr{testServer.Addr()}) {
+		t.Errorf("with the server's own SYN: SYNs to %v", got)
+	}
+}
+
 // TestRunListsHostAddressesAgain adds an address to the host after a capture bound to eth0 listed
-// the host's addresses. A SYN to it that the kernel marks as addressed to another host is dropped
-// until the capture lists them again: addrsMaxAge after the last listing, or once it reopened its
+// the host's addresses. A SYN to it that the kernel marks as addressed to another host is kept
+// apart, as one that may be another host's, until the capture lists them again: addrsMaxAge after the last listing, or once it reopened its
 // socket.
 func TestRunListsHostAddressesAgain(t *testing.T) {
 	added := netip.AddrPortFrom(netip.MustParseAddr("203.0.113.9"), testServer.Port())
@@ -466,10 +511,10 @@ func TestRunListsHostAddressesAgain(t *testing.T) {
 			src.reads <- fakeRead{pkt: testSYN(2000), info: packetInfo{pkttype: packetHost}} // the last packet
 			waitFor(t, "the last SYN", func() bool { return c.table.has(testClient(2000), 443) })
 			if c.table.has(testClient(1001), 443) {
-				t.Error("SYN to the added address kept before the capture listed the host's addresses again")
+				t.Error("SYN to the added address taken for the server's before the capture listed the host's addresses again")
 			}
 			if !c.table.has(testClient(1002), 443) {
-				t.Error("SYN to the added address dropped after the capture listed the host's addresses again")
+				t.Error("SYN to the added address kept apart after the capture listed the host's addresses again")
 			}
 		})
 	}

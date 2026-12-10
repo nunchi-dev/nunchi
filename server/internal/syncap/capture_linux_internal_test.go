@@ -128,7 +128,7 @@ func TestCaptureBoundKeepsOtherHostSYN(t *testing.T) {
 
 	lookupCtx, lookupCancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer lookupCancel()
-	pkts := c.Lookup(lookupCtx, client, server.Port())
+	pkts := c.Lookup(lookupCtx, client, server)
 	var seen []uint8
 	for len(types) > 0 {
 		seen = append(seen, <-types)

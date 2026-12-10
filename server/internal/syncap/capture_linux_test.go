@@ -56,7 +56,7 @@ func TestCaptureLoopbackSYN(t *testing.T) {
 	remote := server.RemoteAddr().(*net.TCPAddr).AddrPort()
 	lookupCtx, lookupCancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer lookupCancel()
-	pkts := c.Lookup(lookupCtx, remote, port)
+	pkts := c.Lookup(lookupCtx, remote, server.LocalAddr().(*net.TCPAddr).AddrPort())
 	if len(pkts) != 1 {
 		t.Fatalf("captured %d SYNs for %v -> :%d, want 1", len(pkts), remote, port)
 	}
