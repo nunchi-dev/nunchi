@@ -1,6 +1,6 @@
-// Blobs of an SDK run report as collect-payload blobs (docs/specs/collect-payload.md), shared by
-// the window harness and the worker. The runner puts them into lab payloads (nunchi run) and
-// resolves golden records' blobRefs against them (nunchi golden).
+// Blobs of an SDK run report as collect-payload blobs (docs/specs/collect-payload.md). The runner
+// puts them into lab payloads (nunchi run) and resolves golden records' blobRefs against them
+// (nunchi golden).
 
 /** Base64 of bytes, with Uint8Array#toBase64 where the engine has it. */
 function toBase64(bytes) {

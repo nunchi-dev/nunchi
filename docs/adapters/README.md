@@ -31,14 +31,31 @@ adapter.compute(evidence) -> AdapterResult(value, components, missing, notes)
   context order is window, server, worker, shared worker, service worker, iframe, CSS (a worker
   record from a `SharedWorkerGlobalScope` is filed as shared worker); a signal with a record has
   no skip reason, and otherwise the latest segment's reason wins, where `plan` (not attempted)
-  only counts when no segment gave another reason. A signal the server captures takes its
-  `server` record first, and a client record claiming `server` (or a server-captured signal in a
-  context the registry does not list) is set aside, unread; a record or skip of an id the
-  registry does not know is kept apart and gives no gap. Bundle files are strict I-JSON, JSON
-  lines end at `\n` only, and a bundle sealed before the first payload loads without records.
+  only counts when no segment gave another reason, and a skip outside the window (its `ctx`)
+  never does. A signal the server captures takes its `server` record first, and a client record
+  claiming `server` (or a server-captured signal in a context the registry does not list) is set
+  aside, unread; a record or skip of an id the registry does not know is kept apart and gives no
+  gap. Bundle files are strict I-JSON (no object repeats a member name), JSON lines end at `\n`
+  only, and a bundle sealed before the first payload loads without records.
   Each JSON or JSON Lines file may nest 64 levels and hold 64 MiB (evidence-bundle.md, limits on
   bundle files): a file past either limit is malformed, and no tighter limit is set. Blobs are
-  opaque bytes, checked against their digest only.
+  opaque bytes, read when an adapter asks for one and checked against their digest only; one the
+  manifest lists must be in the bundle.
+- A client chooses every value, up to 16 MiB of them, and `recompute()` runs the adapters, so
+  what they cost is bounded (`test_adapters_cost.py`). A record whose raw value is over 128 KiB as
+  canonical JSON (`RAW_MAX`) is `malformed` for every field read from it. A browser's records are
+  about a third of that at most, but for the voices: Firefox on Linux lists up to 14,805 of
+  speech-dispatcher's in 2.4 MB, so `audio.speech-voices` may hold 4 MiB and 30,000 voices.
+- Within the limits no step costs time or memory in the square of a value's length. Where a
+  library's own result does, on values no browser sends, the value is `malformed`: a WebGL
+  extension listed twice, a WebGL parameter with more than four names, and a codec descriptor
+  listed twice or two codec attributes on one line of an offer. So is a blob longer than the
+  canvas or the audio buffer a library renders.
+- An adapter calculates only with values that are numbers (`plain_number`) or that JavaScript's
+  own conversions made numbers; anything else is `malformed`. It writes a value as text only as
+  JavaScript does (`js_string`). Should a value exhaust the
+  interpreter all the same, that adapter alone has no value, and reports `malformed` for every
+  signal it declares.
 - When a required input is absent, `value` is `None` and `missing` lists every gap as
   `Missing(signal, reason, field, component)`. Reasons: `not-collected`, `skipped:<reason>` (the
   SDK's skip reason, e.g. `skipped:consent`), `failed:<ErrorName>` (also for a variant whose drawing
@@ -117,9 +134,10 @@ libraries, then network fingerprints, then models. Each entry is
   `{"$digest": <32 hex>, "bytes": n}` (canvas data URLs, WebGL parameter lists);
 - grade D does not exist in the package, so it can never appear.
 
-The analysis pipeline seals the client and model entries as `derived/adapters.json`
-(`adapters_document(evidence, suite=...)`, or `adapters_file` for the exact bytes: canonical JSON
-and one line feed), and the capture server inserts the network entries when it builds the report
+The analysis pipeline seals the client and model entries as `derived/adapters.json`: W5's
+`recompute()` writes it with the adapters its suite pins, from `derive-v2` on
+(`adapters_document(evidence, suite=..., adapters=...)`, or `adapters_file` for the exact bytes:
+canonical JSON and one line feed), and the capture server inserts the network entries when it builds the report
 ([W9-contract.md §6](../proposals/W9-contract.md#6-visitor-report-adapters-decision-for-w7)).
 
 ## Fidelity grades

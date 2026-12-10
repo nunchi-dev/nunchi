@@ -1,0 +1,90 @@
+{
+  "fixtureVersion": 1,
+  "signal": "hw.generic-sensors",
+  "ctx": "window",
+  "sha256": "35cd5c413eb3cdaccfb0c3666d9a8c67521fde238ef72c293b9c70535a9ad978",
+  "record": {
+    "v": 1,
+    "ok": true,
+    "err": null,
+    "raw": {
+      "sensors": [
+        {
+          "sensor": "Accelerometer",
+          "present": true,
+          "policyAllowed": true,
+          "observedHz": null,
+          "error": {
+            "name": "NotReadableError",
+            "message": "Could not connect to a sensor"
+          }
+        },
+        {
+          "sensor": "LinearAccelerationSensor",
+          "present": true,
+          "policyAllowed": true,
+          "observedHz": null,
+          "error": {
+            "name": "NotReadableError",
+            "message": "Could not connect to a sensor"
+          }
+        },
+        {
+          "sensor": "GravitySensor",
+          "present": true,
+          "policyAllowed": true,
+          "observedHz": null,
+          "error": {
+            "name": "NotReadableError",
+            "message": "Could not connect to a sensor"
+          }
+        },
+        {
+          "sensor": "Gyroscope",
+          "present": true,
+          "policyAllowed": true,
+          "observedHz": null,
+          "error": {
+            "name": "NotReadableError",
+            "message": "Could not connect to a sensor"
+          }
+        },
+        {
+          "sensor": "AbsoluteOrientationSensor",
+          "present": true,
+          "policyAllowed": true,
+          "observedHz": null,
+          "error": {
+            "name": "NotReadableError",
+            "message": "Could not connect to a sensor"
+          }
+        },
+        {
+          "sensor": "RelativeOrientationSensor",
+          "present": true,
+          "policyAllowed": true,
+          "observedHz": null,
+          "error": {
+            "name": "NotReadableError",
+            "message": "Could not connect to a sensor"
+          }
+        },
+        {
+          "sensor": "Magnetometer",
+          "present": false,
+          "policyAllowed": null,
+          "observedHz": null,
+          "error": null
+        },
+        {
+          "sensor": "AmbientLightSensor",
+          "present": false,
+          "policyAllowed": null,
+          "observedHz": null,
+          "error": null
+        }
+      ]
+    },
+    "runs": 1
+  }
+}

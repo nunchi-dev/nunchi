@@ -48,29 +48,8 @@
   "pending": [
     "net.http2.frames",
     "net.http.headers",
-    "env.uach",
-    "env.screen",
-    "env.intl",
-    "env.permissions",
-    "env.api-surface",
-    "env.privacy-traces",
-    "env.auth-payment",
-    "css.media-queries",
-    "css.system-colors",
-    "css.system-fonts",
-    "css.layout-defaults",
-    "css.supports",
     "css.nojs-probes",
     "audio.decode",
-    "engine.math",
-    "engine.errors",
-    "engine.es-features",
-    "engine.context-consistency",
-    "engine.lie-detection",
-    "hw.generic-sensors",
-    "ext.adblock",
-    "ext.dom-traces",
-    "ext.software-hints",
-    "ext.automation"
+    "ext.software-hints"
   ]
 }

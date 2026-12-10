@@ -1,0 +1,24 @@
+{
+  "fixtureVersion": 1,
+  "signal": "ext.automation",
+  "ctx": "worker",
+  "sha256": "291f0b4567bd600c3d5f41746199beef9ff4542f168f89756214f9a270985c37",
+  "record": {
+    "v": 1,
+    "ok": true,
+    "err": null,
+    "raw": {
+      "webdriver": null,
+      "webdriverDefinition": "absent",
+      "globalMarkers": [],
+      "documentMarkers": [],
+      "notificationPermission": "denied",
+      "notificationQueryState": "prompt",
+      "chromeKeys": null,
+      "pluginsLength": null,
+      "mimeTypesLength": null,
+      "headlessToken": true
+    },
+    "runs": 1
+  }
+}

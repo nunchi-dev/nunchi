@@ -32,7 +32,25 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `derived/network.json` (network adapter outputs). Every derived file has one writer, uses
   canonical JSON, and records its algorithm ids; the manifest's `algorithms` also names the
   analysis `suite`.
+- Evidence bundles describe the capture server's network files: `network/connections.jsonl`, the
+  per-kind observation files (`tls`, `rtt`, `ip-intel`, `dns`, `stun`), numbered distinct
+  captures, the primary-connection rule of per-connection server records, and the connection each
+  network adapter takes (`ja4Quic` for QUIC). `derived/adapters.json` holds the client and model
+  adapter outputs. Dataset-dependent outputs (uniqueness, anomaly items, statistics) stay outside
+  the bundle and its Merkle root. Visitor retention is one hour, 30 days after opting in.
+- The bundle's Merkle root gains a metadata leaf (`manifest.json`: the SHA-256 of the canonical
+  manifest without `merkleRoot` and `signature`), so a signature authenticates every manifest field
+  (breaking: roots computed over the files alone no longer verify). Captures are stored with
+  credentials replaced, `nonces` lists only closed nonces, the TLS record layout counts runs and
+  marks alerts, and `network/tls-records.bin` keeps the bytes of a ClientHello that could not be
+  read.
 - License confirmed: Apache License 2.0 ([ADR 0003](docs/adr/0003-license-apache-2.md) accepted).
+- `verdicts-v1` evidence of `bot-behavior` lists the untrusted event types in `untrustedTypes`[]
+  in place of `untrustedPointerRows`, as the analysis writes them.
+- Getters replaced by JavaScript are a `verdicts-v1` indicator of their own, `tampered-getters`
+  (info, privacy), and no longer count as `automation-traces`.
+- Verdict evidence `params` are bounded: a string longer than 256 characters is cut to its first
+  255, followed by `…`, and an array keeps its first 64 items.
 - Payloads nest arrays and objects at most 56 levels deep (ingest answers a deeper one with `400`).
   The bundle's own JSON files nest at most 64 levels and hold at most 64 MiB each, and readers
   accept every file within both. Documents that embed raw values wrap them at most 7 levels deeper.
@@ -59,6 +77,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   tests, detector evaluation and uniqueness estimates, with its containment rules: offline use
   only, no transport and no value-to-wire serializers (plan §6.9,
   [ADR 0007](docs/adr/0007-environment-emulator.md)).
+- Evidence bundles keep every accepted payload envelope (`client/payloads/<payloadId>.json`) and
+  serialise every JSON document and JSON Lines record canonically (RFC 8785, I-JSON), with shared
+  test vectors in `schemas/examples/canonical-json.vectors.json`. Envelopes stay within the
+  payload limits (56 levels, sizes counted on the canonical form) and the limits on bundle files
+  (64 levels, 64 MiB). Client blobs take their file extension from their media type, and every
+  bundle with a segment lists `client/signals.jsonl`. The ingest replay mode is specified: it
+  rebuilds a bundle's client part (the `client/` files, `segments` and `missingBlobs`), checks
+  replayed payloads against the same limits and never records the replaying connection. `payloadId`
+  must be a UUID in canonical lowercase form. Environment specs gain `image` and `hardware`.
 - Development workflow ([ADR 0006](docs/adr/0006-development-workflow.md), CONTRIBUTING.md):
   trunk-based branching with squash merges, Conventional Commit pull-request titles checked by the
   `pr-title` workflow, the aggregate `ci-ok` check for branch protection, per-component versioning

@@ -1,0 +1,140 @@
+{
+  "fixtureVersion": 1,
+  "signal": "engine.errors",
+  "ctx": "window",
+  "sha256": "9e828ac2f30ed7a9c6eac83825e328b1ec44386840c90c9e32d9dfe28e08c9c0",
+  "record": {
+    "v": 1,
+    "ok": true,
+    "err": null,
+    "raw": {
+      "errors": [
+        {
+          "probe": "null-property",
+          "error": {
+            "name": "TypeError",
+            "message": "Cannot read properties of null (reading 'x')"
+          }
+        },
+        {
+          "probe": "undefined-call",
+          "error": {
+            "name": "TypeError",
+            "message": "undefined is not a function"
+          }
+        },
+        {
+          "probe": "not-a-function",
+          "error": {
+            "name": "TypeError",
+            "message": "{} is not a function"
+          }
+        },
+        {
+          "probe": "array-length",
+          "error": {
+            "name": "RangeError",
+            "message": "Invalid array length"
+          }
+        },
+        {
+          "probe": "string-repeat",
+          "error": {
+            "name": "RangeError",
+            "message": "Invalid count value: -1"
+          }
+        },
+        {
+          "probe": "json-parse",
+          "error": {
+            "name": "SyntaxError",
+            "message": "Expected property name or '}' in JSON at position 1 (line 1 column 2)"
+          }
+        },
+        {
+          "probe": "bigint-fraction",
+          "error": {
+            "name": "RangeError",
+            "message": "The number 1.5 cannot be converted to a BigInt because it is not an integer"
+          }
+        },
+        {
+          "probe": "symbol-to-string",
+          "error": {
+            "name": "TypeError",
+            "message": "Cannot convert a Symbol value to a string"
+          }
+        },
+        {
+          "probe": "uri-decode",
+          "error": {
+            "name": "URIError",
+            "message": "URI malformed"
+          }
+        },
+        {
+          "probe": "define-on-primitive",
+          "error": {
+            "name": "TypeError",
+            "message": "Object.defineProperty called on non-object"
+          }
+        },
+        {
+          "probe": "frozen-assign",
+          "error": {
+            "name": "TypeError",
+            "message": "Cannot assign to read only property 'a' of object '#<Object>'"
+          }
+        },
+        {
+          "probe": "in-primitive",
+          "error": {
+            "name": "TypeError",
+            "message": "Cannot use 'in' operator to search for 'x' in 1"
+          }
+        },
+        {
+          "probe": "new-arrow",
+          "error": {
+            "name": "TypeError",
+            "message": "(intermediate value) is not a constructor"
+          }
+        },
+        {
+          "probe": "to-fixed-range",
+          "error": {
+            "name": "RangeError",
+            "message": "toFixed() digits argument must be between 0 and 100"
+          }
+        },
+        {
+          "probe": "invalid-date",
+          "error": {
+            "name": "RangeError",
+            "message": "Invalid time value"
+          }
+        },
+        {
+          "probe": "regexp-syntax",
+          "error": {
+            "name": "SyntaxError",
+            "message": "Invalid regular expression: /(/: Unterminated group"
+          }
+        }
+      ],
+      "captureStackTrace": true,
+      "stackTraceLimit": 10,
+      "recursionError": {
+        "name": "RangeError",
+        "message": "Maximum call stack size exceeded"
+      },
+      "nativeFunctionString": "function max() { [native code] }",
+      "evalToStringLength": 33,
+      "errorOwnProperties": [
+        "stack",
+        "message"
+      ]
+    },
+    "runs": 1
+  }
+}

@@ -5,27 +5,13 @@
 // plain JSON values; the runner turns them into collect payloads, bundles and golden fixtures.
 
 const SDK_URL = '/sdk/index.js';
-const BLOBS_URL = '/blobs.js';
+const COLLECTORS_URL = '/collectors.js';
 
-/** Runs every SDK collector in the window context, as the SDK does on a page. */
+/** Runs every SDK collector in the window context. */
 async function runSdkInWindow(consentTier) {
   const sdk = await import(SDK_URL);
-  const { payloadBlobs } = await import(BLOBS_URL);
-  const startedAt = new Date().toISOString();
-  const report = await sdk.runCollectors(sdk.collectors, {
-    env: sdk.currentEnvironment(),
-    context: 'window',
-    consentTier,
-  });
-  return {
-    ctx: 'window',
-    registryVersion: sdk.REGISTRY_VERSION,
-    startedAt,
-    finishedAt: new Date().toISOString(),
-    signals: report.results,
-    skipped: report.skipped,
-    blobs: payloadBlobs(report),
-  };
+  const { runCollectors } = await import(COLLECTORS_URL);
+  return runCollectors(sdk, 'window', consentTier);
 }
 
 /** Runs every SDK collector in a dedicated module worker (worker.js). */
@@ -41,7 +27,7 @@ function runSdkInWorker(consentTier) {
       worker.terminate();
       reject(new Error(`worker failed: ${event.message}`));
     };
-    worker.postMessage({ consentTier, sdkUrl: SDK_URL, blobsUrl: BLOBS_URL });
+    worker.postMessage({ consentTier, sdkUrl: SDK_URL, collectorsUrl: COLLECTORS_URL });
   });
 }
 

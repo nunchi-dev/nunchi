@@ -9,7 +9,7 @@ from types import MappingProxyType
 from typing import Any, Final
 
 from nunchi_analysis.contract import SIGNALS, SignalResult
-from nunchi_analysis.evidence import Evidence
+from nunchi_analysis.evidence import Evidence, merged
 from nunchi_analysis.versioning import AlgorithmId, UnknownAlgorithmError, get_suite
 
 __all__ = [
@@ -239,8 +239,10 @@ class NormalizedEvidence:
 
 
 def normalize_evidence(evidence: Evidence, *, suite: str | None = None) -> NormalizedEvidence:
-    """Normalize every successful record of a session with the suite's normalizers."""
+    """Normalize every successful record of a session with the suite's normalizers, after the
+    suite's merge rules."""
     chosen = get_suite(suite)
+    evidence = merged(evidence, chosen.merge)
     out: dict[str, Mapping[str, NormalizedSignal]] = {}
     for signal_id in evidence.signal_ids():
         by_ctx: dict[str, NormalizedSignal] = {}

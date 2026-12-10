@@ -1,0 +1,154 @@
+{
+  "fixtureVersion": 1,
+  "signal": "css.system-fonts",
+  "ctx": "window",
+  "sha256": "cd3bf7e2880f59faad810b23997b5d55844e13bcbc933c24adb86bc55dbf34c2",
+  "record": {
+    "v": 1,
+    "ok": true,
+    "err": null,
+    "raw": {
+      "keywords": [
+        {
+          "keyword": "caption",
+          "family": "Arial",
+          "size": "16px",
+          "weight": "400",
+          "style": "normal",
+          "width": 183.984375,
+          "height": 17
+        },
+        {
+          "keyword": "icon",
+          "family": "Arial",
+          "size": "16px",
+          "weight": "400",
+          "style": "normal",
+          "width": 183.984375,
+          "height": 17
+        },
+        {
+          "keyword": "menu",
+          "family": "Arial",
+          "size": "16px",
+          "weight": "400",
+          "style": "normal",
+          "width": 183.984375,
+          "height": 17
+        },
+        {
+          "keyword": "message-box",
+          "family": "Arial",
+          "size": "16px",
+          "weight": "400",
+          "style": "normal",
+          "width": 183.984375,
+          "height": 17
+        },
+        {
+          "keyword": "small-caption",
+          "family": "Arial",
+          "size": "16px",
+          "weight": "400",
+          "style": "normal",
+          "width": 183.984375,
+          "height": 17
+        },
+        {
+          "keyword": "status-bar",
+          "family": "Arial",
+          "size": "16px",
+          "weight": "400",
+          "style": "normal",
+          "width": 183.984375,
+          "height": 17
+        }
+      ],
+      "families": [
+        {
+          "family": "system-ui",
+          "width": 405.515625,
+          "height": 43
+        },
+        {
+          "family": "-apple-system",
+          "width": 347.578125,
+          "height": 36
+        },
+        {
+          "family": "BlinkMacSystemFont",
+          "width": 347.578125,
+          "height": 36
+        },
+        {
+          "family": "ui-sans-serif",
+          "width": 347.578125,
+          "height": 36
+        },
+        {
+          "family": "ui-serif",
+          "width": 347.578125,
+          "height": 36
+        },
+        {
+          "family": "ui-monospace",
+          "width": 347.578125,
+          "height": 36
+        },
+        {
+          "family": "ui-rounded",
+          "width": 347.578125,
+          "height": 36
+        },
+        {
+          "family": "serif",
+          "width": 347.578125,
+          "height": 36
+        },
+        {
+          "family": "sans-serif",
+          "width": 367.96875,
+          "height": 36
+        },
+        {
+          "family": "monospace",
+          "width": 345.65625,
+          "height": 38
+        },
+        {
+          "family": "cursive",
+          "width": 347.578125,
+          "height": 36
+        },
+        {
+          "family": "fantasy",
+          "width": 347.578125,
+          "height": 36
+        },
+        {
+          "family": "math",
+          "width": 347.578125,
+          "height": 36
+        },
+        {
+          "family": "emoji",
+          "width": 475.140625,
+          "height": 38
+        },
+        {
+          "family": "fangsong",
+          "width": 347.578125,
+          "height": 36
+        }
+      ],
+      "probeBox": {
+        "width": 1000,
+        "height": 100
+      },
+      "devicePixelRatio": 1,
+      "framed": false,
+      "skippedFonts": []
+    },
+    "runs": 1
+  }
+}

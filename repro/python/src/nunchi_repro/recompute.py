@@ -6,8 +6,8 @@ in the bundle (ADR 0002). Each derived file has exactly one writer, which also r
 
 - ``replay``: the Go capture code through ``nunchi-replay recompute`` for
   ``derived/network.json``, so that capture and recompute run the same code;
-- ``analysis``: ``nunchi_analysis.recompute`` (track W5) for ``derived/fingerprints.json`` and
-  ``derived/anomalies.json``, with the suite recorded in the bundle.
+- ``analysis``: ``nunchi_analysis.recompute`` (track W5) for ``derived/fingerprints.json``,
+  ``derived/anomalies.json`` and ``derived/adapters.json``, with the suite recorded in the bundle.
 
 Producers run in that order: the analysis pipeline reads the network adapter outputs, so it gets
 the recomputed ``derived/network.json`` through a working copy of the bundle.
@@ -49,6 +49,8 @@ __all__ = [
 ]
 
 FINGERPRINTS = "derived/fingerprints.json"
+# The analysis pipeline's files. A suite without rules or adapters (derive-v1) writes the first.
+ANALYSIS_FILES = (FINGERPRINTS, "derived/anomalies.json", "derived/adapters.json")
 # Algorithm ids and suites (docs/specs/evidence-bundle.md): <name>-v<N>.
 ALGORITHM_ID = re.compile(r"^[a-z0-9]+([.-][a-z0-9]+)*-v[1-9][0-9]*$")
 SUITE = re.compile(r"^derive-v[1-9][0-9]*$")
@@ -103,7 +105,6 @@ class AnalysisProducer:
 
     name: str = "analysis"
     module: str = "nunchi_analysis.recompute"
-    patterns: tuple[str, ...] = (FINGERPRINTS, "derived/anomalies.json")
 
     def _load(self) -> Any:
         return importlib.import_module(self.module)
@@ -118,15 +119,7 @@ class AnalysisProducer:
         return None
 
     def owns(self, path: str) -> bool:
-        patterns = self.patterns
-        if self.unavailable() is None:
-            module = self._load()
-            owned = getattr(module, "OWNED", None)
-            if owned is None:
-                names = ("FINGERPRINTS_FILE", "ANOMALIES_FILE")
-                owned = tuple(p for p in (getattr(module, n, None) for n in names) if p) or patterns
-            patterns = tuple(owned)
-        return any(fnmatch.fnmatchcase(path, pattern) for pattern in patterns)
+        return path in ANALYSIS_FILES
 
     @staticmethod
     def suite(bundle: Bundle, algorithms: Mapping[str, str]) -> str | None:

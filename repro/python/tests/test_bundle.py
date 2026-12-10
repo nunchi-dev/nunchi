@@ -34,6 +34,7 @@ from nunchi_repro.bundle import (
     Bundle,
     BundleError,
     BundleWriter,
+    OutOfMemoryError,
     client_part,
     is_payload_id,
     key_id,
@@ -723,23 +724,6 @@ def test_readers_accept_every_file_within_both_limits(write_bundle) -> None:
     assert levels == MAX_JSON_DEPTH
 
 
-# missingBlobs as nunchi-dev/nunchi#46 adds it to the schema, which lacks it on main until #46
-# merges.
-MISSING_BLOBS_46 = {
-    "type": "array",
-    "items": {
-        "type": "object",
-        "required": ["sha256", "bytes", "mediaType", "reason"],
-        "properties": {
-            "sha256": {"type": "string"},
-            "bytes": {"type": "integer", "minimum": 0},
-            "mediaType": {"type": "string"},
-            "reason": {"enum": ["not-received", "rejected"]},
-        },
-    },
-}
-
-
 def schema_shape(definition: dict, schema: dict) -> object:
     """The shape bundle.py checks for a schema definition: objects by member and requiredness,
     arrays, maps, integers, strings (and string enums), and anything for env."""
@@ -765,11 +749,10 @@ def schema_shape(definition: dict, schema: dict) -> object:
 def test_the_manifest_shape_is_the_schemas() -> None:
     # repro-core-r5-2, r6-1 and r6-3: Bundle.open checks each member's spelling, type and
     # requiredness as nunchi-replay's contract structs and checks do; the shape must not drift from
-    # the schema, missingBlobs included (nunchi-dev/nunchi#46, named here until it merges).
+    # the schema.
     schema = json.loads(
         (REPO_ROOT / "schemas" / "evidence-bundle.schema.json").read_text(encoding="utf-8")
     )
-    schema["properties"].setdefault("missingBlobs", MISSING_BLOBS_46)
     assert schema_shape(schema, schema) == bundle_module._MANIFEST
     reasons = schema["properties"]["missingBlobs"]["items"]["properties"]["reason"]["enum"]
     assert tuple(reasons) == bundle_module.MISSING_REASONS
@@ -903,23 +886,23 @@ def test_running_out_of_memory_is_reported(write_bundle, monkeypatch) -> None:
 
     with monkeypatch.context() as patch:
         patch.setattr(bundle_module.json, "loads", exhausted)
-        with pytest.raises(BundleError, match=f"{signals}:1: not enough memory to read it"):
+        with pytest.raises(OutOfMemoryError, match=f"{signals}:1: not enough memory to read it"):
             bundle.signal_records()
-        with pytest.raises(BundleError, match=f"{envelope}: not enough memory to read it"):
-            bundle.payloads()
-        (problem,) = bundle.verify().problems
-        assert str(problem) == f"bad-payload: {envelope}: not enough memory to read it"
+        # repro-core-r9-1: verify raises as well. Nothing is wrong with the bundle.
+        for read in (bundle.payloads, bundle.verify):
+            with pytest.raises(OutOfMemoryError, match=f"{envelope}: not enough memory to read it"):
+                read()
     with monkeypatch.context() as patch:
         patch.setattr(Bundle, "chunks", exhausted)
-        with pytest.raises(BundleError, match=f"{signals}: not enough memory to read it"):
+        with pytest.raises(OutOfMemoryError, match=f"{signals}: not enough memory to read it"):
             bundle.read(signals)
     with monkeypatch.context() as patch:
         patch.setattr(bundle_module, "canonical_bytes", exhausted)
-        with pytest.raises(BundleError, match="x: not enough memory to read it"):
+        with pytest.raises(OutOfMemoryError, match="x: not enough memory to read it"):
             bundle_module._declared_blobs(b"{}", "x")
     with monkeypatch.context() as patch:
         patch.setattr(bundle_module, "check_json_size", exhausted)
-        with pytest.raises(BundleError, match=f"{signals}: not enough memory to read it"):
+        with pytest.raises(OutOfMemoryError, match=f"{signals}: not enough memory to read it"):
             bundle.read_document(signals)
 
 
