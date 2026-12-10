@@ -358,13 +358,15 @@ async function onDocument(
   frameId: number,
   documentId: string | undefined,
   message: RelayMessage,
+  tabUrl: string | undefined,
 ) {
   if (message.type === 'nunchi:batch' || typeof message.url !== 'string') return;
   const { type, url } = message;
   const relayDocId = String(message.relayDocId);
   if (frameId !== 0) {
     // Its batches wait until it is placed.
-    const placed = placeFrame(tabId, frameId, documentId, relayDocId, type === 'nunchi:doc-show');
+    const frame: AnnouncedFrame = { tabId, frameId, documentId, relayDocId, tabUrl };
+    const placed = placeFrame(frame, type === 'nunchi:doc-show');
     placing.set(relayDocId, placed);
     try {
       await placed;
@@ -387,10 +389,24 @@ async function onDocument(
   });
 }
 
+/** A frame document that announced itself, and the URL of its tab then. */
+interface AnnouncedFrame {
+  tabId: number;
+  frameId: number;
+  documentId: string | undefined;
+  relayDocId: string;
+  tabUrl: string | undefined;
+}
+
+function withoutHash(url: string): string {
+  const hash = url.indexOf('#');
+  return hash === -1 ? url : url.slice(0, hash);
+}
+
 /**
  * The browser's id of the top-level document that contains a frame document; undefined where the
- * browser does not tell: Firefox (which has no prerendering), a frame that is gone, a blob:
- * document, which Chromium knows nothing about. A document that is gone can have left its frame
+ * browser does not tell: Firefox (which has no prerendering), a frame that is gone, a blob: or
+ * javascript: document, which Chromium knows nothing about. A document that is gone can have left its frame
  * with another one, whose containers are the same.
  */
 async function topDocumentOf(
@@ -418,19 +434,29 @@ async function topDocumentOf(
  * it. When that one has not announced itself yet, the frame waits: after an activation, the page
  * the background knows may still be the one before (review finding extension-docs-1). Where the
  * browser does not tell which one it is, the frame goes to the page shown when it announced itself
- * (extension-docs-r6-3).
+ * (extension-docs-r6-3), unless the tab was at another URL by then: the tab's top-level document
+ * is asked who it is first.
  */
-async function placeFrame(
-  tabId: number,
-  frameId: number,
-  documentId: string | undefined,
-  relayDocId: string,
-  shownAgain: boolean,
-): Promise<void> {
+async function placeFrame(frame: AnnouncedFrame, shownAgain: boolean): Promise<void> {
+  const { tabId, frameId, documentId, relayDocId, tabUrl } = frame;
   // Queued now, behind the announcements that came before this one and ahead of any after it.
-  const shownThen = serialize(tabId, async () => (await load(tabId))?.topDoc);
+  const shownThen = serialize(tabId, async () => {
+    const state = await load(tabId);
+    return state && { topDoc: state.topDoc, url: state.url };
+  });
   const top = await topDocumentOf(tabId, frameId, documentId);
-  const then = await shownThen;
+  let then = (await shownThen)?.topDoc;
+  if (top === undefined && tabUrl !== undefined) {
+    const shown = (await shownThen)?.url;
+    if (shown !== undefined && withoutHash(shown) !== withoutHash(tabUrl)) {
+      await Promise.race([
+        confirmShown(tabId),
+        new Promise<void>((resolve) => setTimeout(resolve, ANNOUNCE_TIMEOUT_MS)),
+      ]);
+      // The page shown now, whichever that is.
+      then = undefined;
+    }
+  }
   const place = () =>
     serialize(tabId, async () => {
       const tab = tabOf(tabId);
@@ -445,7 +471,9 @@ async function placeFrame(
         // even though its top-level document did not say so.
         state = showDocument(tab, tabId, kept.url, kept.topDoc, Date.now());
         await switched(state, before);
-      } else if (top === undefined ? state?.topDoc !== then : state?.topDocumentId !== top) {
+      } else if (
+        top === undefined ? then && state?.topDoc !== then : state?.topDocumentId !== top
+      ) {
         const page = tab.previous.find((p) =>
           top === undefined ? p.topDoc === then : p.topDocumentId === top,
         );
@@ -638,7 +666,7 @@ ext.runtime.onMessage.addListener((raw, sender, sendResponse) => {
     case 'nunchi:doc-start':
     case 'nunchi:doc-show':
       if (tabId !== undefined && announces(sender)) {
-        void onDocument(tabId, frameId, sender.documentId, message);
+        void onDocument(tabId, frameId, sender.documentId, message, sender.tab?.url);
       }
       return false;
     case 'nunchi:batch':

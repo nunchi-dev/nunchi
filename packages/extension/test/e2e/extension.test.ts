@@ -382,7 +382,8 @@ describe('extension in Chromium (English)', () => {
 
   // Review finding extension-docs-2, sixth round: a script written into a finished frame removes it.
   it('sends what a frame recorded before a script written into it removes it', async () => {
-    for (const name of ['write-remove', 'writeln-remove', 'write-remove-srcdoc']) {
+    const names = ['write-remove', 'writeln-remove', 'write-remove-srcdoc', 'write-remove-loading'];
+    for (const name of names) {
       const page = await loaded.context.newPage();
       await page.goto(pageUrl(name));
       const tabId = await tabIdOf(loaded.worker, pageUrl(name));

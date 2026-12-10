@@ -55,6 +55,8 @@ export interface RecordOptions {
 const BUDGETS: Partial<Record<EventKind, number>> = bare({
   'font.family': 400,
   'audio.graph': 120,
+  // Two for a context that has a snapshot.
+  'audio.output': 240,
   'net.request': 200,
   'canvas.readback': 60,
 });

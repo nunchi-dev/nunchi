@@ -76,9 +76,9 @@ describe('document.open() and document.write()', () => {
   });
 
   // Review finding extension-docs-2, sixth round: a script it writes can remove the frame.
-  it('sends what was recorded before a write that reopens the document', () => {
+  it('sends what was recorded before a write', () => {
     for (const method of ['write', 'writeln'] as const) {
-      for (const state of ['interactive', 'complete']) {
+      for (const state of ['loading', 'interactive', 'complete']) {
         const { log, recorder, document } = setup(state);
         recorder.record('canvas.readback', 'HTMLCanvasElement.toDataURL', { canvas: 1 });
         log.length = 0;
@@ -89,22 +89,12 @@ describe('document.open() and document.write()', () => {
     }
   });
 
-  it('only arms the flush again after a write while the document is parsed', () => {
-    for (const method of ['write', 'writeln'] as const) {
-      const { log, recorder, document } = setup('loading');
-      recorder.record('canvas.readback', 'HTMLCanvasElement.toDataURL', { canvas: 1 });
-      log.length = 0;
-      document[method]();
-      expect(log).toEqual([method, 'listen pagehide']);
-    }
-  });
-
   it('sends at most one batch per flush delay for a page that reopens documents in a loop', () => {
     const { log, recorder, document, advance } = setup();
     const sent = () => log.filter((entry) => entry.startsWith('send'));
     for (let i = 0; i < 40; i++) {
       recorder.record('canvas.readback', 'HTMLCanvasElement.toDataURL', { canvas: i });
-      document.open();
+      document[(['open', 'write', 'writeln'] as const)[i % 3] ?? 'open']();
     }
     expect(sent()).toEqual(['send 1']);
     advance(200);

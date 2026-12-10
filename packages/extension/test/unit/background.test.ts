@@ -43,6 +43,8 @@ function fakeBrowser(quota = Number.MAX_SAFE_INTEGER) {
       }
     },
   };
+  /** What the tab's top-level document answers when asked who it is. */
+  let who: (() => Promise<unknown>) | undefined;
   /** Frames by document id, as `webNavigation.getFrame` describes them. */
   const frames = new Map<string, Record<string, unknown>>();
   const quiet = async () => {};
@@ -51,7 +53,7 @@ function fakeBrowser(quota = Number.MAX_SAFE_INTEGER) {
     tabs: {
       onUpdated: event('updated'),
       onRemoved: event('removed'),
-      sendMessage: async () => undefined,
+      sendMessage: async () => who?.(),
       update: quiet,
     },
     storage: { session, local: { get: async () => ({}) }, onChanged: event('storage') },
@@ -76,6 +78,9 @@ function fakeBrowser(quota = Number.MAX_SAFE_INTEGER) {
     chrome,
     items,
     removed,
+    answer: (next: () => Promise<unknown>) => {
+      who = next;
+    },
     /** What the browser answers about a frame, by document id or `tab:frame`. */
     frame: (key: string, details: Record<string, unknown>) => frames.set(key, details),
     /** The documents of these relays, outermost first, each in a frame of the one before. */
@@ -94,10 +99,10 @@ function fakeBrowser(quota = Number.MAX_SAFE_INTEGER) {
       });
     },
     /** A message of the relay of one document of tab `tab`. */
-    send: (message: Record<string, unknown>, tab: number, frameId = 0) => {
+    send: (message: Record<string, unknown>, tab: number, frameId = 0, tabUrl?: string) => {
       const sender = {
         id: 'nunchi',
-        tab: { id: tab },
+        tab: { id: tab, ...(tabUrl === undefined ? {} : { url: tabUrl }) },
         frameId,
         documentId: `document-${String(message.relayDocId)}`,
         documentLifecycle: 'active',
@@ -259,6 +264,51 @@ describe('background', () => {
     browser.send(start7('b', B), 7);
     const page = await stored(browser, 7, (p) => p?.topDoc === 'b' && p.events.length > 1);
     expect([...(page?.frames ?? [])].sort()).toEqual(['g', 'gone']);
+  });
+
+  // A blob: or javascript: frame, of which Chromium says nothing.
+  it('asks who is shown before it places a frame nobody knows in a tab at another URL', async () => {
+    const browser = fakeBrowser();
+    await start(browser);
+    let reply: (answer: unknown) => void = () => {};
+    let asked = 0;
+    browser.answer(() => {
+      asked += 1;
+      return new Promise((resolve) => {
+        reply = resolve;
+      });
+    });
+    browser.send(start7('a', A), 7);
+    await stored(browser, 7, (page) => page?.topDoc === 'a');
+    browser.send(start7('f', 'about:blank', false), 7, 5, B);
+    browser.send(probe('f', 'about:blank'), 7, 5);
+    await pause(700);
+    expect(asked).toBe(1);
+    expect(await stored(browser, 7, () => true)).toMatchObject({ url: A, frames: [], events: [] });
+    reply({ relayDocId: 'b', url: B });
+    const page = await stored(browser, 7, (p) => p?.topDoc === 'b' && p.events.length > 0);
+    expect(page).toMatchObject({ url: B, frames: ['f'], dropped: 0 });
+    const previous = browser.items.get('previous:7') as StoredPage[];
+    expect(previous.map((p) => [p.url, p.frames, p.events.length])).toEqual([[A, [], 0]]);
+  });
+
+  it('places it on the page shown when that is the one, or the tab is where it was', async () => {
+    const browser = fakeBrowser();
+    await start(browser);
+    let asked = 0;
+    browser.answer(async () => {
+      asked += 1;
+      return { relayDocId: 'a', url: `${A}cart` };
+    });
+    browser.send(start7('a', A), 7);
+    // The page changed its own URL; then only the hash.
+    browser.send(start7('f', 'about:blank', false), 7, 5, `${A}cart`);
+    browser.send(start7('g', 'about:blank', false), 7, 6, `${A}#top`);
+    browser.send(start7('h', 'about:blank', false), 7, 8);
+    const page = await stored(browser, 7, (p) => (p?.frames.length ?? 0) > 2);
+    expect([...(page?.frames ?? [])].sort()).toEqual(['f', 'g', 'h']);
+    expect(page).toMatchObject({ url: A, topDoc: 'a' });
+    expect(asked).toBe(1);
   });
 
   it('puts a frame the browser does not know on the page shown', async () => {

@@ -141,18 +141,16 @@ describe.each(engines)('observer in %s', (engine, _type, launch) => {
     const hidden = byId(findings, 'audio.hidden-context');
     expect(hidden, JSON.stringify(findings, null, 2)).toBeDefined();
     expect(hidden?.facts.chain).toContain('GainNode(gain 0)');
-    // The snapshot taken when the graph was connected looks audible; it no longer decides.
+    // Open when the graph was connected, closed when it was read.
     expect(gainsIn(events, 'connect-destination')[0]?.gain).toBe(1);
-    expect(gainsIn(events, 'timer')).toMatchObject([{ gain: 0, gainMax: 0 }]);
+    expect(gainsIn(events, 'hidden')).toMatchObject([{ gain: 0 }]);
   });
 
-  // Review finding extension-docs-4: sounds heard between two snapshots.
-  it('does not report sounds that ended before the first follow-up', async () => {
+  // Review finding extension-docs-4: short sounds.
+  it('does not report short sounds', async () => {
     const { events, findings } = await observe(browser, 'audio-sounds', { waitMs: 1800 });
     expect(byId(findings, 'audio.hidden-context'), JSON.stringify(findings)).toBeUndefined();
-    const timers = gainsIn(events, 'timer');
-    expect(timers.map((g) => g.gain ?? 1).every((gain) => gain < 1e-6)).toBe(true);
-    expect(timers.map((g) => g.gainMax).sort()).toEqual([0.3, 1, 1]);
+    expect(gainsIn(events, 'connect-destination')).toHaveLength(3);
   });
 
   // Main session decision on the microphone pattern: a recorder mutes its processor with a zero
@@ -180,18 +178,40 @@ describe.each(engines)('observer in %s', (engine, _type, launch) => {
     expect(hidden?.facts.chain).toContain('OscillatorNode(sawtooth, 440 Hz)');
   });
 
-  // Review finding extension-docs-r6-2: what is left of the graph in the 5 s snapshot.
-  it('keeps the finding once the browser collected the nodes', async (context) => {
-    if (engine !== 'chromium') return context.skip('collecting garbage takes a DevTools session');
-    const { events, findings } = await observe(browser, 'audio-disconnected', {
-      collectAfterMs: 2500,
-      waitMs: 3500,
+  // Review finding extension-docs-r6-2: the browser collects the nodes before or after the observer
+  // says that the context stayed silent.
+  it.each([500, 2500])(
+    'keeps the finding once the browser collected the nodes (%i ms)',
+    async (ms) => {
+      // Collecting garbage takes a DevTools session.
+      if (engine !== 'chromium') return;
+      const { findings } = await observe(browser, 'audio-disconnected', {
+        collectAfterMs: ms,
+        waitMs: 1500,
+      });
+      const hidden = byId(findings, 'audio.hidden-context');
+      expect(hidden?.confidence, JSON.stringify(findings)).toBe('high');
+    },
+  );
+
+  // Review findings extension-docs-r7-1 and -r7-2.
+  it('withdraws the finding of a context that is heard later', async () => {
+    const before = await observe(browser, 'audio-heard-later', { waitMs: 1500 });
+    const hidden = byId(before.findings, 'audio.hidden-context');
+    expect(hidden?.facts.contexts, JSON.stringify(before.findings)).toBe(3);
+    const after = await observe(browser, 'audio-heard-later', { waitMs: 2800 });
+    const heard = after.events.filter((e) => e.kind === 'audio.output' && e.data.audible === true);
+    expect(heard).toHaveLength(3);
+    expect(byId(after.findings, 'audio.hidden-context')).toBeUndefined();
+  });
+
+  it('does not report a context that is only kept alive', async () => {
+    const collectAfterMs = engine === 'chromium' ? 1500 : undefined;
+    const { findings } = await observe(browser, 'audio-keepalive', {
+      ...(collectAfterMs === undefined ? {} : { collectAfterMs }),
+      waitMs: 1800,
     });
-    const last = events.filter((e) => e.kind === 'audio.graph' && e.t > 4500).at(-1);
-    const left = (last?.data.nodes as { type: string }[] | undefined)?.map((n) => n.type);
-    expect(left, JSON.stringify(last)).toEqual(['AudioDestinationNode']);
-    const hidden = byId(findings, 'audio.hidden-context');
-    expect(hidden?.confidence, JSON.stringify(findings)).toBe('high');
+    expect(findings.filter((f) => f.technique === 'audio')).toEqual([]);
   });
 
   // Review finding extension-docs-r6-1.
