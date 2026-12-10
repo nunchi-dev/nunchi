@@ -59,6 +59,8 @@ const BUDGETS: Partial<Record<EventKind, number>> = bare({
   'canvas.readback': 60,
 });
 const DEFAULT_BUDGET = 50;
+/** Those with `everyScript`, where several scripts that probe fonts share them. */
+const EVERY_SCRIPT_BUDGETS: Partial<Record<EventKind, number>> = bare({ 'font.family': 2000 });
 const MAX_EVENTS_PER_DOCUMENT = 5000;
 const STACK_FRAMES_KEPT = 4;
 /** Room left in a batch for the document reference, the suppressed counts and the JSON framing. */
@@ -265,7 +267,10 @@ export class Recorder {
 
   private exhausted(kind: EventKind, api: string): boolean {
     const used = this.used.get(`${kind} ${api}`) ?? 0;
-    return this.total >= MAX_EVENTS_PER_DOCUMENT || used >= (BUDGETS[kind] ?? DEFAULT_BUDGET);
+    const own = this.everyScript ? EVERY_SCRIPT_BUDGETS[kind] : undefined;
+    return (
+      this.total >= MAX_EVENTS_PER_DOCUMENT || used >= (own ?? BUDGETS[kind] ?? DEFAULT_BUDGET)
+    );
   }
 
   /** Counts a call that is not recorded. */

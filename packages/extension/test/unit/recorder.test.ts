@@ -244,6 +244,30 @@ describe('scheduled flushes', () => {
 });
 
 describe('Recorder.recordIf', () => {
+  it('gives the scripts of a document more room for fonts where each is reported', () => {
+    for (const [everyScript, room] of [
+      [false, 400],
+      [true, 2000],
+    ] as const) {
+      let recorded = 0;
+      const fake = fakeWindow();
+      const transport = {
+        send: (json: string) => {
+          recorded += (JSON.parse(json) as ObserverBatch).events.length;
+          return true;
+        },
+        retry: () => {},
+      };
+      const rec = new Recorder(fake.win, { transport, emitAllRequests: true, everyScript });
+      for (let i = 0; i < 2100; i++) {
+        rec.recordIf('font.family', 'X.measureText', { family: `f${i}` }, () => true);
+        rec.record('webgl.param', 'X.getParameter', { param: i });
+      }
+      rec.flush();
+      expect(recorded).toBe(room + 50);
+    }
+  });
+
   it('counts what it would have kept beyond the budget, and nothing else', () => {
     const sent: ObserverBatch[] = [];
     const { rec } = recorder((batch) => {
