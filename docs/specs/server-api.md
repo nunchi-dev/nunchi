@@ -101,17 +101,25 @@ error is a problem document ([Errors](#errors)).
   these, uploads and probes cause wait for the next hour. The session limits bound one session;
   this bounds what the sessions of one network add up to. Opting out of a session that is not
   contributed changes nothing.
-- **Parsing.** What parsing a body costs is the number of its JSON values, far more than its bytes,
-  and a few KiB of gzip can hold millions. So the server counts the values of a payload while it
-  decompresses it ([how](collect-payload.md#limits)), before it parses anything.
-  - A payload with more than 400,000 values is `413 too-large`. Any other is parsed only when its
-    nonce was issued to its `sid`, and within the session's payload rate.
-  - One prefix may send 4 million values and 512 MiB of decompressed `/collect` bodies a minute by
-    default, refused ones included; past either, its payloads get `429` with `Retry-After`. A full
-    run of the SDK sends about 21,000 values in 1.4 MB, so this is about 190 new visits a minute.
-  - The server parses at most 1.6 million values at once, and the next body waits its turn; every
-    42 bytes of a body count as a value at least. A body of the most values is parsed in well under
-    a second, so one network cannot take the server's parsing from the others.
+- **Parsing.** What parsing a body costs depends on its shape, and a few KiB of gzip can hold a
+  costly one. So the server bounds the memory that it takes by what a body holds, and the time by
+  measuring it.
+  - The server counts the JSON values of a payload while it decompresses it
+    ([how](collect-payload.md#limits)), before it parses anything. A payload with more than 400,000
+    values is `413 too-large`. Any other is parsed only when its nonce was issued to its `sid`, and
+    within the session's payload rate.
+  - It parses at most 1.6 million values at once, and the next body waits its turn. Every 42 bytes
+    of a body count as a value at least.
+  - Of one prefix it parses at most one body at a time, for 30 seconds a minute by default, as each
+    server process measures it. Reading what a report shows of a bundle counts as parsing, for the
+    prefix that asks for the report. Past the 30 seconds, the prefix's payloads get `429` before
+    they are decompressed, and so do its reports for which a bundle must be read; `Retry-After`
+    runs to the end of the minute. So one network cannot take the server's parsing from the
+    others. A flood from many networks is for the operator's front end to keep out.
+  - One prefix may send 512 MiB of decompressed `/collect` bodies a minute by default, refused
+    ones included; past it, its payloads get `429` with `Retry-After`. A full run of the SDK sends
+    about 1.4 MB.
+  - Plan requests are small, and wait for none of this.
   - The rate of plan requests counts before anything of the request is read.
   - A report shows what the server reads of each bundle once. It reads the members that the report
     shows, and nothing of a raw value over 256 KiB, which the report gives as `unavailable`.

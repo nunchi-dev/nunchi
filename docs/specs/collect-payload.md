@@ -162,9 +162,9 @@ Ingest rejects requests above these limits with `413` (`PAYLOAD_LIMITS` in `@nun
 | Uploaded blob (`encoding: upload`) | 16 MiB        |
 
 The JSON values of a body are counted as the `{`, `[` and `,` outside its strings, while it is
-decompressed: a body with more is refused with `413` before it is parsed. They are what parsing
-costs, and a few KiB of gzip can hold millions. A full run of the SDK has about 21,000; with the
-14,805 speech voices that a Linux Firefox was seen with, about 110,000.
+decompressed: a body with more is refused with `413` before it is parsed. They bound the memory
+that parsing takes, as a few KiB of gzip can hold millions. A full run of the SDK has about
+21,000; with the 14,805 speech voices that a Linux Firefox was seen with, about 110,000.
 
 A payload that would take its session past either session limit is answered with `413`
 `session-full`, and no retry in that session can succeed. Uploaded blobs do not count toward
