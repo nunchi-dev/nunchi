@@ -442,6 +442,38 @@ describe('follow-up payloads and the page nonce', () => {
     expect(after?.envDigest).toBe(again?.envDigest);
   });
 
+  /** The server plans nothing: the page asked too often. */
+  const rateLimited =
+    (server: ReturnType<typeof ingest>) => async (url: string, init?: RequestInit) =>
+      url.endsWith('/plan')
+        ? json(200, {
+            planVersion: 1,
+            planId: 'p_00000000000000ff',
+            mode: 'none',
+            reason: 'rate-limited',
+            collect: [],
+            issuedAt: '2026-12-02T00:00:00Z',
+            expiresAt: '2026-12-02T00:05:00Z',
+          })
+        : server.fetch(url, init);
+
+  // Review finding sdk-core-r7-1: such a page named the environment of the click.
+  it('name the environment of a run that had nothing to send, when no other did', async () => {
+    const { collect, collectAfterConsent } = await newPage();
+    const server = ingest();
+    const scope = page();
+    const base = options('s_followup_0014', server, scope);
+    const none = await collect({ ...base, fetch: rateLimited(server), collectors: [navigator] });
+    expect(none).toMatchObject({ status: 'skipped', mode: 'none' });
+    scope.devicePixelRatio = 2;
+    await collectAfterConsent({ ...base, collectors: [consentCollector()], consentTier: 'T3' });
+    expect(server.payloads[0]).toMatchObject({
+      mode: 'delta',
+      planId: 'p_00000000000000ff',
+      envDigest: none.envDigest,
+    });
+  });
+
   // Review finding sdk-core-r6-2: a run that sent nothing replaced the run that did, and a page
   // that waited for another tab named the environment of the click.
   it('name the main run that sent a payload, also after a plan of none', async () => {
@@ -452,18 +484,7 @@ describe('follow-up payloads and the page nonce', () => {
     const none = await collect({
       ...base,
       scope: { ...page(), devicePixelRatio: 2 },
-      fetch: async (url: string, init?: RequestInit) =>
-        url.endsWith('/plan')
-          ? json(200, {
-              planVersion: 1,
-              planId: 'p_00000000000000ff',
-              mode: 'none',
-              reason: 'rate-limited',
-              collect: [],
-              issuedAt: '2026-12-02T00:00:00Z',
-              expiresAt: '2026-12-02T00:05:00Z',
-            })
-          : server.fetch(url, init),
+      fetch: rateLimited(server),
       collectors: [navigator],
     });
     expect(none).toMatchObject({ status: 'skipped', planId: 'p_00000000000000ff' });

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { listLength, listOf } from '../../src/core/read.js';
+import { readEnvSummary } from '../../src/core/env-summary.js';
+import { listLength, listOf, stringArray } from '../../src/core/read.js';
 
 describe('listOf', () => {
   it('reads the key from every item, without the items that have no string there', () => {
@@ -16,4 +17,28 @@ describe('listOf', () => {
       expect(listLength({ length })).toBeNull();
     },
   );
+});
+
+describe('stringArray', () => {
+  it('keeps the strings of an array', () => {
+    expect(stringArray(['ko', 1, null, 'en'])).toEqual(['ko', 'en']);
+    expect(stringArray([])).toEqual([]);
+    expect(stringArray('ko')).toBeNull();
+    expect(stringArray({ length: 1, 0: 'ko' })).toBeNull();
+  });
+
+  // Review finding sdk-env-css-r7-2: navigator.languages froze the page before any collector ran.
+  it('is null for an array no browser has', () => {
+    const endless = new Proxy([], {
+      get: (target, key) =>
+        key === 'length' ? Number.POSITIVE_INFINITY : Reflect.get(target, key),
+    });
+    const revoked = Proxy.revocable([], {});
+    revoked.revoke();
+    for (const languages of [new Array(4_294_967_295), endless, revoked.proxy]) {
+      expect(stringArray(languages)).toBeNull();
+      const summary = readEnvSummary({ navigator: { language: 'ko', languages } });
+      expect(summary.languages).toEqual(['ko']);
+    }
+  });
 });
