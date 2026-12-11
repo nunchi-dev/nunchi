@@ -275,13 +275,18 @@ describe('the CSS probes', () => {
     expect((await promise).cssProbeUrls).toEqual([CSS_URL, hit(0), hit(206)]);
   });
 
-  it('give a slow link the time that the stylesheet took', async () => {
-    const { scope, links, end } = page();
-    const { promise, done } = run(scope, { cssProbeStylesheetUrl: CSS }, withMarkup());
-    await turn(600);
-    links()[0]?.fire('load');
+  it.each([
     // A round trip later the first loads end: longer than the 400 ms that a fast link gets.
-    await turn(700);
+    ['of its own origin', 'https://api.example', 450],
+    // The browser lists none of the loads, so there is nothing to wait for but the time.
+    ['of another', 'https://demo.example', 1000],
+  ])('give a slow link the time that the stylesheet took, %s', async (_name, origin, stays) => {
+    const { scope, links, end } = page();
+    scope.location.origin = origin;
+    const { promise, done } = run(scope, { cssProbeStylesheetUrl: CSS }, withMarkup());
+    await turn(300);
+    links()[0]?.fire('load');
+    await turn(stays);
     expect(done()).toBe(false);
     end(hit(0));
     expect((await promise).cssProbeUrls).toContain(hit(0));

@@ -16,7 +16,9 @@ export const PROBE_LIMIT_MS = 5000;
 /** The CSS probes' loads count as over once none has ended for this long, at least. */
 const CSS_QUIET_MS = 400;
 /** A load takes about a round trip, as the stylesheet did: the quiet time leaves room for more. */
-const CSS_QUIET_ROUNDS = 1.5;
+const CSS_QUIET_ROUNDS = 2;
+/** A browser hardly lists what the stylesheet of another origin loads: room for all of it. */
+const CSS_UNSEEN_ROUNDS = 4;
 const CSS_POLL_MS = 50;
 /** How long after a failed image its policy violation may be reported. */
 const VIOLATION_MS = 50;
@@ -34,8 +36,9 @@ export interface ProbeReport {
   /** The resolver probe's URL, when its image was requested. */
   readonly resolverProbeUrl: string | null;
   /**
-   * The URLs that the CSS probes loaded, the stylesheet's first: one for each thing that holds in
-   * this browser, so that the list says what the probe servers learn.
+   * The URLs that the CSS probes loaded, the stylesheet's first. Each tells the probe servers one
+   * thing about the browser. They are those that the browser lists (Resource Timing), which are
+   * few when the stylesheet has another origin than the page.
    */
   readonly cssProbeUrls: readonly string[];
 }
@@ -301,7 +304,8 @@ async function loadCssProbes(
       const window = readProp(frame, 'contentWindow');
       if (window) watching.push(watchLoads(window as object, onLoad));
     }
-    const quiet = Math.max(CSS_QUIET_MS, took * CSS_QUIET_ROUNDS);
+    const seen = new URL(url).origin === readProp(readProp(scope, 'location'), 'origin');
+    const quiet = Math.max(CSS_QUIET_MS, took * (seen ? CSS_QUIET_ROUNDS : CSS_UNSEEN_ROUNDS));
     quietSince = Date.now();
     while (!limit.reached && Date.now() - quietSince < quiet) await pause(CSS_POLL_MS);
   } finally {
