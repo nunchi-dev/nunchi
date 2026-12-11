@@ -51,13 +51,18 @@ eventually() {
   exit 1
 }
 remove() {
-  compose down -v --remove-orphans >/dev/null 2>&1 || true
+  # Compose stops at a signal, whatever the shell does with it: once more then.
+  for _ in 1 2 3; do
+    if compose down -v --remove-orphans >/dev/null 2>&1; then break; fi
+  done
   docker image rm nunchi-check:local >/dev/null 2>&1 || true
 }
 end() {
   status=$?
   trap - EXIT
+  trap '' HUP INT TERM
   [ "$status" = 0 ] || compose logs --tail 100 || true
+  echo "--- removing the project"
   remove
   rm -r "$dir"
   exit "$status"
