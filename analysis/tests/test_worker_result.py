@@ -96,12 +96,42 @@ def test_the_record_holds_no_raw_value(tmp_path: Path) -> None:
     for signal_id in record.signals:
         assert SIGNALS[signal_id]["stability"] != "V"
     for signal_id in ("net.ip.intel", "storage.persistence-audit", "storage.push-endpoint"):
-        assert signal_id not in result.RECORDED_SIGNALS
+        assert signal_id not in result.RECORDED_SIGNALS and signal_id not in record.signals
     text = json.dumps({**record.as_dict(), "stored_ids": ()})
     for raw in (CHROME_WIN_UA, "203.0.113", "Asia/Seoul", VISITOR):
         assert raw not in text
     shown = repr(record)  # what a log or a traceback would hold
     assert VISITOR not in shown and (record.fingerprints["browserFP"] or "") not in shown
+
+
+def visit(number: int) -> list[dict[str, Any]]:
+    """What a browser sends, with the parts that are others at each visit."""
+    offer = (
+        f"v=0\r\no=- {7668808786588471078 + number} 2 IN IP4 127.0.0.1\r\na=ice-ufrag:V{number}\r\n"
+    )
+    return [
+        *chrome_windows_session(drop=list(result.PER_VISIT)),
+        signal("engine.timers", {"minStepMs": 0.1, "timeOrigin": 1796973467790.1 + number}),
+        signal("env.storage", {"quota": 10737418240 + 2157 * number, "usage": 2157 * number}),
+        signal("media.sdp", {"offers": [{"name": "datachannel-av", "sdp": offer}]}),
+    ]
+
+
+def test_what_is_of_one_visit_is_not_recorded(tmp_path: Path) -> None:
+    """Or each would seem to be the only one of its kind (analysis-worker-dataset-1)."""
+    records, hashes = [], []
+    for number in range(2):
+        folder = tmp_path / str(number)
+        folder.mkdir()
+        records.append(analysed(folder, visit(number)).record)
+        found = recompute(folder / "bundle").fingerprints["signals"]
+        hashes.append({name: found[name]["window"]["hash"] for name in result.PER_VISIT})
+    for name in result.PER_VISIT:
+        assert hashes[0][name] != hashes[1][name]  # no normalizer leaves it out, or it may stay
+        assert SIGNALS[name]["stability"] != "V"  # else it need not be listed
+        assert name not in result.RECORDED_SIGNALS
+    assert records[0].signals == records[1].signals and len(records[0].signals) > 10
+    assert not set(result.PER_VISIT) & set(records[0].signals)
 
 
 def test_a_failed_collector_is_told_from_a_missing_one(tmp_path: Path) -> None:

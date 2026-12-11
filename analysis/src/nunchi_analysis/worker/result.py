@@ -7,7 +7,7 @@ is not: it depends on the dataset, which the process that computes this never se
 A ``Record`` is all that the dataset keeps of a contributed session, and the visitor whom
 uniqueness compares with it: digests, never a raw value. It leaves out the signals that identify
 a visit or a visitor instead of a browser: those the registry calls volatile (addresses, round
-trips, behaviour) and those of storage.
+trips, behaviour), those of storage, and those in ``PER_VISIT``.
 """
 
 from __future__ import annotations
@@ -33,6 +33,7 @@ __all__ = [
     "ANOMALIES_PART",
     "FINGERPRINTS",
     "PARTS_OF",
+    "PER_VISIT",
     "RECORDED_SIGNALS",
     "UNIQUENESS_PART",
     "Analysis",
@@ -47,11 +48,20 @@ UNIQUENESS_PART: Final = "index/uniqueness.json"
 
 FINGERPRINTS: Final = ("browserFP", "deviceFP", "networkFP")
 
+PER_VISIT: Final[Mapping[str, str]] = {
+    "engine.timers": "the time at which the page began to load, and how long its frames took",
+    "env.storage": "how many bytes the site has stored in the browser, which grow with each visit",
+    "media.sdp": "offers of a connection, each with a random id, credentials and a key of its own",
+}
+"""Signals that the registry has as stable, though part of their values is another one at each
+visit by its nature, and no normalizer of the latest suite leaves that part out.
+analysis/docs/worker.md ("Signals that are left out") has the experiment that found them."""
+
 RECORDED_SIGNALS: Final = tuple(
     sorted(
         signal_id
         for signal_id, meta in SIGNALS.items()
-        if meta["stability"] != "V" and meta["category"] != "storage"
+        if meta["stability"] != "V" and meta["category"] != "storage" and signal_id not in PER_VISIT
     )
 )
 """The signals a record holds."""
