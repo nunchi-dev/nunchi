@@ -35,14 +35,19 @@ type attributor struct {
 	// addresses) could otherwise flush every visitor's entries out of recent.
 	sources     map[string]int
 	maxPerNonce int
+	// held counts the requests that pending holds, of all sources together: at most maxHeld.
+	held, maxHeld int
 }
 
 // Bounds of the attribution tables.
 const (
-	maxPendingSources  = 8192
-	maxRecentSources   = 16384
-	maxSourcesPerIP    = 64 // per IPv4 /24 or IPv6 /64
-	maxPendingPerKey   = 32
+	maxPendingSources = 8192
+	maxRecentSources  = 16384
+	maxSourcesPerIP   = 64 // per IPv4 /24 or IPv6 /48
+	maxPendingPerKey  = 32
+	// maxHeldRequests bounds the memory of pending: a request takes about 5 KB at most, and
+	// maxPendingSources sources of maxPendingPerKey requests would take over a gigabyte.
+	maxHeldRequests    = 16384
 	maxSourcesPerNonce = 16
 )
 
@@ -78,6 +83,7 @@ func newAttributorLimits(hold, window time.Duration, pending, recent, perIP, per
 		recent:      probe.NewBounded[string, netip.Prefix, recentAuth](recent, perIP),
 		sources:     map[string]int{},
 		maxPerNonce: maxSourcesPerNonce,
+		maxHeld:     maxHeldRequests,
 	}
 }
 
@@ -99,7 +105,7 @@ func unattributed(list []pendingTx) []emission {
 }
 
 // packet registers a request received from key (probe address and source address; group is the
-// source's /24 or /64) and returns the records that can be emitted now.
+// source's /24 or /48) and returns the records that can be emitted now.
 func (a *attributor) packet(key string, group netip.Prefix, tx Transaction, now time.Time) []emission {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -108,15 +114,39 @@ func (a *attributor) packet(key string, group netip.Prefix, tx Transaction, now 
 	}
 	list, _ := a.pending.Get(key)
 	list = append(list, pendingTx{tx: tx, at: now, deadline: now.Add(a.hold)})
+	a.held++
 	var out []emission
 	if len(list) > a.maxPerKey {
 		out = append(out, emission{tx: list[0].tx, at: list[0].at})
 		list = slices.Clone(list[1:])
+		a.held--
 	}
 	for _, evicted := range a.pending.Add(key, group, list) {
 		out = append(out, unattributed(evicted)...)
+		a.held -= len(evicted)
+	}
+	for a.held > a.maxHeld {
+		out = append(out, unattributed(a.oldest())...)
 	}
 	return out
+}
+
+// oldest takes the requests of the source that has waited longest.
+func (a *attributor) oldest() (list []pendingTx) {
+	a.pending.Range(func(key string, l []pendingTx) bool {
+		list = l
+		a.pending.Delete(key)
+		return false
+	})
+	a.held -= len(list)
+	return list
+}
+
+// claim takes the requests that wait for an authentication from key.
+func (a *attributor) claim(key string) []pendingTx {
+	list, _ := a.pending.Delete(key)
+	a.held -= len(list)
+	return list
 }
 
 // verified records a successful TURN authentication from key and returns the pending requests
@@ -127,8 +157,7 @@ func (a *attributor) verified(key string, group netip.Prefix, nonce, username st
 	defer a.mu.Unlock()
 	old, had := a.recent.Get(key)
 	if !(had && old.nonce == nonce) && a.sources[nonce] >= a.maxPerNonce {
-		list, _ := a.pending.Delete(key)
-		return unattributed(list)
+		return unattributed(a.claim(key))
 	}
 	if had {
 		a.recent.Delete(key) // re-added as the newest entry
@@ -138,7 +167,7 @@ func (a *attributor) verified(key string, group netip.Prefix, nonce, username st
 		a.forget(evicted.nonce)
 	}
 	a.sources[nonce]++
-	list, _ := a.pending.Delete(key)
+	list := a.claim(key)
 	out := make([]emission, 0, len(list))
 	for _, p := range list {
 		out = append(out, emission{nonce: nonce, tx: attributeTo(p.tx, username), at: p.at})
@@ -157,6 +186,7 @@ func (a *attributor) expire(now time.Time) []emission {
 		for ; i < len(list) && !now.Before(list[i].deadline); i++ {
 			out = append(out, emission{tx: list[i].tx, at: list[i].at})
 		}
+		a.held -= i
 		if i == len(list) {
 			a.pending.Delete(key)
 		} else if i > 0 {
@@ -193,5 +223,6 @@ func (a *attributor) drain() []emission {
 		a.pending.Delete(key)
 		return true
 	})
+	a.held = 0
 	return out
 }

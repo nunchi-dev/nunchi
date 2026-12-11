@@ -95,7 +95,7 @@ export interface CollectionPlan {
   readonly expiresAt: string;
   /** How long one tab may hold the cross-tab collection lock. */
   readonly lockTtlMs?: number;
-  /** Present when the plan collects `media.ice` or `net.dns.resolver`. */
+  /** Parameters of the probes that the page fires; absent when there are none. */
   readonly probes?: ProbeParameters;
 }
 

@@ -39,7 +39,7 @@
     "probes": {
       "type": "object",
       "additionalProperties": false,
-      "description": "Probe parameters the server derives from the plan request's page nonce; present when the plan collects media.ice or net.dns.resolver (docs/specs/dedup.md, Probe parameters). The SDK never builds probe names or credentials itself.",
+      "description": "Parameters of the active probes that the server runs, derived from the plan request's page nonce: iceServers when the plan collects media.ice, and resolverProbeUrl and cssProbeStylesheetUrl when its mode is full. A plan that would carry none of them has no probes member (docs/specs/dedup.md, Probe parameters). The SDK never builds probe names or credentials itself.",
       "properties": {
         "iceServers": {
           "type": "array",

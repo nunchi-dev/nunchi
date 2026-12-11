@@ -189,8 +189,8 @@ func TestStoreFailureAtAdmissionLeavesAMark(t *testing.T) {
 	}
 }
 
-// markTriesOver waits until no mark waits for another try, and returns how many tries failed of
-// the failures st was given.
+// markTriesOver waits until a mark, which is first tried once the query is answered, is tried no
+// more, and returns how many tries failed of the failures st was given.
 func (f *seriesFixture) markTriesOver(t *testing.T, st *flakyStore, failures int32) int32 {
 	t.Helper()
 	m := f.srvs[0].refused
@@ -199,11 +199,12 @@ func (f *seriesFixture) markTriesOver(t *testing.T, st *flakyStore, failures int
 		_, claimed := m.nonces.Get(f.nonce)
 		waiting := m.waiting
 		m.mu.Unlock()
-		if !claimed && waiting == 0 {
-			return failures - st.failMarks.Load()
+		tries := failures - st.failMarks.Load()
+		if tries > 0 && !claimed && waiting == 0 {
+			return tries
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("claimed %v, %d marks waiting", claimed, waiting)
+			t.Fatalf("%d tries, claimed %v, %d marks waiting", tries, claimed, waiting)
 		}
 	}
 }

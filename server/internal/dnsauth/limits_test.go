@@ -69,18 +69,7 @@ func TestNonceBudgetBoundsStoredEvidence(t *testing.T) {
 	if answered != 192 {
 		t.Fatalf("answered %d of 192 queries: the budget must limit records, not answers", answered)
 	}
-	// Each query is recorded (or dropped) after its answer: wait until all 192 are accounted for.
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	accounted := func() bool {
-		_, dropped := f.srv.Dropped()
-		records, _ := split(f.rec.ByNonce(f.nonce))
-		return uint64(len(records))+dropped >= 192
-	}
-	if err := f.rec.WaitFor(ctx, accounted); err != nil {
-		_, dropped := f.srv.Dropped()
-		t.Fatalf("%d recorded and %d dropped of 192", len(f.rec.ByNonce(f.nonce)), dropped)
-	}
+	// Each query was recorded, or dropped, before its answer.
 	obs, marks := split(f.rec.ByNonce(f.nonce))
 	stored := 0
 	for _, o := range obs {
@@ -197,6 +186,7 @@ func TestAcceptErrorsDoNotStopTheZone(t *testing.T) {
 		}
 		m := new(dns.Msg)
 		m.SetQuestion(zone+".", dns.TypeSOA)
+		padded(200)(m) // its answer is no longer
 		r, _, err := (&dns.Client{Net: network, Timeout: 3 * time.Second}).Exchange(m, addr)
 		if err != nil || len(r.Answer) != 1 {
 			t.Fatalf("%s SOA after an accept error: %v %v", network, r, err)
@@ -209,7 +199,7 @@ func TestTCPConnectionLimit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	serve(t, Config{MaxTCPConns: 2}, probe.NewMemoryRecorder(), ln)
+	serve(t, Config{MaxTCPConns: 2, MaxTCPPerNetwork: 2}, probe.NewMemoryRecorder(), ln)
 	soa := new(dns.Msg)
 	soa.SetQuestion(zone+".", dns.TypeSOA)
 	var held []*dns.Conn
@@ -289,21 +279,76 @@ func TestConsumedAndExpiredNoncesAddNoEvidence(t *testing.T) {
 	}
 }
 
-// slowWriter takes its time to store an observation, like a loaded store.
+// slowWriter takes its time to store a query, like a loaded store, and stores nothing for a caller
+// that has stopped waiting.
 type slowWriter struct {
 	*probe.MemoryRecorder
 	delay time.Duration
 }
 
-func (s *slowWriter) ObserveNonce(ctx context.Context, nonce string, obs store.Observation) error {
-	time.Sleep(s.delay)
-	return s.MemoryRecorder.ObserveNonce(ctx, nonce, obs)
+func (s *slowWriter) ObserveNonceSeries(ctx context.Context, nonce string, obs store.Observation, series, distinct string, maxDistinct int) error {
+	if recordType(obs) == "query" {
+		select {
+		case <-time.After(s.delay):
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	return s.MemoryRecorder.ObserveNonceSeries(ctx, nonce, obs, series, distinct, maxDistinct)
 }
 
-// A probe answer goes out before its observation is stored: a slow store write does not make
-// resolvers wait (and retry, which would add duplicate records).
-func TestProbeAnswerDoesNotWaitForTheStoreWrite(t *testing.T) {
-	rec := &slowWriter{MemoryRecorder: probe.NewMemoryRecorder(), delay: 1500 * time.Millisecond}
+// The answer to a query brings the page's fetch, so the query is stored before it is answered: with
+// the store busy, the fetch used to be numbered first, and the report and the analysis, for which
+// a probe's first record must be a query, lost the visitor's resolver. The fetch may reach another
+// instance than the query.
+func TestAFetchIsNumberedAfterItsQuery(t *testing.T) {
+	for _, network := range []string{"udp", "tcp"} {
+		t.Run(network, func(t *testing.T) {
+			rec := &slowWriter{MemoryRecorder: probe.NewMemoryRecorder(), delay: 200 * time.Millisecond}
+			nonce := store.NewID("n")
+			rec.AddNonce(nonce, "sid")
+			ln, err := net.Listen("tcp4", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			srv, addr := serve(t, Config{Instance: "ns1"}, rec, ln)
+			if network == "tcp" {
+				addr = ln.Addr().String()
+			}
+			front, err := New(Config{Instance: "front", Zone: zone, Key: testKey}, rec)
+			if err != nil {
+				t.Fatal(err)
+			}
+			host, _ := srv.ProbeHost(nonce)
+			m := new(dns.Msg)
+			m.SetQuestion(host+".", dns.TypeA)
+			if r, _, err := (&dns.Client{Net: network, Timeout: 2 * time.Second}).Exchange(m, addr); err != nil || len(r.Answer) != 1 {
+				t.Fatalf("probe answer: %v %v", r, err)
+			}
+			req := httptest.NewRequest(http.MethodGet, "http://x"+front.FetchTarget(nonce), nil)
+			req.Host = host
+			w := httptest.NewRecorder()
+			front.FetchHandler().ServeHTTP(w, req)
+			if w.Code != http.StatusOK {
+				t.Fatalf("fetch: %d", w.Code)
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			if err := rec.WaitFor(ctx, func() bool { return len(rec.ByNonce(nonce)) == 2 }); err != nil {
+				t.Fatalf("%d records, want 2", len(rec.ByNonce(nonce)))
+			}
+			obs := rec.ByNonce(nonce)
+			if q, f := data[Query](t, obs[0]), data[Fetch](t, obs[1]); q.Type != "query" || q.Seq != 1 || f.Type != "fetch" || f.Seq != 2 {
+				t.Fatalf("a %s is number %d, and a %s number %d", q.Type, q.Seq, f.Type, f.Seq)
+			}
+		})
+	}
+}
+
+// A store that does not take a query in time holds its answer up no longer than that, and the probe
+// is marked.
+func TestAnswerWithoutTheStore(t *testing.T) {
+	rec := &slowWriter{MemoryRecorder: probe.NewMemoryRecorder(), delay: time.Hour}
 	nonce := store.NewID("n")
 	rec.AddNonce(nonce, "sid")
 	srv, udp := serve(t, Config{}, rec, nil)
@@ -311,17 +356,17 @@ func TestProbeAnswerDoesNotWaitForTheStoreWrite(t *testing.T) {
 	m := new(dns.Msg)
 	m.SetQuestion(host+".", dns.TypeA)
 	start := time.Now()
-	r, _, err := (&dns.Client{Timeout: 2 * time.Second}).Exchange(m, udp)
+	r, _, err := (&dns.Client{Timeout: 5 * time.Second}).Exchange(m, udp)
 	if err != nil || len(r.Answer) != 1 {
 		t.Fatalf("probe answer: %v %v", r, err)
 	}
-	if d := time.Since(start); d > 750*time.Millisecond {
-		t.Fatalf("answered after %v, behind the store write", d)
+	if d := time.Since(start); d > 2*time.Second {
+		t.Fatalf("answered after %v", d)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	if err := rec.WaitFor(ctx, func() bool { return len(rec.ByNonce(nonce)) == 1 }); err != nil {
-		t.Fatal("query not recorded after the answer")
+	if err := rec.WaitFor(ctx, func() bool { return len(rec.ByNonce(nonce)) == 1 }); err != nil || recordType(rec.ByNonce(nonce)[0]) != "refused" {
+		t.Fatalf("records %+v, want a refusal mark", rec.ByNonce(nonce))
 	}
 }
 
@@ -501,28 +546,37 @@ func TestFetchRecordsStayUnderTheStoreLimit(t *testing.T) {
 // the query, so a query that waited behind a slow store looked later than it was. W3's store
 // judges by that time whether a nonce that closed in between still takes the record.
 func TestQueryTimeIsItsArrival(t *testing.T) {
-	rec := &slowWriter{MemoryRecorder: probe.NewMemoryRecorder(), delay: time.Second}
+	rec := &slowWriter{MemoryRecorder: probe.NewMemoryRecorder(), delay: 800 * time.Millisecond}
 	nonce := store.NewID("n")
 	rec.AddNonce(nonce, "sid")
 	srv, udp := serve(t, Config{Workers: 1}, rec, nil)
 	host, _ := srv.ProbeHost(nonce)
+	conn, err := net.Dial("udp", udp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
 	ask := func(qtype uint16) time.Time {
 		m := new(dns.Msg)
 		m.SetQuestion(host+".", qtype)
+		b, err := m.Pack()
+		if err != nil {
+			t.Fatal(err)
+		}
 		sent := time.Now()
-		if _, _, err := (&dns.Client{Timeout: 3 * time.Second}).Exchange(m, udp); err != nil {
+		if _, err := conn.Write(b); err != nil {
 			t.Fatal(err)
 		}
 		return sent
 	}
-	ask(dns.TypeA)            // its store write keeps the only worker busy for a second
+	ask(dns.TypeA)            // its store write keeps the only worker busy
 	sent := ask(dns.TypeAAAA) // waits for that worker
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	if err := rec.WaitFor(ctx, func() bool { return len(rec.ByNonce(nonce)) == 2 }); err != nil {
 		t.Fatal("queries not recorded")
 	}
-	if late := rec.ByNonce(nonce)[1].At.Sub(sent); late > 500*time.Millisecond {
+	if late := rec.ByNonce(nonce)[1].At.Sub(sent); late > 400*time.Millisecond {
 		t.Fatalf("the second query is recorded %v after it was sent", late)
 	}
 }

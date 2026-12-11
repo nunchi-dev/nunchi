@@ -21,6 +21,7 @@ __pycache__/
 *.pcap
 *.pcapng
 /evidence/
+nunchi-data/
 !repro/fixtures/**
 
 # Local environment

@@ -4,13 +4,16 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/json"
+	"errors"
 	"io"
 	"net"
 	"net/http"
 	"net/netip"
+	"os"
 	"slices"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -75,6 +78,15 @@ func start(t *testing.T, opts ...func(*front.Config)) *env {
 		srv.Shutdown(sctx)
 	})
 	return &env{st: st, svc: svc, addr: tlsLn.Addr().String(), plain: plainLn.Addr().String()}
+}
+
+func selfSigned(t *testing.T) tls.Certificate {
+	t.Helper()
+	cert, err := front.SelfSigned([]string{"127.0.0.1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return cert
 }
 
 func get(t *testing.T, c *http.Client, url string) (*http.Response, []byte) {
@@ -317,6 +329,166 @@ func TestConnectionsAreAdmitted(t *testing.T) {
 	}
 	if recorded.Load() != 5 || done.Load() != 5 {
 		t.Errorf("%d recorded, %d ended after the refusals", recorded.Load(), done.Load())
+	}
+}
+
+// Nothing is recorded of a connection whose server name says so, and it is served as any other.
+func TestUnrecordedConnections(t *testing.T) {
+	var opened, captured atomic.Int64
+	e := start(t, func(c *front.Config) {
+		c.Unrecorded = func(name string) bool { return name == "lab.example" }
+		c.IPIntel = fakeIntel{}
+		onOpen := c.OnOpen
+		c.OnOpen = func(id string) { opened.Add(1); onOpen(id) }
+		c.AdmitCapture = func(context.Context, string, string, int) bool { captured.Add(1); return true }
+	})
+	for _, proto := range []string{"h2", "http/1.1"} {
+		for _, name := range []string{"lab.example", "other.example", ""} {
+			before := captured.Load()
+			tr := &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true, ServerName: name, NextProtos: []string{proto}}, ForceAttemptHTTP2: proto == "h2"}
+			resp, body := get(t, &http.Client{Transport: tr, Timeout: 10 * time.Second}, "https://"+e.addr+"/whoami")
+			fields := strings.Fields(string(body))
+			tr.CloseIdleConnections()
+			if resp.StatusCode != http.StatusOK || len(fields) != 3 || !strings.HasPrefix(fields[1], "c_") {
+				t.Fatalf("%s to %q: %d %s", proto, name, resp.StatusCode, body)
+			}
+			rec, ok, err := e.st.ConnRecord(context.Background(), fields[1])
+			if want := name != "lab.example"; err != nil || ok != want || (captured.Load() > before) != want || (len(rec.Observations) > 0) != want {
+				t.Errorf("%s to %q is recorded: %v, %v, %+v", proto, name, ok, err, rec)
+			}
+		}
+	}
+	if opened.Load() != 6 {
+		t.Errorf("%d connections", opened.Load())
+	}
+}
+
+// failingOpen is a store that takes no record of a connection.
+type failingOpen struct{ store.Recorder }
+
+func (failingOpen) OpenConn(context.Context, store.Conn) error { return errors.New("store full") }
+
+// A connection of which the store takes no record is served all the same: a visitor's deletion may
+// come on it. Nothing else of it is recorded.
+func TestConnectionsThatCannotBeRecorded(t *testing.T) {
+	var captured atomic.Int64
+	e := start(t, func(c *front.Config) {
+		c.Recorder = failingOpen{c.Recorder}
+		c.IPIntel = fakeIntel{}
+		c.AdmitCapture = func(context.Context, string, string, int) bool { captured.Add(1); return true }
+	})
+	tr := &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}, ForceAttemptHTTP2: true}
+	defer tr.CloseIdleConnections()
+	for _, url := range []string{"https://" + e.addr, "http://" + e.plain} {
+		resp, body := get(t, &http.Client{Transport: tr, Timeout: 10 * time.Second}, url+"/whoami")
+		fields := strings.Fields(string(body))
+		if resp.StatusCode != http.StatusOK || len(fields) != 3 {
+			t.Fatalf("%s: %d %s", url, resp.StatusCode, body)
+		}
+		if rec, ok, err := e.st.ConnRecord(context.Background(), fields[1]); ok || err != nil || captured.Load() != 0 {
+			t.Errorf("%s is recorded: %+v, %v", url, rec, err)
+		}
+	}
+}
+
+// A shutdown ends the connections without a request, over both protocols, and does not wait until
+// they are idle for long enough.
+func TestShutdownEndsIdleConnections(t *testing.T) {
+	srv, err := front.New(front.Config{
+		TLSConfig: &tls.Config{Certificates: []tls.Certificate{selfSigned(t)}},
+		Handler:   http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, r.Proto) }),
+		Recorder:  store.New(store.NewMemoryBackend(nil), store.NewMemoryBlobs(), store.Options{}),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	go srv.ServeTLS(ctx, ln)
+	for i, tr := range []*http.Transport{
+		{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}, ForceAttemptHTTP2: true},
+		{TLSClientConfig: &tls.Config{InsecureSkipVerify: true, NextProtos: []string{"http/1.1"}}, TLSNextProto: map[string]func(string, *tls.Conn) http.RoundTripper{}},
+	} {
+		defer tr.CloseIdleConnections()
+		if resp, _ := get(t, &http.Client{Transport: tr, Timeout: 10 * time.Second}, "https://"+ln.Addr().String()+"/"); resp.ProtoMajor != 2-i {
+			t.Fatalf("protocol %s", resp.Proto)
+		}
+	}
+	cancel()
+	sctx, scancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer scancel()
+	start := time.Now()
+	if err := srv.Shutdown(sctx); err != nil {
+		t.Fatalf("after %v: %v", time.Since(start), err)
+	}
+	t.Logf("shut down in %v", time.Since(start))
+}
+
+// exhausted is a listener that has no file for its first connections.
+type exhausted struct {
+	net.Listener
+	left atomic.Int64
+}
+
+func (l *exhausted) Accept() (net.Conn, error) {
+	if l.left.Add(-1) >= 0 {
+		return nil, &net.OpError{Op: "accept", Net: "tcp", Err: os.NewSyscallError("accept4", syscall.EMFILE)}
+	}
+	return l.Listener.Accept()
+}
+
+// A process that runs out of files for a moment, as in a flood, goes on accepting after it: the
+// end of a listener ends the server.
+func TestAcceptOutlivesAFlood(t *testing.T) {
+	srv, err := front.New(front.Config{
+		TLSConfig: &tls.Config{Certificates: []tls.Certificate{selfSigned(t)}},
+		Handler:   http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, "ok") }),
+		Recorder:  store.New(store.NewMemoryBackend(nil), store.NewMemoryBlobs(), store.Options{}),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ex := &exhausted{Listener: ln}
+	ex.left.Store(3)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- srv.ServeTLS(ctx, ex) }()
+	tr := &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}, ForceAttemptHTTP2: true}
+	defer tr.CloseIdleConnections()
+	if resp, _ := get(t, &http.Client{Transport: tr, Timeout: 10 * time.Second}, "https://"+ln.Addr().String()+"/"); resp.StatusCode != http.StatusOK {
+		t.Errorf("status %d", resp.StatusCode)
+	}
+	cancel()
+	if err := <-done; err != nil {
+		t.Errorf("ServeTLS = %v", err)
+	}
+	sctx, scancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer scancel()
+	srv.Shutdown(sctx)
+}
+
+// What bounds a request over HTTP/1.1 bounds one over HTTP/2: a head over 64 KiB is refused.
+func TestLimitsHoldOverHTTP2(t *testing.T) {
+	e := start(t)
+	tr := &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}, ForceAttemptHTTP2: true}
+	defer tr.CloseIdleConnections()
+	req, _ := http.NewRequest(http.MethodGet, "https://"+e.addr+"/whoami", nil)
+	for i := range 20 {
+		req.Header.Set("X-Fill-"+string(rune('a'+i)), strings.Repeat("x", 6<<10))
+	}
+	resp, err := (&http.Client{Transport: tr, Timeout: 10 * time.Second}).Do(req)
+	if err == nil {
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusRequestHeaderFieldsTooLarge {
+			t.Errorf("a head of 120 KiB: %d", resp.StatusCode)
+		}
 	}
 }
 

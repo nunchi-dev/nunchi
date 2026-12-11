@@ -107,7 +107,7 @@ func TestClosedConnectionIsForgotten(t *testing.T) {
 	h := newHarness(t, nil)
 	id := h.openConn(0x0a0a)
 	first := h.session()
-	if !h.svc.bound[id][first.SID] {
+	if !h.svc.bound[id][first.SID].bound {
 		t.Error("an open connection's binding is not remembered")
 	}
 	for range maxTrackedSessions + 10 {

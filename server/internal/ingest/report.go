@@ -64,6 +64,8 @@ type evidenceView struct {
 	hasClient bool                     // whether there is a client record at all
 	skipped   map[string]string        // signal → skip reason of the latest segment that skipped it
 	dropped   map[string]int64         // network/dropped.json: kind → observations refused past a budget
+	onlyHTTP3 bool                     // whether every connection of network/connections.jsonl is one over HTTP/3
+	refused   bool                     // whether one over TCP lacks captures that its budgets refused
 }
 
 func (s *Service) readFile(ctx context.Context, m *contract.BundleManifest, path string) ([]byte, bool, error) {
@@ -114,6 +116,11 @@ func (s *Service) evidence(ctx context.Context, m *contract.BundleManifest) (*ev
 			ev.dropped = doc.Observations
 		}
 	}
+	if data, ok, err := s.readFile(ctx, m, "network/connections.jsonl"); err != nil {
+		return nil, err
+	} else if ok {
+		ev.onlyHTTP3, ev.refused = readConnections(data)
+	}
 	if data, ok, err := s.readFile(ctx, m, "client/signals.jsonl"); err != nil {
 		return nil, err
 	} else if ok {
@@ -146,6 +153,30 @@ func (s *Service) evidence(ctx context.Context, m *contract.BundleManifest) (*ev
 	}
 	return ev, nil
 }
+
+// readConnections reads a list of connections (network/connections.jsonl): whether it has some and
+// none over TCP, and whether one over TCP lacks captures, which the budgets refused.
+func readConnections(data []byte) (onlyHTTP3, refused bool) {
+	some, tcp := false, false
+	for line := range bytes.Lines(data) {
+		var c struct {
+			Transport string `json:"transport"`
+			Dropped   int64  `json:"dropped"`
+		}
+		if json.Unmarshal(line, &c) != nil {
+			return false, false
+		}
+		some = true
+		if c.Transport != "quic" {
+			tcp = true
+			refused = refused || c.Dropped > 0
+		}
+	}
+	return some && !tcp, refused
+}
+
+// captureRefused is why a value is missing whose capture the budgets refused.
+const captureRefused = "the connection's captures were not stored: its network's capture budget was spent"
 
 // clientRaw returns what is shown of a signal's raw value, and whether a record exists; a failed
 // record gives its error.
@@ -306,6 +337,10 @@ func tlsValue(ev *evidenceView) object {
 			return missingValue("unavailable", "the TLS ClientHello could not be parsed; its bytes are kept in the bundle", signal)
 		case hasFile(ev.manifest, "network/tls-clienthello"): // its record is over MaxConnEntryBytes
 			return missingValue("unavailable", "the TLS ClientHello is too large to show; its bytes are kept in the bundle", signal)
+		case ev.onlyHTTP3:
+			return missingValue("unavailable", "the visit came over HTTP/3, whose TLS handshake is not shown here", signal)
+		case ev.refused:
+			return missingValue("unavailable", captureRefused, signal)
 		}
 		return missingValue("unavailable", "no TLS ClientHello was recorded", signal)
 	}
@@ -343,6 +378,12 @@ func http2Value(ev *evidenceView) object {
 	if v := ev.derived["akamaiH2"]; v != "" {
 		return okValue(object{"akamai": v, "family": nil}, signal)
 	}
+	if ev.onlyHTTP3 {
+		return missingValue("unavailable", "the visit came over HTTP/3, not over HTTP/2", signal)
+	}
+	if ev.refused {
+		return missingValue("unavailable", captureRefused, signal)
+	}
 	return missingValue("unavailable", "no HTTP/2 connection", signal)
 }
 
@@ -351,6 +392,12 @@ func tcpValue(ev *evidenceView) object {
 	raw := ev.records[signal]
 	ttl, hasTTL := num(raw, "ttl")
 	if raw == nil || !hasTTL {
+		if ev.onlyHTTP3 {
+			return missingValue("unavailable", "the visit came over HTTP/3, which does not use TCP", signal)
+		}
+		if ev.refused {
+			return missingValue("unavailable", captureRefused, signal)
+		}
 		return missingValue("unavailable", "no TCP SYN observed (behind a load balancer, or SYN capture off)", signal)
 	}
 	initial := 255
@@ -482,7 +529,7 @@ var mdnsName = regexp.MustCompile(`(?i)^[0-9a-f-]+\.local$`)
 func webrtcValue(ev *evidenceView) object {
 	const signal = "media.ice"
 	raw, rec, hasClient := ev.clientRaw(signal)
-	var public, httpIP netip.Addr
+	var reflexive, probed []netip.Addr // of its candidates, and of its requests to the STUN probe
 	local := "none"
 	if hasClient && rec.OK {
 		for _, c := range list(raw, "candidates") {
@@ -491,8 +538,8 @@ func webrtcValue(ev *evidenceView) object {
 			kind, _ := str(cand, "type")
 			addr, isIP := hostOf(address)
 			switch {
-			case kind == "srflx" && isIP && !public.IsValid():
-				public = addr
+			case kind == "srflx" && isIP:
+				reflexive = append(reflexive, addr)
 			case kind == "host" && mdnsName.MatchString(address) && local == "none":
 				local = "mdns"
 			case kind == "host" && isIP && (addr.IsPrivate() || addr.IsLinkLocalUnicast()):
@@ -502,26 +549,38 @@ func webrtcValue(ev *evidenceView) object {
 	}
 	for _, o := range list(ev.records[signal], "observations") {
 		obs, _ := o.(map[string]any)
-		if client, _ := str(obs, "client"); !public.IsValid() {
-			if addr, isIP := hostOf(client); isIP {
-				public = addr
-			}
+		client, _ := str(obs, "client")
+		if addr, isIP := hostOf(client); isIP {
+			probed = append(probed, addr)
 		}
 	}
-	if !public.IsValid() && local == "none" {
+	if len(reflexive)+len(probed) == 0 && local == "none" {
 		if !hasClient {
 			return ev.absence(signal)
 		}
 		return missingValue("blocked", "The browser gathered no ICE candidates.", signal)
 	}
-	if ip, has := str(ev.records[ipintel.Signal], "ip"); has {
-		httpIP, _ = hostOf(ip)
-	}
 	value := object{"publicIp": nil, "matchesHttpIp": nil, "localCandidates": local}
-	if public.IsValid() {
-		value["publicIp"] = public.String()
-		if httpIP.IsValid() {
-			value["matchesHttpIp"] = public == httpIP
+	if all := slices.Concat(reflexive, probed); len(all) > 0 {
+		value["publicIp"] = all[0].String()
+	}
+	ip, _ := str(ev.records[ipintel.Signal], "ip")
+	httpIP, ok := hostOf(ip)
+	if !ok {
+		return okValue(value, signal)
+	}
+	// An address is compared with one of its own family only: a visitor with both reaches the page
+	// over one and the probe over the other, without anything in between.
+	otherFamily := func(addr netip.Addr) bool { return addr.Is4() != httpIP.Is4() }
+	same := slices.DeleteFunc(reflexive, otherFamily)
+	if len(same) == 0 {
+		same = slices.DeleteFunc(probed, otherFamily)
+	}
+	if len(same) > 0 {
+		matches := slices.Contains(same, httpIP)
+		value["publicIp"], value["matchesHttpIp"] = same[0].String(), matches
+		if matches {
+			value["publicIp"] = httpIP.String()
 		}
 	}
 	return okValue(value, signal)

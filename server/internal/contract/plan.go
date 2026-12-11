@@ -38,14 +38,16 @@ type CollectionPlan struct {
 	IssuedAt    string   `json:"issuedAt"`
 	ExpiresAt   string   `json:"expiresAt"`
 	LockTTLMs   int      `json:"lockTtlMs,omitempty"`
-	// Probes is set when the plan collects media.ice or net.dns.resolver.
+	// Probes is nil when the plan carries no probe parameters.
 	Probes *ProbeParameters `json:"probes,omitempty"`
 }
 
 // ProbeParameters are the probe values the server derives from the plan request's page nonce
-// (docs/specs/dedup.md, "Probe parameters"). CSSProbeStylesheetURL is a path relative to the URL of
-// the plan request, without a leading slash ("cp/<nonce>-<tag>/<version>/s.css"): the SDK resolves it
-// against that URL, so it works behind any host or path prefix. The other values are used as given.
+// (docs/specs/dedup.md, "Probe parameters"): ICEServers when the plan collects media.ice, the
+// others when its mode is full, and each only when the server runs the probe.
+// CSSProbeStylesheetURL is a path relative to the URL of the plan request, without a leading slash
+// ("cp/<nonce>-<tag>/<version>/s.css"): the SDK resolves it against that URL, so it works behind
+// any host or path prefix. The other values are used as given.
 type ProbeParameters struct {
 	ICEServers            []ICEServer `json:"iceServers,omitempty"`
 	ResolverProbeURL      string      `json:"resolverProbeUrl,omitempty"`

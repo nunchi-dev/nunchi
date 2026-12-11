@@ -221,9 +221,12 @@ type Frame struct {
 	Length int `json:"length,omitempty"`
 }
 
-type cryptoChunk struct {
-	offset uint64
-	data   []byte
+// frame is a frame as it is parsed.
+type frame struct {
+	typ    string
+	length int    // of PADDING and CRYPTO
+	offset uint64 // of CRYPTO
+	data   []byte // of CRYPTO, not a copy
 }
 
 // maxCryptoOffset bounds the end of a CRYPTO frame in a client Initial. TLS handshake messages are
@@ -231,62 +234,82 @@ type cryptoChunk struct {
 // bound also keeps every recorded offset below 2^53, which canonical JSON writes exactly.
 const maxCryptoOffset = 1 << 32
 
-var errCryptoOffset = errors.New("quiccap: CRYPTO frame beyond any ClientHello")
+// maxFrames bounds the frames of a packet. A browser that chops its ClientHello up (Chromium does)
+// sends a few dozen.
+const maxFrames = 256
 
-// parseFrames walks the frames allowed in a client Initial packet. It stops at the first frame
-// type that may not appear there, and at CRYPTO frames past maxCryptoOffset.
-func parseFrames(p []byte) ([]Frame, []cryptoChunk, error) {
-	var frames []Frame
-	var chunks []cryptoChunk
-	for len(p) > 0 {
+var (
+	errCryptoOffset = errors.New("quiccap: CRYPTO frame beyond any ClientHello")
+	errFrames       = errors.New("quiccap: too many frames in a packet")
+	errFrame        = errors.New("quiccap: unexpected frame in Initial packet")
+)
+
+// eachFrame calls do with the frames allowed in a client Initial packet. It stops at the first
+// frame type that may not appear there, at CRYPTO frames past maxCryptoOffset, and after maxFrames.
+//
+// Anyone can make a packet that opens, with a forged address: its keys come from a public salt. So
+// each turn takes the frame's type off p before it looks at the frame, whatever that is.
+func eachFrame(p []byte, do func(frame)) error {
+	for count := 0; len(p) > 0; count++ {
+		if count == maxFrames {
+			return errFrames
+		}
 		t, n, err := readVarint(p)
 		if err != nil {
-			return frames, chunks, err
+			return err
 		}
+		p = p[n:]
 		switch t {
-		case 0x00: // PADDING
+		case 0x00: // PADDING, whose type can take more than a byte too
 			i := 0
 			for i < len(p) && p[i] == 0 {
 				i++
 			}
-			frames = append(frames, Frame{Type: "padding", Length: i})
 			p = p[i:]
+			do(frame{typ: "padding", length: n + i})
 		case 0x01: // PING
-			frames = append(frames, Frame{Type: "ping"})
-			p = p[n:]
+			do(frame{typ: "ping"})
 		case 0x02, 0x03: // ACK, ACK_ECN
-			rest, err := skipAck(p[n:], t == 0x03)
-			if err != nil {
-				return frames, chunks, err
+			if p, err = skipAck(p, t == 0x03); err != nil {
+				return err
 			}
-			frames = append(frames, Frame{Type: "ack"})
-			p = rest
+			do(frame{typ: "ack"})
 		case 0x06: // CRYPTO
-			q := p[n:]
-			off, l1, err := readVarint(q)
+			off, l1, err := readVarint(p)
 			if err != nil {
-				return frames, chunks, err
+				return err
 			}
-			length, l2, err := readVarint(q[l1:])
-			if err != nil || uint64(len(q)-l1-l2) < length {
-				return frames, chunks, errShort
+			length, l2, err := readVarint(p[l1:])
+			if err != nil || uint64(len(p)-l1-l2) < length {
+				return errShort
 			}
 			if off > maxCryptoOffset-length {
-				return frames, chunks, errCryptoOffset
+				return errCryptoOffset
 			}
-			data := q[l1+l2 : l1+l2+int(length)]
-			o := off
-			frames = append(frames, Frame{Type: "crypto", Offset: &o, Length: int(length)})
-			chunks = append(chunks, cryptoChunk{offset: off, data: data})
-			p = q[l1+l2+int(length):]
+			end := l1 + l2 + int(length)
+			do(frame{typ: "crypto", length: int(length), offset: off, data: p[l1+l2 : end]})
+			p = p[end:]
 		case 0x1c: // CONNECTION_CLOSE
-			frames = append(frames, Frame{Type: "connection_close"})
-			return frames, chunks, nil
+			do(frame{typ: "connection_close"})
+			return nil
 		default:
-			return frames, chunks, errors.New("quiccap: unexpected frame in Initial packet")
+			return errFrame
 		}
 	}
-	return frames, chunks, nil
+	return nil
+}
+
+// parseFrames lists the frames of a client Initial packet (eachFrame).
+func parseFrames(p []byte) ([]Frame, error) {
+	var frames []Frame
+	err := eachFrame(p, func(f frame) {
+		out := Frame{Type: f.typ, Length: f.length}
+		if f.typ == "crypto" {
+			out.Offset = &f.offset
+		}
+		frames = append(frames, out)
+	})
+	return frames, err
 }
 
 func skipAck(p []byte, ecn bool) ([]byte, error) {

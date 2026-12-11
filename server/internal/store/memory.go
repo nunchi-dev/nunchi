@@ -387,6 +387,53 @@ func (b *MemoryBackend) RemoveMembers(_ context.Context, key string, members ...
 	return nil
 }
 
+// Rename implements Backend.
+func (b *MemoryBackend) Rename(_ context.Context, from, to string) (bool, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	e := b.get(from)
+	if e == nil {
+		return false, nil
+	}
+	delete(b.m, from)
+	b.m[to] = e
+	return true, nil
+}
+
+// MoveMember implements Backend.
+func (b *MemoryBackend) MoveMember(_ context.Context, from, to, member string, ttl time.Duration) (bool, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	src := b.get(from)
+	if src == nil {
+		return false, nil
+	}
+	if src.kind != memSet {
+		return false, ErrWrongType
+	}
+	if _, ok := src.set[member]; !ok {
+		return false, nil
+	}
+	dst, err := b.entry(to, memSet)
+	if err != nil {
+		return false, err
+	}
+	if dst.set == nil {
+		dst.set = map[string]struct{}{}
+	}
+	if dst != src {
+		delete(src.set, member)
+		if len(src.set) == 0 {
+			delete(b.m, from)
+		}
+	}
+	dst.set[member] = struct{}{}
+	if dst.expires.Before(b.now().Add(ttl)) {
+		b.setTTL(dst, ttl)
+	}
+	return true, nil
+}
+
 // DelFields implements Backend.
 func (b *MemoryBackend) DelFields(_ context.Context, key string, fields ...string) error {
 	b.mu.Lock()

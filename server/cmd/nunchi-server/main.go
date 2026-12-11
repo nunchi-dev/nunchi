@@ -1,8 +1,12 @@
 // Command nunchi-server is the capture front server: it terminates TCP and TLS itself so that it
 // can record TCP SYN, TLS ClientHello, HTTP/2 and HTTP/1.1 fingerprints, serves the collection API
 // (POST /session, /plan, /collect, PUT /blobs/{sha256}, GET /conn) and writes evidence bundles.
-// STUN/TURN, authoritative DNS, CSS probes and QUIC are probe modules (track W4) plugged in through
-// the Runner and RouteRegistrar interfaces of modules.go.
+// The active probes (STUN/TURN, the authoritative DNS of the resolver probe, CSS-only probes and
+// HTTP/3 with QUIC Initial capture) run in it when their flags turn them on (probes.go), and -site
+// serves the demo page on the same origin (site.go).
+//
+// When one of its listeners or probes ends on its own, the whole server stops with an error
+// (modules.go).
 //
 // Subcommands:
 //
@@ -24,6 +28,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"net/url"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -31,6 +36,7 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"unicode"
 
 	"github.com/redis/go-redis/v9"
 
@@ -85,9 +91,30 @@ type serveFlags struct {
 	ipAttribution                                  []ingest.Attribution
 	retention, retentionContributed, blobGrace     time.Duration
 	sweepEvery, collectEvery                       time.Duration
+	probes                                         probeFlags
+	site                                           string
+	rates                                          *ingest.Rates // of a test; no flag
+	blobs                                          store.Blobs   // of a test; no flag
 }
 
 func serve(args []string) error {
+	f, err := parseServe(args)
+	if err != nil || f == nil {
+		return err
+	}
+	var level slog.Level
+	if err := level.UnmarshalText([]byte(f.logLevel)); err != nil {
+		return err
+	}
+	log := slog.New(slog.NewJSONHandler(os.Stderr, &slog.HandlerOptions{Level: level}))
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	context.AfterFunc(ctx, stop) // a second signal ends it at once
+	return run(ctx, f, log, nil)
+}
+
+// parseServe parses the flags of the server. It returns nil when there is nothing to serve.
+func parseServe(args []string) (*serveFlags, error) {
 	var f serveFlags
 	fs := flag.NewFlagSet("nunchi-server", flag.ContinueOnError)
 	fs.StringVar(&f.listen, "listen", ":8443", "TLS address of the capture front server")
@@ -145,35 +172,70 @@ func serve(args []string) error {
 	fs.StringVar(&f.adminTLSKey, "admin-tls-key", "", "PEM private key of -admin-tls-cert")
 	fs.StringVar(&f.adminClientCA, "admin-client-ca", "", "PEM CA certificates that admin client certificates must chain to (mutual TLS)")
 	fs.StringVar(&f.adminTokenFile, "admin-token-file", "", "file holding the bearer token that admin clients must send (at least 32 characters); "+adminTokenEnv+" may hold it instead")
+	f.probes.register(fs)
+	fs.StringVar(&f.site, "site", "", "directory of a static site, such as the built demo page, to serve on the API's origin; empty disables. Its files are read at start. -allowed-origins must list that origin")
 	fs.StringVar(&f.logLevel, "log-level", "info", "debug, info, warn or error")
 	fs.BoolVar(&f.showVersion, "version", false, "print the version and exit")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
-			return nil
+			return nil, nil
 		}
-		return err
+		return nil, err
 	}
 	if f.showVersion {
 		fmt.Printf("nunchi-server %s (%s, registry %s, %d signals)\n", version, buildHash, contract.RegistryVersion, len(contract.Signals))
-		return nil
+		return nil, nil
 	}
+	return &f, nil
+}
+
+// instance is a running server, for tests.
+type instance struct {
+	*listeners
+	probes *probes
+	store  *store.Store
+	svc    *ingest.Service
+}
+
+// run serves until ctx is done, or a part of the server ends. ready, when not nil, gets the
+// server once everything listens.
+func run(ctx context.Context, f *serveFlags, log *slog.Logger, ready func(*instance)) (err error) {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
 	if f.replay {
-		if err := requireLoopback(f.listen, f.listenPlain); err != nil {
+		if err := requireLoopback(append(f.probes.listenAddrs(), f.listen, f.listenPlain)...); err != nil {
 			return err
 		}
 	}
-	admin, err := adminSettings(f)
+	admin, err := adminSettings(*f)
 	if err != nil {
 		return err
 	}
-
-	var level slog.Level
-	if err := level.UnmarshalText([]byte(f.logLevel)); err != nil {
+	probeSet, err := f.probes.settings()
+	if err != nil {
 		return err
 	}
-	log := slog.New(slog.NewJSONHandler(os.Stderr, &slog.HandlerOptions{Level: level}))
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
+	origins, err := parseOrigins(f.allowedOrigins)
+	if err != nil {
+		return err
+	}
+	var static *site
+	if f.site != "" {
+		if len(origins) == 0 {
+			return errors.New("-site needs -allowed-origins with the origin that the site is reached at, such as https://demo.example: the API refuses the choices and deletions of any other page")
+		}
+		if static, err = loadSite(f.site); err != nil {
+			return err
+		}
+		log.Info("site", "dir", f.site, "files", len(static.files), "bytes", static.bytes)
+	}
+	tlsCfg, err := loadTLS(*f)
+	if err != nil {
+		return err
+	}
+	if f.tlsCert == "" && f.probes.probeHostPattern() != "" {
+		log.Warn("browsers do not load the resolver probe from a certificate that the server made itself: give it one in -tls-cert")
+	}
 
 	var ipIntel *ipintel.Resolver
 	if !f.ip.Empty() {
@@ -189,11 +251,24 @@ func serve(args []string) error {
 		}
 	}
 
-	st, closeStore, err := openStore(f)
+	st, closeStore, err := openStore(*f)
 	if err != nil {
 		return err
 	}
 	defer closeStore()
+
+	// Every socket is bound before anything is served, so that a server that cannot have one of
+	// them does not start.
+	listeners, err := bind(f, admin)
+	if err != nil {
+		return err
+	}
+	defer listeners.close()
+	prb, err := openProbes(probeSet, st, listeners.tls.Addr().(*net.TCPAddr).Port, log)
+	if err != nil {
+		return err
+	}
+	defer prb.close()
 
 	if f.replay {
 		log.Warn("ingest replay mode: replayed payloads are accepted from loopback clients")
@@ -202,9 +277,7 @@ func serve(args []string) error {
 		Origin: f.origin, Server: contract.Build{Version: version, BuildHash: buildHash},
 		ReplayMode: f.replay, IndexDir: filepath.Join(f.data, "bundles"), Logger: log,
 	}
-	if f.allowedOrigins != "" {
-		cfg.AllowedOrigins = strings.Split(f.allowedOrigins, ",")
-	}
+	cfg.AllowedOrigins = origins
 	switch f.cookieSameSite {
 	case "lax":
 		cfg.CookieSameSite = http.SameSiteLaxMode
@@ -216,6 +289,10 @@ func serve(args []string) error {
 		return fmt.Errorf("-cookie-samesite must be lax, strict or none, not %q", f.cookieSameSite)
 	}
 	cfg.AnomaliesScope = f.anomaliesScope
+	cfg.Probes, cfg.AltSvc = prb.params, prb.altSvc
+	if f.rates != nil {
+		cfg.Rates = *f.rates
+	}
 	cfg.IPAttribution = f.ipAttribution
 	if ipIntel != nil {
 		cfg.IPIntel = ipIntel
@@ -249,25 +326,17 @@ func serve(args []string) error {
 	mux := http.NewServeMux()
 	svc.Register(mux)
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { w.Write([]byte("ok\n")) })
-	// Probe modules (track W4) are constructed here with st as their store.Recorder, for example
-	// stun.New(cfg, st); route registrars get the mux, runners are started below.
-	var modules []Module
-	for _, m := range modules {
-		if rr, ok := m.(RouteRegistrar); ok {
-			rr.RegisterRoutes(mux)
-		}
+	if static != nil {
+		mux.Handle("GET /", svc.Counted(static)) // every other route is narrower
 	}
+	handler := prb.register(mux, svc)
 
-	tlsCfg, err := loadTLS(f)
+	syn, err := openSYN(*f, log)
 	if err != nil {
 		return err
 	}
-	syn, err := openSYN(f, log)
-	if err != nil {
-		return err
-	}
-	fcfg := front.Config{TLSConfig: tlsCfg, Handler: mux, Recorder: st, OnOpen: svc.TrackConn, OnClose: svc.ForgetConn,
-		Admit: svc.AdmitConn, AdmitCapture: svc.AdmitCapture, Logger: log}
+	fcfg := front.Config{TLSConfig: tlsCfg, Handler: handler, Recorder: st, OnOpen: svc.TrackConn, OnClose: svc.ForgetConn,
+		Admit: svc.AdmitConn, AdmitCapture: svc.AdmitCapture, Unrecorded: prb.unrecorded, Logger: log}
 	if ipIntel != nil {
 		fcfg.IPIntel = ipIntel
 	}
@@ -283,36 +352,24 @@ func serve(args []string) error {
 	if err != nil {
 		return err
 	}
-
-	errc := make(chan error, 3+len(modules))
-	ln, err := net.Listen("tcp", f.listen)
-	if err != nil {
+	if err := prb.openHTTP3(st, tlsCfg, handler, svc, srv); err != nil {
 		return err
 	}
+
+	parts := newGroup(ctx, log)
+	ln := listeners.tls
 	log.Info("serving", "tls", ln.Addr().String(), "version", version, "registry", contract.RegistryVersion)
-	go func() { errc <- srv.ServeTLS(ctx, ln) }()
-	if f.listenPlain != "" {
-		pln, err := net.Listen("tcp", f.listenPlain)
-		if err != nil {
-			return err
-		}
+	prb.logStart()
+	parts.start(module{"tls listener", func(ctx context.Context) error { return srv.ServeTLS(ctx, ln) }})
+	if pln := listeners.plain; pln != nil {
 		log.Warn("cleartext listener enabled (labs and replay only)", "addr", pln.Addr().String())
-		go func() { errc <- srv.ServePlain(ctx, pln) }()
+		parts.start(module{"cleartext listener", func(ctx context.Context) error { return srv.ServePlain(ctx, pln) }})
 	}
-	for _, m := range modules {
-		if r, ok := m.(Runner); ok {
-			go func() { errc <- r.Run(ctx) }()
-		}
+	for _, m := range prb.modules() {
+		parts.start(m)
 	}
 	var adminSrv *http.Server
-	if admin != nil {
-		aln, err := net.Listen("tcp", f.adminListen)
-		if err != nil {
-			return err
-		}
-		if admin.tls != nil {
-			aln = tls.NewListener(aln, admin.tls)
-		}
+	if aln := listeners.admin; aln != nil {
 		adminSrv = &http.Server{
 			Handler: svc.AdminHandler(admin.token, admin.loopback), ReadHeaderTimeout: 10 * time.Second,
 			BaseContext: func(net.Listener) context.Context { return ctx }, // ends long polls at shutdown
@@ -320,24 +377,91 @@ func serve(args []string) error {
 		}
 		log.Info("admin listener", "addr", aln.Addr().String(), "tls", admin.tls != nil,
 			"clientCertificates", admin.tls != nil && admin.tls.ClientCAs != nil, "token", admin.token != "")
-		go func() {
+		parts.start(module{"admin listener", func(context.Context) error {
 			if err := adminSrv.Serve(aln); !errors.Is(err, http.ErrServerClosed) {
-				errc <- err
+				return err
 			}
-		}()
+			return nil
+		}})
+	}
+	if ready != nil {
+		ready(&instance{listeners, prb, st, svc})
 	}
 	select {
 	case <-ctx.Done():
-	case err = <-errc:
+	case err = <-parts.ended:
+		log.Error("a part of the server ended, and the server with it", "err", err)
 	}
-	stop()
-	sctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
+	cancel()
+	sctx, scancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer scancel()
 	err = errors.Join(err, srv.Shutdown(sctx))
 	if adminSrv != nil {
 		err = errors.Join(err, adminSrv.Shutdown(sctx))
 	}
-	return err
+	// The probes write what they still hold to the store, which closes after them.
+	return errors.Join(err, parts.wait(sctx))
+}
+
+// parseOrigins reads -allowed-origins. The list is compared with the Origin header that browsers
+// send, as it is, so an entry that no browser sends stops the server at start.
+func parseOrigins(list string) ([]string, error) {
+	origins := splitList(list)
+	for _, o := range origins {
+		u, err := url.Parse(o)
+		if err != nil || u.Scheme == "" || u.Hostname() == "" {
+			return nil, fmt.Errorf("-allowed-origins: %q is no origin, such as https://demo.example or https://demo.example:8443", o)
+		}
+		host := u.Host
+		if port := u.Port(); port == "" || u.Scheme == "https" && port == "443" || u.Scheme == "http" && port == "80" {
+			host = strings.TrimSuffix(strings.TrimSuffix(host, port), ":")
+		}
+		if want := strings.ToLower(u.Scheme + "://" + host); o != want || !isASCII(o) {
+			return nil, fmt.Errorf("-allowed-origins: no browser sends the origin %q; the nearest one is %q", o, want)
+		}
+	}
+	return origins, nil
+}
+
+func isASCII(s string) bool {
+	return !strings.ContainsFunc(s, func(r rune) bool { return r > unicode.MaxASCII })
+}
+
+// listeners are the TCP sockets of the server.
+type listeners struct{ tls, plain, admin net.Listener }
+
+func bind(f *serveFlags, admin *adminConfig) (l *listeners, err error) {
+	l = &listeners{}
+	defer func() {
+		if err != nil {
+			l.close()
+		}
+	}()
+	if l.tls, err = net.Listen("tcp", f.listen); err != nil {
+		return l, err
+	}
+	if f.listenPlain != "" {
+		if l.plain, err = net.Listen("tcp", f.listenPlain); err != nil {
+			return l, err
+		}
+	}
+	if admin != nil {
+		if l.admin, err = net.Listen("tcp", f.adminListen); err != nil {
+			return l, err
+		}
+		if admin.tls != nil {
+			l.admin = tls.NewListener(l.admin, admin.tls)
+		}
+	}
+	return l, nil
+}
+
+func (l *listeners) close() {
+	for _, ln := range []net.Listener{l.tls, l.plain, l.admin} {
+		if ln != nil {
+			_ = ln.Close()
+		}
+	}
 }
 
 // adminTokenEnv names the environment variable that may hold the admin bearer token, so that it
@@ -461,9 +585,13 @@ func isLoopback(addr string) (bool, error) {
 }
 
 func openStore(f serveFlags) (*store.Store, func(), error) {
-	blobs, err := store.NewFSBlobs(filepath.Join(f.data, "blobs"))
-	if err != nil {
-		return nil, nil, err
+	blobs := f.blobs
+	if blobs == nil {
+		dir, err := store.NewFSBlobs(filepath.Join(f.data, "blobs"))
+		if err != nil {
+			return nil, nil, err
+		}
+		blobs = dir
 	}
 	// A session takes probe observations for as long as its data is kept without an opt-in.
 	opt := store.Options{VisitTTL: ingest.DefaultRetention(f.origin, f.retention, f.retentionContributed)}
@@ -488,10 +616,18 @@ func openStore(f serveFlags) (*store.Store, func(), error) {
 func loadTLS(f serveFlags) (*tls.Config, error) {
 	var cert tls.Certificate
 	var err error
+	probeHosts := f.probes.probeHostPattern()
 	if f.tlsCert != "" {
 		cert, err = tls.LoadX509KeyPair(f.tlsCert, f.tlsKey)
 	} else {
-		cert, err = front.SelfSigned(strings.Split(f.tlsHosts, ","))
+		hosts := strings.Split(f.tlsHosts, ",")
+		if probeHosts != "" {
+			hosts = append(hosts, probeHosts)
+		}
+		cert, err = front.SelfSigned(hosts)
+	}
+	if err == nil {
+		err = checkProbeCertificate(cert, probeHosts)
 	}
 	if err != nil {
 		return nil, err

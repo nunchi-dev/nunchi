@@ -13,7 +13,11 @@ const (
 	extQUICTransportParameters      = 0x0039
 	extQUICTransportParametersDraft = 0xffa5
 	extServerName                   = 0x0000
+	extSupportedGroups              = 0x000a
+	extPointFormats                 = 0x000b
+	extSignatureAlgorithms          = 0x000d
 	extALPN                         = 0x0010
+	extSupportedVersions            = 0x002b
 )
 
 // TransportParameter is one transport parameter in wire order (RFC 9000, section 18). Identifiers
@@ -34,12 +38,17 @@ type TransportParameter struct {
 }
 
 // helloSummary holds what the capture extracts from the ClientHello itself. Everything else
-// (cipher suites, groups, ja4Quic: JA4 with protocol "q") is derived from the capture content by
+// (groups, ja4Quic: JA4 with protocol "q") is derived from the capture content by
 // the code that handles TCP ClientHellos (W3's tlscap and netfp).
 type helloSummary struct {
-	Extensions []uint16 // extension types in wire order
+	Ciphers    []uint16 // cipher suites, and
+	Extensions []uint16 // extension types, in wire order
 	SNI        string
 	ALPN       []string
+	Groups     []uint16 // supported_groups, ec_point_formats, signature_algorithms and
+	Points     []byte   // supported_versions
+	Schemes    []uint16
+	Versions   []uint16
 	Params     []TransportParameter
 	ParamsExt  uint16 // which extension carried the transport parameters
 }
@@ -57,14 +66,15 @@ func parseClientHello(msg []byte) (helloSummary, error) {
 		return s, errHello
 	}
 	r := reader{b: body}
-	r.skip(2 + 32)  // legacy_version, random
-	r.skip(r.u8())  // legacy_session_id
-	r.skip(r.u16()) // cipher_suites
-	r.skip(r.u8())  // legacy_compression_methods
+	r.skip(2 + 32) // legacy_version, random
+	r.skip(r.u8()) // legacy_session_id
+	ciphers := r.bytes(r.u16())
+	r.skip(r.u8()) // legacy_compression_methods
 	exts := r.bytes(r.u16())
 	if r.err != nil {
 		return s, errHello
 	}
+	s.Ciphers = uint16List(ciphers)
 	er := reader{b: exts}
 	for len(er.b) > 0 && er.err == nil {
 		typ := uint16(er.u16())
@@ -78,6 +88,18 @@ func parseClientHello(msg []byte) (helloSummary, error) {
 			s.SNI = parseSNI(data)
 		case extALPN:
 			s.ALPN = parseALPN(data)
+		case extSupportedGroups:
+			list := reader{b: data}
+			s.Groups = uint16List(list.bytes(list.u16()))
+		case extSignatureAlgorithms:
+			list := reader{b: data}
+			s.Schemes = uint16List(list.bytes(list.u16()))
+		case extSupportedVersions:
+			list := reader{b: data}
+			s.Versions = uint16List(list.bytes(list.u8()))
+		case extPointFormats:
+			list := reader{b: data}
+			s.Points = list.bytes(list.u8())
 		case extQUICTransportParameters, extQUICTransportParametersDraft:
 			if s.Params == nil || typ == extQUICTransportParameters {
 				s.Params = parseTransportParameters(data)
@@ -89,6 +111,14 @@ func parseClientHello(msg []byte) (helloSummary, error) {
 		return s, errHello
 	}
 	return s, nil
+}
+
+// uint16List reads a list of two-byte values.
+func uint16List(b []byte) (out []uint16) {
+	for ; len(b) >= 2; b = b[2:] {
+		out = append(out, uint16(b[0])<<8|uint16(b[1]))
+	}
+	return out
 }
 
 func parseSNI(data []byte) string {

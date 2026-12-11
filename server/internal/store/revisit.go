@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"time"
 )
 
@@ -49,14 +50,38 @@ const (
 	RevisitExpired
 )
 
-// revisitKnownFor keeps a test id after its fingerprint is deleted, so that a late request gets
-// "expired" rather than "unknown".
+// revisitKnownFor keeps a test id after its fingerprint is deleted, also by the retention sweep, so
+// that a late request gets "expired" rather than "unknown". A visitor's deletion takes it along.
 const revisitKnownFor = 24 * time.Hour
 
 func revisitKey(id, suffix string) string { return "revisit:" + part(id) + suffix }
 
-// SaveRevisit stores a session's test, replacing (and expiring) the previous one.
+// MaxRevisits is how many tests a session saves, one after the other.
+const MaxRevisits = 16
+
+// ErrRevisitsFull reports a session that saved MaxRevisits tests.
+var ErrRevisitsFull = errors.New("store: the session saved its maximum of re-visit tests")
+
+// RevisitCount returns how many tests a session has saved.
+func (s *Store) RevisitCount(ctx context.Context, sid string) (int, error) {
+	return s.b.CountMembers(ctx, sessKey(sid, ":revisits"))
+}
+
+// SaveRevisit stores a session's test, replacing (and expiring) the previous one. A session saves
+// MaxRevisits of them (ErrRevisitsFull), and they go with it.
 func (s *Store) SaveRevisit(ctx context.Context, sid string, t RevisitTest) error {
+	if n, err := s.RevisitCount(ctx, sid); err != nil {
+		return err
+	} else if n >= MaxRevisits {
+		return ErrRevisitsFull
+	}
+	kept, err := s.sessionTTL(ctx, sid)
+	if err != nil {
+		return err
+	}
+	if err := s.b.AddMembers(ctx, sessKey(sid, ":revisits"), kept, t.ID); err != nil {
+		return err
+	}
 	if prev, ok, err := s.b.Get(ctx, sessKey(sid, ":revisit")); err != nil {
 		return err
 	} else if ok {
@@ -74,7 +99,17 @@ func (s *Store) SaveRevisit(ctx context.Context, sid string, t RevisitTest) erro
 	if err := s.b.Set(ctx, revisitKey(t.ID, ":known"), []byte("1"), ttl+revisitKnownFor); err != nil {
 		return err
 	}
-	return s.b.Set(ctx, sessKey(sid, ":revisit"), []byte(t.ID), ttl)
+	if err := s.b.Set(ctx, sessKey(sid, ":revisit"), []byte(t.ID), ttl); err != nil {
+		return err
+	}
+	// The session may have been deleted meanwhile.
+	if _, live, err := s.Session(ctx, sid); err != nil || live {
+		return err
+	}
+	ctx = context.WithoutCancel(ctx)
+	return errors.Join(ErrSessionClosed,
+		s.b.Del(ctx, revisitKey(t.ID, ""), revisitKey(t.ID, ":known"), sessKey(sid, ":revisit")),
+		s.b.RemoveMembers(ctx, sessKey(sid, ":revisits"), t.ID))
 }
 
 // Revisit returns an open test, or says it expired or is unknown.
@@ -102,13 +137,16 @@ func (s *Store) SessionRevisit(ctx context.Context, sid string) (RevisitTest, bo
 	return t, state == RevisitOpen, err
 }
 
-// deleteRevisit removes a session's test entirely (DELETE /v1/report, the retention sweep).
-func (s *Store) deleteRevisit(ctx context.Context, sid string) ([]string, error) {
-	id, ok, err := s.b.Get(ctx, sessKey(sid, ":revisit"))
-	if err != nil || !ok {
-		return nil, err
+// revisitKeys returns the keys of every test that a session saved, for its deletion. When its
+// retention has ended, the tests' ids are not among them: they end by themselves (revisitKnownFor).
+func (s *Store) revisitKeys(ctx context.Context, sid string, expired bool) (keys []string, err error) {
+	ids, err := s.b.Members(ctx, sessKey(sid, ":revisits"))
+	for _, id := range ids {
+		if keys = append(keys, revisitKey(id, "")); !expired {
+			keys = append(keys, revisitKey(id, ":known"))
+		}
 	}
-	return []string{revisitKey(string(id), ""), revisitKey(string(id), ":known")}, nil
+	return keys, err
 }
 
 // RetireAnalysis moves a session's analysis aside when its inputs changed: it is no longer sealed

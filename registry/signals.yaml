@@ -117,7 +117,7 @@ signals:
     catalogRef: N5
     title: QUIC Initial and HTTP/3 settings (transport parameters, ClientHello)
     version: 1
-    status: planned
+    status: implemented
     tier: T0
     category: network
     stability: M
@@ -128,7 +128,7 @@ signals:
       - {
           name: connections,
           type: "object[]",
-          description: "One per QUIC connection of the session: connId and meta, the quiccap.Initial of its first flight: the protected datagrams (base64) and their sizes, packets (type, length, packet number, DCID, SCID, token length, frames), complete, TLS extension types in wire order, ALPN, SNI, the transport parameters extension code point and the transport parameters in wire order (id as a 0x-prefixed hex string, value in hex, name, int as a decimal string, grease), and omitted: the members left out of a meta that passed 32 KiB of JSON (packets, then the TLS extension types, ALPN, SNI and transport parameters), all recomputable from the datagrams. The ClientHello itself is the connection's quic-initial capture",
+          description: "One per QUIC connection of the session: connId and meta, the quiccap.Initial of its first flight: the protected datagrams (base64) and their sizes, packets (type, length, packet number, DCID, SCID, token length, frames), complete (whether the whole ClientHello came, and is the one of the handshake, as far as the server's TLS library tells of that: the values of its transport parameters and key shares are not compared), TLS extension types in wire order, ALPN, SNI, the transport parameters extension code point and the transport parameters in wire order (id as a 0x-prefixed hex string, value in hex, name, int as a decimal string, grease), and omitted: the members left out of a meta that passed 32 KiB of JSON (packets, then the TLS extension types, ALPN, SNI and transport parameters), all recomputable from the datagrams. The ClientHello itself is the connection's quic-initial capture",
         }
     derived:
       - {
@@ -171,7 +171,7 @@ signals:
     catalogRef: N8
     title: DNS resolver, ECS subnet and DNSSEC validation
     version: 1
-    status: planned
+    status: implemented
     tier: T0
     category: network
     stability: M
@@ -183,7 +183,7 @@ signals:
       - {
           name: observations,
           type: "object[]",
-          description: "Every dns observation of the session in order. Queries and fetches carry seq, their place from 1 among their nonce's queries and fetches in the order the evidence store took them: the store numbers them, for all instances together and across restarts. Type query: instance, transport, resolver and server addresses, id, opcode, flags (rd, cd, ad, z), qname as received (letter case kept), qtype, qclass, rcode, the raw message in base64 and edns (version, udpSize, do, flagBits, the first 32 options in wire order with code, size, data in hex up to 64 bytes and the decoded ECS family, sourcePrefix, scopePrefix, address, and optionCount when the query had more than 32). Type fetch: instance, host, client address, method, path (without the query, which holds the fetch tag), proto, tls, userAgent, with the connection id on the observation; host and path keep at most 512 JSON bytes each and userAgent 1024, and cut gives the size and SHA-256 of every value that was cut. Type refused: instance and name, the probe's host name: the server answered at least one query for that probe without recording it, over the query budget of its nonce or session, from a ninth resolver network or because the store failed, so the probe's records are incomplete; each server marks a nonce at most once. DNS observations are not authenticated: queries after the visitor's first ones may come from anyone who saw the plaintext name, so the first weigh most: ECS is unauthenticated evidence, shown from the first query only, and nothing is concluded about the resolver when the probe has a refused record, the session's network/dropped.json counts dns records, or the queries came from several operators (see resolverNetworks; a nonce's queries are recorded from at most 8 networks, IPv4 /24 or IPv6 /48, at all instances together)",
+          description: "Every dns observation of the session in order. Queries and fetches carry seq, their place from 1 among their nonce's queries and fetches in the order the evidence store took them: the store numbers them, for all instances together and across restarts. Type query: instance, transport, resolver and server addresses, id, opcode, flags (rd, cd, ad, z), qname as received (letter case kept), qtype, qclass, rcode, the raw message in base64 and edns (version, udpSize, do, flagBits, the first 32 options in wire order with code, size, data in hex up to 64 bytes and the decoded ECS family, sourcePrefix, scopePrefix, address, and optionCount when the query had more than 32). Type fetch: instance, host, client address, method, path (without the query, which holds the fetch tag), proto, tls, userAgent, with the connection id on the observation; host and path keep at most 512 JSON bytes each and userAgent 1024, and cut gives the size and SHA-256 of every value that was cut. Type service-query: the members of a query, for a question about a service of the probe's host (_<port>._https.<probe name>, which browsers ask for when the URL names a port, or _https.<probe name> on the way to it); its seq numbers the service queries of the nonce, which are recorded from at most 8 networks as well, and it says nothing of the resolver. Type refused: instance and name, the probe's host name: the server answered at least one query for that probe without recording it, over the query budget of its nonce or session, from a ninth resolver network or because the store failed, so the probe's records are incomplete; each server marks a nonce at most once. DNS observations are not authenticated: queries after the visitor's first ones may come from anyone who saw the plaintext name, so the first weigh most: ECS is unauthenticated evidence, shown from the first query only, and nothing is concluded about the resolver when the probe has a refused record, the session's network/dropped.json counts dns records, or the queries came from several operators (see resolverNetworks; a nonce's queries are recorded from at most 8 networks, IPv4 /24 or IPv6 /48, at all instances together)",
         }
       - {
           name: resolverNetworks,
@@ -1484,7 +1484,7 @@ signals:
     catalogRef: C6
     title: CSS-only probes exfiltrated by conditional resource loads
     version: 1
-    status: planned
+    status: implemented
     tier: T1
     category: css
     stability: M
@@ -4265,7 +4265,7 @@ signals:
     catalogRef: M6
     title: ICE candidates and NAT behaviour (own STUN/TURN)
     version: 1
-    status: planned
+    status: implemented
     tier: T1
     category: media
     stability: V
@@ -4312,7 +4312,7 @@ signals:
         }
     sideEffects: [network_probe]
     refs: ["plan §4.6 M6"]
-    notes: The client collector (createIceCollector in packages/sdk/src/collectors/network) is ready; the signal becomes implemented with W4's STUN endpoint, which links server-side STUN logs to the srflx candidates. Without iceServers only host candidates (mDNS names) are gathered.
+    notes: The client collector is createIceCollector (packages/sdk/src/collectors/network). The SDK gives it the ICE servers of the collection plan, which asks for the signal only when the capture server runs its STUN/TURN probe; without iceServers only host candidates (mDNS names) are gathered. The probe's observations, in network/stun.jsonl, are linked to the srflx candidates.
 
   # ── JavaScript engine and runtime ────────────────────────────────────────────────────────────
   - id: engine.math

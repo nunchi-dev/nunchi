@@ -69,6 +69,9 @@ type Config struct {
 	// AdmitCapture, when set, is called before a capture of n bytes of a connection is stored, and
 	// reports whether it is. The connection goes on either way.
 	AdmitCapture func(ctx context.Context, connID, remote string, n int) bool
+	// Unrecorded, when set, is called with the server name of each TLS connection, "" without one,
+	// and reports whether nothing of it is recorded. It is served all the same.
+	Unrecorded func(serverName string) bool
 
 	MaxClientHello   int
 	MaxH2Capture     int
@@ -185,8 +188,10 @@ func (s *Server) serve(ctx context.Context, ln net.Listener, useTLS bool) error 
 				return nil
 			}
 			var ne net.Error
-			if errors.As(err, &ne) && ne.Timeout() {
+			if errors.As(err, &ne) && (ne.Timeout() || ne.Temporary()) { //nolint:staticcheck // as net/http asks
+				// Among others, the process has no file left: it must outlive the flood that does that.
 				delay = min(max(2*delay, 5*time.Millisecond), time.Second)
+				s.cfg.Logger.Warn("accept", "err", err, "retry", delay)
 				time.Sleep(delay)
 				continue
 			}
@@ -237,20 +242,18 @@ func (c *admittedConn) SyscallConn() (syscall.RawConn, error) {
 
 // ServeConn records and serves one connection; it returns when the connection is handed to the
 // HTTP/1.1 dispatcher or the HTTP/2 server has finished with it.
+//
+// A connection is also served when the store takes no record of it. It cannot be bound to a
+// session then, and ends with the first answer that would need it to be (ingest). But a visitor
+// whose deletion comes on it gets it, even from a store that has no room for anything else.
 func (s *Server) ServeConn(ctx context.Context, c net.Conn, useTLS bool) {
 	log := s.cfg.Logger
-	rec := s.cfg.Recorder
 	id := store.NewID("c")
 	listener := "plain"
 	if useTLS {
 		listener = "tls"
 	}
 	meta := store.Conn{ID: id, Transport: "tcp", Listener: listener, Local: c.LocalAddr().String(), Remote: c.RemoteAddr().String(), AcceptedAt: time.Now().UTC()}
-	if err := rec.OpenConn(ctx, meta); err != nil {
-		log.Error("open connection", "err", err)
-		c.Close()
-		return
-	}
 	if s.cfg.OnOpen != nil {
 		s.cfg.OnOpen(id)
 	}
@@ -263,43 +266,69 @@ func (s *Server) ServeConn(ctx context.Context, c net.Conn, useTLS bool) {
 			}
 		}
 	}()
-	s.recordIPIntel(ctx, id, c)
-	s.recordSYN(ctx, id, c)
+	syn := s.lookupSYN(ctx, c)
+	rid := "" // the id that the connection is recorded under, once it is
+	record := func() {
+		if err := s.cfg.Recorder.OpenConn(ctx, meta); err != nil {
+			log.Error("open connection", "err", err)
+			return
+		}
+		rid = id
+		s.RecordIPIntel(ctx, rid, c.RemoteAddr().String())
+		for _, p := range syn {
+			if err := s.addCapture(ctx, c, rid, store.CaptureSYN, p.Data, map[string]any{"linkType": "raw-ip", "at": p.At}); err != nil {
+				log.Error("store SYN", "conn", rid, "err", err)
+			}
+		}
+	}
+	recorded := func(serverName string) bool { return s.cfg.Unrecorded == nil || !s.cfg.Unrecorded(serverName) }
 
 	c.SetDeadline(time.Now().Add(s.cfg.HandshakeTimeout))
 	var conn net.Conn = c
 	var state *tls.ConnectionState
-	if useTLS {
+	if !useTLS {
+		record()
+	} else {
 		capture, replay, err := tlscap.Peek(c, s.cfg.MaxClientHello)
 		if err == nil {
-			meta := map[string]any{"records": capture.Records}
-			if capture.RecordsOmitted > 0 {
-				meta["recordsOmitted"] = capture.RecordsOmitted
+			var name string
+			if ch, err := tlscap.ParseClientHello(capture.Message); err == nil {
+				name = ch.ServerName
 			}
-			if err := s.addCapture(ctx, c, id, store.CaptureTLSClientHello, capture.Message, meta); err != nil {
-				log.Error("store ClientHello", "conn", id, "err", err)
-			}
-		} else {
-			// The parser gave up, but crypto/tls may still serve the client: keep what was read, so
-			// the connection is never served without its raw ClientHello bytes.
-			s.observe(ctx, id, store.ObservationTLS, "net.tls.clienthello", map[string]any{"error": "clienthello: " + err.Error(), "bytes": len(capture.Wire)})
-			if len(capture.Wire) > 0 && !errors.Is(err, tlscap.ErrNotTLS) {
-				wire := capture.Wire[:min(len(capture.Wire), store.MaxTLSRecords)]
-				meta := map[string]any{"error": err.Error(), "bytes": len(capture.Wire), "truncated": len(wire) < len(capture.Wire)}
-				if err := s.addCapture(ctx, c, id, store.CaptureTLSRecords, wire, meta); err != nil {
-					log.Error("store TLS records", "conn", id, "err", err)
+			if recorded(name) {
+				record()
+				meta := map[string]any{"records": capture.Records}
+				if capture.RecordsOmitted > 0 {
+					meta["recordsOmitted"] = capture.RecordsOmitted
+				}
+				if err := s.addCapture(ctx, c, rid, store.CaptureTLSClientHello, capture.Message, meta); err != nil {
+					log.Error("store ClientHello", "conn", rid, "err", err)
 				}
 			}
 		}
 		start := time.Now()
 		tc := tls.Server(replay, s.cfg.TLSConfig)
-		if err := tc.HandshakeContext(ctx); err != nil {
-			s.observe(ctx, id, store.ObservationTLS, "net.tls.clienthello", map[string]any{"error": "handshake: " + err.Error()})
+		herr := tc.HandshakeContext(ctx)
+		st := tc.ConnectionState()
+		if err != nil && recorded(st.ServerName) {
+			// The parser gave up, but crypto/tls may still serve the client: keep what was read, so
+			// the connection is never served without its raw ClientHello bytes.
+			record()
+			s.observe(ctx, rid, store.ObservationTLS, "net.tls.clienthello", map[string]any{"error": "clienthello: " + err.Error(), "bytes": len(capture.Wire)})
+			if len(capture.Wire) > 0 && !errors.Is(err, tlscap.ErrNotTLS) {
+				wire := capture.Wire[:min(len(capture.Wire), store.MaxTLSRecords)]
+				meta := map[string]any{"error": err.Error(), "bytes": len(capture.Wire), "truncated": len(wire) < len(capture.Wire)}
+				if err := s.addCapture(ctx, c, rid, store.CaptureTLSRecords, wire, meta); err != nil {
+					log.Error("store TLS records", "conn", rid, "err", err)
+				}
+			}
+		}
+		if herr != nil {
+			s.observe(ctx, rid, store.ObservationTLS, "net.tls.clienthello", map[string]any{"error": "handshake: " + herr.Error()})
 			return
 		}
-		st := tc.ConnectionState()
 		state = &st
-		s.observe(ctx, id, store.ObservationTLS, "net.tls.resumption", map[string]any{
+		s.observe(ctx, rid, store.ObservationTLS, "net.tls.resumption", map[string]any{
 			"version": st.Version, "cipherSuite": st.CipherSuite, "alpn": st.NegotiatedProtocol,
 			"serverName": st.ServerName, "resumed": st.DidResume, "echAccepted": st.ECHAccepted,
 			"handshakeUs": time.Since(start).Microseconds(),
@@ -307,7 +336,7 @@ func (s *Server) ServeConn(ctx context.Context, c net.Conn, useTLS bool) {
 		conn = tc
 	}
 	if info, err := rtt.Read(c); err == nil {
-		s.observe(ctx, id, store.ObservationRTT, "net.rtt", info)
+		s.observe(ctx, rid, store.ObservationRTT, "net.rtt", info)
 	} else if !errors.Is(err, rtt.ErrUnsupported) {
 		log.Debug("tcp_info", "conn", id, "err", err)
 	}
@@ -331,10 +360,10 @@ func (s *Server) ServeConn(ctx context.Context, c net.Conn, useTLS bool) {
 	connCtx := store.WithConnID(ctx, id)
 	if proto == "h2" {
 		wrapped := h2cap.Wrap(conn, s.cfg.MaxH2Capture, h1cap.DefaultPolicy, func(raw []byte, status h2cap.Status, report h1cap.Report, dropped int) {
-			s.storeCapture(ctx, c, id, store.CaptureHTTP2Preface, raw, captureMeta(string(status), report, dropped))
+			s.storeCapture(ctx, c, rid, store.CaptureHTTP2Preface, raw, captureMeta(string(status), report, dropped))
 		})
 		handedOff = true
-		s.h2.ServeConn(wrapped, &http2.ServeConnOpts{Context: connCtx, BaseConfig: s.h1, Handler: s.cfg.Handler})
+		s.h2.ServeConn(wrapped, &http2.ServeConnOpts{Context: connCtx, BaseConfig: h2BaseConfig(s.h1), Handler: &h2Conn{next: s.cfg.Handler, close: wrapped.Close}})
 		wrapped.Close()
 		if s.cfg.OnClose != nil {
 			s.cfg.OnClose(id)
@@ -342,7 +371,7 @@ func (s *Server) ServeConn(ctx context.Context, c net.Conn, useTLS bool) {
 		return
 	}
 	wrapped := h1cap.Wrap(conn, s.cfg.MaxH1Head, h1cap.DefaultPolicy, func(raw []byte, status h1cap.Status, report h1cap.Report) {
-		s.storeCapture(ctx, c, id, store.CaptureHTTP1Request, raw, captureMeta(string(status), report, 0))
+		s.storeCapture(ctx, c, rid, store.CaptureHTTP1Request, raw, captureMeta(string(status), report, 0))
 	})
 	handedOff = true
 	s.h1ln.push(&idConn{Conn: wrapped, id: id, state: state, onClose: s.cfg.OnClose})
@@ -377,7 +406,12 @@ func (s *Server) storeCapture(ctx context.Context, c net.Conn, id, kind string, 
 	}
 }
 
+// addCapture records a capture of a connection. It does nothing without an id, nor does observe:
+// the connection is not recorded.
 func (s *Server) addCapture(ctx context.Context, c net.Conn, id, kind string, content []byte, meta any) error {
+	if id == "" {
+		return nil
+	}
 	if admit := s.cfg.AdmitCapture; admit != nil && !admit(ctx, id, c.RemoteAddr().String(), len(content)) {
 		return nil
 	}
@@ -386,6 +420,9 @@ func (s *Server) addCapture(ctx context.Context, c net.Conn, id, kind string, co
 }
 
 func (s *Server) observe(ctx context.Context, id, kind, signal string, data any) {
+	if id == "" {
+		return
+	}
 	raw, err := marshal(data)
 	if err == nil {
 		err = s.cfg.Recorder.ObserveConn(ctx, id, store.Observation{Kind: kind, Signal: signal, Data: raw})
@@ -395,39 +432,36 @@ func (s *Server) observe(ctx context.Context, id, kind, signal string, data any)
 	}
 }
 
-// recordIPIntel records what the IP intelligence sources say about the client address.
-func (s *Server) recordIPIntel(ctx context.Context, id string, c net.Conn) {
+// RecordIPIntel records what the IP intelligence sources say about the remote address of a
+// connection: one of this server, or an HTTP/3 one, which is accepted elsewhere (quiccap).
+func (s *Server) RecordIPIntel(ctx context.Context, id, remote string) {
 	if s.cfg.IPIntel == nil {
 		return
 	}
-	remote, err := netip.ParseAddrPort(c.RemoteAddr().String())
+	addr, err := netip.ParseAddrPort(remote)
 	if err != nil {
 		return
 	}
-	res, err := s.cfg.IPIntel.Lookup(remote.Addr())
+	res, err := s.cfg.IPIntel.Lookup(addr.Addr())
 	if err != nil {
 		s.cfg.Logger.Warn("ip intelligence lookup", "conn", id, "err", err)
 	}
 	s.observe(ctx, id, ipintel.Kind, ipintel.Signal, res)
 }
 
-// recordSYN looks up the connection's SYN packets (retransmissions included).
-func (s *Server) recordSYN(ctx context.Context, id string, c net.Conn) {
+// lookupSYN returns the connection's SYN packets (retransmissions included).
+func (s *Server) lookupSYN(ctx context.Context, c net.Conn) []syncap.Packet {
 	if s.cfg.SYN == nil {
-		return
+		return nil
 	}
 	remote, rok := c.RemoteAddr().(*net.TCPAddr)
 	local, lok := c.LocalAddr().(*net.TCPAddr)
 	if !rok || !lok {
-		return
+		return nil
 	}
 	lctx, cancel := context.WithTimeout(ctx, s.cfg.SYNWait)
 	defer cancel()
-	for _, p := range s.cfg.SYN.Lookup(lctx, remote.AddrPort(), local.AddrPort()) {
-		if err := s.addCapture(ctx, c, id, store.CaptureSYN, p.Data, map[string]any{"linkType": "raw-ip", "at": p.At}); err != nil {
-			s.cfg.Logger.Error("store SYN", "conn", id, "err", err)
-		}
-	}
+	return s.cfg.SYN.Lookup(lctx, remote.AddrPort(), local.AddrPort())
 }
 
 // peekPreface reads until the bytes either equal the HTTP/2 client preface or stop matching it,

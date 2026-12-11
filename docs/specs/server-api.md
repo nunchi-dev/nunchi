@@ -92,16 +92,43 @@ error is a problem document ([Errors](#errors)).
   IPv6 `/48`) are 600 sessions, 1,200 plans, 2,400 payloads, and 12,000 requests of every kind
   a minute by default. A request past a limit gets `429`, but a plan is then `none`, since a page
   that gets no plan collects everything. A CORS preflight counts as nothing. One session is resumed
-  with `POST /session` at most 30 times a minute.
+  with `POST /session` at most 30 times a minute. Requests for probe resources (`/cp/` and that of
+  the resolver probe) count apart, 60,000 a minute for a prefix: a page makes about a hundred.
 - **Connections.** One prefix has at most 1,536 connections open at once and opens at most 2,400 a
-  minute by default. One past either is closed before anything of it is read or recorded.
-  - These never bind before the sessions do: a browser keeps at most two connections for a visit,
-    and one without a request is closed after 30 seconds, so the 600 visits of a minute have at
-    most 1,200, also when they all come at once. One connection carries at most 100 requests at a
-    time.
-  - The captures of a prefix's connections take at most 256 MiB per clock hour by default. Past
-    it a connection is served as any other, but its captures are not stored: its `dropped` count in
-    `network/connections.jsonl` says so.
+  minute by default, over TCP and [HTTP/3](#http3) together. One past either is closed, or refused,
+  before anything of it is read or recorded.
+  - Over TCP alone these never bind before the sessions do: a browser keeps at most two connections
+    for a visit, and one without a request is closed after 30 seconds, so the 600 visits of a
+    minute have at most 1,200, also when they all come at once. One connection carries at most 100
+    requests at a time.
+  - With HTTP/3 and the resolver probe on, a visit has up to four: two over TCP, one over HTTP/3 and
+    one to its [probe host](#probes). The 600 visits of a minute then still open no more than 2,400,
+    but at one moment the connections bind first, at 384 visits of one prefix.
+  - The captures of a prefix's connections take at most 256 MiB per clock hour by default. The
+    first flight of an HTTP/3 connection counts eight times its size, since the server keeps it in
+    memory: about 60 KB for one of a browser, so some 4,300 of them alone use up the hour's share.
+    Past it a connection, over HTTP/3 or TCP, is served as any other, but its captures are not
+    stored: its `dropped` count in `network/connections.jsonl` says so.
+- **Probe evidence.** The sessions that one prefix started add at most 30,000 probe observations a
+  minute and 128 MiB of them per clock hour by default, whatever address a probe says that they come
+  from; one counts at least 512 bytes. The budgets of a nonce and of a session ([Nonces](#nonces))
+  bound each of them, and this what they add up to. An observation past it is refused and counted
+  like one past those budgets, in `network/dropped.json`.
+- **Contributions.** What the server keeps in memory for 30 days has a bound of its own: 128 MiB in
+  30 days, of the sessions that one prefix started and whose visitors opted in. All that a session
+  has there counts, at its first opt-in and after that as it comes: its probe observations, the
+  records of its payloads, its connections with the first flights of those over HTTP/3, and 32 KiB
+  for itself. Past the bound, as long as the visitor does not opt out again:
+  - an opt-in gets `429`, with a `Retry-After` to the end of the 30 days, and changes nothing;
+  - a payload gets the same `429`;
+  - an observation is refused;
+  - a connection is bound without its captures, which its `dropped` counts, or not at all when the
+    session has four or when another session uses it.
+
+  Opting out gives no room back. An opt-in that fails does.
+
+  A session opts in under at most 16 visitor ids, saves at most 16 re-visit tests and has at most 16
+  cookies. Past that the request gets `429`.
 - **Storage budget.** One prefix makes the server store at most 1 GiB per clock hour (UTC) by
   default: payloads at their stored size and 16 times the record of each that the server keeps in
   memory (at least 2 KiB), charged before their nonce is claimed, uploads at the length they
@@ -405,6 +432,83 @@ loopback address.
   not from the harness.
 - Without replay mode the header is answered with `403`.
 
+## HTTP/3, probes and pages
+
+What this section describes is off by default. Flags that cannot work together stop the server at
+start: an address that cannot be bound, a probe without an address that browsers can reach, a
+certificate that does not cover the probe hosts.
+
+**Failure.** When a listener or a probe ends while the server runs, the whole server stops, with an
+error that names it. A server that went on without a probe would make bundles that look like those
+of browsers that did not answer it. Starting the server again is up to what runs it.
+
+### HTTP/3
+
+With an HTTP/3 listener, every public endpoint is served over HTTP/3 as well. A request goes through
+what one over TCP goes through: sessions, origins, rates, turns and limits.
+
+Most of what tells clients apart by their network, the TLS handshake, HTTP/2 and TCP, only a
+connection over TCP shows. So the server has every session get one first, whatever its browser
+remembers of the server:
+
+- The page, its assets and everything else outside the API say nothing of HTTP/3.
+- The answer to an API request of a session that has a connection over TCP bound to it offers
+  HTTP/3 for ten minutes (`Alt-Svc: h3=":<port>"; ma=600`). An API request that comes over TCP for a
+  session that has none binds its own, whichever request it is, unless the session takes no more
+  connections.
+- The answer to an API request of a session that has none takes the offer back (`Alt-Svc: clear`).
+  When the request came over HTTP/3, its connection ends as well, once it is answered like any
+  other. So the browser's next request comes over TCP, and is bound.
+- So does the answer to `DELETE /v1/report`: the visitor's next session starts over TCP.
+
+The report of a visit that came over HTTP/3 alone all the same, from a client that knows nothing
+else, says so in place of these values.
+
+- A client proves its address with a QUIC Retry before the server does anything else for it. So a
+  connection that counts for a prefix came from there, and the server sends a forged source less
+  than it was sent.
+- Requests in 0-RTT data are not accepted: whoever recorded a client's flight could send it again.
+- The capture of a connection is its first flight, `quic-initial` in the
+  [evidence bundle](evidence-bundle.md#records). One whose ClientHello is not the one that the
+  handshake was made with, as far as the server can tell, is kept as one that is not complete, and
+  has no `ja4Quic`. The server compares what its TLS library tells of the handshake's ClientHello,
+  which has all that `ja4Quic` is made of. The values of the transport parameters and of the key
+  shares are not in it: a client with a QUIC stack of its own can have others recorded than it
+  used, as it can use any. Request heads over HTTP/3 are not captured.
+
+### Probes
+
+The server runs the active probes that its operator turns on, and its plans carry their parameters
+([deduplication](dedup.md#probe-parameters)). What they record is evidence of the session whose page
+nonce came with it ([Nonces](#nonces)).
+
+| Probe          | Service                             | What one prefix may ask of it by default                                                                                                                                     |
+| -------------- | ----------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| STUN/TURN      | UDP. TURN refuses every allocation. | 12,000 datagrams a minute; others are dropped.                                                                                                                               |
+| Resolver probe | Authoritative DNS, UDP and TCP      | 6,000 whole answers over UDP a minute; then truncated ones, which send a resolver to TCP: 16 connections at once and 24,000 queries a minute there, whatever comes over UDP. |
+| CSS probes     | `/cp/`                              | The rate of probe resources ([Collection API](#collection-api)).                                                                                                             |
+
+- The DNS server answers for its zone alone and asks no other. Over UDP an answer is at most three
+  times as long as its query: the one for a probe name, the word that there is nothing with how long
+  that holds, and up to four addresses of another name. What else is longer than its query is
+  truncated, so a resolver asks for it over TCP.
+- A UDP source is not proven. A flood with the forged addresses of a prefix uses up the prefix's
+  share of a probe for the minute. That costs evidence: STUN's and HTTP/3's of its own visitors or,
+  for the prefix of a resolver that does not go on over TCP, the resolver's of whoever uses it. It
+  costs no access, as long as the page's own host is no name of the probe zone.
+- **Probe hosts.** The names `*.r.<zone>` serve the one resource of the resolver probe; every other
+  path there is `404`. A request for another host that comes on a connection to a probe host gets
+  `421`, and the browser sends it again on another connection. The TLS server name of such a
+  connection holds a page nonce, so nothing of the connection is recorded: no deletion of the
+  visit would reach it. What the probe saw of the request is evidence of the visit.
+
+### Pages
+
+The server can serve a static site, such as the demo page, on the API's origin. The API's paths come
+first. The allowlist of origins ([Cross-origin requests](#cross-origin-requests)) has to list that
+origin, since the demo API's state-changing requests and late payloads need it. The server does not
+start with an entry that no browser sends as an `Origin`, such as one with a path or a final slash.
+
 ## Admin API
 
 The analysis worker and the operator use a separate listener, which is off by default:
@@ -538,14 +642,39 @@ that a budget refused) retires the analysis:
   the session:
   - the session, its token and its nonces;
   - payload claims, probe observations and what the session collected (the state of its plans);
-  - the analysis and any re-visit test;
+  - the analysis and any re-visit test. The sweep leaves the test's id for its 24 hours
+    ([410](demo-api.md#get-v1revisit-teststestidresult));
   - the bundle pointer and the index entry;
   - connections that no other session uses.
+
+  A server whose memory is full refuses new visits, but still deletes: that is what gives it room. One
+  session that cannot be deleted does not hold up the sweep of the others, and is tried again.
+
+  Redis's append-only file, where it has one, still holds what was deleted until Redis writes the
+  file anew. The server has it do so every ten minutes, so what is deleted is gone from there within
+  about a quarter of an hour. The raw files of the evidence go with the next blob collection (below),
+  within about 70 minutes.
 
   Evidence that no bundle holds yet, such as the observations of a nonce still in its probe
   window, goes with the session.
 
-  Each deletion appends a `deleted` item to the bundle feed.
+  Each deletion appends one `deleted` item to the bundle feed. When all else is gone, the session's
+  tokens go, and its place in the list of the visitor cookie: until then the visitor's cookies reach
+  what is left. A deletion that cannot remove the index entry fails (`5xx`), however
+  often the visitor asks for it, and the sweep tries again: the raw files stay for as long as the
+  entry is there. When only the item cannot be appended, as in a server whose memory is full, the
+  visit is deleted all the same, and the sweep appends the item later.
+
+  A session that cannot be deleted keeps none of the others that `DELETE /v1/report` or an opt-out
+  reaches. The answer is then a `5xx`, which leaves the cookies as they are.
+
+  The answer to `DELETE /v1/report` ends the connection that it came on (`Connection: close` over
+  HTTP/1.1, `GOAWAY` over HTTP/3; over HTTP/2 the server closes it a moment after the answer, since
+  some browsers drop what they have not read yet at a `GOAWAY`), and takes back the offer of HTTP/3. The answer to any
+  request whose connection cannot be bound to its session because the connection's record is gone,
+  with a deletion or with the ten minutes that a record waits for a session, ends its connection as
+  well. What was deleted never comes back, so the evidence of the visitor's next session comes from
+  a new connection. A connection that another session still uses keeps its record and goes on.
 - **Blob collection.** Blobs are content-addressed and shared between bundles. A collection keeps:
   - the files of every live bundle and of its analysis;
   - what a reseal of a live session reads (segment chunks, uploads, connection captures). A session
@@ -554,14 +683,16 @@ that a budget refused) retires the analysis:
   - every bundle that the server's on-disk index names whose retention has not ended.
 
   It deletes the other blobs once they were last stored more than a grace period ago (one hour by
-  default). Storing existing content again refreshes its time, so a blob a new bundle reuses
+  default), and what a server that died left of a blob that it was storing, once that is as old.
+  Storing existing content again refreshes its time, so a blob a new bundle reuses
   survives. Nothing is collected until the server's correlation state is older than the grace
   period, so a restart with in-memory state loses no kept bundle.
 - **Ordering.** A deletion wins against writes that were in flight. A payload whose session was
   deleted while it was on its way is not stored (`404 no-session`), and nothing recreates a deleted
   session's bundle. A deletion that fails half-way (a `5xx`) has begun nonetheless: nothing more
   is stored for the session, and the next sweep, `DELETE /v1/report` or `POST /session` with its
-  cookie deletes the rest. The sweep reads a session's retention again just before it deletes, so an
+  cookie deletes the rest. When `POST /session` cannot, it answers with a new session all the same,
+  whose cookie reaches what is left. The sweep reads a session's retention again just before it deletes, so an
   opt-in that lands meanwhile keeps the session.
 
 ## Values without a source yet

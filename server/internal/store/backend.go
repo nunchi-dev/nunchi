@@ -52,6 +52,13 @@ type Backend interface {
 	DelFields(ctx context.Context, key string, fields ...string) error
 	// Expire sets a key's TTL; it is a no-op for missing keys.
 	Expire(ctx context.Context, key string, ttl time.Duration) error
+	// Rename gives what key from holds, and its TTL, to key to, in one atomic step, and reports
+	// whether there was anything. A store that has no memory left does it all the same. The keys
+	// must share a Redis Cluster hash slot.
+	Rename(ctx context.Context, from, to string) (bool, error)
+	// MoveMember moves member from one set to another, which then lives at least ttl more, and
+	// reports whether it was there. A store that has no memory left does it all the same.
+	MoveMember(ctx context.Context, from, to, member string, ttl time.Duration) (bool, error)
 	// CompareAndDelete deletes key when it holds value, and reports whether it did.
 	CompareAndDelete(ctx context.Context, key string, value []byte) (bool, error)
 	// SwapAppend, in one atomic step, replaces the value old of key with value new (ttl) and
