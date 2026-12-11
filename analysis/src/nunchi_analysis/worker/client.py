@@ -51,8 +51,6 @@ _EXPORT_TIME: Final = 120.0
 _CHUNK: Final = 64 * 1024
 _CODE: Final = re.compile(r"[a-z0-9-]{1,64}")
 _DIGEST: Final = re.compile(r"[a-f0-9]{64}")
-_AWAY: Final = (429, 502, 503, 504)
-"""The statuses that say that the server cannot answer now."""
 _LOST: Final = (BrokenPipeError, ConnectionResetError, ConnectionAbortedError)
 
 
@@ -243,7 +241,7 @@ def _problem(status: int, retry_after: str | None, body: bytes) -> Exception:
         found = document.get("code") if isinstance(document, dict) else None
         if isinstance(found, str) and _CODE.fullmatch(found):
             code = found
-    if status in _AWAY:
+    if status in (429, 502, 503, 504):
         return Unavailable(f"{status} {code}".strip(), _retry_after(retry_after))
     return Refused(status, code)
 
@@ -296,11 +294,8 @@ class AdminClient:
     """One connection to the admin API, kept open between requests. It is for one thread, but for
     ``abort``, which ends the request that thread is in."""
 
-    def __init__(self, server: Server, answered: Callable[[], None] = lambda: None) -> None:
-        """``answered`` is called whenever the server answers, whatever it says, but for that it
-        cannot."""
+    def __init__(self, server: Server) -> None:
         self._server = server
-        self._answered = answered
         self._connection: http.client.HTTPConnection | None = None
         self._aborted = False
 
@@ -318,7 +313,7 @@ class AdminClient:
         ``Unwritable`` when ``to`` does not take them."""
         deadline = time.monotonic() + _EXPORT_TIME
         path, query = f"/admin/v1/bundles/{quote(sid, safe='')}", {"maxBytes": str(limit)}
-        with self._answering("GET", path, query) as answer:
+        with self._answering("GET", path, query, fresh=True) as answer:
             if answer.status != 200:
                 body = answer.read(_MAX_ANSWER)
                 if answer.status == 413:
@@ -362,6 +357,7 @@ class AdminClient:
             body=body,
             content_type=content_type,
             timeout=_EXPORT_TIME,
+            fresh=True,
         )
         return _text(_document(answer), "manifest")
 
@@ -405,8 +401,10 @@ class AdminClient:
         body: bytes | None = None,
         content_type: str | None = None,
         timeout: float = _TIMEOUT,
+        fresh: bool = False,
     ) -> bytes:
-        with self._answering(method, path, query, body, content_type, timeout) as answer:
+        sent = self._answering(method, path, query, body, content_type, timeout, fresh=fresh)
+        with sent as answer:
             data = answer.read(_MAX_ANSWER + 1)
             if len(data) > _MAX_ANSWER:
                 raise Unavailable("the server's answer is too large")
@@ -423,12 +421,17 @@ class AdminClient:
         body: bytes | None = None,
         content_type: str | None = None,
         timeout: float = _TIMEOUT,
+        *,
+        fresh: bool = False,
     ) -> Iterator[http.client.HTTPResponse]:
-        """The answer to a request. The connection is kept when the answer was read to its end."""
+        """The answer to a request. The connection is kept when the answer was read to its end.
+
+        A request that is lost on a connection that was kept is sent again. One that concerns a
+        bundle goes on a ``fresh`` one: the server may have gone down with it."""
+        if fresh:
+            self._drop()
         try:
             answer = self._send(method, path, query, body, content_type, timeout)
-            if answer.status not in _AWAY:
-                self._answered()
             yield answer
             if answer.will_close or not answer.isclosed():
                 self._drop()

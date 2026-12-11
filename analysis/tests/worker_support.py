@@ -262,8 +262,8 @@ class FakeAdmin:
     ``(status, headers, body)``, each given once; with the header ``Cut``, the body ends in the
     middle. ``holds`` are events, per ``"METHOD path"``: the
     answer to a GET is ready, and a PUT is not looked at, until its event is set. ``trouble`` are
-    statuses, per ``"METHOD path"``: what every such request gets while it is there. ``pause`` are
-    the seconds an export takes."""
+    statuses, per ``"METHOD path"``: what every such request gets while it is there. ``down`` is
+    what every request gets while there is something. ``pause`` are the seconds an export takes."""
 
     def __init__(self) -> None:
         self.lock = threading.Condition()
@@ -278,6 +278,7 @@ class FakeAdmin:
         self.times: dict[str, list[float]] = {}
         self.holds: dict[str, threading.Event] = {}
         self.trouble: dict[str, int] = {}
+        self.down: tuple[int, dict[str, str], bytes] | None = None
         self.closed = False
         self.seals = 0
         self.exported: dict[str, int] = {}
@@ -383,6 +384,7 @@ class FakeAdmin:
             trouble = self.trouble.get(f"{method} {url.path}")
             if answer is None and trouble is not None:
                 answer = problem(trouble, "internal")
+            answer = self.down or answer
             hold = self.holds.get(f"{method} {url.path}")
             if answer is None and hold is not None and method == "GET":  # ready when it is seen
                 answer = self._answer(method, url.path, query, headers, body)

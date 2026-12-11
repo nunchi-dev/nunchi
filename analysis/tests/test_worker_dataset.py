@@ -330,17 +330,21 @@ def test_who_is_due_first_is_measured_first(dataset: Dataset, clock: list[float]
             case 1:
                 dataset.apply([item(sid, "deleted", None, False)], "c")
             case 2:
-                dataset.unmeasured(sid, lane=rng.choice([None, *Lane]))
+                fault = rng.random() < 0.1
+                dataset.unmeasured(sid, lane=rng.choice([None, *Lane]), own_fault=fault)
             case 3:
                 dataset.postpone(sid, rng.randrange(60))
             case 4:
                 clock[0] += rng.choice([0.5, 3, 11, 700])
             case _:
                 lane = rng.choice(list(Lane))
-                due = [(d.at, s) for s, d in dataset._due.items() if d.lane is lane]
-                expected = min(due) if due and min(due)[0] <= clock[0] else None
+                due = [
+                    (d.given_up, d.at, s)
+                    for s, d in dataset._due.items()
+                    if d.lane is lane and d.at <= clock[0]
+                ]
                 found = dataset.take_due(lane)
-                assert found == (expected and expected[1])
+                assert found == (min(due)[2] if due else None)
                 taken += found is not None
     assert taken > 200
 
@@ -355,7 +359,7 @@ ENDS = {
     "its own fault": lambda d: d.unmeasured("s_1", own_fault=True),
     "never to be": lambda d: d.unmeasured("s_1", lasting=True),
     "its own, since others fare better": lambda d: [
-        d.interrupted("s_1", 30, up=True, answered=0, exported=float("inf")) for _ in range(3)
+        d.interrupted("s_1", 30, up=True, exported=float("inf")) for _ in range(3)
     ],
     "deleted": lambda d: d.apply([item("s_1", "deleted", None, False)], "c"),
     "not there": lambda d: d.forget("s_1"),
@@ -380,7 +384,7 @@ def test_the_index_is_of_use_once_every_session_was_measured(
     dataset.unmeasured("s_1", lane=Lane.SLOW)  # it is still to come
     dataset.unmeasured("s_1")  # the server's fault, it may be
     dataset.postpone("s_1", 30)
-    dataset.interrupted("s_1", 30, up=True, answered=0, exported=0)
+    dataset.interrupted("s_1", 30, up=True, exported=0)
     dataset.no_room("s_1", 30, found=0)
     dataset.apply([item("s_1", manifest="m1")], "c")
     dataset.apply([item("s_later")], "c")  # it is no part of what is waited for
@@ -416,7 +420,7 @@ def test_the_index_waits_half_an_hour_for_a_session_that_may_be_measured_yet(
             if what == "it cannot be measured":
                 dataset.unmeasured("s_1")
             else:
-                dataset.interrupted("s_1", 30, up=True, answered=0, exported=start - 1)
+                dataset.interrupted("s_1", 30, up=True, exported=start - 1)
     assert tries >= 3 and 1800 <= clock[0] - began < 3600
     dataset.ready.clear()
     dataset.caught_up()
@@ -441,10 +445,10 @@ def test_a_session_at_which_alone_the_server_fails_holds_up_nobody(
         clock[0] += 10
         if dataset.take_due(Lane.FAST):
             failures += 1
-            dataset.interrupted("s_1", 30, up=up, answered=NEVER, exported=exported)
+            dataset.interrupted("s_1", 30, up=up, exported=exported)
             if exported == NEVER:
                 exported = clock[0] + 1  # another one is exported, once
-    assert failures == (3 if up else 12)
+    assert failures == (3 if up else 9)
     dataset.close()
     dataset = Dataset(tmp_path)
     dataset.caught_up()
@@ -496,7 +500,7 @@ def test_trouble_that_is_everybodys_costs_no_session(
             dataset.no_room(sid, 10, found=NEVER)
             assert not dataset.usable  # there is nothing in it
         else:
-            dataset.interrupted(sid, 30, up=False, answered=NEVER, exported=NEVER)
+            dataset.interrupted(sid, 30, up=False, exported=NEVER)
     assert dataset.waiting() == 50
     while dataset.waiting():
         assert clock[0] < ends + (700 if what == "no room" else 6 * 3600 + 60)
@@ -512,13 +516,77 @@ def test_a_session_that_alone_finds_no_room_holds_up_nobody(
     dataset.apply([item("s_1")], "c")
     dataset.ready.clear()
     dataset.caught_up()
-    delays = []
-    for found in (NEVER, NEVER, NEVER, NEVER, clock[0] + 10**6, clock[0] + 10**6):
+    delays, much_later, usable = [], [], []
+    for others in [False] * 4 + [True, False, True, True]:
         clock[0] += 10
-        dataset.no_room("s_1", 10, found=found)
+        found = clock[0] - 5 if others else NEVER  # since it had no room last
+        much_later.append(dataset.no_room("s_1", 10, found=found))
         delays.append(dataset._due["s_1"].at - clock[0])
-        assert dataset.usable is (found != NEVER)
-    assert delays == [10, 10, 660, 660, 660, 1320]
+        usable.append(dataset.usable)
+    # Only the times right after another bundle found room count: the first is nobody's fault.
+    assert delays == [10, 10, 660, 660, 10, 660, 10, 660]
+    assert much_later == [False, False, True, True, False, True, False, True]
+    assert usable == [False] * 7 + [True]
+
+
+@pytest.mark.parametrize(
+    "rooms",
+    [
+        [1800],
+        [1802, 3602],  # off the grid of the tries
+        [600 * number + 7 for number in range(1, 18)],
+        sorted(random.Random(81).uniform(0, 3 * 3600) for _ in range(40)),
+    ],
+)
+def test_bundles_that_find_room_now_and_then_are_not_the_fault_of_the_others(
+    dataset: Dataset, clock: list[float], rooms: list[float]
+) -> None:
+    """The directory is full, but for a moment now and then, when another bundle (a visitor's)
+    finds room (c81-dataset-r3-2)."""
+    dataset.reset()
+    dataset.apply([item(f"s_{number:02}") for number in range(50)], "c")
+    dataset.caught_up()
+    began, missed = clock[0], NEVER
+    while clock[0] < began + 3 * 3600:
+        clock[0] += 5
+        if sid := dataset.take_due(Lane.FAST):
+            found = max((began + at for at in rooms if began + at < clock[0]), default=NEVER)
+            dataset.no_room(sid, 10, found=found, missed=missed)
+            missed = clock[0]
+    # Only the first that finds no room after a moment of room has a time that counts: a session
+    # is given up for three such moments at least, and the index is far from whole.
+    given_up = sum(due.given_up for due in dataset._due.values())
+    assert not dataset.usable and given_up * dataset_module._STRIKES <= len(rooms)
+    if len(rooms) < 3:
+        assert not given_up
+
+
+@pytest.mark.parametrize("lane", list(Lane))
+def test_a_session_that_was_given_up_comes_after_those_that_are_waited_for(
+    tmp_path: Path, clock: list[float], lane: Lane
+) -> None:
+    """There may be any number of them, each of which takes the slow lane a minute
+    (c81-dataset-r4-2)."""
+    dataset = Dataset(tmp_path)
+    filled(dataset, 12)
+    names = [f"s_bad{number:02}" for number in range(30)]
+    dataset.apply([item(sid) for sid in names], "c")
+    for sid in names:
+        dataset.unmeasured(sid, own_fault=True)
+    dataset.close()
+    dataset = Dataset(tmp_path)
+    dataset.apply([item("s_new")], "c")
+    dataset.caught_up()
+    clock[0] += 11
+    if lane is Lane.SLOW:
+        for sid in (*names, "s_new"):
+            dataset.unmeasured(sid, lane=Lane.SLOW)
+        clock[0] += 1
+    assert dataset.take_due(lane) == "s_new"
+    dataset.measured("s_new", ["m1"], "i1", recent())
+    assert dataset.usable
+    assert {dataset.take_due(lane) for _ in names} == set(names)  # they are tried again
+    dataset.close()
 
 
 @pytest.mark.parametrize(("tries", "seconds"), [(3, 600), (2, 4000)])

@@ -132,15 +132,21 @@ class _NoRoom(Exception):
 
 
 class _Gate:
-    """Leaves the server alone after it could not answer: for as long as it asked, or for a time
-    that doubles. ``what`` is what the log calls the part of it that could not."""
+    """Keeps everybody from the server once it could not answer, until it has answered a request
+    that concerns no bundle (``Worker._ask``). So whenever a bundle is tried, the server has
+    answered since it failed with that bundle, and what it fails with again and again is to blame.
 
-    def __init__(self, stop: threading.Event, what: str = "the capture server") -> None:
+    The server is asked after a pause, or when it said. The pause doubles from one failure to the
+    next, until something else than the list of what is pending has worked: a server that answers
+    nothing but that is tried ever more slowly."""
+
+    def __init__(self, stop: threading.Event) -> None:
         self._stop = stop
-        self._what = what
-        self._lock = threading.Lock()
-        self._until = 0.0
-        self._failures = 0
+        self._changed = threading.Condition()
+        self._closed = False
+        self._failures = 0  # in a row
+        self._count = 0  # of all of them
+        self._ask_at = 0.0
         self._answered = float("-inf")
         self._silent_since = time.monotonic()
 
@@ -148,46 +154,149 @@ class _Gate:
     def silence(self) -> float:
         """For how many seconds the server has not answered. The time for which it asks to be left
         alone does not count."""
-        with self._lock:
+        with self._changed:
             return time.monotonic() - max(self._silent_since, self._answered)
 
     @property
-    def answered(self) -> float:
-        """When the server last answered, if only while others took it for gone."""
+    def open(self) -> bool:
+        with self._changed:
+            return not self._closed
+
+    @property
+    def count(self) -> int:
+        """How often the server has failed: to be read before a request, whose answer says nothing
+        if it has failed since."""
+        with self._changed:
+            return self._count
+
+    def failed(self, error: Unavailable) -> None:
+        with self._changed:
+            self._count += 1
+            first = False
+            if self._closed:  # another thread found out before
+                if error.retry_after is not None:
+                    self._ask_at = max(self._ask_at, time.monotonic() + error.retry_after)
+                    self._silent_since = self._ask_at
+            else:
+                self._closed = True
+                first = self._failures == 0
+                self._pause(error)
+                self._changed.notify_all()
+        if first and not self._stop.is_set():
+            log.warning("the capture server is not available (%s); trying again", error)
+
+    def _pause(self, error: Unavailable) -> None:
+        self._failures += 1
+        delay = error.retry_after
+        if delay is None:
+            delay = min(0.5 * 2 ** min(self._failures - 1, 10), _BACKOFF_MAX)
+        # A Retry-After that another request got stands, whatever the asking got.
+        self._ask_at = max(self._ask_at, time.monotonic() + max(delay, 0.25))
+        if error.retry_after is not None:
+            self._silent_since = self._ask_at
+
+    def check(self) -> None:
+        """Has the server asked at once whether it is there, as after a failure, but without
+        holding anything against it: a request broke off, which may have been the bundle's
+        trouble, or the server's end."""
+        with self._changed:
+            if not self._closed:
+                self._closed, self._ask_at = True, time.monotonic()
+                self._count += 1
+                self._changed.notify_all()
+
+    def worked(self, count: int) -> None:
+        """The server did something that it was asked for when it had failed ``count`` times."""
+        with self._changed:
+            if count != self._count:
+                return
+            self._answered = time.monotonic()
+            before, self._failures = self._failures, 0
+        if before:
+            log.info("the capture server is available again")
+
+    def wait(self) -> bool:
+        """Waits until the gate is open; ``False`` when the worker stops."""
+        with self._changed:
+            while self._closed and not self._stop.is_set():
+                self._changed.wait(0.5)
+        return not self._stop.is_set()
+
+    def to_ask(self) -> int | None:
+        """The ``count``, when the server is to be asked whether it is there."""
+        with self._changed:
+            due = self._closed and time.monotonic() >= self._ask_at
+            return self._count if due else None
+
+    def wait_to_ask(self) -> int | None:
+        """``to_ask``, when that is; ``None`` when the worker stops."""
+        while not self._stop.is_set():
+            count = self.to_ask()
+            if count is not None:
+                return count
+            with self._changed:
+                left = self._ask_at - time.monotonic() if self._closed else 0.5
+                self._changed.wait(min(max(left, 0.01), 0.5))
+        return None
+
+    def asked(self, count: int, error: Unavailable | None) -> None:
+        """What became of the asking, which began when the server had failed ``count`` times."""
+        first = False
+        with self._changed:
+            if error is not None:
+                first = self._failures == 0  # it was closed by ``check``
+                self._pause(error)
+            elif count == self._count:
+                self._closed = False
+                self._changed.notify_all()
+        if first and not self._stop.is_set():
+            log.warning("the capture server is not available (%s); trying again", error)
+
+
+class _Exports:
+    """Leaves the exports alone once the server failed at one (``ExportFailed``), for a time that
+    doubles until it has exported another."""
+
+    def __init__(self, stop: threading.Event) -> None:
+        self._stop = stop
+        self._lock = threading.Lock()
+        self._until = 0.0
+        self._failures = 0
+        self._worked_at = float("-inf")
+
+    @property
+    def worked_at(self) -> float:
+        """When a bundle was exported last."""
         with self._lock:
-            return self._answered
+            return self._worked_at
 
     @property
     def up(self) -> bool:
         with self._lock:
             return self._failures == 0
 
-    def failed(self, error: Unavailable) -> None:
+    def failed(self, error: ExportFailed) -> None:
         with self._lock:
             now, first = time.monotonic(), False
             if now >= self._until:  # else another thread has just found out
                 self._failures += 1
                 first = self._failures == 1
-            delay = error.retry_after
-            if delay is None:
-                delay = min(0.5 * 2 ** min(self._failures - 1, 10), _BACKOFF_MAX)
-            self._until = max(self._until, now + max(delay, 0.25))
-            if error.retry_after is not None:
-                self._silent_since = self._until
+            delay = min(0.5 * 2 ** min(self._failures - 1, 10), _BACKOFF_MAX)
+            self._until = max(self._until, now + delay)
         if first and not self._stop.is_set():
-            log.warning("%s is not available (%s); trying again", self._what, error)
+            log.warning("the export of bundles is not available (%s); trying again", error)
 
     def worked(self) -> None:
         with self._lock:
-            self._answered = now = time.monotonic()
+            self._worked_at = now = time.monotonic()
             if now < self._until:  # this was asked before the server failed
                 return
             before, self._failures = self._failures, 0
         if before:
-            log.info("%s is available again", self._what)
+            log.info("the export of bundles is available again")
 
     def wait(self) -> bool:
-        """Waits until the server may be asked again; ``False`` when the worker stops."""
+        """Waits until the next export; ``False`` when the worker stops."""
         while not self._stop.is_set():
             with self._lock:
                 left = self._until - time.monotonic()
@@ -210,7 +319,7 @@ class Worker:
         self._settings = settings
         self._stop = threading.Event()
         self._gate = _Gate(self._stop)
-        self._exports = _Gate(self._stop, "the export of bundles")
+        self._exports = _Exports(self._stop)
         self._backlog = Backlog()
         self._dataset = Dataset(settings.state_dir, origin=settings.origin, label=settings.label)
         try:
@@ -225,6 +334,7 @@ class Worker:
         self._refused_at = float("-inf")
         self._no_room_at = float("-inf")
         self._room_at = float("-inf")  # when a bundle found room last
+        self._cramped_at = float("-inf")  # when one found none last
         self._failed = False
 
     # ── Life ────────────────────────────────────────────────────────────────────────────────────
@@ -236,6 +346,7 @@ class Worker:
     def run(self) -> int:
         """Works until ``stop`` is called. Returns the exit status: 0, or 1 when the worker cannot
         go on."""
+        self._thread("ask", self._ask)
         self._thread("poll", self._poll)
         self._thread("feed", self._feed)
         self._thread("stats", self._stats)
@@ -263,7 +374,7 @@ class Worker:
         return 1 if self._failed else 0
 
     def _thread(self, name: str, work: Callable[..., None], *arguments: object) -> None:
-        client = AdminClient(self._settings.server, self._gate.worked)
+        client = AdminClient(self._settings.server)
         self._clients.append(client)
         thread = threading.Thread(
             target=self._guarded, args=(name, work, client, *arguments), name=name, daemon=True
@@ -295,8 +406,8 @@ class Worker:
             client.abort()
         deadline = time.monotonic() + _STOP_TIME
         for thread in self._threads:
-            # A long poll that cannot be interrupted (Windows) ends with the process.
-            patience = 1.0 if thread.name in ("poll", "feed") else _STOP_TIME
+            # A request that cannot be interrupted (Windows) ends with the process.
+            patience = 1.0 if thread.name in ("ask", "poll", "feed") else _STOP_TIME
             thread.join(max(0.0, min(deadline - time.monotonic(), patience)))
         self._dataset.close()
         self._work.close()
@@ -328,6 +439,12 @@ class Worker:
         hint = ": check the token and the certificates" if error.status in (401, 403) else ""
         log.error("the capture server refuses %s (%s)%s", what, error, hint)
 
+    def _found_no_room(self) -> float:
+        """A bundle found no room in the work directory. Returns when one found none before."""
+        with self._lock:
+            before, self._cramped_at = self._cramped_at, time.monotonic()
+        return before
+
     def _has_no_room(self, error: _NoRoom) -> None:
         """Says, now and then, that the work directory cannot be used, and waits a little: no
         bundle fares better than this one."""
@@ -340,16 +457,35 @@ class Worker:
             log.error("cannot work in the directory %s (%s)", self._work.path.parent, error)
         self._stop.wait(_DISK_WAIT / 2)
 
-    def _failed_with(self, error: Unavailable) -> None:
-        """Leaves the server, or its exports, alone for a while."""
+    def _failed_with(self, error: Unavailable, exports_up: bool) -> bool:
+        """Leaves the server, or its exports, alone. Whether that counts whole against the bundle
+        it failed with, as it does unless all the exports fail (``strike``)."""
         if isinstance(error, ExportFailed):
             self._exports.failed(error)
-        elif not isinstance(error, Interrupted):  # that is one bundle's trouble
+            return exports_up
+        if isinstance(error, Interrupted):  # one bundle's trouble, or the server's end
+            self._gate.check()
+        else:
             self._gate.failed(error)
+        return True
 
-    def _last_answer(self, error: Unavailable) -> float:
-        """When the server last did what it now did not do."""
-        return (self._exports if isinstance(error, ExportFailed) else self._gate).answered
+    # ── The way back ────────────────────────────────────────────────────────────────────────────
+
+    def _ask(self, client: AdminClient) -> None:
+        """Asks the server whether it is there, whenever it has failed, until it is."""
+        while (count := self._gate.wait_to_ask()) is not None:
+            self._ask_once(client, count)
+
+    def _ask_once(self, client: AdminClient, count: int) -> None:
+        error: Unavailable | None = None
+        try:
+            client.pending("", limit=1, wait=0)
+        except Unavailable as unavailable:
+            error = unavailable
+        except Refused as refused:  # it does not let the worker in, for one
+            self._was_refused("the pending list", refused)
+            error = Unavailable(str(refused))
+        self._gate.asked(count, error)
 
     # ── The pending list ────────────────────────────────────────────────────────────────────────
 
@@ -390,6 +526,7 @@ class Worker:
         while self._gate.wait():
             cursor = self._dataset.cursor
             wait = self._settings.wait if self._dataset.ready.is_set() else 0.0
+            count = self._gate.count
             try:
                 page = client.feed(cursor, limit=_FEED_PAGE, wait=wait)
             except Unavailable as error:
@@ -405,6 +542,7 @@ class Worker:
                     self._was_refused("the bundle feed", error)
                     self._stop.wait(_REFUSED_WAIT)
                 continue
+            self._gate.worked(count)
             if page.items or page.next != cursor:
                 self._dataset.apply(page.items, page.next)
             if len(page.items) < _FEED_PAGE:
@@ -423,6 +561,8 @@ class Worker:
             if lane is Lane.FAST:
                 sandbox.start()
             while self._gate.wait() and self._exports.wait():
+                if not self._gate.open:  # any more
+                    continue
                 # A visitor's session first, but for one of _SHARE; a contributed one when nobody
                 # waits; and with neither, whatever comes.
                 item = self._backlog.take(lane, 0.0) if served < _SHARE else None
@@ -433,6 +573,9 @@ class Worker:
                         self._measure(sid, lane, client, sandbox)
                         continue
                     item = self._backlog.take(lane, _TICK)
+                    if item is not None and not self._gate.open:  # any more
+                        self._backlog.later(item, 0.0)
+                        continue
                 if item is not None:
                     served += 1
                     self._analyse(item, lane, client, sandbox)
@@ -441,7 +584,7 @@ class Worker:
 
     def _analyse(self, item: Pending, lane: Lane, client: AdminClient, sandbox: Sandbox) -> None:
         """Analyses a session of the pending list, and settles what becomes of it."""
-        was_up, started = self._gate.up and self._exports.up, time.monotonic()
+        up, started = self._exports.up, time.monotonic()
         early = self._backlog.has_waited(item)
         try:
             inputs = self._examine(item.sid, lane, client, sandbox, early=early)
@@ -451,9 +594,11 @@ class Worker:
             self._backlog.wait_for_payload(item, self._settings.patience)
             return
         except Unavailable as error:
-            answered = self._last_answer(error)
-            self._failed_with(error)
-            if self._backlog.interrupted(item, up=was_up, answered=answered):
+            if self._stop.is_set():  # it was the worker that broke the request off
+                return
+            exported = self._exports.worked_at
+            up = self._failed_with(error, up)
+            if self._backlog.interrupted(item, up=up, exported=exported):
                 self._given_up(item, "the server fails with it", PARK_SHORT)
             return
         except Refused as error:
@@ -471,6 +616,7 @@ class Worker:
                 self._given_up(item, f"refused, {error}", PARK_LONG if lasting else PARK_SHORT)
             return
         except _NoRoom as error:
+            self._found_no_room()
             if self._backlog.no_room(item, _DISK_WAIT):
                 self._given_up(item, "no room for its bundle", PARK_SHORT)
             self._has_no_room(error)
@@ -510,17 +656,17 @@ class Worker:
 
     def _measure(self, sid: str, lane: Lane, client: AdminClient, sandbox: Sandbox) -> None:
         """Analyses a contributed session for the index alone."""
-        was_up = self._gate.up and self._exports.up
+        up = self._exports.up
         try:
             self._examine(sid, lane, client, sandbox, upload=False)
         except Stopped:
             return
         except Unavailable as error:
-            answered, exported = self._last_answer(error), self._exports.answered
-            self._failed_with(error)
-            self._dataset.interrupted(
-                sid, _REFUSED_WAIT, up=was_up, answered=answered, exported=exported
-            )
+            if self._stop.is_set():  # it was the worker that broke the request off
+                return
+            exported = self._exports.worked_at
+            up = self._failed_with(error, up)
+            self._dataset.interrupted(sid, _REFUSED_WAIT, up=up, exported=exported)
         except Refused as error:
             if error.status == 404:
                 self._dataset.forget(sid)
@@ -531,7 +677,8 @@ class Worker:
             else:
                 self._dataset.unmeasured(sid, lasting=error.status in _LASTING)
         except _NoRoom as error:
-            if self._dataset.no_room(sid, _DISK_WAIT, found=self._room_at):
+            missed = self._found_no_room()
+            if self._dataset.no_room(sid, _DISK_WAIT, found=self._room_at, missed=missed):
                 log.warning("cannot measure %s: no room for its bundle", sid)
             self._has_no_room(error)
         except TooLarge:
@@ -568,12 +715,16 @@ class Worker:
             limit = min(limit, self._settings.fast_bundle)
             timeout = self._settings.fast_timeout
         inputs, parts, record = "", {}, None
-        for _ in range(_CONFLICTS):
+        for attempt in range(_CONFLICTS):
+            if attempt and not self._gate.wait():  # it may have closed while one was analysed
+                raise Stopped
             since = time.monotonic()
             with self._room() as folder:
                 archive = folder / "bundle.tar"
                 with archive.open("xb") as file:
+                    count = self._gate.count
                     export = client.export(sid, file, limit=limit)
+                self._gate.worked(count)
                 self._exports.worked()
                 what: dict[str, Any] = {
                     "session_id": sid,
@@ -596,12 +747,16 @@ class Worker:
             if not upload:
                 self._dataset.measured(sid, [export.manifest], inputs, record, since=since)
                 return inputs
+            if not self._gate.wait():  # the server failed while the bundle was analysed
+                raise Stopped
+            upload_parts, count = self._parts(sid, parts, record), self._gate.count
             try:
-                sealed = client.upload(sid, export.manifest, self._parts(sid, parts, record))
+                sealed = client.upload(sid, export.manifest, upload_parts)
             except Refused as error:
                 if error.status == 409:  # the bundle changed: export again
                     continue
                 raise
+            self._gate.worked(count)
             self._dataset.measured(sid, [export.manifest, sealed], inputs, record, since=since)
             return inputs
         raise Refused(409, "bundle-changed")
@@ -648,14 +803,12 @@ class Worker:
             late |= any(_within(day, to) for day in self._dataset.arrived())
             if not counted.isdisjoint(self._dataset.departed()):
                 wanted = set(FINGERPRINTS)
-            if not self._dataset.usable:
+            if not self._dataset.usable or not self._gate.open:
                 continue
             if of != (to, self._dataset.generation) or (late and now >= late_at):
                 of, wanted = (to, self._dataset.generation), set(FINGERPRINTS)
             if not wanted or now < next_at:
                 continue
-            if not self._gate.wait():
-                return
             started = time.monotonic()
             rows = self._dataset.rows()
             window = {
@@ -686,6 +839,7 @@ class Worker:
         for fingerprint, document in documents.items():
             if fingerprint not in wanted:
                 continue
+            count = self._gate.count
             try:
                 client.put_stats(document)
             except Unavailable as error:
@@ -696,6 +850,7 @@ class Worker:
                 if error.status in _LASTING:
                     left.discard(fingerprint)
             else:
+                self._gate.worked(count)
                 left.discard(fingerprint)
                 sent.append(fingerprint)
         if sent:

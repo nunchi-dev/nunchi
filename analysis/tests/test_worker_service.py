@@ -25,6 +25,8 @@ from worker_support import (
     bundle,
     eventually,
     manifest_of,
+    problem,
+    record,
     schema_problems,
     session_files,
     tar_of,
@@ -36,7 +38,14 @@ from nunchi_analysis.worker import dataset as dataset_module
 from nunchi_analysis.worker import service
 from nunchi_analysis.worker import workdir as workdir_module
 from nunchi_analysis.worker.backlog import PARK_SHORT, Backlog, Lane
-from nunchi_analysis.worker.client import Pending, Server, Unavailable
+from nunchi_analysis.worker.client import (
+    ExportFailed,
+    FeedItem,
+    Page,
+    Pending,
+    Server,
+    Unavailable,
+)
 from nunchi_analysis.worker.dataset import Dataset
 from nunchi_analysis.worker.sandbox import Failed, Sandbox
 from nunchi_analysis.worker.service import Settings, Worker, _Gate
@@ -317,22 +326,86 @@ def test_a_server_that_is_busy_is_left_alone(
     assert again - refused >= 0.95
 
 
-def test_everyone_leaves_a_busy_server_alone(caplog: pytest.LogCaptureFixture) -> None:
-    gate, went = _Gate(threading.Event()), []
-    closed = time.monotonic()
+@pytest.fixture
+def gate(monkeypatch: pytest.MonkeyPatch) -> Iterator[tuple[_Gate, list[float]]]:
+    """A gate, and the clock that it goes by."""
+    now = [1000.0]
+    monkeypatch.setattr(service.time, "monotonic", lambda: now[0])
+    yield _Gate(threading.Event()), now
+
+
+def pause(gate: _Gate, now: list[float]) -> float:
+    """The seconds until the server is to be asked."""
+    began = now[0]
+    while gate.to_ask() is None:
+        now[0] += 0.125
+    return now[0] - began
+
+
+def test_the_gate_opens_when_the_server_has_answered(
+    gate: tuple[_Gate, list[float]], caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.INFO)
+    gate, now = gate
+    assert gate.open and gate.wait() and gate.to_ask() is None
+    before = gate.count
     for _ in range(3):  # each thread finds out for itself, and one says so
-        gate.failed(Unavailable("503", retry_after=1.0))
+        gate.failed(Unavailable("no answer"))
+    assert not gate.open and caplog.text.count("is not available") == 1
+    assert pause(gate, now) == 0.5
+    count = gate.to_ask()
+    gate.failed(Unavailable("no answer"))  # to what another thread asked before
+    gate.asked(count, None)
+    assert not gate.open  # the answer may be one from before that
+    gate.asked(gate.to_ask(), None)
+    assert gate.open and gate.wait()
+    gate.worked(before)  # it says nothing of now
+    assert "available again" not in caplog.text
+    gate.worked(gate.count)
+    gate.worked(gate.count)
+    assert caplog.text.count("is available again") == 1
     assert caplog.text.count("is not available") == 1
+
+
+def test_the_pauses_of_the_gate_double_until_something_works(
+    gate: tuple[_Gate, list[float]], caplog: pytest.LogCaptureFixture
+) -> None:
+    gate, now = gate
+    gate.failed(Unavailable("no answer"))
+    pauses = [pause(gate, now)]
+    for error in (Unavailable("no answer"), Unavailable("429", retry_after=3.0), None):
+        gate.asked(gate.to_ask(), error)
+        if error is not None:
+            pauses.append(pause(gate, now))
+    assert gate.open
+    for _ in range(4):  # it answers when it is asked, and fails at all else
+        gate.failed(Unavailable("no answer"))
+        pauses.append(pause(gate, now))
+        gate.asked(gate.to_ask(), None)
+    gate.worked(gate.count)
+    gate.failed(Unavailable("503", retry_after=7.0))
+    pauses.append(pause(gate, now))
+    gate.failed(Unavailable("503", retry_after=2.0))
+    pauses.append(pause(gate, now))
+    assert pauses == [0.5, 1, 3, 4, 8, 10, 10, 7, 2]
+    assert caplog.text.count("is not available") == 2  # once for each time that it doubles anew
+
+
+def test_the_gate_lets_everybody_through_at_once() -> None:
+    gate, went = _Gate(threading.Event()), []
+    gate.failed(Unavailable("503"))
     threads = [threading.Thread(target=lambda: went.append(gate.wait())) for _ in range(3)]
     for thread in threads:
         thread.start()
-    gate.worked()  # the answer to what was asked before
-    assert not gate.up
+    count = gate.wait_to_ask()
+    assert count is not None and not went
+    gate.asked(count, None)
     for thread in threads:
-        thread.join()
-    assert time.monotonic() - closed >= 0.95 and went == [True] * 3
-    gate.worked()
-    assert gate.up
+        thread.join(30)
+    assert went == [True] * 3
+    gate.failed(Unavailable("503"))
+    gate._stop.set()
+    assert gate.wait() is False and gate.wait_to_ask() is None
 
 
 def test_a_server_that_goes_away_is_waited_for(
@@ -343,13 +416,170 @@ def test_a_server_that_goes_away_is_waited_for(
 ) -> None:
     monkeypatch.setattr(service, "_BACKOFF_MAX", 0.5)
     api.seal(bundle("s_first0000"))
-    api.trouble = {PENDING: 0, FEED: 0}
+    api.down = problem(0, "")
     with working(api.url, tmp_path):
-        eventually(lambda: all(len(api.asked(request)) >= 4 for request in (PENDING, FEED)))
+        eventually(lambda: len(api.asked(PENDING)) >= 6)
+        assert len(api.asked(FEED)) <= 1  # one thread asks, for the list
+        assert caplog.text.count("is not available") == 1  # not once per try
+        api.down = None
+        eventually(lambda: api.uploaded("s_first0000"))
+
+
+@pytest.mark.parametrize("who", ["a job that is idle", "a job at rest", "the statistics"])
+def test_whoever_finds_the_gate_closed_waits(
+    api: FakeAdmin, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, who: str
+) -> None:
+    """Also one who was through it, and waited for something else since."""
+    workers: list[service.Worker] = []
+    closed: list[float] = []
+    begin, take = service.Worker.__init__, Backlog.take
+    rest, caught_up = service._Exports.wait, Dataset.caught_up
+
+    def noted(worker: service.Worker, settings: Settings) -> None:
+        begin(worker, settings)
+        workers.append(worker)
+
+    def close() -> None:
+        if not closed:
+            closed.append(time.monotonic())
+            workers[0]._gate.failed(Unavailable("gone", retry_after=1.0))
+
+    def take_late(backlog: Backlog, lane: Lane, wait: float) -> Pending | None:
+        if who == "a job at rest" and wait:  # it takes none but after a rest
+            time.sleep(0.01)
+            return None
+        item = take(backlog, lane, wait)
+        if who == "a job that is idle" and item is not None and wait:
+            close()
+        return item
+
+    def rest_late(exports: service._Exports) -> bool:
+        fast = threading.current_thread().name == "job 1"
+        if who == "a job at rest" and fast and len(workers[0]._backlog):
+            close()
+        return rest(exports)
+
+    def catch_up_late(dataset: Dataset) -> None:
+        caught_up(dataset)
+        if who == "the statistics":
+            close()
+
+    monkeypatch.setattr(service.Worker, "__init__", noted)
+    monkeypatch.setattr(Backlog, "take", take_late)
+    monkeypatch.setattr(service._Exports, "wait", rest_late)
+    monkeypatch.setattr(Dataset, "caught_up", catch_up_late)
+    item = bundle("s_first0000")
+    with working(api.url, tmp_path):
+        eventually(lambda: closed or len(api.asked(FEED)) > 3)
+        api.seal(item)
+        eventually(lambda: api.uploaded(item.sid))
+        eventually(lambda: api.asked(STATS))
+    first = api.times[STATS if who == "the statistics" else export(item.sid)][0]
+    assert closed and first - closed[0] >= 0.95
+
+
+@pytest.mark.parametrize("status", [0, 429, 503])
+def test_an_outage_costs_nobody_anything(
+    api: FakeAdmin, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, status: int
+) -> None:
+    """Nothing is tried while it goes on (c81-run-r4-1, -r4-2, c81-dataset-r4-1)."""
+    monkeypatch.setattr(dataset_module, "_GRACE", 0.0)
+    monkeypatch.setattr(service, "_REFUSED_WAIT", 0.2)
+    visits, due = ([f"s_{what}{n:06}" for n in range(3)] for what in ("visit", "due00"))
+    for sid in (*visits, *due):
+        api.trouble[export(sid)] = status
+        api.seal(bundle(sid), contributes=sid in due, pending=sid in visits)
+
+    def tried() -> int:
+        return sum(len(api.asked(export(sid))) for sid in (*visits, *due))
+
+    with working(api.url, tmp_path, jobs=2) as worker:
+        eventually(tried)
+        api.down = problem(status, "")
+        time.sleep(0.5)  # what is under way ends
+        before = tried()
+        time.sleep(3.0)
+        assert tried() == before and not worker._dataset.usable
         with api.lock:
             api.trouble.clear()
+            api.down = None
+        eventually(lambda: all(api.uploaded(sid) for sid in visits))
+        eventually(lambda: len(worker._dataset.rows()) == 3)
+        eventually(lambda: not worker._backlog._strikes and not worker._backlog._resting)
+
+
+def test_an_hour_without_the_server_counts_against_nobody(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With the real pauses, on a clock of its own."""
+    now, ends, tried = [1000.0], 1000.0 + 3600, []
+    worker = service.Worker(Settings(Server.at("http://127.0.0.1:9"), work_dir=tmp_path))
+    backlog, dataset = worker._backlog, worker._dataset
+    visits = [f"s_visit{number}" for number in range(3)]
+    due = [f"s_due{number:02}" for number in range(12)]
+
+    class Client:
+        def pending(self, *_: Any, **__: Any) -> Page:
+            if now[0] < ends:
+                raise Unavailable("no answer")
+            return Page((), "")
+
+        def export(self, sid: str, *_: Any, **__: Any) -> Any:
+            tried.append(sid)
+            raise Unavailable("no answer")
+
+    client: Any = Client()
+    try:
+        monkeypatch.setattr(service.time, "monotonic", lambda: now[0])
+        dataset.apply([FeedItem(sid, "sealed", "m1", True) for sid in due], "c")
+        dataset.caught_up()
+        for sid in visits:
+            backlog.offer(waits(sid))
+        now[0] += 11
+        # Two jobs are at work when it begins.
+        item, sid = backlog.take(Lane.FAST, 0), dataset.take_due(Lane.FAST)
+        assert item is not None and sid is not None
+        worker._analyse(item, Lane.FAST, client, client)
+        worker._measure(sid, Lane.FAST, client, client)
+        while now[0] < ends:
+            assert not worker._gate.open
+            if (count := worker._gate.to_ask()) is not None:
+                worker._ask_once(client, count)
+            now[0] += 0.5
+        now[0] += 11
+        count = worker._gate.to_ask()
+        assert count is not None
+        worker._ask_once(client, count)
+        assert worker._gate.open and tried == [item.sid, sid]
+        assert not backlog._resting and not backlog._slow and not dataset.usable
+        assert not any(d.given_up or d.attempts for d in dataset._due.values())
+        assert {backlog.take(Lane.FAST, 0).sid for _ in visits} == set(visits)
+        assert {dataset.take_due(Lane.FAST) for _ in due} == set(due)
+        for sid in due:
+            assert not dataset.usable
+            dataset.measured(sid, ["m1"], "i1", record())
+        assert dataset.usable
+    finally:
+        monkeypatch.undo()
+        worker._shut()
+
+
+def test_a_page_of_a_proxy_is_no_answer(
+    api: FakeAdmin, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Or of any other program that is not the server (c81-run-r4-3)."""
+    caplog.set_level(logging.INFO)
+    api.down = 200, {"Content-Type": "text/html"}, b"<!doctype html><title>Sign in</title>"
+    with working(api.url, tmp_path):
+        eventually(lambda: len(api.requests) >= 2)
+        time.sleep(3.0)  # it is asked after 0.5 s, 1, 2
+        assert len(api.requests) <= 6
+        assert caplog.text.count("is not available (the server's answer is not JSON)") == 1
+        assert "available again" not in caplog.text
+        api.down = None
+        api.seal(bundle("s_first0000"))
         eventually(lambda: api.uploaded("s_first0000"))
-    assert 1 <= caplog.text.count("is not available") <= 2  # not once per try
+        eventually(lambda: caplog.text.count("is available again") == 1)
 
 
 def test_a_worker_may_give_up_a_server_that_is_gone(
@@ -366,7 +596,7 @@ def test_a_server_that_asks_for_patience_is_not_gone() -> None:
     gate = _Gate(threading.Event())
     time.sleep(0.1)
     assert gate.silence >= 0.09
-    gate.worked()
+    gate.worked(gate.count)
     assert gate.silence < 0.09
     gate.failed(Unavailable("503", retry_after=100))
     assert gate.silence < -99
@@ -375,7 +605,24 @@ def test_a_server_that_asks_for_patience_is_not_gone() -> None:
     assert gate.silence < -99
 
 
-@pytest.mark.parametrize("what", ["a visit", "a measurement", "the statistics"])
+def test_a_server_that_answers_the_list_alone_is_tried_ever_more_slowly(
+    api: FakeAdmin, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.INFO)
+    api.trouble = {FEED: 0, STATS: 0}
+    sids = [f"s_{number:08}" for number in range(30)]
+    for sid in sids:
+        api.trouble[export(sid)] = 0
+        api.seal(bundle(sid))
+    with working(api.url, tmp_path, jobs=2):
+        eventually(lambda: any(api.asked(export(sid)) for sid in sids))
+        time.sleep(4.0)
+    # At first, and after 0.5 s, 1 and 2: each time by two jobs and for the feed.
+    assert len(api.asked(FEED)) + sum(len(api.asked(export(sid))) for sid in sids) <= 12
+    assert caplog.text.count("is not available") == 1 and "available again" not in caplog.text
+
+
+@pytest.mark.parametrize("what", ["a visit", "a measurement", "the statistics", "the feed"])
 def test_a_server_that_does_something_is_there_again(
     api: FakeAdmin,
     tmp_path: Path,
@@ -389,14 +636,18 @@ def test_a_server_that_does_something_is_there_again(
     monkeypatch.setattr(dataset_module, "_GRACE", 0.0)
     caplog.set_level(logging.INFO)
     item = bundle("s_first0000", **at(0))
-    api.answer(STATS if what == "the statistics" else export(item.sid), 503)
+    if what == "the feed":
+        api.answer(FEED, 503)
+        monkeypatch.setattr(service, "report_statistics", lambda *_: ())
+    else:
+        api.answer(STATS if what == "the statistics" else export(item.sid), 503)
     with working(api.url, tmp_path, wait=60) as worker:
-        if what != "the statistics":
+        if what in ("a visit", "a measurement"):
             eventually(lambda: len(api.stats) == 3)
             time.sleep(0.5)  # the lists are asked for, and wait
             api.seal(item, contributes=what == "a measurement", pending=what == "a visit")
         eventually(lambda: "the capture server is available again" in caplog.text, 20)
-        assert worker._gate.up
+        assert worker._gate.open
 
 
 def test_a_server_that_lost_its_state_is_begun_anew(
@@ -454,65 +705,68 @@ def test_a_worker_that_is_not_let_in_says_so_and_waits(
     assert TOKEN not in caplog.text
 
 
-def test_a_bundle_that_takes_the_server_down_is_left_alone(
-    api: FakeAdmin,
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    caplog: pytest.LogCaptureFixture,
+@pytest.mark.parametrize("others", [True, False])
+@pytest.mark.parametrize("status", [0, 503])
+def test_a_bundle_that_takes_the_server_down_does_so_three_times(
+    api: FakeAdmin, tmp_path: Path, caplog: pytest.LogCaptureFixture, status: int, others: bool
 ) -> None:
-    """Also when nothing but that says whether the server is there. The bundle is tried again
-    when that is allowed, as with a back-off of ten seconds, and the lists are asked for for longer
-    (c81-run-r3-1)."""
-    monkeypatch.setattr(service, "_BACKOFF_MAX", 0.5)
-    monkeypatch.setattr(backlog_module, "_INTERRUPTED", 0.05)
+    """Also when nobody else asks for anything (c81-run-r3-1)."""
     poison = bundle("s_poison0000")
-    api.trouble[export(poison.sid)] = 0
-    api.seal(poison)
+    api.trouble[export(poison.sid)] = status
+    visits = [f"s_other{number:05}" for number in range(4)]
     with working(api.url, tmp_path, again=600, wait=60):
+        for number, sid in enumerate(visits):
+            if others:
+                api.seal(bundle(sid))
+                eventually(lambda sid=sid: api.uploaded(sid))
+            if number == 0:
+                api.seal(poison)
+            tries = min(number + 1, 3)
+            eventually(lambda n=tries: len(api.asked(export(poison.sid))) >= n)
         eventually(lambda: "the server fails with it" in caplog.text)
-        api.seal(bundle("s_other0000"))
-        eventually(lambda: api.uploaded("s_other0000"))
-    assert 3 <= len(api.asked(export(poison.sid))) <= 9
+        api.seal(bundle("s_last00000"))
+        eventually(lambda: api.uploaded("s_last00000"))
+    assert len(api.asked(export(poison.sid))) == 3
 
 
-@pytest.mark.parametrize("gone", [0, 5, 8])
-@pytest.mark.parametrize("answers", ["every twenty seconds", "while nobody asks", "never"])
-def test_the_tries_at_a_bundle_that_takes_the_server_down_are_few(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, answers: str, gone: float
+@pytest.mark.parametrize("gone", [0, 5, 8, 60])
+def test_a_server_that_a_bundle_takes_down_is_asked_for_it_three_times(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, gone: float
 ) -> None:
     """With the real pauses, on a clock of its own. Each time the bundle is asked for, the server
-    is gone for a while. What it answers to others comes late, or while the worker leaves it alone,
-    or not at all."""
+    is gone for a while. It makes no difference that it failed at other exports before."""
     now, back, taken_down = [1000.0], [0.0], []
     worker = service.Worker(Settings(Server.at("http://127.0.0.1:9"), work_dir=tmp_path))
 
     class Client:
+        def pending(self, *_: Any, **__: Any) -> Page:
+            if now[0] < back[0]:
+                raise Unavailable("no answer")
+            return Page((), "")
+
         def export(self, *_: Any, **__: Any) -> Any:
-            if now[0] >= back[0]:
-                taken_down.append(now[0])
-                back[0] = now[0] + gone
+            assert now[0] >= back[0], "it was not there"
+            taken_down.append(now[0])
+            back[0] = now[0] + gone
             raise Unavailable("no answer")
 
+    client: Any = Client()
     try:
         monkeypatch.setattr(service.time, "monotonic", lambda: now[0])
-        worker._backlog.offer(waits("s_poison"))
-        for step in range(36_000):  # an hour
+        worker._exports.failed(ExportFailed("500"))
+        for _ in range(36_000):  # an hour
             now[0] += 0.1
-            closed = now[0] < worker._gate._until
-            heard = {"every twenty seconds": step % 200 == 0, "while nobody asks": closed}
-            if heard.get(answers) and now[0] >= back[0]:
-                worker._gate.worked()
-            item = None if closed else worker._backlog.take(Lane.FAST, 0.0)
-            if item is not None:
-                worker._analyse(item, Lane.FAST, Client(), None)
+            if (count := worker._gate.to_ask()) is not None:
+                worker._ask_once(client, count)
+            worker._backlog.offer(waits("s_poison"))
+            for lane in Lane:
+                if worker._gate.open and (item := worker._backlog.take(lane, 0.0)):
+                    worker._analyse(item, lane, client, client)
     finally:
         monkeypatch.undo()
         worker._shut()
-    tries = [at for at in taken_down if at < taken_down[0] + 600]  # then it has rested
-    assert 2 <= len(tries) <= 9
-    if answers == "while nobody asks" and not gone:
-        assert len(tries) == 3
-    assert len(taken_down) <= 4 * 9  # 10 minutes, 20 and 40 are in the hour
+    assert len([at for at in taken_down if at < taken_down[0] + 600]) == 3
+    assert len(taken_down) == 9  # after 10 minutes, and 20 more, again
 
 
 @pytest.mark.parametrize("what", ["visit", "contribution"])
@@ -895,7 +1149,8 @@ def test_a_session_that_alone_is_trouble_holds_up_nobody(
     monkeypatch.setattr(service, "_BACKOFF_MAX", 0.3)
     monkeypatch.setattr(service, "_REFUSED_WAIT", 0.2)
     monkeypatch.setattr(service, "_DISK_WAIT", 0.2)
-    analyse, large = Sandbox.analyse, "s_in00000000"
+    monkeypatch.setattr(dataset_module, "_RETRY", 0.3)
+    analyse, large, enough = Sandbox.analyse, "s_in00000000", threading.Event()
 
     def analyse_one(box: Sandbox, *arguments: Any, **options: Any) -> Any:
         if what == "no room" and options["session_id"] == large:
@@ -907,8 +1162,21 @@ def test_a_session_that_alone_is_trouble_holds_up_nobody(
         api.seal(bundle(f"s_in{number:08}", **at(2)), contributes=True, pending=False)
     if isinstance(what, int):
         api.trouble[export(large)] = what
+
+    def pour() -> None:  # visits, which find room
+        number = 0
+        while not enough.wait(0.2):
+            number += 1
+            api.seal(bundle(f"s_visit{number:06}"))
+
+    pouring = threading.Thread(target=pour)
     with working(api.url, tmp_path, jobs=2) as worker:
-        eventually(lambda: len(api.stats) == 3)
+        pouring.start()
+        try:
+            eventually(lambda: len(api.stats) == 3)
+        finally:
+            enough.set()
+            pouring.join()
         assert worker._dataset.waiting() == 1  # it is tried again all the same
     assert [[c["sampleSize"] for c in d["cohorts"]] for d in api.stats] == [[11]] * 3
 
@@ -1701,23 +1969,24 @@ def test_a_parked_session_waits_for_its_time_or_for_evidence(
     assert backlog.take(Lane.FAST, 0) is None and backlog.take(Lane.SLOW, 0)
 
 
-def test_a_strike_counts_whole_when_the_server_was_there(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Before, or for somebody since the session had its last one."""
+def test_a_strike_counts_a_quarter_when_every_export_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     now = [1000.0]
     monkeypatch.setattr(backlog_module.time, "monotonic", lambda: now[0])
 
-    def strikes(up: bool, answered: float) -> int:
+    def strikes(up: bool, ago: float) -> int:
         backlog, count = Backlog(), 0
         while True:
             count, now[0] = count + 1, now[0] + 10
             assert backlog.offer(waits("s_1")) or len(backlog)
             assert backlog.take(Lane.FAST, 0)
-            if backlog.interrupted(waits("s_1"), up=up, answered=now[0] - answered):
+            if backlog.interrupted(waits("s_1"), up=up, exported=now[0] - ago):
                 return count
 
-    assert strikes(up=True, answered=99) == 3
-    assert strikes(up=False, answered=5) == 4  # a quarter for the first one
-    assert strikes(up=False, answered=99) == 12
+    assert strikes(up=True, ago=99) == 3
+    assert strikes(up=False, ago=5) == 4  # another was exported after each time but the first
+    assert strikes(up=False, ago=99) == 12
 
 
 def test_an_early_bundle_waits_for_its_payload(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1768,7 +2037,7 @@ def test_what_is_remembered_is_bounded(monkeypatch: pytest.MonkeyPatch) -> None:
         for what, leave in (
             ("1early", lambda i: backlog.wait_for_payload(i, 900)),
             ("2bad", lambda i: backlog.park(i, 900)),
-            ("3gone", lambda i: backlog.interrupted(i, up=True, answered=0.0)),
+            ("3gone", lambda i: backlog.interrupted(i, up=True, exported=0.0)),
         ):
             item = waits(f"s_{number}{what}", sealed_at=f"2026-12-10T09:00:0{number}.{what}Z")
             assert backlog.offer(item) and backlog.take(Lane.FAST, 0) == item
@@ -1822,3 +2091,129 @@ def test_the_fake_server_seals_what_the_real_one_does() -> None:
     manifest = manifest_of("s_0123456789", session_files())
     assert schema_problems(manifest, "evidence-bundle") == []
     assert tar_of([("a", b"b")]) == tar_of([("a", b"b")])
+
+
+# ── What the review of the gate found (f39c7d97) ────────────────────────────────────────────────
+
+
+def test_a_retry_after_stands_when_the_asking_fails(gate: tuple[_Gate, list[float]]) -> None:
+    gate, now = gate
+    gate.failed(Unavailable("no answer"))
+    now[0] += 0.5
+    count = gate.to_ask()
+    assert count is not None
+    gate.failed(Unavailable("503", retry_after=60.0))  # to a request of before the asking
+    gate.asked(count, Unavailable("no answer"))
+    assert pause(gate, now) >= 60
+
+
+def test_a_request_that_broke_off_has_the_server_asked_at_once(
+    gate: tuple[_Gate, list[float]], caplog: pytest.LogCaptureFixture
+) -> None:
+    gate, now = gate
+    before = gate.count
+    gate.check()
+    assert not gate.open and gate.to_ask() is not None
+    gate.worked(before)  # what was asked before says nothing
+    gate.asked(gate.to_ask(), Unavailable("no answer"))  # the server is gone
+    assert "is not available" in caplog.text
+    assert pause(gate, now) == 0.5  # doubles from there as after any failure
+    gate.asked(gate.to_ask(), None)
+    assert gate.open
+    gate.check()
+    gate.asked(gate.to_ask(), None)  # it was the bundle's trouble
+    assert gate.open and caplog.text.count("is not available") == 1
+
+
+def test_a_session_put_back_keeps_its_place() -> None:
+    """A visitor's new evidence that a job took when the gate closed goes first again."""
+    backlog = Backlog()
+    visitor = "s_visitor"
+    backlog.offer(Pending(visitor, "m1", "early", "2026-12-10T09:00:00.000001Z"))
+    item = backlog.take(Lane.FAST, 0)
+    assert item is not None
+    backlog.wait_for_payload(item, 900)
+    for number in range(2, 5):  # sessions without a payload, sealed later
+        backlog.offer(Pending(f"s_flood{number}", "m1", "x", f"2026-12-10T09:00:00.00000{number}Z"))
+    backlog.offer(Pending(visitor, "m2", "payload", "2026-12-10T09:00:00.000001Z"))
+    first = backlog.take(Lane.FAST, 0)
+    assert first is not None and first.sid == visitor
+    backlog.later(first, 0.0)  # the gate closed meanwhile
+    order = []
+    while (taken := backlog.take(Lane.FAST, 0)) is not None:
+        order.append(taken.sid)
+    assert order == [visitor, "s_flood4", "s_flood3", "s_flood2"]
+
+
+def test_an_upload_waits_for_the_server_that_went_away_meanwhile(
+    api: FakeAdmin, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Instead of a strike for a bundle that met a working server."""
+    analysing, go_on = threading.Event(), threading.Event()
+    analyse = Sandbox.analyse
+
+    def slow_analyse(box: Sandbox, *arguments: Any, **options: Any) -> Any:
+        analysing.set()
+        go_on.wait(30)
+        return analyse(box, *arguments, **options)
+
+    monkeypatch.setattr(Sandbox, "analyse", slow_analyse)
+    monkeypatch.setattr(service, "_FEED_WAIT", 0.1)  # for uniqueness, which the feed may not give
+    innocent = bundle("s_innocent0")
+    with working(api.url, tmp_path) as worker:
+        api.seal(innocent)
+        eventually(analysing.is_set)
+        api.down = problem(0, "")
+        eventually(lambda: not worker._gate.open, 10)
+        go_on.set()
+        time.sleep(1.5)
+        assert not api.asked(put(innocent.sid))
+        api.down = None
+        eventually(lambda: api.uploaded(innocent.sid), 20)
+        assert innocent.sid not in worker._backlog._strikes
+    assert len(api.asked(export(innocent.sid))) == 1
+
+
+def test_a_bundle_that_broke_off_costs_the_next_one_nothing(
+    api: FakeAdmin, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The server fell over with a bundle in the middle of it: the next is not taken to it."""
+    poison, visitor = bundle("s_poison000"), bundle("s_visitor01")
+    handle = FakeAdmin._handle
+
+    def handle_and_fall(self: FakeAdmin, request: Any) -> None:
+        handle(self, request)
+        if request.command == "GET" and request.path.startswith(f"/admin/v1/bundles/{poison.sid}"):
+            with self.lock:
+                self.down = problem(0, "")
+
+    monkeypatch.setattr(FakeAdmin, "_handle", handle_and_fall)
+    names = {"Nunchi_Manifest": poison.manifest, "Nunchi_Analysis_Inputs": poison.inputs}
+    api.answer(export(poison.sid), 200, poison.tar[:1000], Cut="1", **names)
+    with working(api.url, tmp_path, again=600, wait=60) as worker:
+        api.seal(visitor)
+        api.seal(poison)  # sealed last: taken first
+        eventually(lambda: api.asked(export(poison.sid)))
+        eventually(lambda: not worker._gate.open, 10)
+        time.sleep(0.3)
+        assert visitor.sid not in worker._backlog._strikes
+        api.down = None
+        eventually(lambda: api.uploaded(visitor.sid), 20)
+        assert visitor.sid not in worker._backlog._strikes
+
+
+@pytest.mark.parametrize("contributes", [False, True])
+def test_a_worker_that_stops_holds_nothing_against_the_bundle_it_exports(
+    api: FakeAdmin, tmp_path: Path, contributes: bool
+) -> None:
+    """It is the worker that breaks the export off, not the server."""
+    held = bundle("s_held000000")
+    api.holds[export(held.sid)] = threading.Event()
+    api.seal(held, contributes=contributes, pending=not contributes)
+    with working(api.url, tmp_path) as worker:
+        eventually(lambda: api.asked(export(held.sid)))
+        time.sleep(0.2)
+    api.holds[export(held.sid)].set()
+    assert held.sid not in worker._backlog._strikes
+    due = worker._dataset._due.get(held.sid)
+    assert due is None or due.strikes == 0

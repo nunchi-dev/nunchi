@@ -55,12 +55,11 @@ _RETRY, _NEW, _EVIDENCE = range(3)
 and new evidence of one that was seen before."""
 
 
-def strike(up: bool, answered: float, last: float | None) -> float:
-    """What it counts when the server goes away, or fails, with a session: whether it is the
-    server or that one bundle. One, when the server was ``up`` before, or ``answered`` somebody
-    since it failed with the session ``last``. A quarter else: it may be gone for a while, but a
-    bundle that takes it down must not do so for ever."""
-    return 1.0 if up or (last is not None and answered > last) else 0.25
+def strike(up: bool, exported: float, last: float | None) -> float:
+    """What it counts against a bundle when the server fails with it: one, or a quarter when all
+    the exports fail, as far as is known. They do not when they were ``up`` before, or when another
+    bundle was ``exported`` since the server failed with this one ``last``."""
+    return 1.0 if up or (last is not None and exported > last) else 0.25
 
 
 class Lane(Enum):
@@ -130,6 +129,7 @@ class Backlog:
         self._lines = {lane: _Line() for lane in Lane}
         self._not_before: dict[str, float] = {}  # of those that wait
         self._running: dict[str, str] = {}  # sid: the inputs that are being analysed
+        self._ranks: dict[str, int] = {}  # sid: the rank that a session being analysed had
         self._resting: OrderedDict[str, _Rest] = OrderedDict()
         self._slow: OrderedDict[str, None] = OrderedDict()
         self._strikes: OrderedDict[str, tuple[float, float]] = OrderedDict()
@@ -198,6 +198,7 @@ class Backlog:
                 for item in line:
                     if item.sid in self._running or self._not_before.get(item.sid, 0.0) > now:
                         continue
+                    self._ranks[item.sid] = line.rank(item.sid)
                     line.pop(item.sid)
                     self._not_before.pop(item.sid, None)
                     self._running[item.sid] = item.inputs
@@ -212,6 +213,7 @@ class Backlog:
         """The session was analysed, with the bundle's ``inputs``, or is gone."""
         with self._changed:
             self._running.pop(item.sid, None)
+            self._ranks.pop(item.sid, None)
             self._resting.pop(item.sid, None)
             self._strikes.pop(item.sid, None)
             self._cramped.pop(item.sid, None)
@@ -222,20 +224,21 @@ class Backlog:
             self._changed.notify_all()
 
     def later(self, item: Pending, delay: float) -> None:
-        """The session is to be tried again, after ``delay`` seconds."""
+        """The session is to be tried again, after ``delay`` seconds, where it was before."""
         with self._changed:
             self._running.pop(item.sid, None)
+            rank = self._ranks.pop(item.sid, _NEW)
             if self._line_of(item.sid).get(item.sid) is None:  # else with newer evidence
                 self._not_before[item.sid] = time.monotonic() + delay
-                self._put(item, _NEW)
+                self._put(item, rank)
             self._changed.notify_all()
 
-    def interrupted(self, item: Pending, *, up: bool, answered: float) -> bool:
-        """The server went away: the session is to be tried again. Returns ``True``, and leaves
-        it to ``park``, when that makes ``_STRIKES`` strikes (``strike``)."""
+    def interrupted(self, item: Pending, *, up: bool, exported: float) -> bool:
+        """The server failed with the session, which is to be tried again. Returns ``True``, and
+        leaves it to ``park``, when that makes ``_STRIKES`` strikes (``strike``)."""
         with self._changed:
             strikes, last = self._strikes.pop(item.sid, (0.0, None))
-            strikes += strike(up, answered, last)
+            strikes += strike(up, exported, last)
             if strikes >= _STRIKES:
                 return True
             self._strikes[item.sid] = (strikes, time.monotonic())
@@ -260,8 +263,9 @@ class Backlog:
         """The session is for the slow lane."""
         with self._changed:
             self._running.pop(item.sid, None)
+            rank = self._ranks.pop(item.sid, _NEW)
             if not self._to_slow(item.sid):
-                self._put(item, _NEW)
+                self._put(item, rank)
 
     def _to_slow(self, sid: str) -> bool:
         """Keeps the session to the slow lane from here. Whether newer evidence of it waits."""
@@ -275,6 +279,7 @@ class Backlog:
 
     def _rest(self, item: Pending, rest: _Rest) -> None:
         self._running.pop(item.sid, None)
+        self._ranks.pop(item.sid, None)
         self._resting.pop(item.sid, None)
         self._resting[item.sid] = rest
         while len(self._resting) > _REMEMBERED_MAX:
