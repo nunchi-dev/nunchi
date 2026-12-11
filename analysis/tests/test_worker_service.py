@@ -317,10 +317,12 @@ def test_a_server_that_is_busy_is_left_alone(
     assert again - refused >= 0.95
 
 
-def test_everyone_leaves_a_busy_server_alone() -> None:
+def test_everyone_leaves_a_busy_server_alone(caplog: pytest.LogCaptureFixture) -> None:
     gate, went = _Gate(threading.Event()), []
     closed = time.monotonic()
-    gate.failed(Unavailable("503", retry_after=1.0))
+    for _ in range(3):  # each thread finds out for itself, and one says so
+        gate.failed(Unavailable("503", retry_after=1.0))
+    assert caplog.text.count("is not available") == 1
     threads = [threading.Thread(target=lambda: went.append(gate.wait())) for _ in range(3)]
     for thread in threads:
         thread.start()

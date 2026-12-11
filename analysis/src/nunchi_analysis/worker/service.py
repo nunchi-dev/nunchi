@@ -145,14 +145,14 @@ class _Gate:
 
     def failed(self, error: Unavailable) -> None:
         with self._lock:
-            now = time.monotonic()
+            now, first = time.monotonic(), False
             if now >= self._until:  # else another thread has just found out
                 self._failures += 1
+                first = self._failures == 1
             delay = error.retry_after
             if delay is None:
                 delay = min(0.5 * 2 ** min(self._failures - 1, 10), _BACKOFF_MAX)
             self._until = max(self._until, now + max(delay, 0.25))
-            first = self._failures == 1
         if first and not self._stop.is_set():
             log.warning("%s is not available (%s); trying again", self._what, error)
 
