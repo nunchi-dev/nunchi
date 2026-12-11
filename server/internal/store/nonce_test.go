@@ -346,6 +346,7 @@ func TestSessionObservationCountBudget(t *testing.T) {
 	clk := &clock{t: time.Date(2026, 12, 2, 9, 0, 0, 0, time.UTC)}
 	s := New(NewMemoryBackend(clk.Now), NewMemoryBlobs(), Options{Now: clk.Now})
 	sid := NewID("s")
+	startSessions(t, s, sid)
 	for range MaxSessionObservations / MaxNonceObservations {
 		nonce, _ := s.IssueNonce(ctx, sid)
 		for i := range MaxNonceObservations {

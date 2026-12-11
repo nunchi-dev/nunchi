@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/json"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -328,6 +329,65 @@ func TestConnectionsAreAdmitted(t *testing.T) {
 	}
 	if recorded.Load() != 5 || done.Load() != 5 {
 		t.Errorf("%d recorded, %d ended after the refusals", recorded.Load(), done.Load())
+	}
+}
+
+// Nothing is recorded of a connection whose server name says so, and it is served as any other.
+func TestUnrecordedConnections(t *testing.T) {
+	var opened, captured atomic.Int64
+	e := start(t, func(c *front.Config) {
+		c.Unrecorded = func(name string) bool { return name == "lab.example" }
+		c.IPIntel = fakeIntel{}
+		onOpen := c.OnOpen
+		c.OnOpen = func(id string) { opened.Add(1); onOpen(id) }
+		c.AdmitCapture = func(context.Context, string, string, int) bool { captured.Add(1); return true }
+	})
+	for _, proto := range []string{"h2", "http/1.1"} {
+		for _, name := range []string{"lab.example", "other.example", ""} {
+			before := captured.Load()
+			tr := &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true, ServerName: name, NextProtos: []string{proto}}, ForceAttemptHTTP2: proto == "h2"}
+			resp, body := get(t, &http.Client{Transport: tr, Timeout: 10 * time.Second}, "https://"+e.addr+"/whoami")
+			fields := strings.Fields(string(body))
+			tr.CloseIdleConnections()
+			if resp.StatusCode != http.StatusOK || len(fields) != 3 || !strings.HasPrefix(fields[1], "c_") {
+				t.Fatalf("%s to %q: %d %s", proto, name, resp.StatusCode, body)
+			}
+			rec, ok, err := e.st.ConnRecord(context.Background(), fields[1])
+			if want := name != "lab.example"; err != nil || ok != want || (captured.Load() > before) != want || (len(rec.Observations) > 0) != want {
+				t.Errorf("%s to %q is recorded: %v, %v, %+v", proto, name, ok, err, rec)
+			}
+		}
+	}
+	if opened.Load() != 6 {
+		t.Errorf("%d connections", opened.Load())
+	}
+}
+
+// failingOpen is a store that takes no record of a connection.
+type failingOpen struct{ store.Recorder }
+
+func (failingOpen) OpenConn(context.Context, store.Conn) error { return errors.New("store full") }
+
+// A connection of which the store takes no record is served all the same: a visitor's deletion may
+// come on it. Nothing else of it is recorded.
+func TestConnectionsThatCannotBeRecorded(t *testing.T) {
+	var captured atomic.Int64
+	e := start(t, func(c *front.Config) {
+		c.Recorder = failingOpen{c.Recorder}
+		c.IPIntel = fakeIntel{}
+		c.AdmitCapture = func(context.Context, string, string, int) bool { captured.Add(1); return true }
+	})
+	tr := &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}, ForceAttemptHTTP2: true}
+	defer tr.CloseIdleConnections()
+	for _, url := range []string{"https://" + e.addr, "http://" + e.plain} {
+		resp, body := get(t, &http.Client{Transport: tr, Timeout: 10 * time.Second}, url+"/whoami")
+		fields := strings.Fields(string(body))
+		if resp.StatusCode != http.StatusOK || len(fields) != 3 {
+			t.Fatalf("%s: %d %s", url, resp.StatusCode, body)
+		}
+		if rec, ok, err := e.st.ConnRecord(context.Background(), fields[1]); ok || err != nil || captured.Load() != 0 {
+			t.Errorf("%s is recorded: %+v, %v", url, rec, err)
+		}
 	}
 }
 

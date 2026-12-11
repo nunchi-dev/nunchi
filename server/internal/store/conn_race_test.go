@@ -122,6 +122,30 @@ func (b *stepHook) Expire(ctx context.Context, key string, ttl time.Duration) er
 	return b.step(b.Backend.Expire(ctx, key, ttl))
 }
 
+func (b *stepHook) Incr(ctx context.Context, key string, ttl time.Duration) (int64, error) {
+	if b.out() {
+		return 0, errStep
+	}
+	v, err := b.Backend.Incr(ctx, key, ttl)
+	return v, b.step(err)
+}
+
+func (b *stepHook) Rename(ctx context.Context, from, to string) (bool, error) {
+	if b.out() {
+		return false, errStep
+	}
+	ok, err := b.Backend.Rename(ctx, from, to)
+	return ok, b.step(err)
+}
+
+func (b *stepHook) MoveMember(ctx context.Context, from, to, member string, ttl time.Duration) (bool, error) {
+	if b.out() {
+		return false, errStep
+	}
+	ok, err := b.Backend.MoveMember(ctx, from, to, member, ttl)
+	return ok, b.step(err)
+}
+
 func (b *stepHook) DelFields(ctx context.Context, key string, fields ...string) error {
 	if b.out() {
 		return errStep
@@ -361,7 +385,7 @@ func TestFailedDeletionIsRepeated(t *testing.T) {
 			}
 			return
 		}
-		if !errors.Is(err, errStep) {
+		if at == 1 && err != nil || at > 1 && !errors.Is(err, errStep) { // the filing is not needed
 			t.Errorf("step %d: the deletion answers %v", at, err)
 		}
 		// An operation may have taken effect and still report a failure: the last one too, after
@@ -373,12 +397,12 @@ func TestFailedDeletionIsRepeated(t *testing.T) {
 		if due, err := plain.DueRetentions(ctx); err != nil || len(due) != 1 || !slices.Contains(due[0].SIDs, sid) {
 			t.Errorf("step %d: the next sweep reads %v, %v", at, due, err)
 		}
-		if until, ok, _ := plain.RetainUntil(ctx, sid); ok != (len(left) > 0) || at > 1 && until.After(plain.now()) {
-			t.Errorf("step %d: the session is kept until %v, %v", at, until, ok)
+		if _, ok, _ := plain.RetainUntil(ctx, sid); ok != (len(left) > 0) {
+			t.Errorf("step %d: the session has a retention record: %v", at, ok)
 		}
 		// Nothing more is stored for it: no reseal can keep it for longer, and no connection, page
 		// or visit joins it (server-store-bundle-r6-1).
-		if marked, _ := plain.Deleting(ctx, sid); marked != (at > 2 && len(left) > 0) {
+		if marked, _ := plain.Deleting(ctx, sid); marked != (len(left) > 0) {
 			t.Errorf("step %d: marked %v beside %v", at, marked, left)
 		} else if marked {
 			if _, ok, err := plain.Session(ctx, sid); ok || err != nil {
@@ -439,9 +463,9 @@ func TestStoppedDeletionIsSwept(t *testing.T) {
 		if !kept {
 			t.Fatalf("after %d steps: no retention record beside %v", after, keysOf(mem, sid, nonce))
 		}
-		if due := !end.After(plain.now()); due != (after >= 2) || marked != (after >= 3) || !due && !end.Equal(until) {
+		if marked != (after >= 2) || !end.Equal(until) {
 			t.Errorf("after %d steps: kept until %v, marked %v", after, end, marked)
-		} else if !due { // not begun
+		} else if !marked { // not begun
 			if _, ok, _ := plain.Session(ctx, sid); !ok {
 				t.Errorf("after %d steps: the session is gone", after)
 			}

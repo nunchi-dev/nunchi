@@ -210,15 +210,37 @@ func (s *Store) ForgetLiveBundle(ctx context.Context, sid string) error {
 // the mark on, the session is gone for everything that stores. So a deletion that stops at any
 // step, or whose process does, is finished by the sweep, or by the visitor before it: the
 // session's tokens still name it.
+//
+// A store that has no memory left refuses whatever takes some, and the deletion is what gives it
+// back. So the mark is the session's record under another name, which takes none, and the deletion
+// goes on when its filing is refused.
 func (s *Store) DeleteSession(ctx context.Context, sid string) error {
-	now := s.now()
-	if err := s.fileRetention(ctx, sid, now, now); err != nil {
-		return err
+	filed := s.fileDeletion(ctx, sid)
+	if _, err := s.b.Rename(ctx, sessKey(sid, ""), sessKey(sid, deletingSuffix)); err != nil {
+		return errors.Join(err, filed)
 	}
-	if err := s.b.Set(ctx, sessKey(sid, deletingSuffix), []byte("1"), s.evidenceTTL()); err != nil {
-		return err
+	err := s.deleteMarked(ctx, sid)
+	if err != nil && filed != nil { // there is memory again, as far as it went
+		err = errors.Join(err, s.fileDeletion(ctx, sid))
 	}
-	return s.deleteMarked(ctx, sid)
+	return err
+}
+
+// fileDeletion has the next retention sweep read a session whose deletion begins.
+func (s *Store) fileDeletion(ctx context.Context, sid string) error {
+	bucket := retainBucket(s.now().Truncate(time.Hour))
+	err := s.b.AddMembers(ctx, bucket, retainSlack, sid)
+	if err == nil {
+		return nil
+	}
+	// It is filed for the end of its retention, and that place can be moved when a new one cannot
+	// be had.
+	if until, ok, rerr := s.RetainUntil(ctx, sid); rerr == nil && ok {
+		if moved, merr := s.b.MoveMember(ctx, retainBucket(until.Truncate(time.Hour)), bucket, sid, retainSlack); merr == nil && moved {
+			return nil
+		}
+	}
+	return err
 }
 
 const deletingSuffix = ":deleting"
@@ -245,7 +267,7 @@ func (s *Store) deleteMarked(ctx context.Context, sid string) error {
 		return err
 	}
 	keys = append(keys, revisit...)
-	for _, suffix := range []string{"", deletingSuffix, ":analysis", ":analysis:previous", ":binding", ":blobs-received", ":blobs-rejected", ":bundle", ":collected", ":collected-signals", ":conns", ":contributes", ":dropped-kinds", ":nonces", ":notes", ":obs", ":obsbytes", ":obscount", ":replaced-by", ":retain", ":revisit", ":segments", ":tokens"} {
+	for _, suffix := range []string{"", deletingSuffix, ":analysis", ":analysis:previous", ":binding", ":blobs-received", ":blobs-rejected", ":bundle", ":collected", ":collected-signals", ":conns", ":contributes", ":dropped-kinds", ":nonces", ":notes", ":obs", ":obsbytes", ":obscount", ":replaced-by", ":retain", ":revisit", ":segments", ":tcp", ":tokens"} {
 		keys = append(keys, sessKey(sid, suffix))
 	}
 	dropped, err := s.b.Members(ctx, sessKey(sid, ":dropped-kinds"))

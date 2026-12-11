@@ -81,7 +81,7 @@ func TestHalfDeletedSession(t *testing.T) {
 		if now, _, _ := h.st.BundleOf(ctx, sid); now != sealed {
 			t.Error("a reseal wrote a bundle")
 		}
-		if now, _, _ := h.st.RetainUntil(ctx, sid); now != until || until.After(h.now) {
+		if now, _, _ := h.st.RetainUntil(ctx, sid); now != until {
 			t.Errorf("kept until %v, then %v", until, now)
 		}
 		if rec := h.demoCall(http.MethodGet, "/v1/report", sid, ""); rec.Code != http.StatusNotFound {

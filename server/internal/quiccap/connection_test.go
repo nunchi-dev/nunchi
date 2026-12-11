@@ -468,6 +468,46 @@ func TestShutdownOfIdleConnectionsIsQuick(t *testing.T) {
 	}
 }
 
+// Nothing is recorded of a connection whose server name says so, and it is served as any other.
+func TestUnrecordedConnections(t *testing.T) {
+	rec := probe.NewMemoryRecorder()
+	cert, pool := selfSigned(t)
+	s, err := New(Config{Unrecorded: func(name string) bool { return name == "localhost" }}, rec, &tls.Config{Certificates: []tls.Certificate{cert}},
+		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			id, _ := store.ConnIDFrom(r.Context())
+			_, _ = io.WriteString(w, id)
+		}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pc, err := net.ListenPacket("udp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- s.Serve(ctx, pc) }()
+	defer func() { cancel(); <-done }()
+	for _, name := range []string{"localhost", "other.example"} {
+		tr := &http3.Transport{TLSClientConfig: &tls.Config{RootCAs: pool, ServerName: name, InsecureSkipVerify: true}}
+		resp, err := (&http.Client{Transport: tr, Timeout: 5 * time.Second}).Get("https://" + pc.LocalAddr().String() + "/")
+		if err != nil {
+			t.Fatal(err)
+		}
+		id, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		tr.Close()
+		if conns := rec.Conns(); !strings.HasPrefix(string(id), "c_") || (len(conns) > 0) != (name != "localhost") {
+			t.Errorf("a connection %s to %s: recorded %+v", id, name, conns)
+		}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.flows.Len() != 0 || s.pinned.Len() != 0 {
+		t.Errorf("%d first flights wait, %d are pinned", s.flows.Len(), s.pinned.Len())
+	}
+}
+
 // failingOpen is a store that cannot register connections.
 type failingOpen struct{ *probe.MemoryRecorder }
 

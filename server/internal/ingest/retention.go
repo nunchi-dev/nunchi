@@ -3,6 +3,7 @@ package ingest
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io/fs"
 	"maps"
 	"os"
@@ -54,56 +55,84 @@ func (s *Service) scheduleRetention(ctx context.Context, sess store.Session) err
 	return s.st.ScheduleRetention(ctx, sess.SID, s.retainUntil(from, contributes))
 }
 
-// SweepRetention deletes the sessions whose retention has ended and reports how many it deleted.
+// SweepRetention deletes the sessions whose retention has ended, finishes the deletions that have
+// begun, and reports how many sessions it deleted. One that fails keeps none of the others: it
+// stays filed, and the next sweep tries it again. The error joins the first few failures.
 func (s *Service) SweepRetention(ctx context.Context) (int, error) {
 	buckets, err := s.st.DueRetentions(ctx)
 	if err != nil {
 		return 0, err
 	}
 	now := s.now()
-	deleted := 0
+	deleted, failures := 0, 0
+	var errs []error
+	failed := func(err error) {
+		if failures++; len(errs) < 8 {
+			errs = append(errs, err)
+		}
+	}
 	for _, b := range buckets {
+		before := failures
 		for _, sid := range b.SIDs {
-			until, ok, err := s.st.RetainUntil(ctx, sid)
-			if err != nil {
-				return deleted, err
+			if ctx.Err() != nil {
+				return deleted, errors.Join(append(errs, ctx.Err())...)
 			}
-			if ok && until.After(now) {
-				continue // rescheduled (the visitor opted in) or due later in this hour
-			}
-			if ok { // without a record the session was deleted already (by DELETE or a sweep)
-				gone, err := s.deleteIfDue(ctx, sid, now)
-				if err != nil {
-					return deleted, err
-				}
-				if !gone {
-					continue // opted in meanwhile: it stays filed under its new hour
-				}
+			gone, err := s.sweep(ctx, b.Hour, sid, now)
+			if gone {
 				deleted++
 			}
-			if err := s.st.UnfileRetention(ctx, b.Hour, sid); err != nil {
-				return deleted, err
+			if err != nil {
+				failed(fmt.Errorf("session %s: %w", sid, err))
 			}
 		}
-		if b.Hour.Add(time.Hour).Compare(now) <= 0 {
+		if failures == before && b.Hour.Add(time.Hour).Compare(now) <= 0 {
 			if err := s.st.FinishRetentionHour(ctx, b.Hour); err != nil {
-				return deleted, err
+				failed(err)
 			}
 		}
 	}
-	return deleted, nil
+	if failures > len(errs) {
+		errs = append(errs, fmt.Errorf("and %d failures more", failures-len(errs)))
+	}
+	return deleted, errors.Join(errs...)
 }
 
-// deleteIfDue deletes a session whose retention has ended, reading the retention again under the
-// session lock: an opt-in that completed after the sweep read it keeps the session.
+// sweep deletes a session that is filed in the bucket of an hour, if it is due.
+func (s *Service) sweep(ctx context.Context, hour time.Time, sid string, now time.Time) (gone bool, err error) {
+	// The lock is for those that are due: the others may be busy.
+	if due, filed, err := s.due(ctx, sid, now); err != nil || filed && !due {
+		return false, err // rescheduled (the visitor opted in) or due later in this hour
+	} else if due {
+		if gone, err = s.deleteIfDue(ctx, sid, now); err != nil || !gone {
+			return false, err // opted in meanwhile: it stays filed under its new hour
+		}
+	} // otherwise it was deleted already (by DELETE or a sweep)
+	return gone, s.st.UnfileRetention(ctx, hour, sid)
+}
+
+// due reports whether a session is to be deleted: when its retention has ended, or its deletion
+// has begun. filed is false for a session that is gone.
+func (s *Service) due(ctx context.Context, sid string, now time.Time) (due, filed bool, err error) {
+	begun, err := s.st.Deleting(ctx, sid)
+	if err != nil || begun {
+		return begun, begun, err
+	}
+	until, ok, err := s.st.RetainUntil(ctx, sid)
+	return ok && !until.After(now), ok, err
+}
+
+// deleteIfDue deletes a session that is due, as it is under the session lock: an opt-in that
+// completed after the sweep read it keeps the session.
 func (s *Service) deleteIfDue(ctx context.Context, sid string, now time.Time) (bool, error) {
 	unlock := s.lockSession(sid)
 	defer unlock()
-	until, ok, err := s.st.RetainUntil(ctx, sid)
-	if err != nil || !ok || until.After(now) {
+	if due, _, err := s.due(ctx, sid, now); err != nil || !due {
 		return false, err
 	}
-	return true, s.deleteSessionLocked(ctx, sid)
+	if err := s.deleteSessionLocked(ctx, sid); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // SweepReseals reseals the sessions whose probe observations became sealable without a payload:
@@ -386,9 +415,11 @@ func (s *Service) RunMaintenance(ctx context.Context, sweepEvery, collectEvery t
 		case <-ctx.Done():
 			return
 		case <-sweep.C:
-			if n, err := s.SweepRetention(ctx); err != nil {
+			n, err := s.SweepRetention(ctx)
+			if err != nil {
 				s.log.Error("retention sweep", "err", err)
-			} else if n > 0 {
+			}
+			if n > 0 {
 				s.log.Info("retention sweep", "deletedSessions", n)
 			}
 			if _, err := s.SweepReseals(ctx); err != nil {

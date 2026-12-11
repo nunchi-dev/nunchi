@@ -178,6 +178,9 @@ type Config struct {
 	// AdmitCapture, when set, is called before a capture of n bytes of a connection is stored, and
 	// reports whether it is. The connection goes on either way.
 	AdmitCapture func(ctx context.Context, connID, remote string, n int) bool
+	// Unrecorded, when set, is called with the server name of each connection, and reports whether
+	// nothing of it is recorded. It is served all the same.
+	Unrecorded func(serverName string) bool
 	// Logger receives operational errors; slog.Default() when nil.
 	Logger *slog.Logger
 }
@@ -432,6 +435,9 @@ func (s *Server) record(conn *quic.Conn) (id string, ok bool) {
 	s.mu.Unlock()
 
 	id = store.NewID("c")
+	if s.cfg.Unrecorded != nil && s.cfg.Unrecorded(conn.ConnectionState().TLS.ServerName) {
+		return id, true
+	}
 	ctx := context.WithoutCancel(conn.Context())
 	c := store.Conn{ID: id, Transport: "quic", Listener: "quic", Local: conn.LocalAddr().String(), Remote: key, AcceptedAt: time.Now().UTC()}
 	if err := s.rec.OpenConn(ctx, c); err != nil {
