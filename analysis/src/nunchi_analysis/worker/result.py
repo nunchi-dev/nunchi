@@ -50,6 +50,7 @@ FINGERPRINTS: Final = ("browserFP", "deviceFP", "networkFP")
 
 PER_VISIT: Final[Mapping[str, str]] = {
     "audio.live.fft": "a sample of a tone at the moment it was first heard, and when that was",
+    "css.nojs-probes": "which of the loads came before the payload, after which none is taken",
     "engine.timers": "the time at which the page began to load, and how long its frames took",
     "env.storage": "how many bytes the site has stored in the browser, which grow with each visit",
     "hw.device-list": "the random ids that the browser gives to its devices for each site",
@@ -57,11 +58,14 @@ PER_VISIT: Final[Mapping[str, str]] = {
     "hw.motion-sensors": "how the device moved, and when",
     "hw.pointer": "how often the pointer moved, how hard it was pressed, and the time between",
     "media.sdp": "offers of a connection, each with a random id, credentials and a key of its own",
+    "net.dns.resolver": "whether a lookup came: no more of it is hashed",
+    "net.http3.quic": "whether the browser came over HTTP/3, too: no more of it is hashed",
 }
 """Signals that the registry has as stable, though a count, a time, a sample or a random value of
 the visit (or of the visitor) is among their values, and no normalizer of the latest suite leaves
-it out. They were found by reading every implemented collector, and by an experiment
-(analysis/docs/worker.md, "Signals that are left out")."""
+it out, or it leaves nothing but that the signal came. They were found by reading every
+implemented collector, and by experiments (analysis/docs/worker.md, "Signals that are left
+out")."""
 
 RECORDED_SIGNALS: Final = tuple(
     sorted(

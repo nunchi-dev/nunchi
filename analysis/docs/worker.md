@@ -169,6 +169,7 @@ make browsers look unique that are not:
 | Signal               | What is of the visit, or of the visitor                                                              |
 | -------------------- | ---------------------------------------------------------------------------------------------------- |
 | `audio.live.fft`     | The time until the audio device asked for samples, and the sample of the tone taken then.            |
+| `css.nojs-probes`    | Which of the CSS probes' loads came before the payload: the server takes none after it.              |
 | `engine.timers`      | The time at which the page began to load, the offset of its clock, how long its frames took.         |
 | `env.storage`        | The bytes that the site has stored in the browser (`usage`, and Chromium's `quota` with it).         |
 | `hw.device-list`     | The random ids that the browser gives to its devices, others for each site and each private session. |
@@ -176,20 +177,24 @@ make browsers look unique that are not:
 | `hw.motion-sensors`  | How the device was moved, and when.                                                                  |
 | `hw.pointer`         | How often the pointer moved, the pressures and sizes of its contacts, and the times between.         |
 | `media.sdp`          | The id, the credentials and the key that the browser makes up for each offer of a connection.        |
+| `net.dns.resolver`   | Whether a lookup of the resolver probe came. The suite hashes nothing that it says.                  |
+| `net.http3.quic`     | Whether the browser came over HTTP/3, too. The suite hashes nothing that the connection says.        |
 
 The list comes from reading and from experiments. Every collector that the SDK has, whatever its tier,
-was read for such values; a test fails when a signal comes that nobody has looked at. Then the L1 hashes
+and every probe of the capture server was read for such values; a test fails when a signal comes that nobody has looked at. Then the L1 hashes
 of many visits of one browser were compared: 16 visits to the capture server with each of Playwright's
 Chromium, Firefox and WebKit, in fresh contexts and in one profile that came back; and 8 of a Chromium
 that plays a phone, at the highest tier and with every permission, with other gestures each time,
-which sent every signal that there is. What else differed, or was found, is of the browser, or comes
+which sent every signal of the SDK; and five to a server with TLS and its CSS and STUN probes, with each
+of the three. What else differed, or was found, is of the browser, or comes
 back, and is recorded:
 
 - Firefox changes the images of `render.canvas2d` and `render.webgl-image`, and with them its `browserFP`,
   for each private session and each restart. That is how it protects itself from fingerprinting.
-- The order in which a browser lists its features (`env.api-surface` of Firefox, `render.webgpu` of
-  Chromium) and fonts that load late (`render.fonts` of Firefox) vary from visit to visit between
-  some forms. They make a browser look rarer than it is, until a suite has normalizers for them.
+- The order in which a browser lists its features (`env.api-surface` of Firefox, another one at almost
+  every visit; `render.webgpu` of Chromium), fonts that load late (`render.fonts` of Firefox) and a
+  cipher that Firefox draws for each connection (`net.tls.clienthello`, one of two) vary from visit to
+  visit. They make a browser look rarer than it is, until a suite has normalizers for them.
 - The year and the current offset of the time zone (`env.intl`, `engine.context-consistency`) stay the
   same for months.
 

@@ -17,8 +17,9 @@ from worker_support import Bundle, bundle, eventually, schema_problems, session_
 
 from nunchi_analysis.contract import SIGNALS
 from nunchi_analysis.layers import BROWSER_FP_COMPONENTS, NETWORK_FP_COMPONENTS
+from nunchi_analysis.normalize import get_normalizer
 from nunchi_analysis.recompute import recompute
-from nunchi_analysis.versioning import LATEST_SUITE
+from nunchi_analysis.versioning import LATEST_SUITE, get_suite
 from nunchi_analysis.worker import result, sandbox
 from nunchi_analysis.worker.bundletar import unpack
 from nunchi_analysis.worker.result import Analysis, Record, analyse, reduced_params
@@ -120,6 +121,7 @@ def visit(number: int) -> list[dict[str, Any]]:
         signal("hw.generic-sensors", {"sensors": [{"sensor": "Gyroscope", "observedHz": number}]}),
         signal("hw.motion-sensors", {"motionSamples": 88 + number, "motion": f"{number:064}"}),
         signal("hw.pointer", {"pointerKinds": {"mouse": 18 + 3 * number}}),
+        signal("css.nojs-probes", {"loads": [{"type": "hit", "bit": number}]}, ctx="css"),
     ]
 
 
@@ -144,6 +146,20 @@ def test_every_signal_that_is_recorded_was_looked_at() -> None:
     assert set(result.PER_VISIT) <= implemented
 
 
+NOTHING_HASHED = {
+    name
+    for name, algo in get_suite().normalizers.items()
+    if get_normalizer(algo).hashed == frozenset()
+}
+
+
+def test_a_signal_of_which_nothing_is_hashed_is_not_recorded() -> None:
+    """That it came is all that would be compared, and that is of the visit: the first visitors
+    after a probe is turned on would each seem to be the only one of their kind."""
+    assert {"net.dns.resolver", "net.http3.quic", "media.ice"} <= NOTHING_HASHED
+    assert not NOTHING_HASHED & set(result.RECORDED_SIGNALS)
+
+
 def test_what_is_of_one_visit_is_not_recorded(tmp_path: Path) -> None:
     """Or each would seem to be the only one of its kind (analysis-worker-dataset-1)."""
     records, hashes = [], []
@@ -152,9 +168,12 @@ def test_what_is_of_one_visit_is_not_recorded(tmp_path: Path) -> None:
         folder.mkdir()
         records.append(analysed(folder, visit(number)).record)
         found = recompute(folder / "bundle").fingerprints["signals"]
-        hashes.append({name: found[name]["window"]["hash"] for name in result.PER_VISIT})
-    for name in result.PER_VISIT:
+        sent = set(result.PER_VISIT) - NOTHING_HASHED
+        contexts = {name: "css" if name.startswith("css.") else "window" for name in sent}
+        hashes.append({name: found[name][ctx]["hash"] for name, ctx in contexts.items()})
+    for name in sent:
         assert hashes[0][name] != hashes[1][name]  # no normalizer leaves it out, or it may stay
+    for name in result.PER_VISIT:
         assert SIGNALS[name]["stability"] != "V"  # else it need not be listed
         assert name not in result.RECORDED_SIGNALS
     assert records[0].signals == records[1].signals and len(records[0].signals) > 10
