@@ -1,0 +1,521 @@
+"""The worker's loops.
+
+- ``poll`` reads the pending list into the backlog;
+- ``feed`` follows the bundle feed into the dataset index;
+- the fast lane's jobs and the slow lane's one job take sessions from the backlog, analyse their
+  bundles and upload the results. With nothing to do, they measure contributed sessions that the
+  index does not know yet;
+- ``stats`` uploads the report statistics once a day.
+
+Each is a thread with a connection of its own. The analysis itself runs in child processes
+(``sandbox``), so the threads mostly wait.
+
+The logs name sessions by their public id where a bundle could not be analysed, or at level
+debug. They hold no token, no value of a bundle and no visitor id: an exception is logged by its
+type and place, since its message may hold any of them.
+"""
+
+from __future__ import annotations
+
+import logging
+import sqlite3
+import threading
+import time
+import traceback
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import UTC, date, datetime, timedelta
+from pathlib import Path
+from typing import Final
+
+from nunchi_analysis.canonical import canonical_bytes
+from nunchi_analysis.worker.backlog import PARK_LONG, PARK_SHORT, Backlog, Lane
+from nunchi_analysis.worker.client import (
+    MAX_UPLOAD,
+    AdminClient,
+    Pending,
+    Refused,
+    Server,
+    TooLarge,
+    Unavailable,
+)
+from nunchi_analysis.worker.dataset import Dataset
+from nunchi_analysis.worker.population import WINDOW_DAYS, Population
+from nunchi_analysis.worker.result import UNIQUENESS_PART, Record
+from nunchi_analysis.worker.sandbox import Failed, Sandbox, Stopped
+from nunchi_analysis.worker.stats import report_statistics
+from nunchi_analysis.worker.workdir import WorkDir
+
+__all__ = ["FAST_TIMEOUT", "MIB", "Settings", "Worker"]
+
+log = logging.getLogger(__name__)
+
+MIB: Final = 1024 * 1024
+FAST_TIMEOUT: Final = 8.0
+_PENDING_PAGE: Final = 200
+_FEED_PAGE: Final = 1000
+_CONFLICTS: Final = 3
+"""How often a bundle that changes under the worker's hands is exported again at once."""
+_FEED_WAIT: Final = 3.0
+"""Seconds an analysis waits for the feed, after a start, before it goes without uniqueness."""
+_BACKOFF_MAX: Final = 10.0
+_REFUSED_WAIT: Final = 30.0
+_SETTLE: Final = 600.0
+"""Seconds the statistics wait for the index to be measured, after a start."""
+_STATS_PAUSE: Final = 60.0
+_SUMMARY: Final = 300.0
+_STOP_TIME: Final = 8.0
+"""Seconds for the threads to end: a container is killed after ten."""
+
+
+@dataclass(frozen=True, slots=True)
+class Settings:
+    """How a worker runs."""
+
+    server: Server
+    state_dir: Path | None = None
+    work_dir: Path | None = None
+    jobs: int = 2
+    """Bundles analysed at once in the fast lane; the slow lane has one more."""
+    memory: int = 2048 * MIB
+    """Address space of the slow lane's process, 0 for no limit."""
+    fast_memory: int = 1024 * MIB
+    max_bundle: int = 256 * MIB
+    fast_bundle: int = 8 * MIB
+    timeout: float = 60.0
+    """Seconds for one bundle in the slow lane."""
+    fast_timeout: float = FAST_TIMEOUT
+    label: str = "Nunchi research dataset"
+    origin: str = "opt-in"
+    wait: float = 20.0
+    """Seconds of a long poll."""
+    again: float = 60.0
+    """Seconds after which the pending list is read from its start again."""
+
+
+def described(error: BaseException) -> str:
+    """An exception by its type and place: its message may hold what must not be logged."""
+    frames = traceback.extract_tb(error.__traceback__)
+    place = f" at {Path(frames[-1].filename).name}:{frames[-1].lineno}" if frames else ""
+    return f"{type(error).__name__}{place}"
+
+
+class _Gate:
+    """Leaves the server alone after it could not answer: for as long as it asked, or for a time
+    that doubles."""
+
+    def __init__(self, stop: threading.Event) -> None:
+        self._stop = stop
+        self._lock = threading.Lock()
+        self._until = 0.0
+        self._failures = 0
+
+    @property
+    def up(self) -> bool:
+        with self._lock:
+            return self._failures == 0
+
+    def failed(self, error: Unavailable) -> None:
+        with self._lock:
+            now = time.monotonic()
+            if now >= self._until:  # else another thread has just found out
+                self._failures += 1
+            delay = error.retry_after
+            if delay is None:
+                delay = min(0.5 * 2 ** min(self._failures - 1, 10), _BACKOFF_MAX)
+            self._until = max(self._until, now + max(delay, 0.25))
+            first = self._failures == 1
+        if first and not self._stop.is_set():
+            log.warning("the capture server is not available (%s); trying again", error)
+
+    def worked(self) -> None:
+        with self._lock:
+            before, self._failures, self._until = self._failures, 0, 0.0
+        if before:
+            log.info("the capture server is available again")
+
+    def wait(self) -> bool:
+        """Waits until the server may be asked again; ``False`` when the worker stops."""
+        while not self._stop.is_set():
+            with self._lock:
+                left = self._until - time.monotonic()
+            if left <= 0:
+                return True
+            self._stop.wait(min(left, 0.5))
+        return False
+
+
+@dataclass(slots=True)
+class _Counts:
+    analysed: int = 0
+    failed: int = 0
+
+
+class Worker:
+    """The analysis worker. ``run`` returns when ``stop`` was called."""
+
+    def __init__(self, settings: Settings) -> None:
+        self._settings = settings
+        self._stop = threading.Event()
+        self._gate = _Gate(self._stop)
+        self._backlog = Backlog()
+        self._dataset = Dataset(settings.state_dir, origin=settings.origin, label=settings.label)
+        try:
+            self._work = WorkDir(settings.work_dir)
+        except BaseException:
+            self._dataset.close()
+            raise
+        self._clients: list[AdminClient] = []
+        self._threads: list[threading.Thread] = []
+        self._counts = _Counts()
+        self._lock = threading.Lock()
+        self._refused_at = float("-inf")
+        self._failed = False
+        self._stats_done: date | None = None
+
+    # ── Life ────────────────────────────────────────────────────────────────────────────────────
+
+    def stop(self) -> None:
+        """Ends ``run``. Safe in a signal handler."""
+        self._stop.set()
+
+    def run(self) -> int:
+        """Works until ``stop`` is called. Returns the exit status: 0, or 1 when the worker cannot
+        go on."""
+        self._thread("poll", self._poll)
+        self._thread("feed", self._feed)
+        self._thread("stats", self._stats)
+        for number in range(1, self._settings.jobs + 1):
+            self._thread(f"job {number}", self._job, Lane.FAST)
+        self._thread("slow job", self._job, Lane.SLOW)
+        log.info("analysing the bundles of the capture server")
+        summary = expiry = time.monotonic()
+        try:
+            while not self._stop.wait(1.0):
+                now = time.monotonic()
+                if now - expiry >= 60:
+                    expiry = now
+                    self._dataset.expire()
+                if now - summary >= _SUMMARY:
+                    summary = now
+                    self._summary()
+        finally:
+            self._shut()
+        return 1 if self._failed else 0
+
+    def _thread(self, name: str, work: Callable[..., None], *arguments: object) -> None:
+        client = AdminClient(self._settings.server)
+        self._clients.append(client)
+        thread = threading.Thread(
+            target=self._guarded, args=(name, work, client, *arguments), name=name, daemon=True
+        )
+        self._threads.append(thread)
+        thread.start()
+
+    def _guarded(
+        self, name: str, work: Callable[..., None], client: AdminClient, *arguments: object
+    ) -> None:
+        """Runs a loop, again after an error: none may end for good while the others go on."""
+        while not self._stop.is_set():
+            try:
+                work(client, *arguments)
+            except sqlite3.Error as error:
+                if not self._stop.is_set():
+                    log.error("the dataset index cannot be used: %s", described(error))
+                    self._failed = True
+                    self._stop.set()
+            except Exception as error:
+                if not self._stop.is_set():
+                    log.error("%s failed: %s", name, described(error))
+                    self._stop.wait(5.0)
+
+    def _shut(self) -> None:
+        self._stop.set()
+        self._backlog.close()
+        for client in self._clients:
+            client.abort()
+        deadline = time.monotonic() + _STOP_TIME
+        for thread in self._threads:
+            thread.join(max(0.0, deadline - time.monotonic()))
+        self._dataset.close()
+        self._work.close()
+        self._summary()
+        log.info("stopped")
+
+    def _summary(self) -> None:
+        with self._lock:
+            counts, self._counts = self._counts, _Counts()
+        waiting = len(self._backlog)
+        if counts.analysed or counts.failed or waiting:
+            log.info(
+                "analysed %d bundles, could not analyse %d, %d wait; %d contributed sessions",
+                counts.analysed,
+                counts.failed,
+                waiting,
+                len(self._dataset),
+            )
+
+    def _was_refused(self, what: str, error: Refused) -> None:
+        """Says, now and then, that the server does not take the worker's requests."""
+        with self._lock:
+            now = time.monotonic()
+            if now - self._refused_at < _REFUSED_WAIT:
+                return
+            self._refused_at = now
+        hint = ": check the token and the certificates" if error.status in (401, 403) else ""
+        log.error("the capture server refuses %s (%s)%s", what, error, hint)
+
+    # ── The pending list ────────────────────────────────────────────────────────────────────────
+
+    def _poll(self, client: AdminClient) -> None:
+        cursor, started, wait = "", time.monotonic(), 0.0
+        while self._gate.wait():
+            asked = time.monotonic()
+            try:
+                page = client.pending(cursor, limit=_PENDING_PAGE, wait=wait)
+            except Unavailable as error:
+                self._gate.failed(error)
+                # What was listed may be lost with the server's state, and so may the cursor.
+                cursor, started, wait = "", time.monotonic(), 0.0
+                continue
+            except Refused as error:
+                self._was_refused("the pending list", error)
+                cursor, started, wait = "", time.monotonic(), 0.0
+                self._stop.wait(1.0 if error.status == 400 else _REFUSED_WAIT)
+                continue
+            self._gate.worked()
+            for item in page.items:
+                self._backlog.offer(item)
+            now = time.monotonic()
+            idle = not page.items
+            if (idle and now - started >= self._settings.again) or (
+                now - started >= 10 * self._settings.again
+            ):
+                cursor, started, wait = "", now, 0.0
+                continue
+            if (idle and wait and now - asked < 0.5) or (page.items and page.next == cursor):
+                self._stop.wait(1.0)  # the server does not wait, or does not go on
+            cursor, wait = page.next, self._settings.wait if idle else 0.0
+
+    # ── The feed ────────────────────────────────────────────────────────────────────────────────
+
+    def _feed(self, client: AdminClient) -> None:
+        while self._gate.wait():
+            cursor, asked = self._dataset.cursor, time.monotonic()
+            wait = self._settings.wait if self._dataset.ready.is_set() else 0.0
+            try:
+                page = client.feed(cursor, limit=_FEED_PAGE, wait=wait)
+            except Unavailable as error:
+                self._gate.failed(error)
+                self._dataset.ready.clear()  # what happened meanwhile comes first
+                continue
+            except Refused as error:
+                if error.status in (400, 410) and cursor:
+                    log.info("the capture server does not know the feed cursor: starting over")
+                    self._dataset.reset()
+                    self._stats_done = None
+                else:
+                    self._dataset.ready.clear()
+                    self._was_refused("the bundle feed", error)
+                    self._stop.wait(_REFUSED_WAIT)
+                continue
+            self._gate.worked()
+            if page.items or page.next != cursor:
+                self._dataset.apply(page.items, page.next)
+            if len(page.items) < _FEED_PAGE:
+                self._dataset.ready.set()
+            if wait and not page.items and time.monotonic() - asked < 0.5:
+                self._stop.wait(1.0)  # the server does not wait
+
+    # ── The analysis ────────────────────────────────────────────────────────────────────────────
+
+    def _job(self, client: AdminClient, lane: Lane) -> None:
+        memory = self._settings.memory
+        if lane is Lane.FAST and memory:
+            memory = min(memory, self._settings.fast_memory)
+        sandbox = Sandbox(memory, self._stop.is_set)
+        try:
+            if lane is Lane.FAST:
+                sandbox.start()
+            while self._gate.wait():
+                item = self._backlog.take(lane, 1.0)
+                if item is not None:
+                    self._analyse(item, lane, client, sandbox)
+                elif (sid := self._dataset.take_due(lane)) is not None:
+                    self._measure(sid, lane, client, sandbox)
+        finally:
+            sandbox.close()
+
+    def _analyse(self, item: Pending, lane: Lane, client: AdminClient, sandbox: Sandbox) -> None:
+        """Analyses a session of the pending list, and settles what becomes of it."""
+        was_up, started = self._gate.up, time.monotonic()
+        try:
+            inputs = self._examine(item.sid, lane, client, sandbox, upload=True)
+        except Stopped:
+            return
+        except Unavailable as error:
+            self._gate.failed(error)
+            # A bundle that takes the server down with it must not do so for ever.
+            if self._backlog.interrupted(item, strike=was_up):
+                self._given_up(item, "the server fails with it", PARK_SHORT)
+            return
+        except Refused as error:
+            if error.status == 404:  # deleted meanwhile
+                self._dataset.forget(item.sid)
+                self._backlog.done(item)
+            elif error.status == 409:  # it keeps changing; the pending list names it again
+                self._backlog.later(item, 2.0)
+            elif error.status in (401, 403, 421):
+                self._was_refused("an analysis", error)
+                self._backlog.later(item, _REFUSED_WAIT)
+                self._stop.wait(1.0)
+            else:
+                lasting = error.status in (400, 413, 422)
+                self._given_up(item, f"refused, {error}", PARK_LONG if lasting else PARK_SHORT)
+            return
+        except TooLarge:
+            if lane is Lane.FAST:
+                self._backlog.slow(item)
+            else:
+                self._given_up(item, "too large", PARK_LONG)
+            return
+        except Failed as error:
+            if lane is Lane.FAST and error.transient:
+                self._backlog.slow(item)
+            else:
+                self._given_up(item, error.reason, PARK_SHORT if error.transient else PARK_LONG)
+            return
+        except sqlite3.Error:
+            raise
+        except Exception as error:
+            self._given_up(item, described(error), PARK_SHORT)
+            return
+        self._gate.worked()
+        self._backlog.done(item, inputs)
+        with self._lock:
+            self._counts.analysed += 1
+        log.debug("analysed %s in %.0f ms", item.sid, 1000 * (time.monotonic() - started))
+
+    def _given_up(self, item: Pending, reason: str, seconds: float) -> None:
+        delay = self._backlog.park(item, seconds)
+        with self._lock:
+            self._counts.failed += 1
+        log.warning(
+            "cannot analyse %s (%s): not trying again for %.0f minutes",
+            item.sid,
+            reason,
+            delay / 60,
+        )
+
+    def _measure(self, sid: str, lane: Lane, client: AdminClient, sandbox: Sandbox) -> None:
+        """Analyses a contributed session for the index alone."""
+        was_up = self._gate.up
+        try:
+            self._examine(sid, lane, client, sandbox, upload=False)
+        except Stopped:
+            return
+        except Unavailable as error:
+            self._gate.failed(error)
+            if was_up:
+                self._dataset.unmeasured(sid)
+            else:
+                self._dataset.postpone(sid, _REFUSED_WAIT)
+        except Refused as error:
+            if error.status == 404:
+                self._dataset.forget(sid)
+            else:
+                self._dataset.unmeasured(sid)
+        except TooLarge:
+            self._dataset.unmeasured(sid, lane=Lane.SLOW if lane is Lane.FAST else None)
+        except Failed as error:
+            slow = lane is Lane.FAST and error.transient
+            self._dataset.unmeasured(sid, lane=Lane.SLOW if slow else None)
+        except sqlite3.Error:
+            raise
+        except Exception as error:
+            log.error("cannot measure %s: %s", sid, described(error))
+            self._dataset.unmeasured(sid)
+
+    def _examine(
+        self, sid: str, lane: Lane, client: AdminClient, sandbox: Sandbox, *, upload: bool
+    ) -> str:
+        """Exports the session's bundle, analyses it, and uploads the analysis, or only records
+        it. Returns the digest of the inputs it analysed."""
+        fast = lane is Lane.FAST
+        limit = self._settings.max_bundle
+        if fast:
+            limit = min(limit, self._settings.fast_bundle)
+        inputs, parts, record = "", {}, None
+        for _ in range(_CONFLICTS):
+            with self._work.folder() as folder:
+                archive = folder / "bundle.tar"
+                with archive.open("xb") as file:
+                    export = client.export(sid, file, limit=limit)
+                if not upload and self._dataset.unchanged(sid, export.manifest, export.inputs):
+                    return export.inputs
+                if record is None or inputs != export.inputs:
+                    outcome = sandbox.analyse(
+                        archive,
+                        folder,
+                        session_id=sid,
+                        manifest=export.manifest,
+                        max_bytes=limit,
+                        timeout=self._settings.fast_timeout if fast else self._settings.timeout,
+                    )
+                    inputs, record = export.inputs, outcome.record
+                    parts = outcome.read() if upload else {}
+            if not upload:
+                self._dataset.measured(sid, [export.manifest], inputs, record)
+                return inputs
+            try:
+                sealed = client.upload(sid, export.manifest, self._parts(sid, parts, record))
+            except Refused as error:
+                if error.status == 409:  # the bundle changed: export again
+                    continue
+                raise
+            self._dataset.measured(sid, [export.manifest, sealed], inputs, record)
+            return inputs
+        raise Refused(409, "bundle-changed")
+
+    def _parts(self, sid: str, parts: dict[str, bytes], record: Record) -> dict[str, bytes]:
+        """The upload: everything at once, so that a report has all the layers or none."""
+        uniqueness = self._dataset.uniqueness(sid, record, wait=_FEED_WAIT)
+        upload = {**parts, UNIQUENESS_PART: canonical_bytes(uniqueness) + b"\n"}
+        if sum(map(len, upload.values())) > MAX_UPLOAD:
+            raise Refused(413, "too-large")
+        return upload
+
+    # ── The statistics ──────────────────────────────────────────────────────────────────────────
+
+    def _stats(self, client: AdminClient) -> None:
+        since, next_at, withdrawn = time.monotonic(), 0.0, False
+        while not self._stop.wait(1.0):
+            now = time.monotonic()
+            if not self._dataset.ready.is_set():
+                since = now
+                continue
+            to = datetime.now(UTC).date() - timedelta(days=1)
+            day = self._dataset.withdrawn()
+            if day is not None and to - timedelta(days=WINDOW_DAYS) < day <= to:
+                withdrawn = True
+            settled = self._dataset.waiting() == 0 or now - since >= _SETTLE
+            if now < next_at or not (withdrawn if self._stats_done == to else settled):
+                continue
+            withdrawn = False
+            next_at = now + _STATS_PAUSE
+            try:
+                for document in report_statistics(
+                    Population(self._dataset.rows(), to), self._dataset.about
+                ):
+                    client.put_stats(document)
+            except Unavailable as error:
+                self._gate.failed(error)
+                withdrawn = True
+                continue
+            except Refused as error:
+                self._was_refused("the statistics", error)
+            else:
+                log.info("uploaded the statistics up to %s", to)
+            if self._dataset.ready.is_set():  # else the server lost its state meanwhile
+                self._stats_done = to
+            next_at = max(next_at, now + 20 * (time.monotonic() - now))
