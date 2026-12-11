@@ -90,6 +90,7 @@ type serveFlags struct {
 	cookieSameSite, anomaliesScope                 string
 	ipAttribution                                  []ingest.Attribution
 	retention, retentionContributed, blobGrace     time.Duration
+	redisWait                                      time.Duration
 	sweepEvery, collectEvery                       time.Duration
 	probes                                         probeFlags
 	site                                           string
@@ -125,6 +126,7 @@ func parseServe(args []string) (*serveFlags, error) {
 	fs.StringVar(&f.data, "data", "nunchi-data", "directory of the content-addressed blob store and the bundle index")
 	fs.StringVar(&f.redisURL, "redis", "", "Redis URL for the correlation state (redis://host:6379/0); empty keeps it in memory")
 	fs.StringVar(&f.redisPrefix, "redis-prefix", "nunchi:", "key prefix in Redis")
+	fs.DurationVar(&f.redisWait, "redis-wait", 2*time.Minute, "how long the server waits at start for Redis to answer: Redis may start after it, or still read its data (0: it asks once)")
 	fs.StringVar(&f.origin, "origin", "visitor", "bundle origin: visitor, lab or synthetic")
 	fs.StringVar(&f.envSpec, "env-spec", "", "environment spec (JSON, schemas/env-spec.schema.json) for lab and synthetic bundles")
 	fs.StringVar(&f.signKey, "sign-key", "", "PKCS#8 PEM Ed25519 key that signs bundle Merkle roots (nunchi-server keygen)")
@@ -251,8 +253,11 @@ func run(ctx context.Context, f *serveFlags, log *slog.Logger, ready func(*insta
 		}
 	}
 
-	st, closeStore, err := openStore(*f)
+	st, closeStore, err := openStore(ctx, *f, log)
 	if err != nil {
+		if ctx.Err() != nil {
+			return nil // it was stopped while it waited for Redis
+		}
 		return err
 	}
 	defer closeStore()
@@ -584,7 +589,7 @@ func isLoopback(addr string) (bool, error) {
 	return err == nil && ip.IsLoopback(), nil
 }
 
-func openStore(f serveFlags) (*store.Store, func(), error) {
+func openStore(ctx context.Context, f serveFlags, log *slog.Logger) (*store.Store, func(), error) {
 	blobs := f.blobs
 	if blobs == nil {
 		dir, err := store.NewFSBlobs(filepath.Join(f.data, "blobs"))
@@ -604,13 +609,51 @@ func openStore(f serveFlags) (*store.Store, func(), error) {
 	}
 	ropt.ContextTimeoutEnabled = true // a deadline of a request's context holds for Redis, too
 	client := redis.NewClient(ropt)
-	pctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	if err := client.Ping(pctx).Err(); err != nil {
+	if err := waitForRedis(ctx, client, f.redisWait, log); err != nil {
 		client.Close()
 		return nil, nil, fmt.Errorf("redis: %w", err)
 	}
 	return store.New(store.NewRedisBackend(client, f.redisPrefix), blobs, opt), func() { client.Close() }, nil
+}
+
+// waitForRedis asks Redis whether it is there until it answers, for as long as wait. Docker starts
+// the containers of a machine that boots in no order, and without Compose's depends_on: Redis may
+// not listen yet, or still read its append-only file, which takes a while when it holds a few GB. A
+// server that ended then would take the network of the worker, which is the server's, with it
+// (deploy/README.md, "The worker's network"). An answer that is an error of another kind, such as
+// one about a password, ends the wait at once.
+func waitForRedis(ctx context.Context, client *redis.Client, wait time.Duration, log *slog.Logger) error {
+	start := time.Now()
+	for delay := 100 * time.Millisecond; ; delay = min(2*delay, 2*time.Second) {
+		pctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		err := client.Ping(pctx).Err()
+		cancel()
+		switch {
+		case err == nil:
+			if waited := time.Since(start); waited > time.Second {
+				log.Info("redis answers", "after", waited.Round(time.Second).String())
+			}
+			return nil
+		case ctx.Err() != nil:
+			return ctx.Err()
+		case !redisMayAnswerLater(err) || time.Since(start)+delay > wait:
+			return err
+		case delay == 100*time.Millisecond:
+			log.Warn("redis does not answer yet; the server waits for it", "err", err, "wait", wait.String())
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(delay):
+		}
+	}
+}
+
+// redisMayAnswerLater tells whether Redis may answer later what it did not answer now: it gave no
+// answer, or said that it loads its data.
+func redisMayAnswerLater(err error) bool {
+	var reply redis.Error
+	return !errors.As(err, &reply) || strings.HasPrefix(reply.Error(), "LOADING ")
 }
 
 func loadTLS(f serveFlags) (*tls.Config, error) {
