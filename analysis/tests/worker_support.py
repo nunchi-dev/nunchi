@@ -588,6 +588,16 @@ class Visitor:
         self.sid, self._nonce = "", ""
 
     def ask(self, method: str, path: str, body: Any = None) -> tuple[int, Any]:
+        """The answer to a request. On a busy machine the server may find that its visitors take
+        too much of its time, and ask for patience."""
+        for _ in range(3):
+            status, answer, patience = self._ask(method, path, body)
+            if status != 429:
+                break
+            time.sleep(min(patience, 60))
+        return status, answer
+
+    def _ask(self, method: str, path: str, body: Any) -> tuple[int, Any, int]:
         connection = http.client.HTTPConnection("127.0.0.1", self._port, timeout=60)
         headers = {"Origin": DEMO, "Content-Type": "application/json"}
         if self._cookies:
@@ -600,7 +610,8 @@ class Visitor:
                 name, _, value = cookie.partition(";")[0].partition("=")
                 self._cookies[name] = value
             text = answer.read()
-            return answer.status, json.loads(text) if text else None
+            patience = int(answer.headers.get("Retry-After", "1"))
+            return answer.status, json.loads(text) if text else None, patience
         finally:
             connection.close()
 
