@@ -17,7 +17,8 @@
 // rates of the ingest service (ingest.Rates), and what stays for 30 days by the share of what its
 // opted-in sessions keep (ingest.Rates.KeptPerPrefix), which counts what the column "counts" says.
 // What it keeps of a visit goes with the visit's deletion, or stays and holds no more than ids,
-// counts and times. A test (cmd/nunchi-server) makes a visit that uses every feature and holds
+// counts and times. When nobody deletes it and its retention ends, the ids of its re-visit tests
+// (revisit:<test>:known) stay for their day as well. A test (cmd/nunchi-server) makes a visit that uses every feature and holds
 // what it finds against this table: whoever adds a key adds a line.
 //
 //	key                              lives                      bounded for a network by                       counts           after a deletion

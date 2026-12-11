@@ -139,7 +139,7 @@ func (b *membersHook) Members(ctx context.Context, key string) ([]string, error)
 func TestSeriesGoesWithItsSession(t *testing.T) {
 	ctx := context.Background()
 	eachBackend(t, func(t *testing.T, s *Store, advance func(time.Duration)) {
-		hooked := &membersHook{Backend: s.b, suffix: ":tokens"} // read while a deletion gathers its keys
+		hooked := &membersHook{Backend: s.b, suffix: ":dropped-kinds"} // read while a deletion gathers its keys
 		s.b = hooked
 		query := func(nonce string) error {
 			return s.ObserveNonceSeries(ctx, nonce, Observation{Kind: ObservationDNS, Data: json.RawMessage(`{"type":"query"}`)}, "dns", "192.0.2.0/24", 8)

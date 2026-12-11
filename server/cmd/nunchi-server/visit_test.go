@@ -295,9 +295,12 @@ func TestDeletionsInAFullStore(t *testing.T) {
 	}
 	_, over := start()
 	gone = append(gone, over[0])
-	// What is left of a visit whose deletion is not told to the feed yet is its mark.
+	// What is left of a visit whose deletion is not told to the feed yet is its mark, and what the
+	// visitor's cookies reach it by.
 	left := func(names []string) []string {
-		return slices.DeleteFunc(keysOf(mr, names...), func(k string) bool { return strings.HasSuffix(k, ":deleting") })
+		return slices.DeleteFunc(keysOf(mr, names...), func(k string) bool {
+			return strings.HasSuffix(k, ":deleting") || strings.HasSuffix(k, ":tokens") || strings.HasSuffix(k, ":visitors")
+		})
 	}
 	full.Store(true)
 	newcomer := s.browser()

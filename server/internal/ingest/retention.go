@@ -132,7 +132,15 @@ func (s *Service) deleteIfDue(ctx context.Context, sid string, now time.Time) (b
 	if due, _, err := s.due(ctx, sid, now); err != nil || !due {
 		return false, err
 	}
-	if err := s.deleteSessionLocked(ctx, sid); err != nil {
+	begun, err := s.st.Deleting(ctx, sid)
+	if err != nil {
+		return false, err
+	}
+	deletion := s.st.DeleteSession // to finish one that the visitor may have begun
+	if !begun {
+		deletion = s.st.ExpireSession
+	}
+	if err := s.deleteSessionLocked(ctx, sid, deletion); err != nil {
 		return false, err
 	}
 	return true, nil
@@ -171,11 +179,12 @@ func (s *Service) SweepReseals(ctx context.Context) (int, error) {
 
 // DeleteSession removes a session's state, its bundle and its index entry at once and appends a
 // tombstone to the bundle feed. Its blobs go at the next collection unless another bundle
-// references them.
+// references them. When it fails the visitor's cookies reach what is left, and the retention sweep
+// tries again.
 func (s *Service) DeleteSession(ctx context.Context, sid string) error {
 	unlock := s.lockSession(sid)
 	defer unlock()
-	err := s.deleteSessionLocked(ctx, sid)
+	err := s.deleteSessionLocked(ctx, sid, s.st.DeleteSession)
 	if errors.Is(err, errUnended) {
 		s.log.Error("end a deletion; the retention sweep tries again", "sid", sid, "err", err)
 		return nil // what was to be deleted is gone
@@ -183,9 +192,10 @@ func (s *Service) DeleteSession(ctx context.Context, sid string) error {
 	return err
 }
 
-// errUnended reports a session of which nothing is left, but whose deletion is not told to the
-// bundle feed yet. The session stays marked and filed for the sweep.
-var errUnended = errors.New("ingest: the session's data is deleted, its deletion is not told to the feed")
+// errUnended reports a session of which nothing is left but what its visitor's cookies reach it by,
+// and its mark: the bundle feed is not told of its deletion yet, for which a full store has no
+// memory. It stays filed for the sweep.
+var errUnended = errors.New("ingest: the session's data is deleted, but its deletion has not ended")
 
 // finishDeletion completes a deletion of a session that failed half-way, if there was one.
 func (s *Service) finishDeletion(ctx context.Context, sid string) error {
@@ -195,15 +205,16 @@ func (s *Service) finishDeletion(ctx context.Context, sid string) error {
 	return s.DeleteSession(ctx, sid)
 }
 
-// deleteSessionLocked is DeleteSession for a caller that holds the session lock. It returns
-// errUnended when only the end of the deletion failed.
+// deleteSessionLocked is DeleteSession for a caller that holds the session lock; deletion is the
+// store's part of it. It returns errUnended when only the end of the deletion failed.
 //
-// The session's data goes first, which gives a full store the memory for the rest, and the index
-// entry with it: while that is there, so are the files of the bundle. Then the feed is told, once.
-// The mark goes last: while it is there, the sweep comes back.
-func (s *Service) deleteSessionLocked(ctx context.Context, sid string) error {
+// The session's data goes first, which gives a full store the memory for the rest, then the index
+// entry: while that is there, so are the files of the bundle. Then the feed is told, once. What the
+// visitor's cookies reach the session by goes last, with the mark that the sweep comes back for: the
+// sessions that it replaced are reached through it alone, so a deletion of one of these ends first.
+func (s *Service) deleteSessionLocked(ctx context.Context, sid string, deletion func(context.Context, string) error) error {
 	defer s.views.drop(sid) // what is left of a deletion that fails is not shown either
-	if err := s.st.DeleteSession(ctx, sid); err != nil {
+	if err := deletion(ctx, sid); err != nil {
 		return err
 	}
 	if s.cfg.IndexDir != "" {
@@ -211,19 +222,33 @@ func (s *Service) deleteSessionLocked(ctx context.Context, sid string) error {
 			return fmt.Errorf("ingest: the index entry of session %s: %w", sid, err)
 		}
 	}
-	err := s.st.AppendFeed(ctx, store.FeedItem{SID: sid, Type: store.FeedDeleted})
-	if err == nil {
-		err = s.st.FinishDeletion(ctx, sid)
+	if err := s.st.TellDeletion(ctx, sid); err != nil {
+		return fmt.Errorf("%w: tell the feed: %w", errUnended, err)
 	}
 	s.changes.broadcast()
+	replaced, err := s.replacedSessions(ctx, sid)
 	if err != nil {
+		return err
+	}
+	for _, t := range replaced { // each is older, and locks none of those that replaced it
+		if err := s.finishDeletion(ctx, t); err != nil {
+			return err
+		}
+		if begun, err := s.st.Deleting(ctx, t); err != nil {
+			return err
+		} else if begun {
+			return fmt.Errorf("%w: that of session %s, which it replaced, has not", errUnended, t)
+		}
+	}
+	if err := s.st.FinishDeletion(ctx, sid); err != nil {
 		return fmt.Errorf("%w: %w", errUnended, err)
 	}
 	return nil
 }
 
 // CollectBlobs deletes the blobs that no kept bundle references and that were last stored before
-// the grace period; it reports how many it deleted. The roots are:
+// the grace period; it reports how many it deleted. What a process that died left of a blob that it
+// was storing goes as well, once it is as old. The roots are:
 //   - the manifests of the live bundles, every file they list, and the analysis documents and
 //     index parts of those sessions;
 //   - what a rebuild of a live session reads besides its manifest files: each segment's payload,
@@ -246,14 +271,20 @@ func (s *Service) deleteSessionLocked(ctx context.Context, sid string) error {
 // Nothing is collected until the backend's state is older than the grace period
 // (store.StateEpoch): right after a restart or a flush, the live set is not complete yet.
 func (s *Service) CollectBlobs(ctx context.Context) (int, error) {
+	cutoff := s.now().Add(-s.cfg.BlobGrace)
+	unfinished := s.st.Blobs().DropUnfinished(ctx, cutoff)
+	deleted, err := s.collectBlobs(ctx, cutoff)
+	return deleted, errors.Join(unfinished, err)
+}
+
+func (s *Service) collectBlobs(ctx context.Context, cutoff time.Time) (int, error) {
 	epoch, err := s.st.StateEpoch(ctx)
 	if err != nil {
 		return 0, err
 	}
-	if s.now().Sub(epoch) < s.cfg.BlobGrace {
+	if epoch.After(cutoff) {
 		return 0, nil
 	}
-	cutoff := s.now().Add(-s.cfg.BlobGrace)
 	sids, err := s.st.LiveBundles(ctx)
 	if err != nil {
 		return 0, err

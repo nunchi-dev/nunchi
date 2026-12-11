@@ -514,10 +514,11 @@ func (s *Store) claimPayload(ctx context.Context, sid, payloadID, nonce string, 
 	}
 	c, created, err := s.claimWith(ctx, sid, payloadID, nonce, probeEnd, ttl, holder)
 	// The session may have been deleted since its nonce was read, and nothing of one may stay,
-	// whatever came of the claim.
+	// whatever came of the claim, and also when its request goes away.
+	kept := context.WithoutCancel(ctx)
 	live, serr := true, error(nil)
-	if _, live, serr = s.Session(ctx, sid); serr == nil && !live {
-		return 0, errors.Join(ErrSessionClosed, s.dropClaim(context.WithoutCancel(ctx), sid, payloadID, nonce))
+	if _, live, serr = s.Session(kept, sid); serr == nil && !live {
+		return 0, errors.Join(ErrSessionClosed, s.dropNonce(kept, sid, nonce, pkey))
 	}
 	if err = errors.Join(err, serr); err != nil && created {
 		// Claimed comes only with a nil error: drop the claim so that a retry can take it.
@@ -549,20 +550,20 @@ func (s *Store) claimWith(ctx context.Context, sid, payloadID, nonce string, pro
 	return Claimed, true, s.b.AddMembers(ctx, sessKey(sid, ":nonces"), ttl, nonce)
 }
 
-// dropClaim takes back what a claim wrote for a session that is gone. Its nonce goes whole: the
-// deletion may still have to read the session's nonces, and does not find this one any more.
-func (s *Store) dropClaim(ctx context.Context, sid, payloadID, nonce string) error {
-	claim := sessKey(sid, ":payload:"+part(payloadID))
+// dropNonce takes back what was written with a nonce, for a session that is gone, and the other
+// keys that were. The nonce goes whole: the deletion may still have to read the session's nonces,
+// and does not find this one any more.
+func (s *Store) dropNonce(ctx context.Context, sid, nonce string, other ...string) error {
 	if st, _, err := s.NonceState(ctx, nonce); err != nil {
 		return err
-	} else if st.SID != "" && st.SID != sid { // another session's, which the claim did not get
-		return s.b.Del(ctx, claim)
+	} else if st.SID != "" && st.SID != sid { // another session's, for which nothing was written
+		return s.del(ctx, other)
 	}
 	series, err := s.seriesKeys(ctx, nonce)
 	if err != nil {
 		return err
 	}
-	keys := append(nonceKeys(nonce), claim)
+	keys := append(nonceKeys(nonce), other...)
 	if len(series) > 1 { // more than the key of their names
 		keys = append(keys, series...)
 	}
@@ -662,7 +663,8 @@ func (s *Store) observed(ctx context.Context, nonce string) (bool, error) {
 // closeProbed closes an open nonce whose probe window and grace are over and that holds
 // observations, so that a bundle may name it: from then on it claims no payload and takes no
 // observation. It reports the state after the attempt; a payload that claimed the nonce at the
-// same moment wins, and the nonce is closed by it instead.
+// same moment wins, and the nonce is closed by it instead. One whose session has gone meanwhile
+// goes too (ErrSessionClosed).
 func (s *Store) closeProbed(ctx context.Context, nonce string, st NonceInfo) (NonceInfo, error) {
 	now := s.now()
 	if !st.Open() || now.Before(st.IssuedAt.Add(ProbeWindow+LateObservationGrace)) {
@@ -672,7 +674,11 @@ func (s *Store) closeProbed(ctx context.Context, nonce string, st NonceInfo) (No
 	if err != nil {
 		return st, err
 	}
-	if _, err := s.b.SetNX(ctx, nonceKey(nonce, ":use"), useRecord(st.SID, "", now), ttl); err != nil {
+	_, err = s.b.SetNX(ctx, nonceKey(nonce, ":use"), useRecord(st.SID, "", now), ttl)
+	kept := context.WithoutCancel(ctx) // as in claimPayload
+	if _, live, serr := s.Session(kept, st.SID); serr == nil && !live {
+		return NonceInfo{}, errors.Join(ErrSessionClosed, s.dropNonce(kept, st.SID, nonce))
+	} else if err = errors.Join(err, serr); err != nil {
 		return st, err
 	}
 	st, _, err = s.NonceState(ctx, nonce)
@@ -681,7 +687,8 @@ func (s *Store) closeProbed(ctx context.Context, nonce string, st NonceInfo) (No
 
 // SettleNonce returns what the store knows about a nonce after closing it when that is due
 // (closeProbed). A request that names a nonce is answered from it, so it finds the state that a
-// payload's claim or a reseal would find at the same moment.
+// payload's claim or a reseal would find at the same moment. It knows no nonce of a session that is
+// gone.
 func (s *Store) SettleNonce(ctx context.Context, nonce string) (NonceInfo, bool, error) {
 	st, ok, err := s.NonceState(ctx, nonce)
 	if err != nil || !ok || !st.Open() {
@@ -690,7 +697,9 @@ func (s *Store) SettleNonce(ctx context.Context, nonce string) (NonceInfo, bool,
 	if has, err := s.observed(ctx, nonce); err != nil || !has {
 		return st, true, err
 	}
-	st, err = s.closeProbed(ctx, nonce, st)
+	if st, err = s.closeProbed(ctx, nonce, st); errors.Is(err, ErrSessionClosed) {
+		return NonceInfo{}, false, nil
+	}
 	return st, true, err
 }
 
@@ -1222,6 +1231,10 @@ func (s *Store) SessionNotes(ctx context.Context, sid string) (map[string]string
 	}
 	return notes, nil
 }
+
+// NoteReplaced is the note of the sessions that a session replaced, which the visitor's cookie
+// reaches through it. Of the notes it stays the longest (FinishDeletion).
+const NoteReplaced = "replaced"
 
 // SetSessionNotes sets named values of a session, leaving its other notes as they are.
 func (s *Store) SetSessionNotes(ctx context.Context, sid string, notes map[string]string) error {

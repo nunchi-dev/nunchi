@@ -299,6 +299,118 @@ func TestClaimWhileItsSessionGoes(t *testing.T) {
 	}
 }
 
+// requestBackend stops when the request that uses it goes away, as Redis's client does.
+type requestBackend struct{ Backend }
+
+func (b requestBackend) Get(ctx context.Context, key string) ([]byte, bool, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, false, err
+	}
+	return b.Backend.Get(ctx, key)
+}
+
+func (b requestBackend) SetNX(ctx context.Context, key string, value []byte, ttl time.Duration) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	return b.Backend.SetNX(ctx, key, value, ttl)
+}
+
+func (b requestBackend) Del(ctx context.Context, keys ...string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return b.Backend.Del(ctx, keys...)
+}
+
+func (b requestBackend) Members(ctx context.Context, key string) ([]string, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return b.Backend.Members(ctx, key)
+}
+
+func (b requestBackend) AddMembers(ctx context.Context, key string, ttl time.Duration, members ...string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return b.Backend.AddMembers(ctx, key, ttl, members...)
+}
+
+// What a request writes with a nonce goes with its session, when the session is deleted after any
+// step of the request, and when the request goes away some steps later.
+func TestNonceWhileItsSessionGoes(t *testing.T) {
+	const payload = "0192f4a1-7b3c-7e2d-9a10-5c6d7e8f9a0b"
+	for what, request := range map[string]func(s *Store, ctx context.Context, sid, nonce string) error{
+		"claim": func(s *Store, ctx context.Context, sid, nonce string) error {
+			_, err := s.ClaimPayload(ctx, sid, payload, nonce, true)
+			return err
+		},
+		"claim of its holder": func(s *Store, ctx context.Context, sid, nonce string) error {
+			_, err := s.ClaimPayloadFromHolder(ctx, sid, payload, nonce)
+			return err
+		},
+		"settle": func(s *Store, ctx context.Context, _, nonce string) error {
+			_, _, err := s.SettleNonce(ctx, nonce)
+			return err
+		},
+	} {
+		for later := range 4 { // 3 is never
+			for at := 1; ; at++ {
+				ctx, cancel := context.WithCancel(context.Background())
+				hooked := false
+				var sid, nonce string
+				var plain *Store
+				s, p, steps, mem := steppedStore(func(n int) error {
+					if n == at {
+						hooked = true
+						if err := plain.deleteWhole(context.Background(), sid); err != nil {
+							t.Error(err)
+						}
+					}
+					if later < 3 && n == at+later {
+						cancel()
+					}
+					return nil
+				})
+				steps.Backend = requestBackend{steps.Backend}
+				plain, sid = p, NewID("s")
+				startSessions(t, plain, sid)
+				nonce, err := plain.IssueNonce(ctx, sid)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := errors.Join(
+					plain.ObserveNonce(ctx, nonce, dnsObservation("192.0.2.53")),
+					// Its probe window is over.
+					mem.Set(ctx, nonceKey(nonce, ""), mustJSON(nonceRecord{SID: sid, IssuedAt: plain.now().Add(-time.Hour)}), time.Hour),
+				); err != nil {
+					t.Fatal(err)
+				}
+				steps.n = 0
+				err = request(s, ctx, sid, nonce)
+				cancel()
+				if !hooked {
+					if at < 5 || err != nil {
+						t.Errorf("%s: %d steps, %v", what, at, err)
+					}
+					break
+				}
+				if err != nil && !errors.Is(err, ErrSessionClosed) && (later == 3 || !errors.Is(err, context.Canceled)) {
+					t.Errorf("%s, step %d: %v", what, at, err)
+				}
+				// What is stored of a payload that is claimed is released by whoever claimed it.
+				if err := plain.ReleasePayload(context.Background(), sid, payload); err != nil {
+					t.Error(err)
+				}
+				if keys := keysOf(mem, nonce, sid); len(keys) > 0 {
+					t.Errorf("%s, step %d, the request goes away %d steps later: left %v", what, at, later, keys)
+				}
+			}
+		}
+	}
+}
+
 // The same payload comes in two requests: one claims it, and the session goes while the other, which
 // has not seen that, claims it too.
 func TestTwoClaimsWhileTheirSessionGoes(t *testing.T) {

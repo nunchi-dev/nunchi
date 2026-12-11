@@ -50,8 +50,8 @@ const (
 	RevisitExpired
 )
 
-// revisitKnownFor keeps a test id after its fingerprint is deleted, so that a late request gets
-// "expired" rather than "unknown".
+// revisitKnownFor keeps a test id after its fingerprint is deleted, also by the retention sweep, so
+// that a late request gets "expired" rather than "unknown". A visitor's deletion takes it along.
 const revisitKnownFor = 24 * time.Hour
 
 func revisitKey(id, suffix string) string { return "revisit:" + part(id) + suffix }
@@ -68,7 +68,7 @@ func (s *Store) RevisitCount(ctx context.Context, sid string) (int, error) {
 }
 
 // SaveRevisit stores a session's test, replacing (and expiring) the previous one. A session saves
-// MaxRevisits of them (ErrRevisitsFull), and all that is left of them goes with it.
+// MaxRevisits of them (ErrRevisitsFull), and they go with it.
 func (s *Store) SaveRevisit(ctx context.Context, sid string, t RevisitTest) error {
 	if n, err := s.RevisitCount(ctx, sid); err != nil {
 		return err
@@ -137,12 +137,14 @@ func (s *Store) SessionRevisit(ctx context.Context, sid string) (RevisitTest, bo
 	return t, state == RevisitOpen, err
 }
 
-// revisitKeys returns the keys of every test that a session saved (DELETE /v1/report, the retention
-// sweep).
-func (s *Store) revisitKeys(ctx context.Context, sid string) (keys []string, err error) {
+// revisitKeys returns the keys of every test that a session saved, for its deletion. When its
+// retention has ended, the tests' ids are not among them: they end by themselves (revisitKnownFor).
+func (s *Store) revisitKeys(ctx context.Context, sid string, expired bool) (keys []string, err error) {
 	ids, err := s.b.Members(ctx, sessKey(sid, ":revisits"))
 	for _, id := range ids {
-		keys = append(keys, revisitKey(id, ""), revisitKey(id, ":known"))
+		if keys = append(keys, revisitKey(id, "")); !expired {
+			keys = append(keys, revisitKey(id, ":known"))
+		}
 	}
 	return keys, err
 }

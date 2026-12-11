@@ -305,8 +305,9 @@ func (s *Service) answerWithdrawn(ctx context.Context, w http.ResponseWriter, r 
 // session's and those of the earlier sessions that the visitor cookie reaches. A withdrawn session
 // leaves the dataset immediately; its data goes at the end of its visit's hour. When that hour is
 // over, an earlier session is deleted at once and the current one by the next retention sweep, so
-// the answer still shows it (demo-api.md). The visitor cookie is cleared last, so no contribution
-// is left without a handle while a withdrawal fails half-way.
+// the answer still shows it (demo-api.md). A session that fails keeps none of the others. The
+// visitor cookie is cleared last, and only when none failed, so no contribution is left without a
+// handle.
 func (s *Service) withdraw(w http.ResponseWriter, r *http.Request, sid, vid string, hasVisitor bool) {
 	ctx := context.WithoutCancel(r.Context())
 	// Until it is answered, the opt-out overrides every opt-in of the visitor.
@@ -329,21 +330,13 @@ func (s *Service) withdraw(w http.ResponseWriter, r *http.Request, sid, vid stri
 	if !s.limit(w, r, "demo", cmp.Or(sid, vid), s.cfg.Rates.DemoPerSession) {
 		return
 	}
+	var failed []error
 	for _, t := range targets {
-		if err := s.setContribution(ctx, t, false, "", nil); errors.Is(err, errNoSession) {
-			continue // already deleted
-		} else if err != nil {
-			s.adminErr(w, r, err)
-			return
-		}
-		until, ok, err := s.st.RetainUntil(ctx, t)
-		if err == nil && ok && !until.After(s.now()) && t != sid {
-			err = s.DeleteSession(ctx, t) // its visit's hour is over
-		}
-		if err != nil {
-			s.adminErr(w, r, err)
-			return
-		}
+		failed = append(failed, s.withdrawSession(ctx, t, t == sid))
+	}
+	if err := errors.Join(failed...); err != nil {
+		s.adminErr(w, r, err)
+		return
 	}
 	if hasVisitor {
 		if err := s.st.ForgetVisitor(ctx, vid); err != nil {
@@ -360,6 +353,20 @@ func (s *Service) withdraw(w http.ResponseWriter, r *http.Request, sid, vid stri
 		return
 	}
 	writeDemoJSON(w, http.StatusOK, state)
+}
+
+// withdrawSession withdraws the contribution of one session, the current one of the request or not.
+func (s *Service) withdrawSession(ctx context.Context, sid string, current bool) error {
+	if err := s.setContribution(ctx, sid, false, "", nil); errors.Is(err, errNoSession) {
+		return s.finishDeletion(ctx, sid) // already deleted, or as far as that went
+	} else if err != nil {
+		return err
+	}
+	until, ok, err := s.st.RetainUntil(ctx, sid)
+	if err == nil && ok && !until.After(s.now()) && !current {
+		return s.DeleteSession(ctx, sid) // its visit's hour is over
+	}
+	return err
 }
 
 // choices are the contribution choices of visitors on their way. The session lock alone does not
@@ -612,7 +619,9 @@ func (s *Service) setContribution(ctx context.Context, sid string, contributes b
 
 // handleDeleteReport deletes at once everything the server keeps about the visitor that the
 // request's cookies reach: the session of the session cookie and every session contributed under
-// the visitor cookie. It then clears both cookies. Deleting twice gives the same answer.
+// the visitor cookie. A session that fails keeps none of the others. Once all are gone it clears
+// both cookies; until then they reach what is left, for the next try. Deleting twice gives the same
+// answer.
 func (s *Service) handleDeleteReport(w http.ResponseWriter, r *http.Request, sid string) {
 	ctx := context.WithoutCancel(r.Context()) // the deletion completes although the page is left
 	// The captures of the connection go with the session that it is bound to, so nothing could
@@ -632,19 +641,26 @@ func (s *Service) handleDeleteReport(w http.ResponseWriter, r *http.Request, sid
 		s.adminErr(w, r, err)
 		return
 	}
-	// The cookie's session goes last: it alone knows the full sessions that it replaced, so a
-	// deletion that fails before can be repeated.
-	if i := slices.Index(targets, sid); i >= 0 {
-		targets = append(slices.Delete(targets, i, i+1), sid)
-	}
 	if len(targets) > 0 && !s.limit(w, r, "demo", cmp.Or(sid, vid), s.cfg.Rates.DemoPerSession) {
 		return
 	}
+	var failed []error
+	begun := true // the deletions so far
 	for _, t := range targets {
-		if err := s.DeleteSession(ctx, t); err != nil {
-			s.adminErr(w, r, err)
-			return
+		// The cookie's session comes last. It alone reaches those that it replaced, and waits for
+		// their deletions to end, once they have begun (deleteSessionLocked).
+		if t == sid && !begun {
+			break
 		}
+		if err := s.DeleteSession(ctx, t); err != nil {
+			failed = append(failed, err)
+			marked, err := s.st.Deleting(ctx, t)
+			begun = begun && marked && err == nil
+		}
+	}
+	if err := errors.Join(failed...); err != nil {
+		s.adminErr(w, r, err)
+		return
 	}
 	if hasVisitor {
 		if err := s.st.ForgetVisitor(ctx, vid); err != nil {
@@ -660,11 +676,11 @@ func (s *Service) handleDeleteReport(w http.ResponseWriter, r *http.Request, sid
 	writeDemoJSON(w, http.StatusOK, state)
 }
 
-// visitorSessions lists the sessions a request reaches: the session cookie's, then those filed
-// under the visitor cookie, without repeats.
+// visitorSessions lists the sessions a request reaches, without repeats: the full sessions that the
+// session cookie's one replaced, those filed under the visitor cookie, and the session cookie's.
 func (s *Service) visitorSessions(ctx context.Context, sid, vid string, hasVisitor bool) ([]string, error) {
 	var out []string
-	seen := map[string]bool{}
+	seen := map[string]bool{sid: true}
 	add := func(ids ...string) {
 		for _, t := range ids {
 			if !seen[t] {
@@ -674,22 +690,22 @@ func (s *Service) visitorSessions(ctx context.Context, sid, vid string, hasVisit
 		}
 	}
 	if sid != "" {
-		// The session cookie reaches its session and the full sessions it replaced.
 		replaced, err := s.replacedSessions(ctx, sid)
 		if err != nil {
 			return nil, err
 		}
-		add(sid)
 		add(replaced...)
 	}
-	if !hasVisitor {
-		return out, nil
+	if hasVisitor {
+		earlier, err := s.st.VisitorSessions(ctx, vid)
+		if err != nil {
+			return nil, err
+		}
+		add(earlier...)
 	}
-	earlier, err := s.st.VisitorSessions(ctx, vid)
-	if err != nil {
-		return nil, err
+	if sid != "" {
+		out = append(out, sid)
 	}
-	add(earlier...)
 	return out, nil
 }
 

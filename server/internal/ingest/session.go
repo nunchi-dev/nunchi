@@ -40,7 +40,7 @@ const (
 	// noteReplaced holds the full sessions that the session replaced (POST /session on a full
 	// session), with those that they replaced: a JSON array of sids, oldest first, at most
 	// maxReplaced. Deleting or opting out of the session reaches them (visitorSessions).
-	noteReplaced = "replaced"
+	noteReplaced = store.NoteReplaced
 	// noteReplayed is when a replayed session's first segment was replayed, on the server's
 	// clock: its retention counts from then (retainedFrom).
 	noteReplayed = "replayed"
