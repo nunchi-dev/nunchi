@@ -19,6 +19,7 @@ export interface Payload {
     readonly ctx: string;
     readonly ok: boolean;
     readonly raw?: unknown;
+    readonly blobRefs?: readonly string[];
   }[];
   readonly skipped: readonly { readonly id: string; readonly reason: string }[];
 }

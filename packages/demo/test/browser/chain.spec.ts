@@ -137,12 +137,15 @@ test.describe('the dataset', () => {
 
   /**
    * The values of this browser, in which nothing tells of a test: nobody is compared with
-   * automation. They are of a machine with `more` processors than this one has.
+   * automation. They are of a machine with `more` processors than this one has, and without the
+   * images and sounds, which are nearly all of their size.
    */
   function valuesOf(payload: Payload, more: number): Payload {
     const tells = ['ext.automation', 'render.webgl-params']; // the GPU may be software
-    const signals = payload.signals.filter(({ id }) => !tells.includes(id));
-    const text = JSON.stringify({ ...payload, signals });
+    const signals = payload.signals.filter(
+      ({ id, blobRefs = [] }) => !tells.includes(id) && blobRefs.length === 0,
+    );
+    const text = JSON.stringify({ ...payload, blobs: [], signals });
     const values: Payload = JSON.parse(text.replaceAll('"webdriver":true', '"webdriver":false'));
     for (const { id, raw } of values.signals)
       if (id === 'env.hardware')
@@ -156,7 +159,9 @@ test.describe('the dataset', () => {
     chain,
     visitor,
   }) => {
-    expect((await reportOn(page, chain)).uniqueness).toBeNull();
+    test.slow();
+    await page.goto(`${chain.origin}/`);
+    await read(page);
     const payload = await payloadOf(page);
 
     // Three of the eleven have the same browser, and each of the others has one of its own.

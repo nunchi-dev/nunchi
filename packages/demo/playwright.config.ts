@@ -2,7 +2,7 @@ import { defineConfig, devices } from '@playwright/test';
 import { DEMO } from './test/browser/addresses.mjs';
 
 // Live browser tests: the built demo against the real capture server, on this machine only
-// (test/browser/stack.mjs). Run them with `pnpm test:browser`; they need Go.
+// (test/browser/stack.mjs). Run them with `pnpm test:browser`; they need Go and uv.
 const CI = Boolean(process.env.CI);
 
 export default defineConfig({
