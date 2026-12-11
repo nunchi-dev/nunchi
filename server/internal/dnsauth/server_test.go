@@ -242,8 +242,9 @@ func TestNonProbeNamesAndUnknownNonces(t *testing.T) {
 			t.Errorf("%s %s: rcode %d answers %d, want %d %d", tc.name, dns.TypeToString[tc.qtype],
 				resp.Rcode, len(resp.Answer), tc.rcode, tc.n)
 		}
-		// What is longer than its query is asked for over TCP.
-		if resp = f.query(t, "udp", tc.name, tc.qtype, nil); resp.Rcode != tc.rcode || len(resp.Answer) != 0 || resp.Truncated != (tc.n > 0) {
+		// Of these the records of the zone itself are asked for over TCP.
+		tcp := tc.name == zone+"."
+		if resp = f.query(t, "udp", tc.name, tc.qtype, nil); resp.Rcode != tc.rcode || resp.Truncated != tcp || !tcp && len(resp.Answer) != tc.n {
 			t.Errorf("%s %s over UDP: %v", tc.name, dns.TypeToString[tc.qtype], resp)
 		}
 	}
@@ -251,6 +252,56 @@ func TestNonProbeNamesAndUnknownNonces(t *testing.T) {
 		t.Fatalf("non-probe names recorded: %+v", got)
 	}
 }
+
+// A name of the zone can stand for one outside it, whatever is asked of it. That is how a
+// certificate authority comes to the challenge for the probe hosts' certificate, which somebody
+// else's name server answers.
+func TestAliases(t *testing.T) {
+	config := func(aliases map[string]string) Config {
+		return Config{Zone: zone, Key: testKey, Static: map[string][]netip.Addr{"one": {netip.MustParseAddr("10.77.0.10")}}, CNAME: aliases}
+	}
+	srv, err := New(config(map[string]string{"_acme-challenge.r": "Challenge.example.org", "a.b.c": "x.example.org."}), probe.NewMemoryRecorder())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"_acme-challenge.r." + zone + ".", "_ACME-Challenge.R." + strings.ToUpper(zone) + "."} {
+		for _, qtype := range []uint16{dns.TypeTXT, dns.TypeCNAME, dns.TypeCAA, dns.TypeA} {
+			r := askFrom(t, srv, "192.0.2.1:53", name)
+			if qtype != dns.TypeA {
+				m := new(dns.Msg)
+				m.SetQuestion(name, qtype)
+				b, _ := m.Pack()
+				q, _ := parseQuery(b)
+				out, _ := srv.respond(q, b, udpAddr("192.0.2.1:53"), udpAddr("192.0.2.2:53"), "tcp", time.Now())
+				if r = new(dns.Msg); r.Unpack(out) != nil {
+					t.Fatal("no answer")
+				}
+			}
+			if r.Rcode != dns.RcodeSuccess || len(r.Answer) != 1 || !r.Authoritative || r.Answer[0].Header().Name != name {
+				t.Fatalf("%s: %v", name, r)
+			}
+			if c, ok := r.Answer[0].(*dns.CNAME); !ok || c.Target != "challenge.example.org." {
+				t.Errorf("%s: %v", name, r.Answer)
+			}
+		}
+	}
+	for name, rcode := range map[string]int{"c": dns.RcodeSuccess, "b.c": dns.RcodeSuccess, "r": dns.RcodeSuccess, "x.a.b.c": dns.RcodeNameError, "b": dns.RcodeNameError, "_acme-challenge": dns.RcodeNameError} {
+		if r := askFrom(t, srv, "192.0.2.1:53", name+"."+zone+"."); r.Rcode != rcode || len(r.Answer) != 0 || len(r.Ns) != 1 {
+			t.Errorf("%s: %v", name, r)
+		}
+	}
+	host, _ := srv.ProbeHost(store.NewID("n"))
+	for name, target := range map[string]string{
+		"@": "x.example.org", "r": "x.example.org", "one": "x.example.org", "": "x.example.org", "x." + zone + ".example.org.": "x.example.org",
+		strings.TrimSuffix(host, "."+zone): "x.example.org", "a": "", "b": ".", "c": "x." + zone, "d": zone, "e": "x..example.org",
+	} {
+		if _, err := New(config(map[string]string{name: target}), probe.NewMemoryRecorder()); err == nil {
+			t.Errorf("%q stands for %q", name, target)
+		}
+	}
+}
+
+func udpAddr(s string) net.Addr { return net.UDPAddrFromAddrPort(netip.MustParseAddrPort(s)) }
 
 func TestUnsupportedEDNSVersion(t *testing.T) {
 	f := start(t)

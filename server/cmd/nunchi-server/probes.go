@@ -48,6 +48,7 @@ type probeFlags struct {
 	secretFile                          string
 	stunListen, stunPublic              string
 	dnsListen, dnsZone, dnsA, dnsStatic string
+	dnsCNAME                            map[string]string
 	dnsFetchPort                        int
 	cssCatalog                          string
 	h3Listen                            string
@@ -61,6 +62,23 @@ func (f *probeFlags) register(fs *flag.FlagSet) {
 	fs.StringVar(&f.dnsListen, "dns-listen", "", "UDP and TCP address of the authoritative DNS server of the resolver probe, e.g. :53; empty disables")
 	fs.StringVar(&f.dnsZone, "dns-zone", "", "zone that is delegated to -dns-listen, e.g. probe.example.com. The TLS certificate must cover *.r.<zone>")
 	fs.StringVar(&f.dnsA, "dns-a", "", "comma-separated IP addresses that browsers reach this server at, which the probe names resolve to")
+	fs.Func("dns-cname", "`NAME=TARGET`: a name of the zone that stands for one outside it (repeatable), such as _acme-challenge.r=challenge.example.org for the DNS challenge of the probe hosts' certificate", func(v string) error {
+		if v == "" {
+			return nil // a Compose file can leave out no flag
+		}
+		name, target, _ := strings.Cut(v, "=")
+		if name == "" || target == "" {
+			return fmt.Errorf("%q is no name=target", v)
+		}
+		if f.dnsCNAME == nil {
+			f.dnsCNAME = map[string]string{}
+		}
+		if f.dnsCNAME[name] != "" {
+			return fmt.Errorf("%q is there twice", name)
+		}
+		f.dnsCNAME[name] = target
+		return nil
+	})
 	fs.StringVar(&f.dnsStatic, "dns-static", "", "comma-separated name=address records of the zone besides the probe names (@ is the zone itself); @ and ns1 are -dns-a unless given")
 	fs.IntVar(&f.dnsFetchPort, "dns-fetch-port", 0, "port that browsers reach the TLS listener at, for the URL of the resolver probe (default: the port of -listen)")
 	fs.StringVar(&f.cssCatalog, "css-catalog", "", "comma-separated catalogs of the CSS-only probes (packages/css-probes/generated); empty disables. The newest version goes into plans")
@@ -177,8 +195,8 @@ func (s *probeSettings) parseDNS() error {
 	if f.dnsListen == "" && f.dnsZone == "" {
 		// -dns-fetch-port says where the TLS listener is, which is so without the probe too: a
 		// Compose file, which can leave out no flag, always gives it.
-		if f.dnsA != "" || f.dnsStatic != "" {
-			return errors.New("-dns-a and -dns-static need -dns-listen and -dns-zone")
+		if f.dnsA != "" || f.dnsStatic != "" || len(f.dnsCNAME) > 0 {
+			return errors.New("-dns-a, -dns-static and -dns-cname need -dns-listen and -dns-zone")
 		}
 		return nil
 	}
@@ -365,7 +383,7 @@ func (p *probes) openDNS(s *probeSettings, rec store.Recorder, tlsPort int) erro
 		port = tlsPort
 	}
 	var err error
-	if p.dns, err = dnsauth.New(dnsauth.Config{Instance: instanceName, Zone: f.dnsZone, A: s.dnsA, AAAA: s.dnsAAAA, Static: s.dnsStatic,
+	if p.dns, err = dnsauth.New(dnsauth.Config{Instance: instanceName, Zone: f.dnsZone, A: s.dnsA, AAAA: s.dnsAAAA, Static: s.dnsStatic, CNAME: f.dnsCNAME,
 		Key: probe.ChannelKey(s.secret), FetchPort: port, MaxNonces: maxProbeNonces, MaxSessions: maxProbeSessions, Logger: p.log}, rec); err != nil {
 		return fmt.Errorf("-dns-zone: %w", err)
 	}

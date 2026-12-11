@@ -214,9 +214,14 @@ func probeServer(t testing.TB) (srv *Server, host string) {
 	rec := probe.NewMemoryRecorder()
 	nonce := store.NewID("n")
 	rec.AddNonce(nonce, "sid")
+	var addrs []netip.Addr
+	for i := range 5 {
+		addrs = append(addrs, netip.AddrFrom4([4]byte{10, 77, 0, byte(i)}))
+	}
 	srv, err := New(Config{Instance: "ns1", Zone: zone, Key: testKey, Budget: probe.Budget{Records: 1 << 30, Bytes: 1 << 40}, SessionBudget: probe.Budget{Records: 1 << 30, Bytes: 1 << 40},
 		A: []netip.Addr{netip.MustParseAddr("10.77.0.10")}, AAAA: []netip.Addr{netip.MustParseAddr("2001:db8::10")},
-		Static: map[string][]netip.Addr{"@": {netip.MustParseAddr("10.77.0.10")}, "many": {netip.MustParseAddr("10.77.0.10"), netip.MustParseAddr("10.77.0.11"), netip.MustParseAddr("10.77.0.12")}},
+		Static: map[string][]netip.Addr{"one": addrs[:1], "four": addrs[:4], "many": addrs},
+		CNAME:  map[string]string{"alias.r": "challenge.example.org"},
 	}, rec)
 	if err != nil {
 		t.Fatal(err)
@@ -225,14 +230,14 @@ func probeServer(t testing.TB) (srv *Server, host string) {
 	return srv, host + "."
 }
 
-// The address that a datagram comes from may be forged, and its owner gets the answer. No answer
-// is longer than its query, except the whole one for a probe name, which takes the server's nonce
-// and is not much longer.
-func TestNoAnswerOverUDPIsLongerThanItsQuery(t *testing.T) {
+// The address that a datagram comes from may be forged, and its owner gets the answer. None is
+// more than three times as long as its query, whatever that is, and one that has addresses has them
+// for a probe name, or no more than four.
+func TestAnswersOverUDPAreShort(t *testing.T) {
 	srv, host := probeServer(t)
-	names := []string{".", "example.com.", zone + ".", "many." + zone + ".", "nothing." + zone + ".", "r." + zone + ".", "x.r." + zone + ".", "x" + host[1:]}
+	names := []string{".", "example.com.", zone + ".", "many." + zone + ".", "four." + zone + ".", "alias.r." + zone + ".", "nothing." + zone + ".", "r." + zone + ".", "x.r." + zone + ".", "x" + host[1:]}
 	ecs6 := []byte{0, 8, 0, 4, 0, 2, 128, 0} // an IPv6 /128 that has no address
-	var longest float64
+	longest := map[bool]float64{}            // of those for a probe name, and others
 	for _, name := range append(names, host, "x."+host, strings.ToUpper(host)) {
 		for _, qtype := range []uint16{dns.TypeA, dns.TypeAAAA, dns.TypeHTTPS, dns.TypeNS, dns.TypeSOA, dns.TypeANY, dns.TypeTXT} {
 			b := pack(t, name, qtype)
@@ -249,11 +254,18 @@ func TestNoAnswerOverUDPIsLongerThanItsQuery(t *testing.T) {
 				switch {
 				case len(out) == 0:
 					t.Errorf("%s %s, %s: no answer", name, dns.TypeToString[qtype], what)
-				case !forProbe && len(out) > len(b):
+				case ratio > maxRatio:
 					t.Errorf("%s %s, %s: an answer of %d bytes to a query of %d", name, dns.TypeToString[qtype], what, len(out), len(b))
-				case forProbe && ratio > longest:
-					longest = ratio
-					t.Logf("%s, %s: an answer of %d bytes to a query of %d, %.2f times as long", dns.TypeToString[qtype], what, len(out), len(b), ratio)
+				case ratio > longest[forProbe]:
+					longest[forProbe] = ratio
+					t.Logf("%s %s, %s: an answer of %d bytes to a query of %d, %.2f times as long", name, dns.TypeToString[qtype], what, len(out), len(b), ratio)
+				}
+				m := new(dns.Msg)
+				if err := m.Unpack(out); err != nil {
+					t.Fatal(err)
+				}
+				if len(out) > len(b) && (m.Truncated || !forProbe && len(m.Answer) > 4) {
+					t.Errorf("%s %s, %s: an answer of %d bytes to a query of %d: %v", name, dns.TypeToString[qtype], what, len(out), len(b), m)
 				}
 				if tr := truncatedAnswer(b); len(tr) > len(b) {
 					t.Errorf("%s %s, %s: a truncated answer of %d bytes to a query of %d", name, dns.TypeToString[qtype], what, len(tr), len(b))
@@ -261,8 +273,79 @@ func TestNoAnswerOverUDPIsLongerThanItsQuery(t *testing.T) {
 			}
 		}
 	}
-	if longest == 0 || longest > 2 {
-		t.Errorf("an answer for a probe name is up to %.2f times as long as its query", longest)
+	if longest[true] < 1.5 || longest[true] > 2 || longest[false] < 2 {
+		t.Errorf("the answers are up to %v times as long as their queries", longest)
+	}
+}
+
+// That is so in a zone whose names are short, too, where the same answers would be longer.
+func TestAnswersOverUDPOfAShortZone(t *testing.T) {
+	addrs := []netip.Addr{netip.MustParseAddr("2001:db8::1"), netip.MustParseAddr("2001:db8::2"), netip.MustParseAddr("2001:db8::3"), netip.MustParseAddr("2001:db8::4")}
+	srv, err := New(Config{Zone: "a.b", Key: testKey, Static: map[string][]netip.Addr{"c": addrs}}, probe.NewMemoryRecorder())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, qtype := range map[string]uint16{"a.b.": dns.TypeA, "c.a.b.": dns.TypeAAAA, "d.a.b.": dns.TypeA} {
+		b := pack(t, name, qtype)
+		out, _ := answerTo(t, srv, b)
+		m := new(dns.Msg)
+		if err := m.Unpack(out); err != nil || !m.Truncated || len(out) > len(b) {
+			t.Errorf("%s: an answer of %d bytes to a query of %d: %v, %v", name, len(out), len(b), m, err)
+		}
+	}
+}
+
+// What a resolver asks over UDP, with EDNS and no padding, it is answered there as far as it needs:
+// how long there is nothing, the client subnet that it sent, and a static name's addresses. The
+// rest it is told to ask over TCP.
+func TestAnswersOverUDPAreWhole(t *testing.T) {
+	srv, _ := probeServer(t)
+	longest := 0.0
+	for _, c := range []struct {
+		name  string
+		qtype uint16
+		rcode int
+		n     int // addresses; -1 for a truncated answer
+	}{
+		{"one", dns.TypeA, dns.RcodeSuccess, 1},
+		{"one", dns.TypeAAAA, dns.RcodeSuccess, 0},
+		{"four", dns.TypeA, dns.RcodeSuccess, 4},
+		{"many", dns.TypeA, dns.RcodeSuccess, -1},
+		{"r", dns.TypeA, dns.RcodeSuccess, 0},
+		{"r", dns.TypeNS, dns.RcodeSuccess, 0},
+		{"nothing", dns.TypeA, dns.RcodeNameError, 0},
+		{"n-0-x.r", dns.TypeA, dns.RcodeNameError, 0},
+		{"alias.r", dns.TypeTXT, dns.RcodeSuccess, -1},
+		{"", dns.TypeSOA, dns.RcodeSuccess, -1},
+		{"", dns.TypeNS, dns.RcodeSuccess, -1},
+		{"", dns.TypeA, dns.RcodeSuccess, 0},
+	} {
+		for what, edit := range map[string]func(*dns.Msg){"EDNS": func(m *dns.Msg) { m.SetEdns0(1232, true) }, "ECS": withECS} {
+			b := pack(t, strings.TrimPrefix(c.name+"."+zone+".", "."), c.qtype, edit)
+			out, _ := answerTo(t, srv, b)
+			m := new(dns.Msg)
+			if err := m.Unpack(out); err != nil {
+				t.Fatal(err)
+			}
+			if ratio := float64(len(out)) / float64(len(b)); ratio > longest {
+				longest = ratio
+			}
+			opt := m.IsEdns0()
+			switch {
+			case opt == nil || m.Truncated != (c.n < 0):
+				t.Errorf("%q %s, %s: %v", c.name, dns.TypeToString[c.qtype], what, m)
+			case c.n < 0:
+				if len(m.Answer)+len(m.Ns) != 0 || len(out) > len(b) {
+					t.Errorf("%q %s, %s: a truncated answer of %d bytes to a query of %d: %v", c.name, dns.TypeToString[c.qtype], what, len(out), len(b), m)
+				}
+			case m.Rcode != c.rcode || len(m.Answer) != c.n || len(m.Ns) != map[bool]int{true: 1}[c.n == 0] || len(opt.Option) != map[string]int{"ECS": 1}[what]:
+				t.Errorf("%q %s, %s: %v", c.name, dns.TypeToString[c.qtype], what, m)
+			}
+		}
+	}
+	t.Logf("the longest is %.2f times as long as its query", longest)
+	if longest > 3 {
+		t.Errorf("an answer is up to %.2f times as long as its query", longest)
 	}
 }
 
@@ -285,13 +368,37 @@ func TestOneECSOptionIsAnswered(t *testing.T) {
 }
 
 // Datagrams with a network's forged addresses do not keep it from its answers over TCP, where its
-// address is proven.
+// address is proven. Over UDP those that are queries cost it whole answers, and others nothing.
 func TestUDPDoesNotUseUpTCP(t *testing.T) {
 	srv, pc := serveScripted(t, Config{MaxPerNetwork: 10}, probe.NewMemoryRecorder())
-	for range 10*truncateFactor + 1 {
-		pc.in <- scripted{b: []byte{0}, from: "192.0.2.66:53"}
+	answered := func(n int, truncatedOnes bool) {
+		t.Helper()
+		var got [][]byte
+		for deadline := time.Now().Add(5 * time.Second); len(got) < n && time.Now().Before(deadline); time.Sleep(time.Millisecond) {
+			got = pc.answers("192.0.2.66:53")
+		}
+		if len(got) != n {
+			t.Fatalf("%d answers, want %d", len(got), n)
+		}
+		m := new(dns.Msg)
+		if err := m.Unpack(got[n-1]); err != nil || m.Truncated != truncatedOnes {
+			t.Errorf("answer %d: %v, %v", n, m, err)
+		}
 	}
-	for i := range 10 * truncateFactor {
+	b := pack(t, "one."+zone+".", dns.TypeA)
+	for range 100 {
+		pc.in <- scripted{b: []byte{0}, from: "192.0.2.66:53"}
+		pc.in <- scripted{b: append(bytes.Clone(b), 0)[:len(b)-1], from: "192.0.2.66:53"}
+	}
+	for range 10 {
+		pc.in <- scripted{b: b, from: "192.0.2.66:53"}
+	}
+	answered(10, false)
+	for range 1000 {
+		pc.in <- scripted{b: b, from: "192.0.2.66:53"}
+	}
+	answered(1010, true)
+	for i := range 10 * tcpFactor {
 		if r := askFrom(t, srv, fmt.Sprintf("192.0.2.%d:5353", 1+i), zone+"."); r.Truncated {
 			t.Fatalf("query %d over TCP: %v", i, r)
 		}
@@ -374,8 +481,8 @@ func FuzzAnswer(f *testing.F) {
 		if len(b) > maxQuerySize {
 			return
 		}
-		out, forProbe := answerTo(t, srv, b)
-		if len(out) > len(b) && !forProbe || len(out) > 1232 && len(out) > len(b) {
+		out, _ := answerTo(t, srv, b)
+		if len(out) > maxRatio*len(b) || len(out) > 1232 && len(out) > len(b) {
 			t.Fatalf("an answer of %d bytes to a query of %d", len(out), len(b))
 		}
 		if tr := truncatedAnswer(b); len(tr) > len(b) {

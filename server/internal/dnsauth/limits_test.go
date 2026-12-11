@@ -147,7 +147,6 @@ func TestSlowStoreDoesNotDelayStaticRecords(t *testing.T) {
 	start := time.Now()
 	m := new(dns.Msg)
 	m.SetQuestion("stun-b."+zone+".", dns.TypeA)
-	padded(200)(m) // its answer is no longer
 	r, _, err := (&dns.Client{Timeout: 2 * time.Second}).Exchange(m, udp)
 	if err != nil || len(r.Answer) != 1 {
 		t.Fatalf("static record: %v %v", r, err)

@@ -99,9 +99,9 @@ func serveScripted(t *testing.T, cfg Config, rec *probe.MemoryRecorder) (*Server
 	return srv, pc
 }
 
-// Past its share a network gets truncated answers, then none, and other networks are answered as
-// before. A truncated answer is no longer than its query, so a flood with a network's forged
-// addresses is not amplified, and a resolver there still gets its answer, over TCP.
+// Past its share a network gets truncated answers, and other networks are answered as before. A
+// truncated answer is no longer than its query, so a flood with a network's forged addresses is not
+// amplified, and a resolver there still gets its answer, over TCP.
 func TestOneNetworkCannotFloodTheZone(t *testing.T) {
 	rec := probe.NewMemoryRecorder()
 	const nonce = "n_00000000000000000000000000000001"
@@ -125,11 +125,11 @@ func TestOneNetworkCannotFloodTheZone(t *testing.T) {
 	m.SetQuestion(zone+".", dns.TypeSOA)
 	pc.ask(t, other, m)
 	var got [][]byte
-	for deadline := time.Now().Add(5 * time.Second); len(got) < 40 && time.Now().Before(deadline); time.Sleep(time.Millisecond) {
+	for deadline := time.Now().Add(5 * time.Second); len(got) < 100 && time.Now().Before(deadline); time.Sleep(time.Millisecond) {
 		got = pc.answers(flooder) // those to probe names come from the workers
 	}
-	if len(got) != 10*truncateFactor {
-		t.Fatalf("100 queries of one network got %d answers, want %d", len(got), 10*truncateFactor)
+	if len(got) != 100 {
+		t.Fatalf("100 queries of one network got %d answers", len(got))
 	}
 	whole := 0
 	for _, b := range got {
@@ -175,7 +175,7 @@ func TestTheShareOfANetworkComesBack(t *testing.T) {
 	pc.ask(t, "203.0.113.9:5353", m)
 	pc.ask(t, "198.51.100.7:5353", m) // what came before is answered
 	got := pc.answers("203.0.113.9:5353")
-	if len(got) != 2*truncateFactor+1 {
+	if len(got) != 20+1 {
 		t.Fatalf("%d answers", len(got))
 	}
 	r := new(dns.Msg)
@@ -201,8 +201,8 @@ func (c *shiftedClock) pass(d time.Duration) {
 	c.by += d
 }
 
-// The server answers for its zone alone and asks nobody else: it refuses any other name, says
-// that recursion is not available, and no answer is longer than its query.
+// The server answers for its zone alone and asks nobody else: it refuses any other name, with an
+// answer no longer than its query, and says that recursion is not available.
 func TestTheServerIsNoOpenResolver(t *testing.T) {
 	rec := probe.NewMemoryRecorder()
 	_, pc := serveScripted(t, Config{Static: map[string][]netip.Addr{"@": {netip.MustParseAddr("10.77.0.10")}}}, rec)
@@ -234,7 +234,7 @@ func TestTheServerIsNoOpenResolver(t *testing.T) {
 			if r.RecursionAvailable {
 				t.Errorf("%s: recursion is available", name)
 			}
-			if n := len(pc.answers(from)[before]); n > size {
+			if n := len(pc.answers(from)[before]); n > maxRatio*size {
 				t.Errorf("%s %s: an answer of %d bytes to a query of %d", name, dns.TypeToString[qtype], n, size)
 			}
 		}

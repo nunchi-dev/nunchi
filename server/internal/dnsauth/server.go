@@ -9,9 +9,11 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net"
 	"net/netip"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -52,14 +54,21 @@ const maxOptions = 32
 
 // DefaultMaxPerNetwork is how many queries of one network (an IPv4 /24 or IPv6 /48) get a whole
 // answer over UDP in a minute. The source of a datagram is not proven, so past it the network gets
-// truncated answers, which are no longer than their queries and send a resolver to TCP, where its
-// address is proven and its queries are counted apart. Past truncateFactor times as many,
-// datagrams are dropped, so a flood with a resolver's forged addresses can keep one that only tries
-// UDP from its answers, but not one that has gone over to TCP. Over TCP a network has truncateFactor
-// times as many answers. A resolver asks a few times for each page.
+// truncated answers, which are no longer than their queries and send a resolver to TCP. There its
+// address is proven, and its queries are counted apart: tcpFactor times as many are answered, and
+// no flood with a resolver's forged addresses keeps it from them. A resolver asks a few times for
+// each page.
 const DefaultMaxPerNetwork = 6_000
 
-const truncateFactor = 4
+const tcpFactor = 4
+
+// An answer over UDP may be longer than its query, whose source may be forged, when a resolver needs
+// all of it: the one for a probe name, the SOA that says how long there is nothing, and at most
+// maxAddresses of a static name. It is at most maxRatio times as long.
+const (
+	maxRatio     = 3
+	maxAddresses = 4
+)
 
 // tcpLifetime is the longest that a TCP connection stays open, whatever comes on it.
 const tcpLifetime = 30 * time.Second
@@ -89,6 +98,9 @@ type Config struct {
 	// Static holds fixed records, by name relative to the zone ("@" for the apex), for example
 	// the name servers and the STUN instances.
 	Static map[string][]netip.Addr
+	// CNAME holds aliases of names outside the zone, by name relative to the zone. It is how a
+	// certificate authority finds the DNS challenge of the zone's wildcard certificate.
+	CNAME map[string]string
 	// TTL of positive answers (default 60 s) and of negative answers through the SOA minimum.
 	TTL uint32
 	// FetchPath is the path RegisterRoutes serves on probe names (DefaultFetchPath when empty).
@@ -132,6 +144,8 @@ type Server struct {
 	zone      string // lowercase FQDN
 	probe     string // lowercase FQDN of the probe label
 	static    map[string][]netip.Addr
+	cname     map[string]string
+	between   map[string]bool // names between the zone and one that it has, which have nothing
 	ns        []string
 	soa       *dns.SOA
 	log       *slog.Logger
@@ -142,7 +156,7 @@ type Server struct {
 	slots     chan struct{} // TCP connection slots
 	tcpShare  *probe.Share  // of the slots, by network
 	jobShare  *probe.Share  // of the places in the queue of the UDP workers, by network
-	rate      *probe.Rate   // of datagrams, by network, whose addresses may be forged
+	rate      *probe.Rate   // of queries over UDP, by network, whose addresses may be forged
 	rateTCP   *probe.Rate   // of queries over TCP, by network
 
 	dropped atomic.Uint64 // UDP probe queries dropped because every worker was busy
@@ -223,7 +237,7 @@ func New(cfg Config, rec store.Recorder) (*Server, error) {
 	if cfg.MaxPerNetwork <= 0 {
 		cfg.MaxPerNetwork = DefaultMaxPerNetwork
 	}
-	s := &Server{cfg: cfg, rec: rec, log: cfg.Logger, static: map[string][]netip.Addr{}, slots: make(chan struct{}, cfg.MaxTCPConns),
+	s := &Server{cfg: cfg, rec: rec, log: cfg.Logger, static: map[string][]netip.Addr{}, cname: map[string]string{}, between: map[string]bool{}, slots: make(chan struct{}, cfg.MaxTCPConns),
 		tcpShare: probe.NewShare(cfg.MaxTCPPerNetwork), jobShare: probe.NewShare(4 * cfg.Workers),
 		rate: probe.NewRate(cfg.Now), rateTCP: probe.NewRate(cfg.Now),
 		conns: map[net.Conn]struct{}{}}
@@ -252,6 +266,25 @@ func New(cfg Config, rec store.Recorder) (*Server, error) {
 	s.probe = strings.ToLower(dns.Fqdn(cfg.ProbeLabel + "." + s.zone))
 	for name, addrs := range cfg.Static {
 		s.static[s.absolute(name)] = addrs
+	}
+	for name, target := range cfg.CNAME {
+		alias, to := s.absolute(name), strings.ToLower(dns.Fqdn(target))
+		_, named := dns.IsDomainName(alias)
+		_, known := dns.IsDomainName(to)
+		switch {
+		case !named || alias == s.zone || !dns.IsSubDomain(s.zone, alias) || dns.IsSubDomain(alias, s.probe) || s.likeProbe(alias) || s.static[alias] != nil:
+			return nil, fmt.Errorf("dnsauth: %q cannot be an alias: it has to be a name in the zone that has no other use", name)
+		case !known || to == "." || dns.IsSubDomain(s.zone, to):
+			return nil, fmt.Errorf("dnsauth: %q cannot be what %q stands for: it has to be a name outside the zone", target, name)
+		}
+		s.cname[alias] = to
+	}
+	for _, names := range [][]string{{"x." + s.probe}, slices.Collect(maps.Keys(s.static)), slices.Collect(maps.Keys(s.cname))} {
+		for _, name := range names {
+			for off, end := dns.NextLabel(name, 0); !end && len(name)-off > len(s.zone); off, end = dns.NextLabel(name, off) {
+				s.between[name[off:]] = true
+			}
+		}
 	}
 	for _, n := range cfg.NS {
 		s.ns = append(s.ns, s.absolute(n))
@@ -428,16 +461,12 @@ func (s *Server) serveUDP(pc net.PacketConn) error {
 			continue
 		}
 		network := probe.SourcePrefix(src)
-		asked := s.rate.Count(network)
-		if asked > truncateFactor*s.cfg.MaxPerNetwork {
-			continue
-		}
 		raw := slices.Clone(buf[:n])
 		q, ok := parseQuery(raw)
 		if !ok {
-			continue
+			continue // it counts for nothing: whoever forges an address has to send queries from it
 		}
-		if asked > s.cfg.MaxPerNetwork {
+		if s.rate.Count(network) > s.cfg.MaxPerNetwork {
 			s.writeUDP(pc, src, truncated(q))
 			continue
 		}
@@ -602,7 +631,7 @@ func (s *Server) serveConn(c net.Conn) {
 			return
 		}
 		at := s.cfg.Now()
-		if s.rateTCP.Count(network) > truncateFactor*s.cfg.MaxPerNetwork {
+		if s.rateTCP.Count(network) > tcpFactor*s.cfg.MaxPerNetwork {
 			return
 		}
 		q, ok := parseQuery(msg)
@@ -712,8 +741,8 @@ func (s *Server) respond(q query, raw []byte, src, dst net.Addr, transport strin
 	resp.Truncate(maxSize)
 	resp.Compress = true // Truncate turns it off when it finds room
 	out, err := resp.Pack()
-	if err == nil && transport == "udp" && nonce == "" && len(out) > len(raw) {
-		out, err = shorter(q, resp, len(raw))
+	if err == nil && transport == "udp" && len(out) > len(raw) && !whole(resp, nonce != "", float64(len(out))/float64(len(raw))) {
+		out = truncated(q)
 	}
 	if err != nil {
 		s.log.Error("dnsauth: pack response", "err", err)
@@ -722,12 +751,11 @@ func (s *Server) respond(q query, raw []byte, src, dst net.Addr, transport strin
 	switch {
 	case nonce != "":
 		record := newQuery(s.cfg.Instance, transport, src, dst, q, raw, resp.Rcode)
-		if strings.HasPrefix(record.QName, "_") {
-			// A browser's question about the service at the URL's port (_8443._https.<name>; RFC
-			// 9460, section 2.3). It is evidence too, but none of the probe's queries: a number of
-			// theirs that another name had would look like one that is missing.
+		if s.isServiceName(record.QName) {
+			// It is evidence too, but none of the probe's queries: a number of theirs that another
+			// name had would look like one that is missing.
 			record.Type = "service-query"
-			s.record(context.Background(), s.gate, nonce, at, "", record, probe.Series{})
+			s.record(context.Background(), s.gate, nonce, at, "", record, serviceSeries(src))
 			break
 		}
 		switch s.record(context.Background(), s.gate, nonce, at, "", record, querySeries(src)) {
@@ -740,20 +768,16 @@ func (s *Server) respond(q query, raw []byte, src, dst net.Addr, transport strin
 	return out, mark
 }
 
-// shorter returns resp in at most max bytes, the length of its query: without what tells a
-// resolver how long there is nothing and what it sent itself, or else truncated. Only the answer for
-// a probe name may be longer, since only a server that issued the name makes one: whoever forges a
-// victim's address then sends as much as the victim gets.
-func shorter(q query, resp *dns.Msg, max int) ([]byte, error) {
-	resp.Ns = nil
-	if opt := resp.IsEdns0(); opt != nil {
-		opt.Option = nil
+// whole reports whether an answer over UDP goes out as it is, though it is ratio times as long as its
+// query. Otherwise it is truncated, so that a resolver asks again over TCP.
+func whole(resp *dns.Msg, forProbe bool, ratio float64) bool {
+	if ratio > maxRatio {
+		return false
 	}
-	out, err := resp.Pack()
-	if err == nil && len(out) > max {
-		out = truncated(q)
-	}
-	return out, err
+	return forProbe || len(resp.Answer) <= maxAddresses && !slices.ContainsFunc(resp.Answer, func(rr dns.RR) bool {
+		t := rr.Header().Rrtype
+		return t != dns.TypeA && t != dns.TypeAAAA
+	})
 }
 
 // answer fills resp for the single question. It returns the page nonce when the name is a
@@ -785,8 +809,10 @@ func (s *Server) answer(q, resp *dns.Msg) (nonce, unsure string) {
 		}
 	case s.static[name] != nil:
 		resp.Answer = addressRRs(question, s.static[name], ttl)
-	case dns.IsSubDomain(name, s.probe):
-		// The probe label (and anything between it and the zone) is an empty non-terminal: it
+	case s.cname[name] != "":
+		resp.Answer = []dns.RR{&dns.CNAME{Hdr: dns.RR_Header{Name: question.Name, Rrtype: dns.TypeCNAME, Class: dns.ClassINET, Ttl: ttl}, Target: s.cname[name]}}
+	case s.between[name]:
+		// The probe label (and anything between a name and the zone) is an empty non-terminal: it
 		// must answer NODATA, not NXDOMAIN, or a resolver that minimises query names (RFC 9156)
 		// would stop before it reaches the probe name (RFC 8020).
 	default:
@@ -815,6 +841,26 @@ func (s *Server) answer(q, resp *dns.Msg) (nonce, unsure string) {
 		resp.Ns = append(resp.Ns, s.soa)
 	}
 	return "", ""
+}
+
+// likeProbe reports whether a name has the form of a probe name, whatever its nonce and tag.
+func (s *Server) likeProbe(name string) bool {
+	rest, ok := strings.CutSuffix(name, "."+s.probe)
+	head, _, tagged := probe.SplitToken(rest[strings.LastIndexByte(rest, '.')+1:])
+	_, nonce := probe.NonceFromLabel(head)
+	return ok && tagged && nonce
+}
+
+// isServiceName reports whether the name of a query with a nonce is _<port>._https.<probe name>:
+// a browser's question about the service at the port of a URL (RFC 9460, section 2.3).
+func (s *Server) isServiceName(name string) bool {
+	labels := strings.Split(strings.TrimSuffix(strings.ToLower(name), "."+s.probe), ".")
+	if len(labels) != 3 || labels[1] != "_https" {
+		return false
+	}
+	port, ok := strings.CutPrefix(labels[0], "_")
+	n, err := strconv.ParseUint(port, 10, 16)
+	return ok && err == nil && strconv.FormatUint(n, 10) == port
 }
 
 // nonceOf extracts the page nonce from [<label>.]<nonce label>-<tag>.<probe label>.<zone> and
@@ -909,7 +955,7 @@ func (s *Server) record(ctx context.Context, g *probe.Gate, nonce string, at tim
 }
 
 // Query is one resolver query for a probe name: the data of a "dns" observation with type
-// "query", or, without a Seq, "service-query" when it asks about a service there. The
+// "query" or, when it asks about a service there, "service-query", whose Seq counts apart. The
 // observation's time is when the query arrived.
 type Query struct {
 	Type     string `json:"type"`

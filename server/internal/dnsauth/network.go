@@ -17,6 +17,9 @@ const seriesDNS = "dns"
 // comes from the browser. The store wants a MaxDistinct even so.
 var fetchSeries = probe.Series{Name: seriesDNS, MaxDistinct: maxResolverNetworks}
 
+// seriesService is the series of the queries about a service of a probe name (isServiceName).
+const seriesService = "dns-service"
+
 // maxResolverNetworks is how many resolver networks (the /24 of an IPv4 source, the /48 of an IPv6
 // one) a nonce's queries are recorded from, at all instances together. A resolver service asks for
 // a name from a few egress networks; queries from further networks are answered but not recorded,
@@ -42,10 +45,15 @@ func resolverNetwork(addr net.Addr) netip.Prefix {
 
 // querySeries is the series a query from src joins: its resolver network is the distinct value
 // the store counts against maxResolverNetworks (all addresses without an IP count as one).
-func querySeries(src net.Addr) probe.Series {
+func querySeries(src net.Addr) probe.Series { return seriesFrom(seriesDNS, src) }
+
+// serviceSeries is querySeries for a query about a service.
+func serviceSeries(src net.Addr) probe.Series { return seriesFrom(seriesService, src) }
+
+func seriesFrom(name string, src net.Addr) probe.Series {
 	network := "unknown"
 	if p := resolverNetwork(src); p.IsValid() {
 		network = p.String()
 	}
-	return probe.Series{Name: seriesDNS, Distinct: network, MaxDistinct: maxResolverNetworks}
+	return probe.Series{Name: name, Distinct: network, MaxDistinct: maxResolverNetworks}
 }
