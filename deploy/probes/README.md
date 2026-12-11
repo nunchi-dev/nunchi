@@ -2,14 +2,17 @@
 
 A docker compose environment that runs every W4 probe for one session and checks that their
 observations land in the same session directory (evidence-bundle layout). Nothing leaves the
-machine: the zone `probe.nunchi.test` exists only inside the lab networks, and no public DNS or
-domain is involved.
+machine: the zones `probe.nunchi.test` and `server.nunchi.test` exist only inside the lab networks,
+and no public DNS or domain is involved.
+
+It runs the probes twice: in `nunchi-probes`, on their own, and in
+[`nunchi-server`](#the-capture-server), the capture server.
 
 | Service       | Address               | Role                                                                                   |
 | ------------- | --------------------- | -------------------------------------------------------------------------------------- |
 | `probe-a`     | 10.77.0.10            | STUN/TURN on UDP 3478 and 3479, authoritative DNS (UDP/TCP 53), HTTP 8080, HTTP/3 8443 |
 | `probe-b`     | 10.77.0.11            | Second STUN/TURN instance on UDP 3478 (another IP, for NAT mapping behaviour)          |
-| `resolver`    | 10.77.0.53            | dnsmasq: forwards `probe.nunchi.test` to `probe-a` and adds EDNS client-subnet         |
+| `resolver`    | 10.77.0.53            | dnsmasq: forwards each zone to its server and adds EDNS client-subnet                  |
 | `nat-eim`     | 10.77.0.2 / 10.78.1.2 | NAT keeping source ports (endpoint-independent mapping)                                |
 | `nat-sym`     | 10.77.0.3 / 10.78.2.2 | NAT with `--random-fully` (address-and-port-dependent mapping)                         |
 | `browser-eim` | 10.78.1.20            | Headless Chromium behind `nat-eim` (profile `browser`)                                 |
@@ -59,3 +62,40 @@ shows the same report from the host.
 The page uses lab-only shortcuts that production never uses: the session id travels in the URL,
 and the HTTP/3 certificate is self-signed and pinned for the lab browser with
 `--ignore-certificate-errors-spki-list`.
+
+## The capture server
+
+The services of the profile `server` are `nunchi-server` itself, with every probe turned on, and a
+browser that visits it as a visitor does:
+
+| Service        | Address                 | Role                                                                          |
+| -------------- | ----------------------- | ----------------------------------------------------------------------------- |
+| `server`       | 10.77.0.12 / 10.79.0.12 | The capture server: HTTPS and HTTP/3 443, DNS 53, STUN/TURN at both addresses |
+| `server-redis` | 10.77.0.14              | Its sessions                                                                  |
+| `server-certs` |                         | Makes its certificate, once                                                   |
+| `visitor`      | 10.78.1.21              | Headless Chromium behind `nat-eim`: visits it and checks the report           |
+| `check-bundle` |                         | Reads the visits' bundles from the admin listener, prints and checks them     |
+
+```sh
+docker compose -f deploy/probes/compose.yaml --profile server build
+docker compose -f deploy/probes/compose.yaml --profile server run --rm visitor
+docker compose -f deploy/probes/compose.yaml --profile server run --rm check-bundle
+docker compose -f deploy/probes/compose.yaml --profile server down -v
+```
+
+There are two visits. The first comes over TCP and TLS, is offered HTTP/3 (`Alt-Svc`) and goes on
+over it. The second follows without the cookies of the first: the browser starts it over HTTP/3, and
+the server has it come back to TCP. A visit asks for a plan, resolves and loads the resolver probe,
+gathers ICE candidates with the plan's credentials, loads the CSS probe stylesheet, sends a payload
+and reads the report. `lab-site/` holds its page, which the server serves with `-site`;
+`visitor/visit.mjs` drives the browser.
+
+`check-bundle` runs in the network namespace of `server`, as the analysis worker does, and exits
+non-zero unless the sealed bundle of each visit holds
+
+- the resolver's queries and the page's fetch (`network/dns.jsonl`);
+- STUN requests at three addresses, with the credentials of the page (`network/stun.jsonl`);
+- the CSS probe loads (`network/css-probes.jsonl`);
+- a QUIC connection with a complete ClientHello, and its `ja4Quic`, beside the TLS and HTTP/2
+  fingerprints of the TCP connection;
+- no page nonce in a captured host name.

@@ -3,6 +3,7 @@ package ingest
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"slices"
@@ -39,13 +40,17 @@ const (
 	// noteReplaced holds the full sessions that the session replaced (POST /session on a full
 	// session), with those that they replaced: a JSON array of sids, oldest first, at most
 	// maxReplaced. Deleting or opting out of the session reaches them (visitorSessions).
-	noteReplaced = "replaced"
+	noteReplaced = store.NoteReplaced
 	// noteReplayed is when a replayed session's first segment was replayed, on the server's
 	// clock: its retention counts from then (retainedFrom).
 	noteReplayed = "replayed"
 	// noteRoomUsed holds what the session's payloads take of its room (sessionRoom, JSON), for
 	// POST /plan, which reads no segment: a client decides how large their records are.
 	noteRoomUsed = "room"
+	// noteKept holds the bytes of a session's records in the store that counted in
+	// Rates.KeptPerPrefix when its visitor last opted in or out (kept.go), so that none counts
+	// twice.
+	noteKept = "kept"
 )
 
 // sessionRoom is the value of noteRoomUsed.
@@ -122,18 +127,16 @@ func (s *Service) handleSession(w http.ResponseWriter, r *http.Request) {
 		s.respondErr(w, r, err)
 		return
 	}
+	left := "" // a session that is gone: through the next one the cookie reaches what may be left
 	if sid != "" {
 		if _, ok, err := s.st.Session(ctx, sid); err != nil {
 			s.respondErr(w, r, err)
 			return
-		} else if !ok {
-			// Expired, or its deletion failed half-way: then the cookie reaches what is left, and
-			// is not replaced before that is gone.
+		} else if !ok { // expired, or its deletion failed half-way
 			if err := s.finishDeletion(context.WithoutCancel(ctx), sid); err != nil {
-				s.respondErr(w, r, err)
-				return
+				s.log.Error("end a deletion; its visitor goes on in another session", "sid", sid, "err", err)
 			}
-			sid = ""
+			left, sid = sid, ""
 		} else if !s.allow(ctx, "session-resume", sid, s.cfg.Rates.SessionPerSession) {
 			s.respondErr(w, r, fail(http.StatusTooManyRequests, "rate-limited", "this session was resumed too often"))
 			return
@@ -164,6 +167,13 @@ func (s *Service) handleSession(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if entered {
+			if resume {
+				break
+			}
+			if err := s.noteLeft(ctx, sid, left); err != nil {
+				s.respondErr(w, r, err)
+				return
+			}
 			break
 		}
 		next := "" // a session deleted meanwhile is not replaced: nothing moves from it
@@ -173,10 +183,16 @@ func (s *Service) handleSession(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
+		if next == "" {
+			left = sid
+		}
 		sid = next
 	}
 	if sid != owner {
-		if token, err = s.st.IssueToken(ctx, sid); err != nil {
+		if token, err = s.st.IssueToken(ctx, sid); errors.Is(err, store.ErrTokensFull) {
+			err = fail(http.StatusTooManyRequests, "rate-limited", "this session was resumed too often")
+		}
+		if err != nil {
 			s.respondErr(w, r, err)
 			return
 		}
@@ -191,6 +207,7 @@ func (s *Service) handleSession(w http.ResponseWriter, r *http.Request) {
 		s.respondErr(w, r, err)
 		return
 	}
+	s.steer(ctx, sid)
 	writeJSON(w, http.StatusOK, SessionResponse{
 		SID: sid, Nonce: nonce, RegistryVersion: contract.RegistryVersion,
 		NonceExpiresAt: formatTime(s.now().Add(s.st.Options().NonceTTL)), Replaced: replaced,
@@ -259,6 +276,7 @@ func (s *Service) enterSession(ctx context.Context, sid, vid, prefix string, res
 	if nonce, err = s.st.IssueNonce(ctx, sid); err != nil {
 		return "", false, false, err
 	}
+	s.keepMore(ctx, sid, nonceBytes) // counted, and never refused: a visit takes none past its hour
 	if s.bindConn(ctx, sid) {
 		changed = true
 	}
@@ -293,7 +311,8 @@ func (s *Service) replacement(ctx context.Context, full, prefix string) (string,
 	next := store.NewID("s")
 	winner, err := s.startReplacement(ctx, full, next, prefix)
 	if err != nil || winner != next { // another process replaced it first
-		if derr := s.st.DeleteSession(context.WithoutCancel(ctx), next); derr != nil {
+		ctx := context.WithoutCancel(ctx)
+		if derr := errors.Join(s.st.DeleteSession(ctx, next), s.st.FinishDeletion(ctx, next)); derr != nil {
 			s.log.Error("drop a session that replaced nothing", "sid", next, "err", derr)
 		}
 	}
@@ -389,13 +408,11 @@ func (s *Service) sessionFull(ctx context.Context, sid string) (bool, error) {
 	if out, err := s.outOfRoom(ctx, sid); err != nil || out {
 		return out, err
 	}
-	connID, ok := store.ConnIDFrom(ctx)
-	if !ok {
+	if _, ok := store.ConnIDFrom(ctx); !ok {
 		return false, nil
 	}
-	s.boundMu.Lock()
-	bound := s.bound[connID][sid]
-	s.boundMu.Unlock()
+	bound := false
+	s.ofConn(ctx, sid, func(b *binding) { bound = b.bound })
 	if bound {
 		return false, nil
 	}
@@ -419,6 +436,18 @@ func (s *Service) noteReplaced(ctx context.Context, sid, old string) error {
 		return err
 	}
 	return s.st.SetSessionNotes(ctx, sid, map[string]string{noteReplaced: string(data)})
+}
+
+// noteLeft has a new session reach what is left of one that is gone, when its deletion has not
+// ended, and of those that this one replaced.
+func (s *Service) noteLeft(ctx context.Context, sid, gone string) error {
+	if gone == "" {
+		return nil
+	}
+	if begun, err := s.st.Deleting(ctx, gone); err != nil || !begun {
+		return err
+	}
+	return s.noteReplaced(ctx, sid, gone)
 }
 
 // replacedSessions returns the full sessions that a session replaced, oldest first.

@@ -81,7 +81,9 @@ Body `{"contribute": true}` or `{"contribute": false}`, nothing else. Answers th
 
 - **Opting in** adds the session to the research dataset (`dataset.origin` `opt-in`), sets
   `retainUntil` 30 days later and sets or renews the visitor cookie. Earlier contributions stay as
-  they are. `404`: the session cookie names no session. An opt-in that fails is taken back. When
+  they are. `404`: the session cookie names no session. `429`: the visitor's network has stored or
+  contributed as much as it may ([capture server API](server-api.md#collection-api)), and nothing
+  changes. An opt-in that fails is taken back. When
   it took effect before the failure, the answer is an error that sets the visitor cookie: the
   contribution stands, and the visitor can withdraw it.
 - **Opting out** withdraws every contribution of the visitor at once: the current session's, and
@@ -96,7 +98,8 @@ Body `{"contribute": true}` or `{"contribute": false}`, nothing else. Answers th
     `DELETE /v1/report` wins in the same way; the opt-in may then get `404`. Every answered opt-out
     clears the visitor cookie, also one whose request had none.
   - The server withdraws the sessions first and clears the visitor cookie last, so no
-    contribution is left without a handle.
+    contribution is left without a handle. When one of them fails, the others are withdrawn all the
+    same, the answer is a `5xx`, and the cookie stays: send the request again.
   - It needs no live session: a request that carries only a visitor cookie withdraws what that
     cookie reaches, and answers the storage state with nothing stored. `404`: neither cookie names
     anything.
@@ -111,9 +114,11 @@ cookies and answers the storage state with nothing stored (`stored` and `contrib
 
 - It needs no live session: a request that carries only a visitor cookie deletes the earlier
   contributions that cookie reaches.
-- Blobs are content-addressed: those no other bundle references are garbage-collected, and those
-  other bundles share stay.
+- Blobs, the raw files of the evidence, are content-addressed: those no other bundle references are
+  garbage-collected, within about 70 minutes, and those other bundles share stay.
 - Deleting twice gives the same answer.
+- When one of the sessions cannot be deleted, the others are all the same, the answer is a `5xx`, and
+  both cookies stay: they reach what is left, so the request can be sent again.
 
 ### `POST /v1/revisit-tests`
 
@@ -121,7 +126,7 @@ Body `{}`. Saves the session's current fingerprint for 15 minutes, in memory or 
 and never past the session's `retainUntil`; answers `201` with `{testId, createdAt, expiresAt}`
 (`$defs/revisitTest`), and the storage state shows the test. `testId` is random, carries at least
 128 bits and uses the URL-safe base64 alphabet. A new test replaces the session's previous one.
-`409`: the session's fingerprint is not computed yet.
+`409`: the session's fingerprint is not computed yet. `429`: the session has saved 16 tests.
 
 ### `GET /v1/revisit-tests/{testId}/result`
 
@@ -130,8 +135,9 @@ judges without calling the analysis worker) and answers the re-visit result (`$d
 `same-visitor` when the browser fingerprint matches, `probable-link` when only the device
 fingerprint does, else `new-visitor`. The demo opens the second visit with a link that carries only
 `testId`; the comparison uses the fingerprints alone, and the server keeps no link between the two
-sessions. `404`: unknown `testId`. `410`: the test expired and its fingerprint is deleted. `409`:
-the calling session's fingerprint is not computed yet.
+sessions. `410`: the test expired and its fingerprint is deleted. `404`: unknown `testId`, as a
+test's is once it expired 24 hours ago, or its visitor deleted the visit. `409`: the calling
+session's fingerprint is not computed yet.
 
 ## Operator endpoints
 

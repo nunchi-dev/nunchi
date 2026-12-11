@@ -470,14 +470,14 @@ func TestStandingContributionSetsTheCookie(t *testing.T) {
 func TestResearchSignalsAreForT4(t *testing.T) {
 	h := newHarness(t, nil)
 	for level := range tierRank {
-		for _, m := range h.svc.eligibleAt(level) {
+		for _, m := range h.svc.eligibleAt(level, true) {
 			if m.Status == "research" && level != "T4" {
 				t.Errorf("a %s plan asks for %s", level, m.ID)
 			}
 		}
 	}
 	has := func(level, id string) bool {
-		return slices.ContainsFunc(h.svc.eligibleAt(level), func(m contract.SignalMeta) bool { return m.ID == id })
+		return slices.ContainsFunc(h.svc.eligibleAt(level, true), func(m contract.SignalMeta) bool { return m.ID == id })
 	}
 	if !has("T4", "ext.dom-traces") || has("", "audio.decode") {
 		t.Error("ext.dom-traces is not planned at T4, or audio.decode by default")

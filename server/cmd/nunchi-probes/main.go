@@ -263,7 +263,7 @@ func (p *probes) open() (err error) {
 		p.dns.RegisterRoutes(mux)
 	}
 	if cfg.dnsAddr != "" {
-		if p.dnsUDP, p.dnsTCP, err = listenDNS(cfg.dnsAddr); err != nil {
+		if p.dnsUDP, p.dnsTCP, err = dnsauth.Listen(cfg.dnsAddr); err != nil {
 			return fmt.Errorf("dns listen: %w", err)
 		}
 	}
@@ -307,29 +307,6 @@ func (p *probes) open() (err error) {
 	}
 	p.httpHandler = mux
 	return nil
-}
-
-// listenDNS binds UDP and TCP on the same port, as DNS needs. With port 0 the system picks a UDP
-// port that may already be taken for TCP; then it tries another one.
-func listenDNS(addr string) (net.PacketConn, net.Listener, error) {
-	_, port, err := net.SplitHostPort(addr)
-	if err != nil {
-		return nil, nil, err
-	}
-	for attempt := 1; ; attempt++ {
-		pc, err := net.ListenPacket("udp", addr)
-		if err != nil {
-			return nil, nil, err
-		}
-		ln, err := net.Listen("tcp", pc.LocalAddr().String())
-		if err == nil {
-			return pc, ln, nil
-		}
-		_ = pc.Close()
-		if port != "0" || attempt == 10 {
-			return nil, nil, err
-		}
-	}
 }
 
 func readCatalog(path string) (*cssprobe.Catalog, error) {

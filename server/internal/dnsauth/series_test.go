@@ -320,6 +320,62 @@ func TestStoreOrderOfQueriesAndFetches(t *testing.T) {
 	}
 }
 
+// For a URL that names a port, a browser asks about the service there too, under a name of its own.
+// That is recorded, but numbered apart: the analysis wants the queries of a probe's name numbered
+// without a gap. One that is not recorded hides no resolver.
+func TestServiceQueriesAreNumberedApart(t *testing.T) {
+	f := newSeriesFixture(t, Config{Budget: probe.Budget{Records: 4, Bytes: 1 << 20}}, "ns1")
+	host, _ := f.srvs[0].ProbeHost(f.nonce)
+	f.name = host + "."
+	f.ask(t, 0, "192.0.2.10:5353")
+	for range 2 {
+		if r := askFrom(t, f.srvs[0], "192.0.2.10:5353", "_8443._https."+f.name); r.Rcode != dns.RcodeSuccess {
+			t.Fatalf("a service query: %v", r)
+		}
+	}
+	f.ask(t, 0, "192.0.2.10:5353")
+	var got []string
+	for _, o := range f.rec.ByNonce(f.nonce) {
+		q := data[Query](t, o)
+		got = append(got, fmt.Sprintf("%s %d", q.Type, q.Seq))
+	}
+	if want := "[query 1 service-query 1 service-query 2 query 2]"; fmt.Sprint(got) != want {
+		t.Errorf("recorded %v, want %s", got, want)
+	}
+	askFrom(t, f.srvs[0], "192.0.2.10:5353", "_8443._https."+f.name) // past the budget
+	time.Sleep(50 * time.Millisecond)
+	f.marks(t, 0)
+}
+
+// Only a service of a probe name is one, and its queries come from as few networks as those for
+// the name itself: anyone who saw the name can ask.
+func TestServiceQueriesFromManyNetworks(t *testing.T) {
+	f := newSeriesFixture(t, Config{}, "ns1")
+	host, _ := f.srvs[0].ProbeHost(f.nonce)
+	ask := func(name string, i int) {
+		t.Helper()
+		if r := askFrom(t, f.srvs[0], fmt.Sprintf("192.0.%d.10:5353", i), name+"."); r.Rcode != dns.RcodeSuccess {
+			t.Fatalf("%s: %v", name, r)
+		}
+	}
+	for i := range 2 * maxResolverNetworks {
+		ask("_8443._https."+host, i)
+	}
+	ask("_8443._HTTPS."+strings.ToUpper(host), 0)
+	ask("_https."+host, 0) // a resolver that minimises names asks for it on its way
+	for _, name := range []string{"_x", "_8443._tcp", "_8443._https.x", "_https.x", "x._8443._https", "_08443._https", "_65536._https", "_._https", "8443._https"} {
+		ask(name+"."+host, 0)
+	}
+	got := map[string]int{}
+	for _, o := range f.rec.ByNonce(f.nonce) {
+		got[data[Query](t, o).Type]++
+	}
+	if got["service-query"] != maxResolverNetworks+2 || got["query"] != 9 {
+		t.Errorf("recorded %v", got)
+	}
+	f.marks(t, 0)
+}
+
 // noSeriesRecorder is a store without ObserveNonceSeries.
 type noSeriesRecorder struct{ store.Recorder }
 

@@ -25,10 +25,22 @@ func tokenKey(token string) string {
 	return "token:" + hex.EncodeToString(sum[:])
 }
 
+// MaxTokens is how many tokens a session has.
+const MaxTokens = 16
+
+// ErrTokensFull reports a session that has MaxTokens tokens.
+var ErrTokensFull = errors.New("store: the session has its maximum of tokens")
+
 // IssueToken creates a 256-bit secret token for a session's cookie. A session may have several:
 // requests that start the replacement of one full session at the same time each get their own, and
-// every one of them works (ReplaceSession).
+// every one of them works (ReplaceSession). Past MaxTokens it has no more (ErrTokensFull): whoever
+// keeps the cookie of the full session could else have any number.
 func (s *Store) IssueToken(ctx context.Context, sid string) (string, error) {
+	if n, err := s.b.CountMembers(ctx, sessKey(sid, ":tokens")); err != nil {
+		return "", err
+	} else if n >= MaxTokens {
+		return "", ErrTokensFull
+	}
 	var raw [32]byte
 	if _, err := rand.Read(raw[:]); err != nil {
 		return "", err
@@ -116,10 +128,47 @@ func (s *Store) Contribution(ctx context.Context, sid string) (bool, error) {
 
 func visitorKey(id string) string { return "visitor:{" + part(id) + "}" }
 
+// MaxVisitors is how many visitor ids a session is filed under.
+const MaxVisitors = 16
+
+// ErrVisitorsFull reports a session that is filed under MaxVisitors visitor ids.
+var ErrVisitorsFull = errors.New("store: the session has its maximum of visitor ids")
+
 // AddVisitorSession files a contributed session under its visitor's firstPartyId for ttl (the
-// contribution's retention).
+// contribution's retention). The session notes the id, so that its deletion takes it out again. It
+// is filed under MaxVisitors of them (ErrVisitorsFull).
 func (s *Store) AddVisitorSession(ctx context.Context, id, sid string, ttl time.Duration) error {
-	return s.b.AddMembers(ctx, visitorKey(id), ttl, sid)
+	if known, err := s.HasVisitor(ctx, id, sid); err != nil {
+		return err
+	} else if !known {
+		if n, err := s.VisitorCount(ctx, sid); err != nil {
+			return err
+		} else if n >= MaxVisitors {
+			return ErrVisitorsFull
+		}
+	}
+	// The note first: a deletion that comes between the two finds it.
+	if err := s.b.AddMembers(ctx, sessKey(sid, ":visitors"), ttl, id); err != nil {
+		return err
+	}
+	if err := s.b.AddMembers(ctx, visitorKey(id), ttl, sid); err != nil {
+		return err
+	}
+	// After one that came before, the session is gone.
+	if _, live, err := s.Session(ctx, sid); err != nil || live {
+		return err
+	}
+	return errors.Join(ErrSessionClosed, s.RemoveVisitorSession(context.WithoutCancel(ctx), id, sid))
+}
+
+// HasVisitor reports whether a session is filed under a visitor's firstPartyId.
+func (s *Store) HasVisitor(ctx context.Context, id, sid string) (bool, error) {
+	return s.b.HasMember(ctx, sessKey(sid, ":visitors"), id)
+}
+
+// VisitorCount returns how many visitor ids a session is filed under.
+func (s *Store) VisitorCount(ctx context.Context, sid string) (int, error) {
+	return s.b.CountMembers(ctx, sessKey(sid, ":visitors"))
 }
 
 // VisitorSessions lists the sessions filed under a visitor's firstPartyId, sorted. A listed
@@ -132,7 +181,10 @@ func (s *Store) VisitorSessions(ctx context.Context, id string) ([]string, error
 
 // RemoveVisitorSession drops one session from a visitor's list.
 func (s *Store) RemoveVisitorSession(ctx context.Context, id, sid string) error {
-	return s.b.RemoveMembers(ctx, visitorKey(id), sid)
+	if err := s.b.RemoveMembers(ctx, visitorKey(id), sid); err != nil {
+		return err
+	}
+	return s.b.RemoveMembers(ctx, sessKey(sid, ":visitors"), id)
 }
 
 // ForgetVisitor drops a visitor's list.

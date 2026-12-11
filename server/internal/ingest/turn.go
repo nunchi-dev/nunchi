@@ -27,6 +27,8 @@ type networks struct {
 	time   time.Duration // of a network's turns in a minute
 	bytes  int64         // that a network's requests hold at once
 	most   int           // requests of a network in a minute
+	probes int           // requests of a network for probe resources in a minute
+	taken  int           // probe observations of a network's sessions in a minute
 	conns  int           // of a network that are open at once
 	opens  int           // connections that a network opens in a minute
 }
@@ -37,6 +39,8 @@ type network struct {
 	waiting  []*turn
 	spent    time.Duration // in turns, in this minute
 	requests int           // in this minute
+	probes   int           // requests for probe resources in this minute
+	taken    int           // probe observations of its sessions in this minute
 	held     int64         // bytes
 	conns    int           // open connections
 	opened   int           // in this minute
@@ -55,7 +59,7 @@ type turn struct {
 
 func newNetworks(r Rates) *networks {
 	return &networks{m: map[string]*network{}, now: time.Now, time: r.TimePerPrefix, bytes: r.HeldPerPrefix, most: r.RequestsPerPrefix,
-		conns: r.ConnsPerPrefix, opens: r.NewConnsPerPrefix}
+		probes: r.ProbeRequestsPerPrefix, taken: r.ObservationsPerPrefix, conns: r.ConnsPerPrefix, opens: r.NewConnsPerPrefix}
 }
 
 // tick starts another minute when it is time. The caller holds mu, as for get, left, over and next.
@@ -66,7 +70,8 @@ func (ns *networks) tick() {
 	}
 	ns.minute = minute
 	for name, n := range ns.m {
-		if n.spent, n.requests, n.opened = 0, 0, 0; !n.busy && n.held == 0 && n.conns == 0 { // and so nothing of it waits
+		n.spent, n.requests, n.probes, n.taken, n.opened = 0, 0, 0, 0, 0
+		if !n.busy && n.held == 0 && n.conns == 0 { // and so nothing of it waits
 			delete(ns.m, name)
 		}
 	}
@@ -218,6 +223,10 @@ func (t *turn) waits(f func()) {
 // its handler reads of the session.
 const requestBytes = 16 << 10
 
+// probeRequestBytes is that of a request for a probe resource, which has no body and reads nothing
+// of the session.
+const probeRequestBytes = 4 << 10
+
 // request is a request under way. The bytes that it holds count until it ends.
 type request struct {
 	all  *networks
@@ -242,20 +251,38 @@ func turnOf(ctx context.Context) *turn {
 
 // begin counts a request of a network. The caller ends it.
 func (ns *networks) begin(name string) (*request, error) {
+	return ns.start(name, func(n *network) bool { n.requests++; return ns.most <= 0 || n.requests <= ns.most }, requestBytes)
+}
+
+// beginProbe is begin for a request for a probe resource. A page makes about a hundred of them,
+// so they count apart, and take nothing from the requests of the API.
+func (ns *networks) beginProbe(name string) (*request, error) {
+	return ns.start(name, func(n *network) bool { n.probes++; return ns.probes <= 0 || n.probes <= ns.probes }, probeRequestBytes)
+}
+
+func (ns *networks) start(name string, count func(*network) bool, bytes int64) (*request, error) {
 	r := &request{all: ns, name: name}
 	if name == "" {
 		return r, nil
 	}
 	ns.mu.Lock()
-	n := ns.get(name)
-	n.requests++
-	over, left := ns.most > 0 && n.requests > ns.most, ns.left()
+	within, left := count(ns.get(name)), ns.left()
 	ns.mu.Unlock()
-	if over {
+	if !within {
 		return nil, &httpError{status: http.StatusTooManyRequests, code: "rate-limited", retryAfter: left,
 			detail: "too many requests from this network; retry later"}
 	}
-	return r, r.hold(requestBytes)
+	return r, r.hold(bytes)
+}
+
+// observe counts a probe observation of a network's session, and reports whether it is one of
+// those that a minute takes.
+func (ns *networks) observe(name string) bool {
+	ns.mu.Lock()
+	defer ns.mu.Unlock()
+	n := ns.get(name)
+	n.taken++
+	return ns.taken <= 0 || n.taken <= ns.taken
 }
 
 // hold counts n more bytes that a request holds, or returns the 429 of a network whose requests

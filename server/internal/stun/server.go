@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/pion/logging"
+	pionstun "github.com/pion/stun/v3"
 	"github.com/pion/turn/v4"
 
 	"github.com/nunchi-dev/nunchi/server/internal/probe"
@@ -37,6 +38,17 @@ const recordWorkers = 16
 // store; when the queue is full, records are dropped (and counted).
 const recordQueue = 4096
 
+// recordShare is how many of these places the requests of one client network hold at most, so
+// that a network that floods the probe loses its own records and not those of the others.
+const recordShare = recordQueue / 8
+
+// DefaultMaxPerNetwork is how many datagrams of one client network (an IPv4 /24 or IPv6 /48) an
+// instance takes in a minute. A page sends a few dozen. The source of a datagram is not proven:
+// the limit also bounds what a flood of forged requests makes the probe send to the network whose
+// addresses it forges. An answer is at most five times as long as its request (the 401 to an
+// Allocate of 20 bytes), so that is at most about 1.2 MB a minute.
+const DefaultMaxPerNetwork = 12_000
+
 // backlogWait tells a record lost to a store backlog from one sent too late. A record whose nonce
 // closed (its page's payload arrived) is refused either way. Writers take a record within
 // milliseconds, so one that waited this long for a writer was held up by the store, which is
@@ -54,6 +66,11 @@ type Config struct {
 	// listener is bound to an unspecified address (0.0.0.0 or ::). Instances that take part in
 	// NAT classification must have different public IPs.
 	PublicIP netip.Addr
+	// Public lists the address that clients send to for each listener, in the order of Listen (or
+	// of Serve's sockets). It is recorded as the probe address, whatever the listener is bound to,
+	// so it is what tells the listeners of one process apart when they are behind a NAT or bound
+	// to an unspecified address. PublicIP and the listener's own address apply when it is empty.
+	Public []netip.AddrPort
 	// Realm is the TURN realm; DefaultRealm when empty.
 	Realm string
 	// Secret is the TURN REST shared secret (see Credentials). Without it the instance answers
@@ -76,6 +93,9 @@ type Config struct {
 	// MaxNonces and MaxSessions bound the nonces and sessions whose usage the module tracks
 	// (probe.GateConfig; its defaults when zero).
 	MaxNonces, MaxSessions int
+	// MaxPerNetwork is how many datagrams of one client network are read in a minute
+	// (DefaultMaxPerNetwork when zero). Others are dropped unread and unanswered.
+	MaxPerNetwork int
 	// Logger receives operational errors; slog.Default() when nil.
 	Logger *slog.Logger
 	// Now returns the current time; time.Now when nil. For tests.
@@ -90,6 +110,9 @@ type Server struct {
 	log   *slog.Logger
 	gate  *probe.Gate
 	queue chan queuedRecord
+	share *probe.Share // of the queue, by client network
+	rate  *probe.Rate  // of datagrams, by client network
+	ended chan error   // gets the error of a socket that can no longer be read
 	// nonces binds TURN NONCE values to the client address they were sent to; nil without a
 	// Secret, when nothing authenticates.
 	nonces *nonceBinder
@@ -98,6 +121,8 @@ type Server struct {
 	attr    *attributor
 	labels  map[string]string // listener local address -> recorded probe address
 	dropped int
+
+	losses *probe.Losses // what was dropped for lack of a place
 
 	lateSince int       // records lost to a backlog since lateLog
 	lateLog   time.Time // when noteLate last warned
@@ -126,10 +151,17 @@ func New(cfg Config, rec store.Recorder) (*Server, error) {
 	if cfg.SessionBudget == (probe.Budget{}) {
 		cfg.SessionBudget = DefaultSessionBudget
 	}
-	s := &Server{cfg: cfg, rec: rec, log: cfg.Logger, labels: map[string]string{}, queue: make(chan queuedRecord, recordQueue)}
+	if cfg.MaxPerNetwork <= 0 {
+		cfg.MaxPerNetwork = DefaultMaxPerNetwork
+	}
+	s := &Server{cfg: cfg, rec: rec, log: cfg.Logger, labels: map[string]string{}, queue: make(chan queuedRecord, recordQueue),
+		share: probe.NewShare(recordShare), rate: probe.NewRate(cfg.Now), ended: make(chan error, 1)}
 	if s.log == nil {
 		s.log = slog.Default()
 	}
+	s.losses = probe.NewLosses(func(n int) {
+		s.log.Warn("stun: requests were dropped: more came than may wait for the store, or for their page's credentials", "instance", s.cfg.Instance, "count", n)
+	})
 	gate, err := probe.NewGate(rec, probe.GateConfig{Module: "stun", Budget: cfg.Budget, Session: cfg.SessionBudget, MaxNonces: cfg.MaxNonces, MaxSessions: cfg.MaxSessions, Logger: s.log, Now: cfg.Now})
 	if err != nil {
 		return nil, fmt.Errorf("stun: %w", err)
@@ -145,6 +177,7 @@ func New(cfg Config, rec store.Recorder) (*Server, error) {
 
 type queuedRecord struct {
 	nonce  string
+	group  netip.Prefix // the network of the client
 	obs    store.Observation
 	queued time.Time // when the record was handed to the writers
 }
@@ -180,6 +213,7 @@ func (s *Server) writeRecords(stop <-chan struct{}, done chan<- struct{}) {
 }
 
 func (s *Server) write(r queuedRecord) {
+	defer s.share.Release(r.group)
 	switch s.gate.RecordOutcome(context.Background(), r.nonce, r.obs) {
 	case probe.Recorded:
 	case probe.Closed:
@@ -233,10 +267,14 @@ func (s *Server) Run(ctx context.Context) error {
 }
 
 // Serve answers STUN and TURN on conns until ctx is cancelled, then closes them and records the
-// requests still waiting for attribution. It returns nil after a clean shutdown.
+// requests still waiting for attribution. It returns nil after a clean shutdown, and an error when
+// one of conns can no longer be read: pion would stop serving it without a word.
 func (s *Server) Serve(ctx context.Context, conns ...net.PacketConn) error {
 	if len(conns) == 0 {
 		return errors.New("stun: no sockets")
+	}
+	if len(s.cfg.Public) > 0 && len(s.cfg.Public) != len(conns) {
+		return fmt.Errorf("stun: %d public addresses for %d sockets", len(s.cfg.Public), len(conns))
 	}
 	pcs := make([]turn.PacketConnConfig, 0, len(conns))
 	s.mu.Lock()
@@ -245,11 +283,14 @@ func (s *Server) Serve(ctx context.Context, conns ...net.PacketConn) error {
 		return errors.New("stun: Serve called twice")
 	}
 	s.attr = newAttributor(s.cfg.HoldWindow, s.cfg.AttributionWindow)
-	for _, c := range conns {
+	for i, c := range conns {
 		label := s.probeAddr(c.LocalAddr())
+		if len(s.cfg.Public) > 0 {
+			label = netip.AddrPortFrom(s.cfg.Public[i].Addr().Unmap(), s.cfg.Public[i].Port()).String()
+		}
 		s.labels[c.LocalAddr().String()] = label
 		pcs = append(pcs, turn.PacketConnConfig{
-			PacketConn:        &recordingConn{PacketConn: c, srv: s, label: label},
+			PacketConn:        &recordingConn{PacketConn: c, srv: s, label: label, buf: make([]byte, 1<<16)},
 			PermissionHandler: func(net.Addr, net.IP) bool { return false },
 		})
 	}
@@ -282,18 +323,28 @@ func (s *Server) Serve(ctx context.Context, conns ...net.PacketConn) error {
 	go s.writeRecords(stop, written)
 	tick := time.NewTicker(s.cfg.HoldWindow / 4)
 	defer tick.Stop()
-	for {
+	var failed error
+	for running := true; running; {
 		select {
 		case <-ctx.Done():
-			err := ts.Close()
-			s.emit(s.attr.drain())
-			close(stop)
-			<-written
-			return err
+			running = false
+		case err := <-s.ended:
+			if running = false; ctx.Err() == nil {
+				failed = fmt.Errorf("stun: read: %w", err)
+			}
 		case <-tick.C:
-			s.emit(s.attr.expire(s.cfg.Now()))
+			s.release(s.attr.expire(s.cfg.Now()))
 		}
 	}
+	err = ts.Close()
+	s.release(s.attr.drain())
+	close(stop)
+	<-written
+	s.losses.Flush()
+	if failed != nil {
+		return failed // ts.Close fails as well, on the socket that is closed already
+	}
+	return err
 }
 
 // Dropped reports how many requests could not be tied to a page and were not recorded.
@@ -347,8 +398,9 @@ func (s *Server) onAuth(src, dst net.Addr, protocol, username, realm, method str
 		s.drop(1)
 		return
 	}
-	s.emit(s.attr.verified(server+"|"+src.String(), probe.SourcePrefix(src), nonce, username, now))
-	s.record(nonce, now, Auth{
+	group := probe.SourcePrefix(src)
+	s.emit(group, s.attr.verified(server+"|"+src.String(), group, nonce, username, now))
+	s.record(nonce, group, now, Auth{
 		Type:      TypeTURNAuth,
 		Instance:  s.cfg.Instance,
 		Transport: transportName(protocol),
@@ -366,18 +418,24 @@ func (s *Server) received(label string, b []byte, src net.Addr) {
 	if !ok {
 		return
 	}
-	s.emit(s.attr.packet(label+"|"+src.String(), probe.SourcePrefix(src), tx, s.cfg.Now()))
+	group := probe.SourcePrefix(src)
+	s.emit(group, s.attr.packet(label+"|"+src.String(), group, tx, s.cfg.Now()))
 }
 
-func (s *Server) emit(list []emission) {
+// emit records the requests that could be attributed to a page, of a client in group, and drops
+// those that had to make room for others.
+func (s *Server) emit(group netip.Prefix, list []emission) {
 	for _, e := range list {
 		if e.nonce == "" {
-			s.drop(1)
+			s.lose()
 			continue
 		}
-		s.record(e.nonce, e.at, e.tx)
+		s.record(e.nonce, group, e.at, e.tx)
 	}
 }
+
+// release drops requests that were attributed to no page.
+func (s *Server) release(list []emission) { s.drop(len(list)) }
 
 func (s *Server) drop(n int) {
 	s.mu.Lock()
@@ -385,17 +443,28 @@ func (s *Server) drop(n int) {
 	s.mu.Unlock()
 }
 
-// record queues an observation for the writer: the STUN loop never waits for the store.
-func (s *Server) record(nonce string, at time.Time, data any) {
+// lose drops a request for lack of a place to wait, and has the log say so.
+func (s *Server) lose() {
+	s.drop(1)
+	s.losses.Add(1)
+}
+
+// record queues an observation for the writers: the STUN loop never waits for the store.
+func (s *Server) record(nonce string, group netip.Prefix, at time.Time, data any) {
 	obs, err := probe.Observe(probe.KindSTUN, probe.SignalICE, at, "", nonce, data)
 	if err != nil {
 		s.log.Error("stun: record observation", "instance", s.cfg.Instance, "err", err)
 		return
 	}
+	if !s.share.Take(group) {
+		s.lose()
+		return
+	}
 	select {
-	case s.queue <- queuedRecord{nonce: nonce, obs: obs, queued: s.cfg.Now()}:
+	case s.queue <- queuedRecord{nonce: nonce, group: group, obs: obs, queued: s.cfg.Now()}:
 	default:
-		s.drop(1) // the store is behind
+		s.share.Release(group)
+		s.lose() // the store is behind
 	}
 }
 
@@ -412,27 +481,58 @@ func transportName(protocol string) string {
 // recordingConn sits between a socket and the TURN server. It records the STUN requests it
 // reads, and binds the TURN NONCE values the server hands out to the client address they were
 // sent to (nonceBinder): requests with a NONCE issued to another address are not recorded and
-// get 438 Stale Nonce.
+// get 438 Stale Nonce. What is no STUN message, and what a client network sends past
+// Config.MaxPerNetwork, goes no further.
 type recordingConn struct {
 	net.PacketConn
 	srv   *Server
 	label string
+	buf   []byte // for one datagram; pion reads each socket in one goroutine
 }
 
 func (c *recordingConn) ReadFrom(p []byte) (int, net.Addr, error) {
-	n, addr, err := c.PacketConn.ReadFrom(p)
-	if err != nil || n == 0 {
-		return n, addr, err
+	for {
+		n, addr, err := c.read()
+		if err != nil {
+			return 0, nil, err
+		}
+		b := c.buf[:n]
+		// A datagram of maxMessage bytes may be a longer one that the socket cut. pion takes none
+		// that fills its buffer, p.
+		if n >= maxMessage || !pionstun.IsMessage(b) || c.srv.rate.Count(probe.SourcePrefix(addr)) > c.srv.cfg.MaxPerNetwork {
+			continue
+		}
+		if c.srv.nonces == nil {
+			c.srv.received(c.label, b, addr)
+			return copy(p, b), addr, nil
+		}
+		out, record := c.srv.nonces.inbound(b, c.label, addr.String())
+		if record {
+			c.srv.received(c.label, b, addr) // as the client sent it
+		}
+		return copy(p, out), addr, nil
 	}
-	if c.srv.nonces == nil {
-		c.srv.received(c.label, p[:n], addr)
-		return n, addr, nil
+}
+
+// read reads a datagram into buf. pion ends its loop at the first error, and nobody would learn
+// that the probe is gone. So an error that may pass (on Windows, an ICMP port unreachable for an
+// earlier answer) is tried again, with exponential backoff, and the end of the socket ends Serve.
+func (c *recordingConn) read() (int, net.Addr, error) {
+	for delay := 5 * time.Millisecond; ; delay = min(2*delay, time.Second) {
+		n, addr, err := c.PacketConn.ReadFrom(c.buf)
+		if err == nil {
+			return n, addr, nil
+		}
+		if errors.Is(err, net.ErrClosed) {
+			select {
+			case c.srv.ended <- err:
+			default:
+			}
+			return 0, nil, err
+		}
+		c.srv.log.Warn("stun: read", "instance", c.srv.cfg.Instance, "err", err, "retry", delay)
+		time.Sleep(delay)
 	}
-	out, record := c.srv.nonces.inbound(p[:n], c.label, addr.String())
-	if record {
-		c.srv.received(c.label, p[:n], addr) // as the client sent it
-	}
-	return copy(p, out), addr, nil
 }
 
 func (c *recordingConn) WriteTo(b []byte, addr net.Addr) (int, error) {

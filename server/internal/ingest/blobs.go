@@ -186,6 +186,7 @@ func (s *Service) handleBlob(w http.ResponseWriter, r *http.Request) {
 	}
 	if byCookie && !replay {
 		s.bindLive(ctx, sid)
+		s.steer(ctx, sid)
 		segs, err := s.st.Segments(ctx, sid)
 		reseal = reseal || (err == nil && len(segs) > 0)
 	}
@@ -328,9 +329,10 @@ const rejectionBytes = 64
 const (
 	resealUpload  = "upload-reseal"
 	resealSession = "session-reseal" // POST /session, on a new connection for example
+	resealConn    = "conn-reseal"    // GET /v1/report, on the session's first connection over TCP
 )
 
-// resealSoon reports whether an upload or a POST /session reseals its session's bundle at once:
+// resealSoon reports whether an upload, a POST /session or a GET /v1/report reseals its session's bundle at once:
 // the first one of its kind that a session sends in a minute does. The others are left to the
 // reseal sweep, which seals all of them in one reseal, so that uploading declared blobs one at a
 // time, or resuming a session on one new connection after another, does not rewrite the bundle for

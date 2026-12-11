@@ -16,7 +16,7 @@ import (
 	"github.com/nunchi-dev/nunchi/server/internal/canonjson"
 )
 
-func readHex(t *testing.T, name string) []byte {
+func readHex(t testing.TB, name string) []byte {
 	t.Helper()
 	b, err := os.ReadFile(filepath.Join("testdata", name))
 	if err != nil {
@@ -105,7 +105,7 @@ func TestDecryptRFC9001ClientInitial(t *testing.T) {
 		t.Fatal("payload differs from the RFC's CRYPTO frame and padding")
 	}
 
-	frames, chunks, err := parseFrames(payload)
+	frames, err := parseFrames(payload)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -113,7 +113,7 @@ func TestDecryptRFC9001ClientInitial(t *testing.T) {
 		frames[1].Type != "padding" || frames[1].Length != 1162-245 {
 		t.Fatalf("frames %+v", frames)
 	}
-	hello, err := parseClientHello(chunks[0].data)
+	hello, err := parseClientHello(payload[4:len(crypto)])
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -223,14 +223,14 @@ func TestTransportParametersSurviveCanonicalJSON(t *testing.T) {
 func TestCryptoFrameBeyondAnyClientHello(t *testing.T) {
 	frame := append([]byte{0x06}, varint8(1<<61)...)
 	frame = append(frame, 0x01, 0xaa, 0x00, 0x00) // length 1, data, then PADDING
-	frames, chunks, err := parseFrames(frame)
-	if err == nil || len(frames) != 0 || len(chunks) != 0 {
-		t.Fatalf("frames %+v, chunks %d, err %v", frames, len(chunks), err)
+	frames, err := parseFrames(frame)
+	if err == nil || len(frames) != 0 {
+		t.Fatalf("frames %+v, err %v", frames, err)
 	}
 	// The largest accepted end is maxCryptoOffset itself.
 	ok := append([]byte{0x06}, varint8(maxCryptoOffset-1)...)
 	ok = append(ok, 0x01, 0xaa)
-	if frames, chunks, err := parseFrames(ok); err != nil || len(frames) != 1 || len(chunks) != 1 {
+	if frames, err := parseFrames(ok); err != nil || len(frames) != 1 {
 		t.Fatalf("offset 2^32-1: frames %+v, err %v", frames, err)
 	}
 }

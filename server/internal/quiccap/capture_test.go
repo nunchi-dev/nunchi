@@ -26,7 +26,7 @@ import (
 	"github.com/nunchi-dev/nunchi/server/internal/store"
 )
 
-func selfSigned(t *testing.T) (tls.Certificate, *x509.CertPool) {
+func selfSigned(t testing.TB) (tls.Certificate, *x509.CertPool) {
 	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
@@ -91,7 +91,7 @@ func TestTrackRFCPacket(t *testing.T) {
 	if f == nil {
 		t.Fatal("no flow")
 	}
-	m := f.meta
+	m := metaOf(f)
 	if !m.Complete || m.Version != Version1 || m.DCID != "8394c8f03e515708" || m.Instance != "h3" ||
 		len(m.Datagrams) != 1 || m.DatagramSizes[0] != 1200 {
 		t.Fatalf("meta %+v", m)
@@ -108,7 +108,7 @@ func TestTrackRFCPacket(t *testing.T) {
 	}
 	crypto := readHex(t, "rfc9001-a2-crypto-frame.hex")
 	if string(f.hello) != string(crypto[4:]) { // CRYPTO frame header: type, offset, length
-		t.Fatalf("ClientHello %x", f.hello[:8])
+		t.Fatalf("ClientHello %x", f.hello)
 	}
 	s.expire(time.Now().Add(time.Hour))
 	if s.flows.Len() != 0 {
@@ -226,7 +226,7 @@ func TestTrackInitialsToTheServerConnectionID(t *testing.T) {
 	src := &net.UDPAddr{IP: net.IPv4(198, 51, 100, 7), Port: 50000}
 	s.track(first, src)
 	f := flowOf(s, src.String())
-	if f == nil || f.meta.Complete {
+	if f == nil || metaOf(f).Complete {
 		t.Fatal("first datagram: want an incomplete flow")
 	}
 
@@ -243,12 +243,12 @@ func TestTrackInitialsToTheServerConnectionID(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.track(sealClientInitial(t, otherKeys, serverCID, clientCID, 1, cryptoFrame(half, hello[half:])), src)
-	if flowOf(s, src.String()) != f || f.meta.Complete || len(f.meta.Datagrams) != 1 {
-		t.Fatalf("a foreign Initial changed the flow: complete %v, %d datagram(s)", f.meta.Complete, len(f.meta.Datagrams))
+	if flowOf(s, src.String()) != f || metaOf(f).Complete || len(metaOf(f).Datagrams) != 1 {
+		t.Fatalf("a foreign Initial changed the flow: complete %v, %d datagram(s)", metaOf(f).Complete, len(metaOf(f).Datagrams))
 	}
 
 	s.track(rest, src)
-	m := f.meta
+	m := metaOf(f)
 	if flowOf(s, src.String()) != f || !m.Complete || len(m.Packets) != 2 {
 		t.Fatalf("after the Initial to the server's connection ID: complete %v, %d packet(s)", m.Complete, len(m.Packets))
 	}
@@ -309,6 +309,15 @@ func flowOf(s *Server, addr string) *flow {
 	return f
 }
 
+// metaOf returns the meta of a flow as a server with the instance "h3" records it.
+func metaOf(f *flow) Initial {
+	if hello, err := parseClientHello(f.hello); err == nil && f.seen == nil {
+		f.seen = &hello // as crypto/tls does when a connection is made
+	}
+	m, _ := f.describe("h3")
+	return m
+}
+
 func newTestServer(t *testing.T, cfg Config) *Server {
 	t.Helper()
 	cert, _ := selfSigned(t)
@@ -365,7 +374,7 @@ func TestFlowTableEvictsInsteadOfRefusing(t *testing.T) {
 	visitor := &net.UDPAddr{IP: net.IPv4(198, 51, 100, 7), Port: 50000}
 	s.track(initial(5000), visitor)
 	f := flowOf(s, visitor.String())
-	if f == nil || !f.meta.Complete || f.meta.SNI != "example.com" {
+	if f == nil || !metaOf(f).Complete || metaOf(f).SNI != "example.com" {
 		t.Fatal("visitor's first flight not tracked once the table was full")
 	}
 	if s.flows.Len() != 8 {
@@ -386,17 +395,17 @@ func craftedInitial(t *testing.T, i int) []byte {
 	return sealClientInitial(t, keys, dcid, unhex(t, "a0a1a2a3a4a5a6a7"), 0, cryptoFrame(0, hello))
 }
 
-// Limits count a client's network, not its address: an IPv6 host holds a whole /64 and can
+// Limits count a client's network, not its address: an IPv6 host may hold a whole /48 and can
 // rotate addresses inside it, and an IPv4 /24 is commonly one operator's.
 func TestFlowLimitsCountPrefixes(t *testing.T) {
 	s := newTestServer(t, Config{MaxFlows: 1000, MaxFlowsPerPrefix: 4})
 	for i := range 100 {
-		v6 := net.IP{0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, byte(i >> 8), byte(i)}
+		v6 := net.IP{0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, byte(i), 0, 0, 0, 0, 0, 0, byte(i >> 8), byte(i)}
 		s.track(craftedInitial(t, i), &net.UDPAddr{IP: v6, Port: 443})
 		s.track(craftedInitial(t, 1000+i), &net.UDPAddr{IP: net.IPv4(203, 0, 113, byte(i)), Port: 443})
 	}
 	if n := s.flows.Len(); n != 8 {
-		t.Fatalf("one /64 and one /24 hold %d flows, want 4 each", n)
+		t.Fatalf("one /48 and one /24 hold %d flows, want 4 each", n)
 	}
 }
 
@@ -417,7 +426,7 @@ func TestPinnedFlowSurvivesFlood(t *testing.T) {
 	s.mu.Lock()
 	f, pinned := s.pinned.Get(visitor.String())
 	s.mu.Unlock()
-	if !pinned || !f.meta.Complete {
+	if !pinned || !metaOf(f).Complete {
 		t.Fatal("the visitor's first flight was pushed out by the flood")
 	}
 	cancel()

@@ -269,25 +269,3 @@ func TestStartErrorsCloseSockets(t *testing.T) {
 		_ = again.Close()
 	}
 }
-
-// DNS needs UDP and TCP on one port. A fixed port whose TCP side is taken is an error; port 0
-// gets a pair that is free on both.
-func TestListenDNS(t *testing.T) {
-	pc, ln, err := listenDNS("127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer pc.Close()
-	defer ln.Close()
-	if pc.LocalAddr().(*net.UDPAddr).Port != ln.Addr().(*net.TCPAddr).Port {
-		t.Fatalf("UDP %s and TCP %s differ", pc.LocalAddr(), ln.Addr())
-	}
-	taken, err := net.Listen("tcp4", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer taken.Close()
-	if _, _, err := listenDNS(taken.Addr().String()); err == nil {
-		t.Fatal("bound DNS on a port whose TCP side is taken")
-	}
-}

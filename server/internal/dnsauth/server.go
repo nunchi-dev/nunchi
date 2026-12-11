@@ -9,9 +9,11 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net"
 	"net/netip"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -50,6 +52,27 @@ const maxOptionHex = 64
 // the store accepts (probe.MaxObservationBytes). The raw message keeps every option.
 const maxOptions = 32
 
+// DefaultMaxPerNetwork is how many queries of one network (an IPv4 /24 or IPv6 /48) get a whole
+// answer over UDP in a minute. The source of a datagram is not proven, so past it the network gets
+// truncated answers, which are no longer than their queries and send a resolver to TCP. There its
+// address is proven, and its queries are counted apart: tcpFactor times as many are answered, and
+// no flood with a resolver's forged addresses keeps it from them. A resolver asks a few times for
+// each page.
+const DefaultMaxPerNetwork = 6_000
+
+const tcpFactor = 4
+
+// An answer over UDP may be longer than its query, whose source may be forged, when a resolver needs
+// all of it: the one for a probe name, the SOA that says how long there is nothing, and at most
+// maxAddresses of a static name. It is at most maxRatio times as long.
+const (
+	maxRatio     = 3
+	maxAddresses = 4
+)
+
+// tcpLifetime is the longest that a TCP connection stays open, whatever comes on it.
+const tcpLifetime = 30 * time.Second
+
 // Config configures the authoritative server.
 type Config struct {
 	// Instance labels every record, for example "ns1".
@@ -75,10 +98,16 @@ type Config struct {
 	// Static holds fixed records, by name relative to the zone ("@" for the apex), for example
 	// the name servers and the STUN instances.
 	Static map[string][]netip.Addr
+	// CNAME holds aliases of names outside the zone, by name relative to the zone. It is how a
+	// certificate authority finds the DNS challenge of the zone's wildcard certificate.
+	CNAME map[string]string
 	// TTL of positive answers (default 60 s) and of negative answers through the SOA minimum.
 	TTL uint32
 	// FetchPath is the path RegisterRoutes serves on probe names (DefaultFetchPath when empty).
 	FetchPath string
+	// FetchPort is the port of the probe URLs (ProbeURL), where browsers reach the front server;
+	// the default port of HTTPS when zero.
+	FetchPort int
 	// Budget bounds the queries one page nonce may add (DefaultBudget when zero).
 	Budget probe.Budget
 	// SessionBudget bounds the queries all nonces of one session may add together
@@ -96,8 +125,12 @@ type Config struct {
 	// are answered at once by the reading loop, so a slow store or a flood of random probe names
 	// never delays the zone's static records.
 	Workers int
-	// MaxTCPConns bounds concurrent TCP connections (default 128); more are closed at once.
-	MaxTCPConns int
+	// MaxTCPConns bounds concurrent TCP connections (default 128), and MaxTCPPerNetwork those of
+	// one network (default an eighth of them); more are closed at once.
+	MaxTCPConns, MaxTCPPerNetwork int
+	// MaxPerNetwork is how many UDP queries of one network get a whole answer in a minute
+	// (DefaultMaxPerNetwork when zero).
+	MaxPerNetwork int
 	// Logger receives operational errors; slog.Default() when nil.
 	Logger *slog.Logger
 	// Now returns the current time; time.Now when nil. For tests.
@@ -111,6 +144,8 @@ type Server struct {
 	zone      string // lowercase FQDN
 	probe     string // lowercase FQDN of the probe label
 	static    map[string][]netip.Addr
+	cname     map[string]string
+	between   map[string]bool // names between the zone and one that it has, which have nothing
 	ns        []string
 	soa       *dns.SOA
 	log       *slog.Logger
@@ -119,14 +154,32 @@ type Server struct {
 	refused   *refusedMarks
 	markDelay time.Duration // before a failed mark is tried again; for tests
 	slots     chan struct{} // TCP connection slots
+	tcpShare  *probe.Share  // of the slots, by network
+	jobShare  *probe.Share  // of the places in the queue of the UDP workers, by network
+	rate      *probe.Rate   // of queries over UDP, by network, whose addresses may be forged
+	rateTCP   *probe.Rate   // of queries over TCP, by network
 
 	dropped atomic.Uint64 // UDP probe queries dropped because every worker was busy
+	losses  *probe.Losses // the same, for the log
 
 	mu     sync.Mutex
 	closed bool
 	pcs    []net.PacketConn
 	lns    []net.Listener
+	conns  map[net.Conn]struct{} // open TCP connections
 	wg     sync.WaitGroup
+}
+
+// maxProbeName is the longest that a probe name is before its zone: the label of a nonce
+// (probe.MaxNonceLen at most), the probe label and their dots.
+const maxProbeName = 63 + 1 + 63 + 1
+
+// CheckZone reports whether a zone is a domain name that leaves room for the probe names.
+func CheckZone(zone string) error {
+	if _, ok := dns.IsDomainName(zone); !ok || zone == "" || zone == "." || len(zone) > 253-maxProbeName {
+		return fmt.Errorf("dnsauth: invalid zone %q", zone)
+	}
+	return nil
 }
 
 // New validates cfg and returns the module. It binds nothing until Run or Serve; the fetch
@@ -136,8 +189,8 @@ func New(cfg Config, rec store.Recorder) (*Server, error) {
 	if rec == nil {
 		return nil, errors.New("dnsauth: nil store.Recorder")
 	}
-	if _, ok := dns.IsDomainName(cfg.Zone); !ok || cfg.Zone == "" || cfg.Zone == "." {
-		return nil, fmt.Errorf("dnsauth: invalid zone %q", cfg.Zone)
+	if err := CheckZone(cfg.Zone); err != nil {
+		return nil, err
 	}
 	if len(cfg.Key) < probe.MinKeyLen {
 		return nil, fmt.Errorf("dnsauth: Config.Key needs at least %d bytes", probe.MinKeyLen)
@@ -178,10 +231,22 @@ func New(cfg Config, rec store.Recorder) (*Server, error) {
 	if cfg.MaxTCPConns <= 0 {
 		cfg.MaxTCPConns = 128
 	}
-	s := &Server{cfg: cfg, rec: rec, log: cfg.Logger, static: map[string][]netip.Addr{}, slots: make(chan struct{}, cfg.MaxTCPConns)}
+	if cfg.MaxTCPPerNetwork <= 0 {
+		cfg.MaxTCPPerNetwork = max(1, cfg.MaxTCPConns/8)
+	}
+	if cfg.MaxPerNetwork <= 0 {
+		cfg.MaxPerNetwork = DefaultMaxPerNetwork
+	}
+	s := &Server{cfg: cfg, rec: rec, log: cfg.Logger, static: map[string][]netip.Addr{}, cname: map[string]string{}, between: map[string]bool{}, slots: make(chan struct{}, cfg.MaxTCPConns),
+		tcpShare: probe.NewShare(cfg.MaxTCPPerNetwork), jobShare: probe.NewShare(4 * cfg.Workers),
+		rate: probe.NewRate(cfg.Now), rateTCP: probe.NewRate(cfg.Now),
+		conns: map[net.Conn]struct{}{}}
 	if s.log == nil {
 		s.log = slog.Default()
 	}
+	s.losses = probe.NewLosses(func(n int) {
+		s.log.Warn("dnsauth: queries were dropped: more came than the workers and the store could take", "instance", s.cfg.Instance, "count", n)
+	})
 	// The store numbers the DNS observations of a nonce and counts their resolver networks.
 	if _, ok := rec.(store.SeriesRecorder); !ok {
 		return nil, fmt.Errorf("dnsauth: %w", probe.ErrNoSeries)
@@ -201,6 +266,25 @@ func New(cfg Config, rec store.Recorder) (*Server, error) {
 	s.probe = strings.ToLower(dns.Fqdn(cfg.ProbeLabel + "." + s.zone))
 	for name, addrs := range cfg.Static {
 		s.static[s.absolute(name)] = addrs
+	}
+	for name, target := range cfg.CNAME {
+		alias, to := s.absolute(name), strings.ToLower(dns.Fqdn(target))
+		_, named := dns.IsDomainName(alias)
+		_, known := dns.IsDomainName(to)
+		switch {
+		case !named || alias == s.zone || !dns.IsSubDomain(s.zone, alias) || dns.IsSubDomain(alias, s.probe) || s.likeProbe(alias) || s.static[alias] != nil:
+			return nil, fmt.Errorf("dnsauth: %q cannot be an alias: it has to be a name in the zone that has no other use", name)
+		case !known || to == "." || dns.IsSubDomain(s.zone, to):
+			return nil, fmt.Errorf("dnsauth: %q cannot be what %q stands for: it has to be a name outside the zone", target, name)
+		}
+		s.cname[alias] = to
+	}
+	for _, names := range [][]string{{"x." + s.probe}, slices.Collect(maps.Keys(s.static)), slices.Collect(maps.Keys(s.cname))} {
+		for _, name := range names {
+			for off, end := dns.NextLabel(name, 0); !end && len(name)-off > len(s.zone); off, end = dns.NextLabel(name, off) {
+				s.between[name[off:]] = true
+			}
+		}
 	}
 	for _, n := range cfg.NS {
 		s.ns = append(s.ns, s.absolute(n))
@@ -241,6 +325,12 @@ func (s *Server) ProbeHost(nonce string) (string, bool) {
 	return label + "." + strings.TrimSuffix(s.probe, "."), true
 }
 
+// IsProbeHost reports whether a host name, without its port, is the probe label or a name below
+// it, which no page but the probe's may use (see nunchi-server).
+func (s *Server) IsProbeHost(host string) bool {
+	return dns.IsSubDomain(s.probe, strings.ToLower(dns.Fqdn(host)))
+}
+
 func (s *Server) absolute(name string) string {
 	switch {
 	case name == "@" || name == "":
@@ -257,16 +347,49 @@ func (s *Server) Run(ctx context.Context) error {
 	if s.cfg.Listen == "" {
 		return errors.New("dnsauth: Config.Listen is empty")
 	}
-	pc, err := net.ListenPacket("udp", s.cfg.Listen)
+	pc, ln, err := Listen(s.cfg.Listen)
 	if err != nil {
-		return fmt.Errorf("dnsauth: listen udp: %w", err)
-	}
-	ln, err := net.Listen("tcp", pc.LocalAddr().String())
-	if err != nil {
-		_ = pc.Close()
-		return fmt.Errorf("dnsauth: listen tcp: %w", err)
+		return fmt.Errorf("dnsauth: %w", err)
 	}
 	return s.Serve(ctx, pc, ln)
+}
+
+// Listen binds UDP and TCP on the same port, as DNS needs. With port 0 the system picks a port
+// for one of them, which the other may not have: then it tries again, with the other first in
+// turn, since a system can reserve whole ranges of the ports of one (Windows does).
+func Listen(addr string) (net.PacketConn, net.Listener, error) {
+	_, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return nil, nil, err
+	}
+	for attempt := 1; ; attempt++ {
+		pc, ln, err := listenBoth(addr, attempt%2 == 0)
+		if err == nil || port != "0" || attempt == 10 {
+			return pc, ln, err
+		}
+	}
+}
+
+func listenBoth(addr string, tcpFirst bool) (pc net.PacketConn, ln net.Listener, err error) {
+	if tcpFirst {
+		if ln, err = net.Listen("tcp", addr); err != nil {
+			return nil, nil, err
+		}
+		addr = ln.Addr().String()
+	}
+	if pc, err = net.ListenPacket("udp", addr); err != nil {
+		if ln != nil {
+			_ = ln.Close()
+		}
+		return nil, nil, err
+	}
+	if ln == nil {
+		if ln, err = net.Listen("tcp", pc.LocalAddr().String()); err != nil {
+			_ = pc.Close()
+			return nil, nil, err
+		}
+	}
+	return pc, ln, nil
 }
 
 // Serve answers queries on pc and ln (either may be nil) until ctx is cancelled, then closes
@@ -284,14 +407,17 @@ func (s *Server) Serve(ctx context.Context, pc net.PacketConn, ln net.Listener) 
 	case <-ctx.Done():
 	case err = <-errs:
 	}
-	return errors.Join(err, s.shutdown())
+	err = errors.Join(err, s.shutdown())
+	s.losses.Flush()
+	return err
 }
 
 type udpQuery struct {
-	q   *dns.Msg
-	raw []byte
-	src net.Addr
-	at  time.Time // when it arrived
+	q       query
+	raw     []byte
+	src     net.Addr
+	network netip.Prefix // of src
+	at      time.Time    // when it arrived
 }
 
 func (s *Server) serveUDP(pc net.PacketConn) error {
@@ -306,12 +432,13 @@ func (s *Server) serveUDP(pc net.PacketConn) error {
 		go func() {
 			defer s.wg.Done()
 			for j := range jobs {
+				s.jobShare.Release(j.network)
 				if s.isClosed() {
 					continue // shutting down: drop what is queued
 				}
-				out, record := s.respond(j.q, j.raw, j.src, pc.LocalAddr(), "udp", j.at)
+				out, mark := s.respond(j.q, j.raw, j.src, pc.LocalAddr(), "udp", j.at)
 				s.writeUDP(pc, j.src, out)
-				record() // after the answer is on its way
+				mark() // after the answer is on its way
 			}
 		}()
 	}
@@ -333,9 +460,14 @@ func (s *Server) serveUDP(pc net.PacketConn) error {
 		if n > maxQuerySize {
 			continue
 		}
+		network := probe.SourcePrefix(src)
 		raw := slices.Clone(buf[:n])
 		q, ok := parseQuery(raw)
 		if !ok {
+			continue // it counts for nothing: whoever forges an address has to send queries from it
+		}
+		if s.rate.Count(network) > s.cfg.MaxPerNetwork {
+			s.writeUDP(pc, src, truncated(q))
 			continue
 		}
 		if _, ok := s.queryNonce(q); !ok {
@@ -343,13 +475,45 @@ func (s *Server) serveUDP(pc net.PacketConn) error {
 			s.writeUDP(pc, src, out)
 			continue
 		}
+		if !s.jobShare.Take(network) {
+			s.drop()
+			continue
+		}
 		select {
-		case jobs <- udpQuery{q: q, raw: raw, src: src, at: at}:
+		case jobs <- udpQuery{q: q, raw: raw, src: src, network: network, at: at}:
 		default:
 			// Every worker is busy (slow store or flood): drop it; the resolver retries.
-			s.dropped.Add(1)
+			s.jobShare.Release(network)
+			s.drop()
 		}
 	}
+}
+
+// drop notes that a query found no worker.
+func (s *Server) drop() {
+	s.dropped.Add(1)
+	s.losses.Add(1)
+}
+
+// truncated is an answer that tells a resolver to ask again over TCP: the question alone, so it is
+// no longer than the query, whose question is not compressed. It is nil for what no resolver sends.
+func truncated(q query) []byte {
+	if q.Opcode != dns.OpcodeQuery || len(q.Question) != 1 {
+		return nil
+	}
+	resp := new(dns.Msg)
+	resp.SetReply(q.Msg)
+	resp.Truncated = true
+	if q.IsEdns0() != nil {
+		opt := &dns.OPT{Hdr: dns.RR_Header{Name: ".", Rrtype: dns.TypeOPT}}
+		opt.SetUDPSize(1232)
+		resp.Extra = []dns.RR{opt}
+	}
+	out, err := resp.Pack()
+	if err != nil {
+		return nil
+	}
+	return out
 }
 
 func (s *Server) writeUDP(pc net.PacketConn, to net.Addr, resp []byte) {
@@ -399,27 +563,62 @@ func (s *Server) serveTCP(l net.Listener) error {
 			continue
 		}
 		backoff = 0
+		network := probe.SourcePrefix(c.RemoteAddr())
+		if !s.tcpShare.Take(network) {
+			_ = c.Close()
+			continue
+		}
 		select {
 		case s.slots <- struct{}{}:
 		default:
+			s.tcpShare.Release(network)
 			_ = c.Close() // over MaxTCPConns
 			continue
 		}
-		s.wg.Add(1)
+		if !s.hold(c) {
+			_ = c.Close()
+			return nil
+		}
 		go func() {
 			defer s.wg.Done()
 			defer func() { <-s.slots }()
+			defer s.tcpShare.Release(network)
+			defer s.forget(c)
 			s.serveConn(c)
 		}()
 	}
 }
 
+// hold notes an open TCP connection, which a shutdown closes, unless one is under way.
+func (s *Server) hold(c net.Conn) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return false
+	}
+	s.conns[c] = struct{}{}
+	s.wg.Add(1)
+	return true
+}
+
+func (s *Server) forget(c net.Conn) {
+	s.mu.Lock()
+	delete(s.conns, c)
+	s.mu.Unlock()
+}
+
 func (s *Server) serveConn(c net.Conn) {
 	defer c.Close()
 	const maxQueries = 64
+	network := probe.SourcePrefix(c.RemoteAddr())
 	var lenBuf [2]byte
+	end := time.Now().Add(tcpLifetime)
 	for range maxQueries {
-		_ = c.SetDeadline(time.Now().Add(10 * time.Second))
+		deadline := time.Now().Add(10 * time.Second)
+		if deadline.After(end) {
+			deadline = end
+		}
+		_ = c.SetDeadline(deadline)
 		if _, err := io.ReadFull(c, lenBuf[:]); err != nil {
 			return
 		}
@@ -432,17 +631,20 @@ func (s *Server) serveConn(c net.Conn) {
 			return
 		}
 		at := s.cfg.Now()
+		if s.rateTCP.Count(network) > tcpFactor*s.cfg.MaxPerNetwork {
+			return
+		}
 		q, ok := parseQuery(msg)
 		if !ok {
 			return
 		}
-		resp, record := s.respond(q, msg, c.RemoteAddr(), c.LocalAddr(), "tcp", at)
+		resp, mark := s.respond(q, msg, c.RemoteAddr(), c.LocalAddr(), "tcp", at)
 		if resp == nil {
 			return
 		}
 		out := binary.BigEndian.AppendUint16(make([]byte, 0, 2+len(resp)), uint16(len(resp)))
 		_, err := c.Write(append(out, resp...))
-		record() // after the answer is on its way
+		mark() // after the answer is on its way
 		if err != nil {
 			return
 		}
@@ -486,51 +688,48 @@ func (s *Server) shutdown() error {
 			errs = append(errs, err)
 		}
 	}
+	for c := range s.conns {
+		_ = c.Close() // one may wait for its next query
+	}
 	s.mu.Unlock()
 	s.wg.Wait()
 	return errors.Join(errs...)
 }
 
-func parseQuery(raw []byte) (*dns.Msg, bool) {
-	q := new(dns.Msg)
-	if err := q.Unpack(raw); err != nil || q.Response {
-		return nil, false
-	}
-	return q, true
-}
-
 // queryNonce returns the nonce of a resolver probe query: a single IN query for a name below the
 // probe label with a valid DNS tag. Answering it asks the store; answering others does not.
-func (s *Server) queryNonce(q *dns.Msg) (string, bool) {
+func (s *Server) queryNonce(q query) (string, bool) {
 	if q.Opcode != dns.OpcodeQuery || len(q.Question) != 1 || q.Question[0].Qclass != dns.ClassINET {
 		return "", false
 	}
 	return s.nonceOf(strings.ToLower(q.Question[0].Name))
 }
 
-// respond answers a parsed query that arrived at at. For a resolver probe it also returns the
-// recording of the query, which callers run once the answer is sent, so a slow store never delays
-// an answer; otherwise record does nothing.
-func (s *Server) respond(qp *dns.Msg, raw []byte, src, dst net.Addr, transport string, at time.Time) (out []byte, record func()) {
-	record = func() {}
-	q := *qp
+// respond returns the answer to a parsed query that arrived at at, and records the query of a
+// resolver probe. The record comes first, since the answer brings the page's fetch: the store has
+// numbered the query when the fetch reaches it, through whatever instance (Query.Seq). A store that
+// is slow or fails holds the answer up for no longer than the gate lets a store call take. Callers
+// run mark once the answer is sent: it marks a probe whose query went unrecorded, and otherwise
+// does nothing.
+func (s *Server) respond(q query, raw []byte, src, dst net.Addr, transport string, at time.Time) (out []byte, mark func()) {
+	mark = func() {}
 	resp := new(dns.Msg)
-	resp.SetReply(&q)
+	resp.SetReply(q.Msg)
 	resp.Authoritative = true
 	resp.RecursionAvailable = false
 
 	var nonce, unsure string
 	switch {
 	case q.Opcode != dns.OpcodeQuery:
-		resp.SetRcode(&q, dns.RcodeNotImplemented)
+		resp.SetRcode(q.Msg, dns.RcodeNotImplemented)
 		resp.Authoritative = false
 	case len(q.Question) != 1:
-		resp.SetRcode(&q, dns.RcodeFormatError)
+		resp.SetRcode(q.Msg, dns.RcodeFormatError)
 		resp.Authoritative = false
 	default:
-		nonce, unsure = s.answer(&q, resp)
+		nonce, unsure = s.answer(q.Msg, resp)
 	}
-	s.addEDNS(&q, resp)
+	s.addEDNS(q.Msg, resp)
 
 	maxSize := dns.MinMsgSize
 	if opt := q.IsEdns0(); opt != nil {
@@ -540,25 +739,45 @@ func (s *Server) respond(qp *dns.Msg, raw []byte, src, dst net.Addr, transport s
 		maxSize = dns.MaxMsgSize
 	}
 	resp.Truncate(maxSize)
+	resp.Compress = true // Truncate turns it off when it finds room
 	out, err := resp.Pack()
+	if err == nil && transport == "udp" && len(out) > len(raw) && !whole(resp, nonce != "", float64(len(out))/float64(len(raw))) {
+		out = truncated(q)
+	}
 	if err != nil {
 		s.log.Error("dnsauth: pack response", "err", err)
-		return nil, record
+		return nil, mark
 	}
 	switch {
 	case nonce != "":
-		query := newQuery(s.cfg.Instance, transport, src, dst, &q, raw, resp.Rcode)
-		series := querySeries(src)
-		record = func() {
-			switch s.record(context.Background(), s.gate, nonce, at, "", query, series) {
-			case probe.Refused, probe.Failed:
-				s.markRefused(nonce, at)
-			}
+		record := newQuery(s.cfg.Instance, transport, src, dst, q, raw, resp.Rcode)
+		if s.isServiceName(record.QName) {
+			// It is evidence too, but none of the probe's queries: a number of theirs that another
+			// name had would look like one that is missing.
+			record.Type = "service-query"
+			s.record(context.Background(), s.gate, nonce, at, "", record, serviceSeries(src))
+			break
+		}
+		switch s.record(context.Background(), s.gate, nonce, at, "", record, querySeries(src)) {
+		case probe.Refused, probe.Failed:
+			mark = func() { s.markRefused(nonce, at) }
 		}
 	case unsure != "":
-		record = func() { s.markRefused(unsure, at) }
+		mark = func() { s.markRefused(unsure, at) }
 	}
-	return out, record
+	return out, mark
+}
+
+// whole reports whether an answer over UDP goes out as it is, though it is ratio times as long as its
+// query. Otherwise it is truncated, so that a resolver asks again over TCP.
+func whole(resp *dns.Msg, forProbe bool, ratio float64) bool {
+	if ratio > maxRatio {
+		return false
+	}
+	return forProbe || len(resp.Answer) <= maxAddresses && !slices.ContainsFunc(resp.Answer, func(rr dns.RR) bool {
+		t := rr.Header().Rrtype
+		return t != dns.TypeA && t != dns.TypeAAAA
+	})
 }
 
 // answer fills resp for the single question. It returns the page nonce when the name is a
@@ -590,8 +809,10 @@ func (s *Server) answer(q, resp *dns.Msg) (nonce, unsure string) {
 		}
 	case s.static[name] != nil:
 		resp.Answer = addressRRs(question, s.static[name], ttl)
-	case dns.IsSubDomain(name, s.probe):
-		// The probe label (and anything between it and the zone) is an empty non-terminal: it
+	case s.cname[name] != "":
+		resp.Answer = []dns.RR{&dns.CNAME{Hdr: dns.RR_Header{Name: question.Name, Rrtype: dns.TypeCNAME, Class: dns.ClassINET, Ttl: ttl}, Target: s.cname[name]}}
+	case s.between[name]:
+		// The probe label (and anything between a name and the zone) is an empty non-terminal: it
 		// must answer NODATA, not NXDOMAIN, or a resolver that minimises query names (RFC 9156)
 		// would stop before it reaches the probe name (RFC 8020).
 	default:
@@ -620,6 +841,30 @@ func (s *Server) answer(q, resp *dns.Msg) (nonce, unsure string) {
 		resp.Ns = append(resp.Ns, s.soa)
 	}
 	return "", ""
+}
+
+// likeProbe reports whether a name has the form of a probe name, whatever its nonce and tag.
+func (s *Server) likeProbe(name string) bool {
+	rest, ok := strings.CutSuffix(name, "."+s.probe)
+	head, _, tagged := probe.SplitToken(rest[strings.LastIndexByte(rest, '.')+1:])
+	_, nonce := probe.NonceFromLabel(head)
+	return ok && tagged && nonce
+}
+
+// isServiceName reports whether the name of a query with a nonce is _<port>._https.<probe name>:
+// a browser's question about the service at the port of a URL (RFC 9460, section 2.3). Nor is
+// _https.<probe name> the probe's: a resolver that minimises query names asks for it on its way.
+func (s *Server) isServiceName(name string) bool {
+	labels := strings.Split(strings.TrimSuffix(strings.ToLower(name), "."+s.probe), ".")
+	if len(labels) == 2 && labels[0] == "_https" {
+		return true
+	}
+	if len(labels) != 3 || labels[1] != "_https" {
+		return false
+	}
+	port, ok := strings.CutPrefix(labels[0], "_")
+	n, err := strconv.ParseUint(port, 10, 16)
+	return ok && err == nil && strconv.FormatUint(n, 10) == port
 }
 
 // nonceOf extracts the page nonce from [<label>.]<nonce label>-<tag>.<probe label>.<zone> and
@@ -674,8 +919,8 @@ func addressRRs(question dns.Question, addrs []netip.Addr, ttl uint32) []dns.RR 
 	return out
 }
 
-// addEDNS answers EDNS queries with EDNS, echoing ECS with scope 0: the answers do not depend on
-// the client subnet, so resolvers may cache them for everyone (RFC 7871, section 7.2.1).
+// addEDNS answers EDNS queries with EDNS, echoing ECS, once, with scope 0: the answers do not depend
+// on the client subnet, so resolvers may cache them for everyone (RFC 7871, section 7.2.1).
 func (s *Server) addEDNS(q, resp *dns.Msg) {
 	opt := q.IsEdns0()
 	if opt == nil {
@@ -696,6 +941,7 @@ func (s *Server) addEDNS(q, resp *dns.Msg) {
 				SourceScope:   0,
 				Address:       ecs.Address,
 			})
+			break
 		}
 	}
 	resp.Extra = append(resp.Extra, out)
@@ -709,11 +955,13 @@ func (s *Server) record(ctx context.Context, g *probe.Gate, nonce string, at tim
 		s.log.Error("dnsauth: record observation", "instance", s.cfg.Instance, "err", err)
 		return probe.Failed
 	}
+	obs.Minor = series.Name == seriesService
 	return g.RecordInSeries(ctx, nonce, obs, series)
 }
 
 // Query is one resolver query for a probe name: the data of a "dns" observation with type
-// "query". The observation's time is when the query arrived.
+// "query" or, when it asks about a service there, "service-query", whose Seq counts apart. The
+// observation's time is when the query arrived.
 type Query struct {
 	Type     string `json:"type"`
 	Instance string `json:"instance"`
@@ -786,7 +1034,7 @@ type ECS struct {
 	Address      string `json:"address"`
 }
 
-func newQuery(instance, transport string, src, dst net.Addr, q *dns.Msg, raw []byte, rcode int) Query {
+func newQuery(instance, transport string, src, dst net.Addr, q query, raw []byte, rcode int) Query {
 	question := q.Question[0]
 	rec := Query{
 		Type:      "query",
@@ -812,11 +1060,10 @@ func newQuery(instance, transport string, src, dst net.Addr, q *dns.Msg, raw []b
 			Options:  []EDNSOption{},
 		}
 		data := optionData(opt)
+		if q.options > maxOptions {
+			e.OptionCount = q.options
+		}
 		for i, o := range opt.Option {
-			if i == maxOptions {
-				e.OptionCount = len(opt.Option)
-				break
-			}
 			eo := EDNSOption{Code: o.Option()}
 			if i < len(data) {
 				eo.Size = len(data[i])

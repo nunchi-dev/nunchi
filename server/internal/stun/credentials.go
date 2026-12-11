@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nunchi-dev/nunchi/server/internal/contract"
 	"github.com/nunchi-dev/nunchi/server/internal/probe"
 )
 
@@ -55,13 +56,9 @@ func ParseUsername(username string) (expires time.Time, nonce string, err error)
 	return time.Unix(secs, 0), n, nil
 }
 
-// ICEServer is one entry of RTCConfiguration.iceServers as the SDK passes it to
-// RTCPeerConnection.
-type ICEServer struct {
-	URLs       []string `json:"urls"`
-	Username   string   `json:"username,omitempty"`
-	Credential string   `json:"credential,omitempty"`
-}
+// ICEServer is one entry of RTCConfiguration.iceServers as a collection plan carries it and the
+// SDK passes it to RTCPeerConnection.
+type ICEServer = contract.ICEServer
 
 // ICEServers returns the iceServers configuration for a session. addrs are the probe addresses
 // ("host:port"), typically one per instance plus an alternate port on the first instance. Every

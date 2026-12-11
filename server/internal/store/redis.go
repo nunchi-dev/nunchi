@@ -249,6 +249,31 @@ func (b *RedisBackend) Expire(ctx context.Context, key string, ttl time.Duration
 	return b.c.Persist(ctx, b.k(key)).Err()
 }
 
+// renameScript: KEYS = from, to.
+var renameScript = redis.NewScript(`
+if redis.call('EXISTS', KEYS[1]) == 0 then return 0 end
+redis.call('RENAME', KEYS[1], KEYS[2])
+return 1`)
+
+// Rename implements Backend.
+func (b *RedisBackend) Rename(ctx context.Context, from, to string) (bool, error) {
+	n, err := renameScript.Run(ctx, b.c, []string{b.k(from), b.k(to)}).Int64()
+	return n == 1, err
+}
+
+// MoveMember implements Backend.
+func (b *RedisBackend) MoveMember(ctx context.Context, from, to, member string, ttl time.Duration) (bool, error) {
+	moved, err := b.c.SMove(ctx, b.k(from), b.k(to), member).Result()
+	if err != nil || !moved {
+		return false, wrongType(err)
+	}
+	// A key without a TTL has -1 for one, which is less.
+	if left, err := b.c.PTTL(ctx, b.k(to)).Result(); err != nil || left >= ttl {
+		return true, err
+	}
+	return true, b.c.PExpire(ctx, b.k(to), ttl).Err()
+}
+
 // compareAndDeleteScript deletes KEYS[1] when it holds ARGV[1].
 var compareAndDeleteScript = redis.NewScript(`
 if redis.call('GET', KEYS[1]) == ARGV[1] then

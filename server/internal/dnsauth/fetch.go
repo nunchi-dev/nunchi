@@ -5,6 +5,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 
 	"github.com/nunchi-dev/nunchi/server/internal/probe"
@@ -71,12 +72,15 @@ func (s *Server) FetchTarget(nonce string) string {
 	return s.cfg.FetchPath + "?" + fetchTagParam + "=" + probe.Tag(s.cfg.Key, probe.ChannelFetch, nonce)
 }
 
-// ProbeURL returns the URL a page loads for nonce, https://<ProbeHost><FetchTarget>: the plan's
-// resolverProbeUrl. ok is false when the nonce has no probe name (see ProbeHost).
+// ProbeURL returns the URL a page loads for nonce, https://<ProbeHost><FetchTarget>, with
+// Config.FetchPort when that is not HTTPS's own: the plan's resolverProbeUrl. ok is false when the nonce has no probe name (see ProbeHost).
 func (s *Server) ProbeURL(nonce string) (string, bool) {
 	host, ok := s.ProbeHost(nonce)
 	if !ok {
 		return "", false
+	}
+	if p := s.cfg.FetchPort; p != 0 && p != 443 {
+		host = net.JoinHostPort(host, strconv.Itoa(p))
 	}
 	return "https://" + host + s.FetchTarget(nonce), true
 }

@@ -14,6 +14,8 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/miekg/dns"
+
 	"github.com/nunchi-dev/nunchi/server/internal/store"
 )
 
@@ -141,6 +143,42 @@ func (b *failingBackend) Append(ctx context.Context, key string, ttl time.Durati
 		return errors.New("backend down")
 	}
 	return b.Backend.Append(ctx, key, ttl, values...)
+}
+
+// A service query that the store does not take says nothing of the resolver, so the session does
+// not count it among the queries that it lacks.
+func TestRefusedServiceQueriesAreNotCounted(t *testing.T) {
+	ctx := context.Background()
+	st := store.New(store.NewMemoryBackend(time.Now), store.NewMemoryBlobs(), store.Options{})
+	sid := store.NewID("s")
+	if _, _, err := st.StartSession(ctx, sid); err != nil {
+		t.Fatal(err)
+	}
+	nonce, err := st.IssueNonce(ctx, sid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv, err := New(Config{Zone: zone, Key: testKey, A: []netip.Addr{netip.MustParseAddr("10.77.0.10")}}, st)
+	if err != nil {
+		t.Fatal(err)
+	}
+	host, _ := srv.ProbeHost(nonce)
+	ask := func(name string) {
+		t.Helper()
+		for i := range maxResolverNetworks + 3 {
+			if r := askFrom(t, srv, fmt.Sprintf("192.0.%d.10:5353", i), name+"."); r.Rcode != dns.RcodeSuccess {
+				t.Fatal(r)
+			}
+		}
+	}
+	ask("_8443._https." + host)
+	if dropped, err := st.DroppedObservations(ctx, sid); err != nil || len(dropped) != 0 {
+		t.Errorf("the session lacks %v, %v", dropped, err)
+	}
+	ask(host)
+	if dropped, err := st.DroppedObservations(ctx, sid); err != nil || dropped["dns"] != 3 {
+		t.Errorf("the session lacks %v, %v", dropped, err)
+	}
 }
 
 // Review round 6, server-probes-r6-1: a write of the mark that fails in the store's last step,

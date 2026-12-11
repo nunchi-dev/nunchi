@@ -82,6 +82,9 @@ type Blobs interface {
 	DeleteIfOlder(ctx context.Context, digest string, cutoff time.Time) (bool, error)
 	// Delete removes a blob; a missing one is not an error.
 	Delete(ctx context.Context, digest string) error
+	// DropUnfinished removes what stores that began before cutoff have not finished: their process
+	// died.
+	DropUnfinished(ctx context.Context, cutoff time.Time) error
 }
 
 // readLimited reads r up to max bytes and verifies the digest.
@@ -191,6 +194,9 @@ func (s *MemoryBlobs) Delete(_ context.Context, digest string) error {
 	delete(s.at, digest)
 	return nil
 }
+
+// DropUnfinished implements Blobs: the process that stores is the one that has the blobs.
+func (s *MemoryBlobs) DropUnfinished(context.Context, time.Time) error { return nil }
 
 // Touch implements Blobs.
 func (s *MemoryBlobs) Touch(_ context.Context, digests ...string) ([]string, error) {
@@ -614,6 +620,24 @@ func (s *FSBlobs) Walk(_ context.Context, fn func(string, time.Time) error) erro
 		}
 		return fn(name, info.ModTime())
 	})
+}
+
+// DropUnfinished implements Blobs. A file is in the temporary directory for as long as it takes to
+// write it.
+func (s *FSBlobs) DropUnfinished(_ context.Context, cutoff time.Time) error {
+	dir := filepath.Join(s.dir, "tmp")
+	entries, err := os.ReadDir(dir)
+	errs := []error{err}
+	for _, e := range entries {
+		info, err := e.Info()
+		if err == nil && info.ModTime().Before(cutoff) {
+			err = os.Remove(filepath.Join(dir, e.Name()))
+		}
+		if !errors.Is(err, fs.ErrNotExist) { // it was finished meanwhile
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // Delete implements Blobs.

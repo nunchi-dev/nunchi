@@ -288,6 +288,13 @@ func TestFailedOptInIsTakenBack(t *testing.T) {
 		if until, _, _ := h.st.RetainUntil(ctx, sid); !until.Equal(h.now.Add(time.Hour)) {
 			t.Errorf("retention after the failed opt-in = %s, want the visit's hour", until)
 		}
+		notes, _ := h.st.SessionNotes(ctx, sid)
+		if kept, n := h.kept(notes[notePrefix]), notes[noteKept]; kept != 0 || n != "" || notes[notePrefix] == "" {
+			t.Errorf("the failed opt-in reserved %d bytes, noted %q", kept, n)
+		}
+		if n, err := h.st.VisitorCount(ctx, sid); n != 0 || err != nil {
+			t.Errorf("the session is filed under %d visitor ids, %v", n, err)
+		}
 	}
 	t.Run("the id cannot be recorded", func(t *testing.T) {
 		h := demoHarness(t)
