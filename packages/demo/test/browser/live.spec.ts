@@ -3,6 +3,7 @@ import { createRequire } from 'node:module';
 import { CATALOG_V1, generate } from '@nunchi/css-probes';
 import { type BrowserContext, test as base, expect, type Page, type Route } from '@playwright/test';
 import { ADMIN, API, DEMO, PROBE_ZONE, SAME_ORIGIN_FILES } from './addresses.mjs';
+import { type Payload, payloadOf, read, sent, sentTexts, status } from './page.js';
 
 // The page as a visitor sees it: the built demo runs the real SDK against the real capture server
 // (stack.mjs), and shows what the server made of it. Nothing leaves this machine.
@@ -49,50 +50,11 @@ function requestsOf(context: BrowserContext) {
   return { paths, foreign, to: (path: string) => paths.filter((p) => p === path).length };
 }
 
-const sent = (page: Page) => page.locator('.sent-status');
-const status = (page: Page) => page.locator('.status-line');
 /** The page has stopped asking for the analysis, which is not there (or the server is busy). */
 const settled = (page: Page) =>
   expect(status(page)).toHaveText(/^(Not analysed yet|Some results did not arrive)/, {
     timeout: 60_000,
   });
-
-/** The reading of the browser is over, and the server confirmed it. */
-async function read(page: Page) {
-  await expect(sent(page)).toHaveText(/^The server confirmed that it got/, { timeout: 60_000 });
-}
-
-interface Payload {
-  readonly sid: string;
-  readonly mode: string;
-  readonly consentLevel: string;
-  readonly signals: readonly {
-    readonly id: string;
-    readonly ctx: string;
-    readonly ok: boolean;
-    readonly raw?: unknown;
-  }[];
-  readonly skipped: readonly { readonly id: string; readonly reason: string }[];
-}
-
-/** The texts of everything that the page says it sent. */
-async function sentTexts(page: Page): Promise<Record<string, unknown>[]> {
-  for (const details of await page.locator('#sent details').all()) {
-    await details.evaluate((element: HTMLDetailsElement) => {
-      element.open = true;
-    });
-    // The page lays a text out when it is opened.
-    await expect(details.locator('pre')).not.toBeEmpty();
-  }
-  const texts = await page.locator('#sent pre').allTextContents();
-  return texts.map((text) => JSON.parse(text));
-}
-
-/** The payload that the page says it sent. */
-async function payloadOf(page: Page): Promise<Payload> {
-  const payloads = (await sentTexts(page)).filter((json) => 'payloadId' in json);
-  return payloads.at(-1) as unknown as Payload;
-}
 
 /** The session's bundle on the server; null when the server has none. */
 async function bundleOf(sid: string): Promise<string | null> {

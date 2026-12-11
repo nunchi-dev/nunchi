@@ -6,39 +6,37 @@
 //
 //   node test/browser/stack.mjs        (Playwright starts it: playwright.config.ts)
 //
-// It needs Go, which makes the certificate too (crypto/tls/generate_cert.go of its source tree).
+// It needs Go, which makes the certificate too (crypto/tls/generate_cert.go of its source tree),
+// and uv, for the tests that start the analysis worker (chain.ts).
 
 import { execFileSync, spawn } from 'node:child_process';
 import { mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { createServer } from 'node:https';
-import { tmpdir } from 'node:os';
 import { extname, join, normalize, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { build } from 'vite';
-import { ADMIN, API, DEMO, PROBE_ZONE, SAME_ORIGIN_FILES } from './addresses.mjs';
+import { ADMIN, API, BUILT, DEMO, PROBE_ZONE, SAME_ORIGIN_FILES, WORK } from './addresses.mjs';
+import { analysisPython } from './analysis.mjs';
 
 const packageDir = fileURLToPath(new URL('../../', import.meta.url));
 const serverDir = fileURLToPath(new URL('../../../../server/', import.meta.url));
-// One directory for all runs, emptied by the next one: a run that is killed cleans nothing up.
-const work = join(tmpdir(), `nunchi-demo-live-${new URL(DEMO).port}`);
-rmSync(work, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
-mkdirSync(work);
+rmSync(WORK, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+mkdirSync(WORK);
 const run = (command, args, cwd) =>
   execFileSync(command, args, { cwd, stdio: ['ignore', 'pipe', 'pipe'], encoding: 'utf8' });
 
 const certificate = join(
-  run('go', ['env', 'GOROOT'], work).trim(),
+  run('go', ['env', 'GOROOT'], WORK).trim(),
   'src/crypto/tls/generate_cert.go',
 );
-run('go', ['run', certificate, '--host=localhost', '--ecdsa-curve=P256'], work);
-const [cert, key] = [join(work, 'cert.pem'), join(work, 'key.pem')];
+run('go', ['run', certificate, '--host=localhost', '--ecdsa-curve=P256'], WORK);
 
-const binary = join(work, process.platform === 'win32' ? 'nunchi-server.exe' : 'nunchi-server');
-run('go', ['build', '-o', binary, './cmd/nunchi-server'], serverDir);
+run('go', ['build', '-o', BUILT.server, './cmd/nunchi-server'], serverDir);
+// The tests of the whole chain need it (chain.ts), and do not wait for it to be installed.
+analysisPython();
 
 /** Builds the demo for an API base. */
-async function demo(name, apiBase) {
-  const outDir = join(work, name);
+async function demo(outDir, apiBase) {
   process.env.NUNCHI_DEMO_API_BASE = apiBase;
   process.env.NUNCHI_DEMO_PROBE_ZONE = PROBE_ZONE;
   await build({
@@ -59,7 +57,7 @@ const TYPES = {
 
 /** Serves a directory at an origin. */
 function serve(directory, origin) {
-  const options = { cert: readFileSync(cert), key: readFileSync(key) };
+  const options = { cert: readFileSync(BUILT.cert), key: readFileSync(BUILT.key) };
   createServer(options, (request, response) => {
     const { pathname } = new URL(request.url ?? '/', origin);
     const file = normalize(
@@ -81,16 +79,16 @@ function serve(directory, origin) {
   }).listen(Number(new URL(origin).port), 'localhost');
 }
 
-const crossOrigin = await demo('cross-origin', API);
-const sameOrigin = await demo('same-origin', '/');
+const crossOrigin = await demo(join(WORK, 'cross-origin'), API);
+const sameOrigin = await demo(BUILT.page, '/');
 
 const server = spawn(
-  binary,
+  BUILT.server,
   [
     ...['-listen', new URL(API).host],
     ...['-admin-listen', new URL(ADMIN).host],
-    ...['-tls-cert', cert, '-tls-key', key],
-    ...['-data', join(work, 'data')],
+    ...['-tls-cert', BUILT.cert, '-tls-key', BUILT.key],
+    ...['-data', join(WORK, 'data')],
     ...['-allowed-origins', `${DEMO},${API}`],
     ...['-syn-capture', 'off', '-log-level', 'warn'],
   ],
@@ -101,7 +99,7 @@ function stop(status) {
   server.removeAllListeners('exit');
   server.kill();
   try {
-    rmSync(work, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    rmSync(WORK, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   } catch {
     // Something still holds a file of it open: it is in the system's temporary directory.
   }
