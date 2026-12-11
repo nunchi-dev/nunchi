@@ -3,8 +3,10 @@
 A bundle is personal data that the server deletes at the end of its retention, so no copy may
 stay behind, not even when a worker is killed. Each worker has a directory of its own, whose lock
 it holds while it lives, and the next worker removes the directories whose lock nobody holds, or
-that have none. A lock goes after its directory: one that cannot be removed, since a file in it is
-still open, is left to the next worker. Put them on a memory file system (the container image's
+that have none and rested for an hour: the lock of a worker that lives may have been removed by
+somebody else. Nothing else in the directory that holds them is touched. A lock goes after its
+directory: one that cannot be removed, since a file in it is still open, is left to the next
+worker. Put them on a memory file system (the container image's
 ``/tmp`` with ``--tmpfs``), and no bundle reaches a disk at all.
 """
 
@@ -14,20 +16,26 @@ import contextlib
 import itertools
 import logging
 import os
+import re
 import secrets
 import shutil
 import stat
 import sys
 import tempfile
+import time
 from collections.abc import Iterator
 from pathlib import Path
-from typing import IO, Any
+from typing import IO, Any, Final
 
 from nunchi_analysis.worker.client import ConfigError
 
 __all__ = ["WorkDir"]
 
 log = logging.getLogger(__name__)
+
+_NAME: Final = re.compile(r"run-[0-9a-f]{16}")
+"""What a worker calls its directory. The lock's name is the same with ``.lock`` behind it."""
+_REST: Final = 3600.0
 
 if sys.platform == "win32":
     import msvcrt
@@ -78,6 +86,27 @@ def _removed(directory: Path) -> bool:
     return not os.path.lexists(directory)
 
 
+def _remove_left_over(directory: Path) -> bool:
+    """Removes the directory of a worker that is gone. Whether it is gone, too."""
+    if not os.path.lexists(directory):
+        return True
+    gone = _removed(directory)
+    if gone:
+        log.info("removed %s, which an earlier worker left behind", directory)
+    return gone
+
+
+def _changed(directory: Path) -> float:
+    """When something in the directory was changed last; now, if that cannot be told."""
+    newest = 0.0
+    try:
+        for path in (directory, *directory.rglob("*")):
+            newest = max(newest, path.lstat().st_mtime)
+    except OSError:
+        return time.time()
+    return newest
+
+
 class WorkDir:
     """This worker's directory, below ``directory`` or the system's temporary directory."""
 
@@ -86,11 +115,15 @@ class WorkDir:
         try:
             with (base / "lock").open("ab") as starting:
                 _lock(starting, wait=True)  # one worker at a time from here
-                for lock in base.glob("run-*.lock"):
-                    self._remove_if_dead(lock)
-                for path in base.glob("run-*"):
-                    if path.suffix != ".lock" and not _lock_of(path).exists():
-                        _removed(path)
+                for path in sorted(base.iterdir()):
+                    if path.suffix == ".lock" and _NAME.fullmatch(path.stem):
+                        self._remove_if_dead(path)
+                    elif (
+                        _NAME.fullmatch(path.name)
+                        and not _lock_of(path).exists()
+                        and time.time() - _changed(path) > _REST
+                    ):
+                        _remove_left_over(path)
                 name = f"run-{secrets.token_hex(8)}"
                 self.path = base / name
                 self._lock_file: Any = _lock_of(self.path).open("ab")
@@ -104,7 +137,7 @@ class WorkDir:
     def _remove_if_dead(lock: Path) -> None:
         with contextlib.suppress(OSError):
             with lock.open("ab") as file:
-                if not _lock(file, wait=False) or not _removed(lock.with_suffix("")):
+                if not _lock(file, wait=False) or not _remove_left_over(lock.with_suffix("")):
                     return
             lock.unlink()
 
