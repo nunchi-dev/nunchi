@@ -112,10 +112,11 @@ Clients decide most of what a bundle holds.
 - The unpacking and the analysis run in a child process, which is killed when a bundle takes too
   long. On Linux its address space is limited, too, and it is the first process that a container out
   of memory loses. A child never gets the token.
-- A bundle lies in a private directory while it is analysed (`run-` and 16 hex digits, in
+- A bundle lies in a private directory while it is analysed (`nunchi-run-` and 16 hex digits, in
   `--work-dir`). The directory of a worker that was killed, or could not remove it, is removed by the
   next one, which says so in the log. It knows it by its lock, or by its name when nothing in it was
-  changed for an hour; it removes nothing else that is there.
+  changed for an hour; it removes nothing else that is there. A worker touches its directory and its
+  lock every ten minutes, and makes the directory again when somebody has removed it.
 - The logs name a session by its public id when its bundle cannot be analysed (and at level `debug`).
   They never hold the token, a value from a bundle or a visitor id; exceptions are logged by type and
   place, since a message may quote a value.

@@ -78,6 +78,8 @@ _LATE_PAUSE: Final = 600.0
 """Seconds between two computations of the statistics for sessions that were measured late."""
 _EXPIRY: Final = 60.0
 _SUMMARY: Final = 300.0
+_TOUCH: Final = 600.0
+"""Seconds between two touches of the work directory."""
 _STOP_TIME: Final = 8.0
 """Seconds for the threads to end: a container is killed after ten."""
 
@@ -220,12 +222,16 @@ class Worker:
             self._thread(f"job {number}", self._job, Lane.FAST)
         self._thread("slow job", self._job, Lane.SLOW)
         log.info("analysing the bundles of the capture server")
-        summary = time.monotonic()
+        summary = touched = time.monotonic()
         try:
             while not self._stop.wait(1.0):
-                if time.monotonic() - summary >= _SUMMARY:
-                    summary = time.monotonic()
+                now = time.monotonic()
+                if now - summary >= _SUMMARY:
+                    summary = now
                     self._summary()
+                if now - touched >= _TOUCH:
+                    touched = now
+                    self._work.touch()
         finally:
             self._shut()
         return 1 if self._failed else 0

@@ -1246,10 +1246,10 @@ def test_a_worker_that_stops_gives_up_what_it_does(api: FakeAdmin, tmp_path: Pat
 
 def test_a_directory_of_a_worker_that_was_killed_is_removed(tmp_path: Path) -> None:
     alive = WorkDir(tmp_path)
-    dead = tmp_path / "run-0123456789abcdef"
+    dead = tmp_path / "nunchi-run-0123456789abcdef"
     (dead / "job-1" / "bundle").mkdir(parents=True)
     (dead / "job-1" / "bundle.tar").write_bytes(b"personal data")
-    (tmp_path / "run-0123456789abcdef.lock").write_bytes(b"")
+    (tmp_path / "nunchi-run-0123456789abcdef.lock").write_bytes(b"")
     newer = WorkDir(tmp_path)
     assert not dead.exists()
     assert alive.path.exists() and newer.path.exists() and alive.path != newer.path
@@ -1272,10 +1272,13 @@ def long_ago(directory: Path) -> None:
         "run-2026-12-01",
         "run-logs",
         "run-tests.sh",
-        "run-0123456789abcde",
-        "run-0123456789abcdef0",
-        "run-0123456789ABCDEG",
-        "run-0123456789abcdef.old",
+        "run-0123456789abcdef",
+        "run-2026120118304512",
+        "nunchi-run-0123456789abcde",
+        "nunchi-run-0123456789abcdef0",
+        "nunchi-run-0123456789ABCDEG",
+        "nunchi-run-0123456789abcdef.old",
+        "my-nunchi-run-0123456789abcdef",
         "not-a-worker",
     ],
 )
@@ -1298,7 +1301,7 @@ def test_a_directory_whose_lock_is_gone_may_be_in_use(
     """Somebody may have tidied up the lock of a worker that lives. What it does not touch for an
     hour is nobody's."""
     caplog.set_level(logging.INFO)
-    used = tmp_path / "run-0123456789abcdef"
+    used = tmp_path / "nunchi-run-0123456789abcdef"
     (used / "job-1").mkdir(parents=True)
     (used / "job-1" / "bundle.tar").write_bytes(b"personal data")
     long_ago(used)
@@ -1309,6 +1312,56 @@ def test_a_directory_whose_lock_is_gone_may_be_in_use(
     WorkDir(tmp_path).close()
     assert not used.exists()
     assert caplog.text.count("removed ") == 1 and used.name in caplog.text
+
+
+def test_a_worker_that_lives_shows_it(
+    api: FakeAdmin, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """To the next worker, and to whoever tidies up, also when there is nothing to do
+    (c81-run-r2-1)."""
+    assert service._TOUCH == 600
+    monkeypatch.setattr(service, "_TOUCH", 0.0)
+    with working(api.url, tmp_path) as worker:
+        directory = worker._work.path
+        lock = workdir_module._lock_of(directory)
+        then = time.time() - 7200
+        for path in (directory, lock):
+            os.utime(path, (then, then))
+        eventually(
+            lambda: all(path.stat().st_mtime > time.time() - 60 for path in (directory, lock))
+        )
+
+
+def test_a_worker_whose_directory_is_gone_makes_it_again(tmp_path: Path) -> None:
+    base = tmp_path / "work"
+    work = WorkDir(base)
+    with work.folder() as first:
+        assert first.parent == work.path
+    work.path.rmdir()
+    with work.folder() as second:
+        (second / "bundle.tar").write_bytes(b"personal data")
+        assert second.parent == work.path and second != first
+        if os.name != "nt":
+            assert work.path.stat().st_mode & 0o777 == 0o700
+    work.touch()
+    work.close()
+    assert [path.name for path in base.iterdir()] == ["lock"]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="there, a lock that is held cannot be removed")
+def test_a_worker_whose_directory_was_tidied_up_with_all_around_it_goes_on(tmp_path: Path) -> None:
+    base = tmp_path / "work"
+    work = WorkDir(base)
+    workdir_module.shutil.rmtree(base)
+    work.touch()
+    with work.folder() as folder:
+        assert folder.is_dir() and base.stat().st_mode & 0o777 == 0o700
+    workdir_module.shutil.rmtree(base)
+    base.mkdir(mode=0o755)  # somebody else's, it may be
+    base.chmod(0o755)
+    with pytest.raises(OSError, match="must be a directory of this user"), work.folder():
+        pass
+    work.close()
 
 
 @pytest.mark.parametrize("how", ["closed", "killed", "without a lock"])
@@ -1328,7 +1381,7 @@ def test_a_directory_that_cannot_be_removed_is_left_to_the_next_worker(
         first.close()
         assert "the next worker" in caplog.text
     else:
-        left = tmp_path / "run-0123456789abcdef"
+        left = tmp_path / "nunchi-run-0123456789abcdef"
         left.mkdir()
         (left / "bundle.tar").write_bytes(b"personal data")
         if how == "killed":

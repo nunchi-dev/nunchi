@@ -4,7 +4,8 @@ A bundle is personal data that the server deletes at the end of its retention, s
 stay behind, not even when a worker is killed. Each worker has a directory of its own, whose lock
 it holds while it lives, and the next worker removes the directories whose lock nobody holds, or
 that have none and rested for an hour: the lock of a worker that lives may have been removed by
-somebody else. Nothing else in the directory that holds them is touched. A lock goes after its
+somebody else, but a worker that lives touches its directory (``touch``). Nothing else in the
+directory that holds them is touched: their names are a worker's alone. A lock goes after its
 directory: one that cannot be removed, since a file in it is still open, is left to the next
 worker. Put them on a memory file system (the container image's
 ``/tmp`` with ``--tmpfs``), and no bundle reaches a disk at all.
@@ -13,6 +14,7 @@ worker. Put them on a memory file system (the container image's
 from __future__ import annotations
 
 import contextlib
+import errno
 import itertools
 import logging
 import os
@@ -33,7 +35,8 @@ __all__ = ["WorkDir"]
 
 log = logging.getLogger(__name__)
 
-_NAME: Final = re.compile(r"run-[0-9a-f]{16}")
+_PREFIX: Final = "nunchi-run-"
+_NAME: Final = re.compile(rf"{_PREFIX}[0-9a-f]{{16}}")
 """What a worker calls its directory. The lock's name is the same with ``.lock`` behind it."""
 _REST: Final = 3600.0
 
@@ -124,7 +127,7 @@ class WorkDir:
                         and time.time() - _changed(path) > _REST
                     ):
                         _remove_left_over(path)
-                name = f"run-{secrets.token_hex(8)}"
+                name = f"{_PREFIX}{secrets.token_hex(8)}"
                 self.path = base / name
                 self._lock_file: Any = _lock_of(self.path).open("ab")
                 _lock(self._lock_file, wait=False)
@@ -145,11 +148,28 @@ class WorkDir:
     def folder(self) -> Iterator[Path]:
         """A new directory for one bundle, removed with all it holds."""
         path = self.path / f"job-{next(self._numbers)}"
-        path.mkdir(mode=0o700)
+        try:
+            path.mkdir(mode=0o700)
+        except FileNotFoundError:  # somebody has tidied up
+            self._make_again()
+            path.mkdir(mode=0o700)
         try:
             yield path
         finally:
             shutil.rmtree(path, ignore_errors=True)
+
+    def _make_again(self) -> None:
+        try:
+            _base(self.path.parent)
+        except ConfigError as error:
+            raise OSError(errno.EACCES, str(error)) from None
+        self.path.mkdir(mode=0o700, exist_ok=True)
+
+    def touch(self) -> None:
+        """Shows everybody who removes what is old that the directory is in use."""
+        for path in (self.path, _lock_of(self.path)):
+            with contextlib.suppress(OSError):
+                os.utime(path)
 
     def close(self) -> None:
         gone = _removed(self.path)
