@@ -984,6 +984,7 @@ func TestProbeFlags(t *testing.T) {
 			t.Errorf("%s: %v, want %q", name, err, c.want)
 		}
 	}
+	t.Setenv(probeSecretEnv, "") // whichever case came last
 	// A certificate that does not cover the probe hosts: no page could load the probe.
 	cert, key := writeCertificate(t, dir, "www.nunchi.test")
 	f, _ := parseServe(append([]string{"-listen", "127.0.0.1:0", "-data", filepath.Join(dir, "data"), "-tls-cert", cert, "-tls-key", key}, dnsFlags...))
