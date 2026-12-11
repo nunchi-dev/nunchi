@@ -72,7 +72,6 @@ func (s *Service) SweepRetention(ctx context.Context) (int, error) {
 		}
 	}
 	for _, b := range buckets {
-		before := failures
 		for _, sid := range b.SIDs {
 			if ctx.Err() != nil {
 				return deleted, errors.Join(append(errs, ctx.Err())...)
@@ -85,7 +84,9 @@ func (s *Service) SweepRetention(ctx context.Context) (int, error) {
 				failed(fmt.Errorf("session %s: %w", sid, err))
 			}
 		}
-		if failures == before && b.Hour.Add(time.Hour).Compare(now) <= 0 {
+		// The next sweep begins after the last hour that is finished, so once a session failed no
+		// hour is: it may still be filed in its own.
+		if failures == 0 && b.Hour.Add(time.Hour).Compare(now) <= 0 {
 			if err := s.st.FinishRetentionHour(ctx, b.Hour); err != nil {
 				failed(err)
 			}

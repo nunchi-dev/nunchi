@@ -147,6 +147,52 @@ func (b *stubbornBackend) Del(ctx context.Context, keys ...string) error {
 	return b.Backend.Del(ctx, keys...)
 }
 
+// forgetfulBackend cannot read when the retention of one session ends.
+type forgetfulBackend struct {
+	store.Backend
+	sid string
+}
+
+func (b *forgetfulBackend) Get(ctx context.Context, key string) ([]byte, bool, error) {
+	if b.sid != "" && strings.Contains(key, b.sid) && strings.HasSuffix(key, ":retain") {
+		return nil, false, errors.New("test: the backend failed")
+	}
+	return b.Backend.Get(ctx, key)
+}
+
+// A session whose sweep fails before its deletion begins stays in the hour that it is filed in. The
+// hours after it, which were swept, do not take the sweep past it.
+func TestTheSweepComesBackToAFailure(t *testing.T) {
+	ctx := context.Background()
+	h := demoHarness(t)
+	forgetful := &forgetfulBackend{Backend: store.NewMemoryBackend(func() time.Time { return h.now })}
+	h.over(forgetful)
+	failed := h.visitBrowser(1)
+	h.now = h.now.Add(90 * time.Minute)
+	later := h.visitBrowser(2)
+	h.now = h.now.Add(4 * time.Hour) // the hours of both are over
+	forgetful.sid = failed
+	if n, err := h.svc.SweepRetention(ctx); n != 1 || err == nil {
+		t.Errorf("the sweep deleted %d, %v", n, err)
+	}
+	if _, ok, _ := h.st.Session(ctx, later); ok {
+		t.Error("the session without a failure is still there")
+	}
+	forgetful.sid = ""
+	if n, err := h.svc.SweepRetention(ctx); n != 1 || err != nil {
+		t.Errorf("the next one deleted %d, %v", n, err)
+	}
+	if _, kept, _ := h.st.RetainUntil(ctx, failed); kept {
+		t.Error("the session that failed is kept")
+	}
+	if n, err := h.svc.SweepRetention(ctx); n != 0 || err != nil { // a deletion files it once more
+		t.Errorf("the one after that deleted %d, %v", n, err)
+	}
+	if buckets, err := h.st.DueRetentions(ctx); err != nil || len(buckets) != 0 {
+		t.Errorf("left to sweep: %+v, %v", buckets, err)
+	}
+}
+
 // One session that cannot be deleted does not keep the others: the sweep goes on, and deletes it
 // later.
 func TestTheSweepGoesOnAfterAFailure(t *testing.T) {
