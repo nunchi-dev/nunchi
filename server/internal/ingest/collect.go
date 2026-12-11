@@ -180,6 +180,9 @@ func (s *Service) handleCollect(w http.ResponseWriter, r *http.Request) {
 		s.respondErr(w, r, err)
 		return
 	}
+	if !replay {
+		s.steer(ctx, p.SID)
+	}
 	writeJSON(w, http.StatusOK, CollectResponse{Status: "stored", PayloadID: p.PayloadID, Segment: n, Nonce: next})
 }
 

@@ -46,6 +46,10 @@ const (
 	// noteRoomUsed holds what the session's payloads take of its room (sessionRoom, JSON), for
 	// POST /plan, which reads no segment: a client decides how large their records are.
 	noteRoomUsed = "room"
+	// noteKept marks a session whose probe observations count in Rates.KeptPerPrefix: those that
+	// it had when its visitor opted in, and each one since. It stays when the visitor opts out, so
+	// that none counts twice.
+	noteKept = "kept"
 )
 
 // sessionRoom is the value of noteRoomUsed.
@@ -191,6 +195,7 @@ func (s *Service) handleSession(w http.ResponseWriter, r *http.Request) {
 		s.respondErr(w, r, err)
 		return
 	}
+	s.steer(ctx, sid)
 	writeJSON(w, http.StatusOK, SessionResponse{
 		SID: sid, Nonce: nonce, RegistryVersion: contract.RegistryVersion,
 		NonceExpiresAt: formatTime(s.now().Add(s.st.Options().NonceTTL)), Replaced: replaced,
@@ -389,13 +394,11 @@ func (s *Service) sessionFull(ctx context.Context, sid string) (bool, error) {
 	if out, err := s.outOfRoom(ctx, sid); err != nil || out {
 		return out, err
 	}
-	connID, ok := store.ConnIDFrom(ctx)
-	if !ok {
+	if _, ok := store.ConnIDFrom(ctx); !ok {
 		return false, nil
 	}
-	s.boundMu.Lock()
-	bound := s.bound[connID][sid]
-	s.boundMu.Unlock()
+	bound := false
+	s.ofConn(ctx, sid, func(b *binding) { bound = b.bound })
 	if bound {
 		return false, nil
 	}

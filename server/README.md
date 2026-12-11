@@ -76,6 +76,7 @@ session ([capture server API](../docs/specs/server-api.md#nonces)) and what boun
 | HTTP/3 requests | as over TCP: 100 at a time on a connection, 64 KiB of header in 10 s, 60 s each, 256 KiB unread; a connection ends after 30 s without one; no 0-RTT | |
 | `/cp/` and the resolver probe's resource | 60,000 requests a minute from a network, 4 KiB each of the 64 MiB that its requests hold at once | 429 |
 | Observations that are stored | of the sessions that a network started: 30,000 a minute, 128 MiB an hour | refused, and counted in the bundle's `network/dropped.json` |
+| Observations that are kept for 30 days | of those sessions whose visitors opted in: 128 MiB in 30 days | the opt-in is refused: 429 |
 | Captures of QUIC connections | with those of a network over TCP: 256 MiB an hour, of which a first flight takes eight times its size, since the memory of the store keeps it | not stored; the connection says so |
 | First flights that wait for a connection | 64 of a network, 2,048 in all, about 35 KB each | evicted: the connection has no capture |
 | Files of `-site` | a request of the API's 12,000 a minute; read at start, 128 MiB in all | 429 |

@@ -36,8 +36,9 @@ const probeSecretEnv = "NUNCHI_PROBE_SECRET"
 const (
 	// instanceName labels what the probes of this process record.
 	instanceName = "server"
-	// altSvcMaxAge is how long a browser remembers that the server speaks HTTP/3: a visit's hour.
-	altSvcMaxAge = time.Hour
+	// altSvcMaxAge is how long a browser remembers that the server speaks HTTP/3: about a visit.
+	// A later one needs a connection over TCP first (ingest, http3.go).
+	altSvcMaxAge = 10 * time.Minute
 	// maxICEAddrs is how many URLs an entry of a plan's iceServers may have.
 	maxICEAddrs = 8
 )
@@ -63,7 +64,7 @@ func (f *probeFlags) register(fs *flag.FlagSet) {
 	fs.StringVar(&f.dnsStatic, "dns-static", "", "comma-separated name=address records of the zone besides the probe names (@ is the zone itself); @ and ns1 are -dns-a unless given")
 	fs.IntVar(&f.dnsFetchPort, "dns-fetch-port", 0, "port that browsers reach the TLS listener at, for the URL of the resolver probe (default: the port of -listen)")
 	fs.StringVar(&f.cssCatalog, "css-catalog", "", "comma-separated catalogs of the CSS-only probes (packages/css-probes/generated); empty disables. The newest version goes into plans")
-	fs.StringVar(&f.h3Listen, "h3-listen", "", "UDP address of HTTP/3 with QUIC Initial capture, e.g. :443; empty disables. Answers over TLS then offer it (Alt-Svc)")
+	fs.StringVar(&f.h3Listen, "h3-listen", "", "UDP address of HTTP/3 with QUIC Initial capture, e.g. :443; empty disables. Answers to a session that has a connection over TCP then offer it (Alt-Svc)")
 	fs.IntVar(&f.h3PublicPort, "h3-public-port", 0, "UDP port that browsers reach -h3-listen at (default: its own)")
 }
 
@@ -398,20 +399,23 @@ func (p *probes) register(mux *http.ServeMux, svc *ingest.Service) http.Handler 
 				p.fetch.ServeHTTP(w, r)
 				return
 			}
-			// The server name of a connection to a probe host holds a page nonce, which captures
-			// keep. A browser may send the requests of another host on it, since the certificate
-			// covers both (RFC 9113, section 9.1.1); they would bind it to a session and put that
-			// name into its bundle. The browser sends them again on another connection.
+			// Nothing of a connection to a probe host is recorded (unrecorded), so it is no use to
+			// a session. A browser may send the requests of another host on it, since the certificate
+			// covers both (RFC 9113, section 9.1.1), and sends them again on another connection.
 			if r.TLS != nil && p.dns.IsProbeHost(r.TLS.ServerName) {
 				http.Error(w, "this connection is for the resolver probe", http.StatusMisdirectedRequest)
 				return
 			}
 		}
-		if p.altSvc != "" && r.TLS != nil && r.ProtoMajor < 3 {
-			w.Header().Set("Alt-Svc", p.altSvc)
-		}
 		mux.ServeHTTP(w, r)
 	})
+}
+
+// unrecorded reports whether nothing of a connection with a server name is recorded. That of a
+// connection to a probe host names a page nonce, so it belongs to a visit, which it is never bound
+// to: nothing would delete its record with the visit, or put it into a bundle.
+func (p *probes) unrecorded(serverName string) bool {
+	return p.dns != nil && p.dns.IsProbeHost(serverName)
 }
 
 func hostOnly(hostport string) string {
@@ -430,7 +434,7 @@ func (p *probes) openHTTP3(rec store.Recorder, tlsCfg *tls.Config, handler http.
 	var err error
 	p.h3, err = quiccap.New(quiccap.Config{
 		Instance: instanceName, RequireRetry: true, MaxFlows: maxFlows, MaxPinned: maxFlows / 4, Logger: p.log,
-		Admit: svc.AdmitConn, OnClose: svc.ForgetConn,
+		Admit: svc.AdmitConn, OnClose: svc.ForgetConn, Unrecorded: p.unrecorded,
 		AdmitCapture: func(ctx context.Context, connID, remote string, n int) bool {
 			return svc.AdmitCapture(ctx, connID, remote, flightWeight*n)
 		},

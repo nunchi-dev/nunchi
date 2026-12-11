@@ -67,11 +67,12 @@ func (s *Service) handlePlan(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	plan := s.decide(req.EnvDigest, req.ConsentLevel, state, known && !fullRun, s.probing(issued))
-	if err := s.addProbes(&plan, req.Nonce, issued); err != nil {
+	if err := s.addProbes(&plan, req.Nonce, issued, req.ConsentLevel, state); err != nil {
 		s.respondErr(w, r, err)
 		return
 	}
 	s.bindLive(ctx, req.SID)
+	s.steer(ctx, req.SID)
 	writeJSON(w, http.StatusOK, plan)
 }
 

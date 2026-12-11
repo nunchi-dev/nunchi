@@ -82,6 +82,55 @@ func TestPlansCarryProbeParameters(t *testing.T) {
 	}
 }
 
+// A plan carries the parameters of a probe only for a visitor who consented to the tier of its
+// signal: the resolver probe is of T0, the others are of T1. One who consents later gets them then,
+// once.
+func TestProbeParametersFollowTheConsent(t *testing.T) {
+	h := newHarness(t, func(c *Config) { c.Probes = testProbes })
+	sess := h.session()
+	plan := func(consent string) contract.CollectionPlan {
+		t.Helper()
+		var req map[string]any
+		if err := json.Unmarshal(planRequest(t, sess.SID, h.nonce(sess.SID), "", exampleEnv), &req); err != nil {
+			t.Fatal(err)
+		}
+		req["consentLevel"] = consent
+		body, _ := json.Marshal(req)
+		r := h.do(http.MethodPost, "/plan", body, nil)
+		var p contract.CollectionPlan
+		if r.status != http.StatusOK {
+			t.Fatalf("POST /plan = %d %s", r.status, r.body)
+		}
+		r.decode(t, &p)
+		if p.Probes == nil {
+			p.Probes = &contract.ProbeParameters{}
+		}
+		return p
+	}
+	deliver := func(n int, signals ...string) {
+		t.Helper()
+		if status, _, answer := h.collect(payload(sess.SID, h.nonce(sess.SID), payloadOpts{payloadID: uuid(n), signals: signals}), nil); status != http.StatusOK {
+			t.Fatalf("POST /collect = %d %s", status, answer)
+		}
+	}
+	if p := plan("T0"); p.Mode != "full" || p.Probes.CSSProbeStylesheetURL != "" || len(p.Probes.ICEServers) != 0 || p.Probes.ResolverProbeURL == "" {
+		t.Errorf("T0: %s plan, %+v", p.Mode, p.Probes)
+	}
+	deliver(1)
+	if p := plan("T0"); p.Mode == "full" || p.Probes.CSSProbeStylesheetURL != "" || p.Probes.ResolverProbeURL != "" {
+		t.Errorf("T0 again: %s plan, %+v", p.Mode, p.Probes)
+	}
+	for _, consent := range []string{"T1", "T2"} {
+		if p := plan(consent); p.Mode != "delta" || p.Probes.CSSProbeStylesheetURL == "" || len(p.Probes.ICEServers) == 0 {
+			t.Errorf("%s after T0: %s plan, %+v", consent, p.Mode, p.Probes)
+		}
+	}
+	deliver(2, "env.navigator")
+	if p := plan("T1"); p.Mode != "delta" || p.Probes.CSSProbeStylesheetURL != "" || p.Probes.ResolverProbeURL != "" {
+		t.Errorf("T1 again: %s plan, %+v", p.Mode, p.Probes)
+	}
+}
+
 // Each probe can run without the others, and a plan mentions none that does not run.
 func TestPlansWithoutProbes(t *testing.T) {
 	for name, probes := range map[string]Probes{

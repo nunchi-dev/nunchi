@@ -99,7 +99,7 @@ func (s *Service) demo(next func(http.ResponseWriter, *http.Request, string)) ht
 				return
 			}
 		}
-		s.counted(w, mayEndConn(w, r), s.adminErr, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		s.counted(w, withAnswer(w, r), s.adminErr, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			sid, _, err := s.sessionFromCookie(r)
 			if err != nil {
 				s.adminErr(w, r, err)
@@ -151,6 +151,11 @@ func (s *Service) handleReport(w http.ResponseWriter, r *http.Request, sid strin
 		return
 	}
 	defer turn.leave()
+	if s.steer(ctx, sid) && s.resealSoon(ctx, resealConn, sid, false) { // the report shows what it does
+		if _, err := s.RebuildBundle(ctx, sid); err != nil {
+			s.log.Error("rebuild bundle", "sid", sid, "err", err)
+		}
+	}
 	_, vid, _ := requestVisitor(r)
 	report, found, err := s.buildReport(ctx, sid, vid)
 	if err == nil && !found {
@@ -186,6 +191,7 @@ func readDemoBody(r *http.Request, v any) error {
 }
 
 func (s *Service) handleContribution(w http.ResponseWriter, r *http.Request, sid string) {
+	s.steer(r.Context(), sid)
 	ctx := context.WithoutCancel(r.Context()) // a choice made takes effect although the page is left
 	var body struct {
 		Contribute *bool `json:"contribute"`
@@ -222,6 +228,16 @@ func (s *Service) handleContribution(w http.ResponseWriter, r *http.Request, sid
 	}
 	defer turn.leave()
 	ctx = context.WithoutCancel(tctx)
+	// The probe observations of a session that is contributed stay in the store's memory for a
+	// month, so a network keeps only so much of them.
+	if room, err := s.keepObserved(ctx, sid); err != nil {
+		s.adminErr(w, r, err)
+		return
+	} else if !room {
+		w.Header().Set("Retry-After", retryAfter(s.windowLeft(s.cfg.RetentionContributed)))
+		writeProblem(w, http.StatusTooManyRequests, "rate-limited", "this network contributes as much as it may")
+		return
+	}
 	if !hasVisitor {
 		if token, err = newVisitorToken(); err != nil {
 			s.adminErr(w, r, err)
@@ -595,8 +611,9 @@ func (s *Service) setContribution(ctx context.Context, sid string, contributes b
 func (s *Service) handleDeleteReport(w http.ResponseWriter, r *http.Request, sid string) {
 	ctx := context.WithoutCancel(r.Context()) // the deletion completes although the page is left
 	// The captures of the connection go with the session that it is bound to, so nothing could
-	// show the next visit's network on it.
+	// show the next visit's network on it. That visit needs one over TCP.
 	endConn(ctx)
+	s.forgetHTTP3(ctx)
 	_, vid, hasVisitor := requestVisitor(r)
 	defer s.choices.optOut(sid, vid)() // a deletion overrides every opt-in of the visitor, too
 	ctx, turn, err := s.turn(ctx, true)
@@ -745,6 +762,7 @@ func digestOf(v string) string {
 
 func (s *Service) handleCreateRevisit(w http.ResponseWriter, r *http.Request, sid string) {
 	ctx := r.Context()
+	s.steer(ctx, sid)
 	if sid == "" {
 		s.adminErr(w, r, errNoSession)
 		return
@@ -803,6 +821,7 @@ func (s *Service) handleCreateRevisit(w http.ResponseWriter, r *http.Request, si
 
 func (s *Service) handleRevisitResult(w http.ResponseWriter, r *http.Request, sid string) {
 	ctx := r.Context()
+	s.steer(ctx, sid)
 	if sid == "" {
 		s.adminErr(w, r, errNoSession)
 		return

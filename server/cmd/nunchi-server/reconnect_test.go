@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/cookiejar"
+	"slices"
 	"testing"
 	"time"
 
@@ -42,6 +43,17 @@ func (s *testServer) visitorOver(proto string, tr http.RoundTripper, jar http.Co
 		b.udp = c
 	}
 	return b
+}
+
+// enter starts or resumes b's session. Over HTTP/3 the session has a connection over TCP first,
+// without which every answer ends its connection.
+func (b *browser) enter(proto string) ingest.SessionResponse {
+	b.t.Helper()
+	if proto == "HTTP/3.0" {
+		tcp := b.s.visitorOver("HTTP/2.0", protocols["HTTP/2.0"](b.t), b.tcp.Jar)
+		tcp.session(tcp.tcp)
+	}
+	return b.session(b.tcp)
 }
 
 // network returns the network layer of the report of b's session, nil while there is none.
@@ -93,7 +105,7 @@ func TestDeletionEndsItsConnection(t *testing.T) {
 			s.t = t
 			jar, _ := cookiejar.New(nil)
 			b := s.visitorOver(proto, transport(t), jar)
-			first := b.session(b.tcp)
+			first := b.enter(proto)
 			if b.network() == nil {
 				t.Fatal("the first visit has no network layer")
 			}
@@ -105,7 +117,7 @@ func TestDeletionEndsItsConnection(t *testing.T) {
 			if v := a.header.Get("Connection"); v != "" && proto != "HTTP/1.1" {
 				t.Errorf("a %s answer has the header Connection: %s", proto, v)
 			}
-			second := b.session(b.tcp)
+			second := b.enter(proto)
 			if second.SID == first.SID {
 				t.Fatal("the deleted session goes on")
 			}
@@ -113,7 +125,7 @@ func TestDeletionEndsItsConnection(t *testing.T) {
 				t.Error("the second visit has no network layer")
 			}
 			ids := bound(t, &s, second.SID)
-			if len(ids) != 1 || ids[0] == old || ids[0] != b.connection() {
+			if slices.Contains(ids, old) || !slices.Contains(ids, b.connection()) {
 				t.Errorf("the second visit has the connections %v; the first came on %s, and this is %s", ids, old, b.connection())
 			}
 			if _, ok, err := s.store.ConnRecord(context.Background(), old); err != nil || ok {
@@ -140,11 +152,11 @@ func TestConnectionWhoseRecordIsGone(t *testing.T) {
 				two, _ := cookiejar.New(nil)
 				tr := transport(t)
 				alice, elsewhere, bob := s.visitorOver(proto, tr, one), s.visitorOver(proto, transport(t), one), s.visitorOver(proto, tr, two)
-				alice.session(alice.tcp)
+				alice.enter(proto)
 				old := alice.connection()
 				var sess ingest.SessionResponse
 				if shared {
-					sess = bob.session(bob.tcp)
+					sess = bob.enter(proto)
 				}
 				if bob.connection() != old {
 					t.Fatal("the two visitors do not share a connection")
@@ -154,7 +166,7 @@ func TestConnectionWhoseRecordIsGone(t *testing.T) {
 				}
 				if shared {
 					bob.session(bob.tcp)
-					if ids := bound(t, &s, sess.SID); len(ids) != 1 || ids[0] != old || bob.connection() != old {
+					if ids := bound(t, &s, sess.SID); !slices.Contains(ids, old) || bob.connection() != old {
 						t.Errorf("the connection of a visit that goes on was ended: it has %v, not %s, and this is %s", ids, old, bob.connection())
 					}
 					return

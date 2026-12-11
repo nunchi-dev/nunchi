@@ -28,6 +28,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"net/url"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -35,6 +36,7 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"unicode"
 
 	"github.com/redis/go-redis/v9"
 
@@ -213,9 +215,13 @@ func run(ctx context.Context, f *serveFlags, log *slog.Logger, ready func(*insta
 	if err != nil {
 		return err
 	}
+	origins, err := parseOrigins(f.allowedOrigins)
+	if err != nil {
+		return err
+	}
 	var static *site
 	if f.site != "" {
-		if f.allowedOrigins == "" {
+		if len(origins) == 0 {
 			return errors.New("-site needs -allowed-origins with the origin that the site is reached at, such as https://demo.example: the API refuses the choices and deletions of any other page")
 		}
 		if static, err = loadSite(f.site); err != nil {
@@ -226,6 +232,9 @@ func run(ctx context.Context, f *serveFlags, log *slog.Logger, ready func(*insta
 	tlsCfg, err := loadTLS(*f)
 	if err != nil {
 		return err
+	}
+	if f.tlsCert == "" && f.probes.probeHostPattern() != "" {
+		log.Warn("browsers do not load the resolver probe from a certificate that the server made itself: give it one in -tls-cert")
 	}
 
 	var ipIntel *ipintel.Resolver
@@ -268,9 +277,7 @@ func run(ctx context.Context, f *serveFlags, log *slog.Logger, ready func(*insta
 		Origin: f.origin, Server: contract.Build{Version: version, BuildHash: buildHash},
 		ReplayMode: f.replay, IndexDir: filepath.Join(f.data, "bundles"), Logger: log,
 	}
-	if f.allowedOrigins != "" {
-		cfg.AllowedOrigins = strings.Split(f.allowedOrigins, ",")
-	}
+	cfg.AllowedOrigins = origins
 	switch f.cookieSameSite {
 	case "lax":
 		cfg.CookieSameSite = http.SameSiteLaxMode
@@ -282,7 +289,7 @@ func run(ctx context.Context, f *serveFlags, log *slog.Logger, ready func(*insta
 		return fmt.Errorf("-cookie-samesite must be lax, strict or none, not %q", f.cookieSameSite)
 	}
 	cfg.AnomaliesScope = f.anomaliesScope
-	cfg.Probes = prb.params
+	cfg.Probes, cfg.AltSvc = prb.params, prb.altSvc
 	if f.rates != nil {
 		cfg.Rates = *f.rates
 	}
@@ -329,7 +336,7 @@ func run(ctx context.Context, f *serveFlags, log *slog.Logger, ready func(*insta
 		return err
 	}
 	fcfg := front.Config{TLSConfig: tlsCfg, Handler: handler, Recorder: st, OnOpen: svc.TrackConn, OnClose: svc.ForgetConn,
-		Admit: svc.AdmitConn, AdmitCapture: svc.AdmitCapture, Logger: log}
+		Admit: svc.AdmitConn, AdmitCapture: svc.AdmitCapture, Unrecorded: prb.unrecorded, Logger: log}
 	if ipIntel != nil {
 		fcfg.IPIntel = ipIntel
 	}
@@ -394,6 +401,30 @@ func run(ctx context.Context, f *serveFlags, log *slog.Logger, ready func(*insta
 	}
 	// The probes write what they still hold to the store, which closes after them.
 	return errors.Join(err, parts.wait(sctx))
+}
+
+// parseOrigins reads -allowed-origins. The list is compared with the Origin header that browsers
+// send, as it is, so an entry that no browser sends stops the server at start.
+func parseOrigins(list string) ([]string, error) {
+	origins := splitList(list)
+	for _, o := range origins {
+		u, err := url.Parse(o)
+		if err != nil || u.Scheme == "" || u.Hostname() == "" {
+			return nil, fmt.Errorf("-allowed-origins: %q is no origin, such as https://demo.example or https://demo.example:8443", o)
+		}
+		host := u.Host
+		if port := u.Port(); port == "" || u.Scheme == "https" && port == "443" || u.Scheme == "http" && port == "80" {
+			host = strings.TrimSuffix(strings.TrimSuffix(host, port), ":")
+		}
+		if want := strings.ToLower(u.Scheme + "://" + host); o != want || !isASCII(o) {
+			return nil, fmt.Errorf("-allowed-origins: no browser sends the origin %q; the nearest one is %q", o, want)
+		}
+	}
+	return origins, nil
+}
+
+func isASCII(s string) bool {
+	return !strings.ContainsFunc(s, func(r rune) bool { return r > unicode.MaxASCII })
 }
 
 // listeners are the TCP sockets of the server.

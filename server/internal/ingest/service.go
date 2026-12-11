@@ -100,10 +100,16 @@ type Rates struct {
 	ProbeRequestsPerPrefix int
 	ObservationsPerPrefix  int
 	ObservedPerPrefix      int64
+	// KeptPerPrefix bounds the bytes of the probe observations that the sessions of a client
+	// prefix keep once their visitors opt in, per RetentionContributed: the store holds these in
+	// memory for all of that time.
+	KeptPerPrefix int64
 	// The connections of a client prefix: that are open at once in this process, that it opens in
-	// a minute (AdmitConn), and the bytes of their captures per StoredWindow (AdmitCapture).
-	// Visits must reach SessionPerPrefix first, also when all of a minute's come at once. A visit
-	// has at most two connections, which end 30 s after it (front).
+	// a minute (AdmitConn), and the bytes of their captures per StoredWindow (AdmitCapture). A
+	// visit has at most two over TCP, which end 30 s after it (front), so visits reach
+	// SessionPerPrefix first, also when all of a minute's come at once. With HTTP/3 and the resolver
+	// probe it has up to four, and the visits of one moment reach ConnsPerPrefix first
+	// (docs/specs/server-api.md, "Rates").
 	ConnsPerPrefix    int
 	NewConnsPerPrefix int
 	CapturedPerPrefix int64
@@ -127,7 +133,7 @@ func DefaultRates() Rates {
 		Window: time.Minute, PlanPerSession: 10, PayloadPerSession: 20, BlobPerSession: 128,
 		SessionPerPrefix: 600, PlanPerPrefix: 1200, PayloadPerPrefix: 2400,
 		RequestsPerPrefix: 12_000, HeldPerPrefix: 64 * mib, TimePerPrefix: 30 * time.Second,
-		ProbeRequestsPerPrefix: 60_000, ObservationsPerPrefix: 30_000, ObservedPerPrefix: 128 * mib,
+		ProbeRequestsPerPrefix: 60_000, ObservationsPerPrefix: 30_000, ObservedPerPrefix: 128 * mib, KeptPerPrefix: 128 * mib,
 		ConnsPerPrefix: 1536, NewConnsPerPrefix: 2400, CapturedPerPrefix: 256 * mib,
 		StoredPerPrefix: 1024 * mib, StoredWindow: time.Hour,
 		ReportPerSession: 120, DemoPerSession: 30, SessionPerSession: 30,
@@ -152,6 +158,8 @@ type Config struct {
 	BlobGrace time.Duration
 	// Probes gives the parameters of the active probes that the server runs, which its plans carry.
 	Probes Probes
+	// AltSvc is the Alt-Svc header that offers HTTP/3, of a server that speaks it (http3.go).
+	AltSvc string
 	// Server identifies this build in manifests.
 	Server contract.Build
 	// Signer signs bundle Merkle roots; nil leaves bundles unsigned.
@@ -206,7 +214,7 @@ type Service struct {
 	rebuildMu sync.Mutex
 	rebuilds  map[string]*rebuildLock
 	boundMu   sync.Mutex
-	bound     map[string]map[string]bool // connID → sids already bound
+	bound     map[string]map[string]binding // connID → sid
 	// reserved is the room that payloads on their way take in their sessions (reserveRoom).
 	roomMu   sync.Mutex
 	reserved map[string]roomUse
@@ -285,7 +293,7 @@ func New(cfg Config, st *store.Store) (*Service, error) {
 	s := &Service{
 		cfg: cfg, st: st, v: v, log: cfg.Logger, registry: map[string]contract.SignalMeta{},
 		parsing: newGate(parsedValues), networks: newNetworks(cfg.Rates),
-		rebuilds: map[string]*rebuildLock{}, bound: map[string]map[string]bool{}, reserved: map[string]roomUse{},
+		rebuilds: map[string]*rebuildLock{}, bound: map[string]map[string]binding{}, reserved: map[string]roomUse{},
 		derivedCache: boundedCache[ConnDerived]{max: maxDerivedBytes}, views: viewCache{max: maxViewBytes},
 	}
 	st.LimitObservations(s.admitObservation)
@@ -355,7 +363,7 @@ func (s *Service) cors(next http.Handler) http.Handler {
 			}
 		}
 		w.Header().Set("Cache-Control", "no-store")
-		next.ServeHTTP(w, mayEndConn(w, r))
+		next.ServeHTTP(w, withAnswer(w, r))
 	})
 }
 
@@ -481,9 +489,12 @@ func (s *Service) chargeStored(ctx context.Context, r *http.Request, n int64) er
 }
 
 // storedWindowLeft is how long the current window of the storage budgets still runs.
-func (s *Service) storedWindowLeft() time.Duration {
-	now, window := s.now(), int64(s.cfg.Rates.StoredWindow)
-	return time.Unix(0, (now.UnixNano()/window+1)*window).Sub(now) // the store's window slots
+func (s *Service) storedWindowLeft() time.Duration { return s.windowLeft(s.cfg.Rates.StoredWindow) }
+
+// windowLeft is how long the current one of the store's windows of a length still runs.
+func (s *Service) windowLeft(window time.Duration) time.Duration {
+	now := s.now()
+	return time.Unix(0, (now.UnixNano()/int64(window)+1)*int64(window)).Sub(now)
 }
 
 // budgetWait is how long the storage budget of the network that started a session stays spent,
@@ -553,9 +564,8 @@ func (s *Service) bindConn(ctx context.Context, sid string) bool {
 	if !ok || sid == "" {
 		return false
 	}
-	s.boundMu.Lock()
-	done := s.bound[connID][sid]
-	s.boundMu.Unlock()
+	done := false
+	s.ofConn(ctx, sid, func(b *binding) { done = b.bound })
 	if done {
 		return false
 	}
@@ -579,15 +589,33 @@ func (s *Service) bindConn(ctx context.Context, sid string) bool {
 		s.log.Warn("bind connection", "conn", connID, "err", err)
 		return false
 	}
+	s.ofConn(ctx, sid, func(b *binding) { b.bound = true })
+	return true
+}
+
+// binding is what is remembered of a session at an open connection: whether the connection is
+// bound to it, and whether it is known to have a connection over TCP.
+type binding struct{ bound, tcp bool }
+
+// ofConn has do read, and change, what is remembered of a session at the connection of a request,
+// if anything is.
+func (s *Service) ofConn(ctx context.Context, sid string, do func(*binding)) {
+	connID, _ := store.ConnIDFrom(ctx)
 	s.boundMu.Lock()
 	defer s.boundMu.Unlock()
-	if bound := s.bound[connID]; bound != nil {
-		if len(bound) >= maxTrackedSessions {
-			clear(bound) // binding again is harmless
-		}
-		bound[sid] = true
+	sessions := s.bound[connID]
+	if sessions == nil {
+		return
 	}
-	return true
+	was := sessions[sid]
+	b := was
+	if do(&b); b == was {
+		return
+	}
+	if _, ok := sessions[sid]; !ok && len(sessions) >= maxTrackedSessions {
+		clear(sessions) // binding again is harmless
+	}
+	sessions[sid] = b
 }
 
 // bindLive is bindConn for a request that does not hold the session lock: it takes the lock and
@@ -604,26 +632,6 @@ func (s *Service) bindLive(ctx context.Context, sid string) {
 	}
 }
 
-type endConnKey struct{}
-
-// mayEndConn returns a request for a handler that answers on w, which may end the connection
-// with endConn.
-func mayEndConn(w http.ResponseWriter, r *http.Request) *http.Request {
-	return r.WithContext(context.WithValue(r.Context(), endConnKey{}, w.Header()))
-}
-
-// endConn has the connection of a request end with the answer, which is still to be written, so
-// that the client's next request makes a connection of its own: one whose captures can be bound
-// to a session. It is for the goroutine of the handler.
-//
-// The header ends a connection over HTTP/1.1 and, as a GOAWAY, one over HTTP/2 (net/http) and
-// HTTP/3 (quiccap).
-func endConn(ctx context.Context) {
-	if h, ok := ctx.Value(endConnKey{}).(http.Header); ok {
-		h.Set("Connection", "close")
-	}
-}
-
 // maxTrackedSessions bounds the sessions that are remembered for one open connection.
 const maxTrackedSessions = 256
 
@@ -634,7 +642,7 @@ func (s *Service) TrackConn(connID string) {
 	s.boundMu.Lock()
 	defer s.boundMu.Unlock()
 	if s.bound[connID] == nil {
-		s.bound[connID] = map[string]bool{}
+		s.bound[connID] = map[string]binding{}
 	}
 }
 

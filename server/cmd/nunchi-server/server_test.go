@@ -17,6 +17,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -504,7 +505,9 @@ func TestProbeEvidenceGoesWithItsSession(t *testing.T) {
 			if quic != 1 {
 				t.Fatalf("%d QUIC connections", quic)
 			}
-			left := func() []string { return keysOf(mr, names...) }
+			left := func() []string { // what any key holds counts too
+				return append(keysOf(mr, names...), holding(mr, sess.Nonce, strings.ReplaceAll(sess.Nonce, "_", "-"))...)
+			}
 			if len(left()) < 10 {
 				t.Fatalf("the session has the keys %v", left())
 			}
@@ -522,7 +525,8 @@ func TestProbeEvidenceGoesWithItsSession(t *testing.T) {
 			if how == "expired" { // the sweep may still be at it
 				eventually(t, "all of the session is gone", func() bool { return len(left()) == 0 })
 			}
-			if keys := left(); len(keys) != 0 {
+			// The connections too: that to the probe host was no other's.
+			if keys := append(left(), keysOf(mr, "nunchi:conn:")...); len(keys) != 0 {
 				t.Errorf("left of the session: %v", keys)
 			}
 			if _, ok, _ := s.svc.Manifest(context.Background(), sess.SID); ok {
@@ -554,11 +558,47 @@ func keysOf(mr *miniredis.Miniredis, names ...string) (out []string) {
 	return out
 }
 
-// A deletion while the probes of the session fire: whatever the order, nothing stays.
+// holding returns the keys of a store whose values hold any of texts.
+func holding(mr *miniredis.Miniredis, texts ...string) (out []string) {
+	for _, k := range mr.Keys() {
+		var values []string
+		switch mr.Type(k) {
+		case "string":
+			v, _ := mr.Get(k)
+			values = []string{v}
+		case "list":
+			values, _ = mr.List(k)
+		case "set":
+			values, _ = mr.Members(k)
+		case "hash":
+			fields, _ := mr.HKeys(k)
+			for _, f := range fields {
+				values = append(values, f, mr.HGet(k, f))
+			}
+		}
+		if slices.ContainsFunc(values, func(v string) bool {
+			return slices.ContainsFunc(texts, func(text string) bool { return strings.Contains(v, text) })
+		}) {
+			out = append(out, k)
+		}
+	}
+	return out
+}
+
+// A deletion while the probes of the session fire: whatever the order, nothing stays, also when
+// the network is past its share and what its probes bring is refused.
 func TestDeletionRacesProbes(t *testing.T) {
+	over := ingest.DefaultRates()
+	over.ObservationsPerPrefix = 1
+	for name, rates := range map[string]*ingest.Rates{"stored": nil, "refused": &over} {
+		t.Run(name, func(t *testing.T) { deletionRacesProbes(t, rates) })
+	}
+}
+
+func deletionRacesProbes(t *testing.T, rates *ingest.Rates) {
 	mr := miniredis.RunT(t)
-	s := startServer(t, nil, append(allProbes(), "-redis", "redis://"+mr.Addr()+"/0")...)
-	for i := range 5 {
+	s := startServer(t, rates, append(allProbes(), "-redis", "redis://"+mr.Addr()+"/0")...)
+	for i := range 20 {
 		b := s.browser()
 		sess := b.session(b.tcp)
 		plan := b.plan(b.udp, sess)
@@ -577,7 +617,7 @@ func TestDeletionRacesProbes(t *testing.T) {
 		}
 		wg.Add(1)
 		go func() { defer wg.Done(); _ = s.gather(plan.Probes.ICEServers) }()
-		time.Sleep(time.Duration(i) * 15 * time.Millisecond)
+		time.Sleep(time.Duration(i) * 4 * time.Millisecond)
 		if a := b.call(b.tcp, http.MethodDelete, "/v1/report", nil); a.status != http.StatusOK {
 			t.Fatalf("DELETE /v1/report = %d %s", a.status, a.body)
 		}
@@ -600,7 +640,7 @@ func TestHTTP3GoesThroughTheGates(t *testing.T) {
 		}
 		a = b.call(b.udp, http.MethodPost, "/session", nil)
 		if a.status != http.StatusOK || a.header.Get("Access-Control-Allow-Origin") != pageOrigin ||
-			!strings.Contains(a.header.Get("Set-Cookie"), "HttpOnly") || !strings.Contains(a.header.Get("Set-Cookie"), "Secure") || a.header.Get("Alt-Svc") != "" {
+			!strings.Contains(a.header.Get("Set-Cookie"), "HttpOnly") || !strings.Contains(a.header.Get("Set-Cookie"), "Secure") || a.header.Get("Alt-Svc") != "clear" {
 			t.Errorf("a session: %d %v", a.status, a.header)
 		}
 		if a := b.call(b.udp, http.MethodDelete, "/v1/report", nil, "Origin", "https://evil.example"); a.status != http.StatusForbidden {
@@ -683,12 +723,14 @@ func TestHTTP3GoesThroughTheGates(t *testing.T) {
 	})
 }
 
-// HTTP/3 is advertised over TLS when it is on, and only then. Nothing is on without its flags.
+// Nothing is on without its flags, and HTTP/3 is not offered.
 func TestProbesAreOffByDefault(t *testing.T) {
 	s := startServer(t, nil)
 	b := s.browser()
-	if a := b.call(b.tcp, http.MethodGet, "/healthz", nil); a.header.Get("Alt-Svc") != "" {
-		t.Errorf("Alt-Svc %q", a.header.Get("Alt-Svc"))
+	for _, a := range []answer{b.call(b.tcp, http.MethodPost, "/session", nil), b.call(b.tcp, http.MethodDelete, "/v1/report", nil)} {
+		if a.header.Get("Alt-Svc") != "" {
+			t.Errorf("Alt-Svc %q", a.header.Get("Alt-Svc"))
+		}
 	}
 	plan := b.plan(b.tcp, b.session(b.tcp))
 	if plan.Probes != nil {
@@ -710,10 +752,10 @@ func TestProbesAreOffByDefault(t *testing.T) {
 
 	s = startServer(t, nil, "-h3-listen", "127.0.0.1:0", "-h3-public-port", "4443", "-listen-plain", "127.0.0.1:0")
 	b = s.browser()
-	if a := b.call(b.tcp, http.MethodGet, "/healthz", nil); a.header.Get("Alt-Svc") != `h3=":4443"; ma=3600` {
+	if a := b.call(b.tcp, http.MethodPost, "/session", nil); a.header.Get("Alt-Svc") != `h3=":4443"; ma=600` {
 		t.Errorf("Alt-Svc %q", a.header.Get("Alt-Svc"))
 	}
-	resp, err := http.Get("http://" + s.listeners.plain.Addr().String() + "/healthz")
+	resp, err := http.Post("http://"+s.listeners.plain.Addr().String()+"/session", "application/json", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
