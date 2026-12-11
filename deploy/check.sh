@@ -1,8 +1,9 @@
 #!/bin/sh
 # Checks, with the real Redis, what the server does about data that is deleted, and that the worker
-# analyses visits, whoever restarts the server. It starts all three in a Compose project of its own,
-# nunchi-check, on a port that is free, so it can run beside the server that README.md starts. When
-# it ends, however it does, nothing is left of the project.
+# analyses visits, whoever restarts the server, and in whatever order Docker starts the three. It
+# starts all three in a Compose project of its own, nunchi-check, on a port that is free, so it can
+# run beside the server that README.md starts. When it ends, however it does, nothing is left of the
+# project.
 #
 #   sh deploy/check.sh
 set -eu
@@ -136,3 +137,18 @@ analyses four "after Compose restarted the server"
 docker restart "$(compose ps -q server)"
 compose up -d --wait server
 analyses five "after Docker restarted the server"
+
+echo "--- a start in no order, as at a boot"
+# A machine that boots, or a Docker that starts again, starts the containers in no order and without
+# depends_on. A server that starts before Redis listens waits for it: one that ended would leave the
+# worker, which starts in the server's network, none to start in.
+docker stop "$(compose ps -q worker)" "$(compose ps -q server)" "$(compose ps -q redis)" >/dev/null
+started() { docker inspect -f '{{.State.StartedAt}}' "$(compose ps -aq server)"; }
+docker start "$(compose ps -aq server)" >/dev/null
+first="$(started)"
+docker start "$(compose ps -aq worker)" >/dev/null
+sleep 3
+docker start "$(compose ps -aq redis)" >/dev/null
+eventually "the server answers once Redis does" visit six GET /healthz
+expect "it waited for Redis, and did not end" "$(started)" "$first"
+analyses six "after Docker started all three in its own order"
