@@ -323,23 +323,72 @@ describe('the CSS probes', () => {
     expect((await promise).cssProbeUrls).toEqual([CSS_URL, hit(1), hit(0)]);
   });
 
-  it('wait for the fonts of the stylesheet, which the browser may not list', async () => {
-    const { scope, links, end } = page();
-    const own = { status: 'loading' };
-    const font = { status: 'loading' };
-    const fonts = new Set([own]);
-    Object.assign(scope.document, { fonts });
-    const { promise, done } = run(scope, { cssProbeStylesheetUrl: CSS }, withMarkup());
-    await turn();
-    links()[0]?.fire('load');
-    fonts.add(font);
-    end(hit(0));
-    await turn(700);
-    expect(done()).toBe(false);
-    // Whatever becomes of the page's own.
-    font.status = 'error';
-    expect((await promise).cssProbeUrls).toEqual([CSS_URL, hit(0)]);
-    expect(own.status).toBe('loading');
+  describe('and the fonts of the stylesheet, which the browser may not list,', () => {
+    /** A page whose own font, which its probe markup inherits, never arrives. */
+    function withFonts() {
+      const frame = new FakeNode('iframe');
+      const at = page(() => [new FakeNode('i'), frame]);
+      const own = () => ({ family: 'Own', status: 'loading' });
+      const fonts = new Set<{ family: string; status: string }>([own()]);
+      const inner = new Set<{ family: string; status: string }>();
+      let styled = false;
+      at.scope.location.origin = new URL(CSS_URL).origin;
+      Object.assign(at.scope.document, { fonts });
+      Object.assign(at.scope, {
+        getComputedStyle: ({ tag }: FakeNode) => ({
+          fontFamily: styled && tag === 'i' ? '"ncf 1"' : 'Own, serif',
+        }),
+      });
+      const document = new FakeNode('html');
+      document.append(new FakeNode('i'));
+      Object.assign(frame, {
+        contentDocument: { fonts: inner },
+        contentWindow: { ...timing(), document, getComputedStyle: () => ({ fontFamily: 'ncf2' }) },
+      });
+      return {
+        ...at,
+        /** The stylesheet is there: the browser makes new objects of every font of the page. */
+        link() {
+          styled = true;
+          fonts.clear();
+          fonts.add(own());
+          at.links()[0]?.fire('load');
+          frame.fire('load');
+        },
+        fonts,
+        inner,
+      };
+    }
+
+    it.each([
+      ['page', 'fonts', '"ncf 1"'],
+      ['frame', 'inner', 'ncf2'],
+    ] as const)('are waited for: of the %s', async (_name, where, family) => {
+      const at = withFonts();
+      const { promise, done } = run(at.scope, { cssProbeStylesheetUrl: CSS }, withMarkup());
+      await turn();
+      const font = { family, status: 'loading' };
+      at.link();
+      at[where].add(font);
+      at.end(hit(0));
+      await turn(700);
+      expect(done()).toBe(false);
+      font.status = 'error';
+      expect((await promise).cssProbeUrls).toEqual([CSS_URL, hit(0)]);
+    });
+
+    it("unlike the page's own", async () => {
+      const at = withFonts();
+      const { promise, done } = run(at.scope, { cssProbeStylesheetUrl: CSS }, withMarkup());
+      await turn();
+      at.link();
+      at.end(hit(0));
+      await turn(700);
+      expect(done()).toBe(true);
+      // With the hit: the probes ran to their end.
+      expect((await promise).cssProbeUrls).toEqual([CSS_URL, hit(0)]);
+      expect([...at.fonts]).toMatchObject([{ family: 'Own', status: 'loading' }]);
+    });
   });
 
   it.each([
@@ -560,6 +609,117 @@ describe('collect()', () => {
       cssProbeUrls: [CSS_URL],
     });
     expect(requests.at(-1)).toBe('https://api.example/base/collect');
+  });
+
+  describe('when the visitor leaves while the probes are under way', () => {
+    const kept = () => {
+      const entries = new Map<string, string>();
+      return {
+        entries,
+        get length() {
+          return entries.size;
+        },
+        key: (index: number) => [...entries.keys()][index] ?? null,
+        getItem: (key: string) => entries.get(key) ?? null,
+        setItem: (key: string, value: string) => void entries.set(key, value),
+        removeItem: (key: string) => void entries.delete(key),
+      };
+    };
+    const bodyOf = async (body: Blob | Uint8Array) =>
+      JSON.parse(await new Response(body as BodyInit).text());
+
+    function leaving(sid: string) {
+      const at = page();
+      const leave = new Set<() => void>();
+      const beacons: { url: string; body: Blob }[] = [];
+      const requests: { url: string; body: Uint8Array }[] = [];
+      const storage = kept();
+      Object.assign(at.scope, {
+        sessionStorage: storage,
+        navigator: {
+          sendBeacon: (url: string, body: Blob) => {
+            beacons.push({ url, body });
+            return true;
+          },
+        },
+        addEventListener: (type: string, listener: () => void) =>
+          type === 'pagehide' && leave.add(listener),
+        removeEventListener: (_type: string, listener: () => void) => leave.delete(listener),
+      });
+      const stop = new AbortController();
+      const run = (signal: AbortSignal) =>
+        collect({
+          endpoint: 'https://api.example/base',
+          sid,
+          nonce: 'n_3b7e19c25d4f8a60',
+          collectors: [{ ...navigator, collect: async () => ({ userAgent: 'mine' }) }],
+          contexts: false,
+          scope: at.scope,
+          fetch: async (url: string, init?: RequestInit) => {
+            requests.push({ url, body: init?.body as Uint8Array });
+            const plan = { ...planOf('full'), probes: { resolverProbeUrl: RESOLVER } };
+            return Response.json(url.endsWith('/plan') ? plan : { status: 'stored', nonce: 'n' });
+          },
+          signal,
+        });
+      const go = () => {
+        for (const listener of leave) listener();
+      };
+      const pending = () => [...storage.entries.keys()].filter((key) => key.includes('pending'));
+      const done = run(stop.signal);
+      /** Until the payload is ready for the beacon. */
+      const ready = () =>
+        vi.waitFor(async () => {
+          expect(pending()).toHaveLength(1);
+          await turn(50);
+        });
+      return { ...at, beacons, requests, stop, go, pending, done, ready, run };
+    }
+
+    it('sends what was collected', async () => {
+      const { beacons, requests, images, go, done, ready } = leaving('s_probes_leave');
+      await ready();
+      go();
+      expect(beacons.map(({ url }) => url)).toEqual([
+        'https://api.example/base/collect?transport=beacon',
+      ]);
+      const beacon = await bodyOf(beacons[0]?.body as Blob);
+      expect(beacon).toMatchObject({
+        nonce: 'n_3b7e19c25d4f8a60',
+        attempt: 1,
+        signals: [{ id: 'env.navigator', raw: { userAgent: 'mine' } }],
+      });
+      // A page that comes back sends the same payload, once the probes have ended.
+      expect(requests).toHaveLength(1);
+      images()[0]?.fire('load');
+      expect((await done).status).toBe('sent');
+      expect(await bodyOf(requests.at(-1)?.body as Uint8Array)).toEqual({ ...beacon, attempt: 2 });
+    });
+
+    it('sends and keeps nothing once it was stopped', async () => {
+      const { beacons, requests, stop, go, pending, done, ready } = leaving('s_probes_stop');
+      await ready();
+      stop.abort();
+      go();
+      expect((await done).status).toBe('stopped');
+      go();
+      expect(beacons).toEqual([]);
+      expect(requests).toHaveLength(1);
+      expect(pending()).toEqual([]);
+    });
+
+    it('uses up its nonce, also when it is stopped afterwards', async () => {
+      const { requests, stop, go, done, ready, run } = leaving('s_probes_leave_stop');
+      await ready();
+      go();
+      stop.abort();
+      expect((await done).status).toBe('stopped');
+      expect(await run(new AbortController().signal)).toMatchObject({
+        status: 'skipped',
+        error: { name: 'NonceUnavailable' },
+      });
+      expect(requests).toHaveLength(1);
+    });
   });
 
   it('runs no probe of a plan that asks for nothing', async () => {

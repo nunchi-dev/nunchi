@@ -354,10 +354,10 @@ async function ownerRun(
         ...(lastPlanId ? { lastPlanId } : {}),
       },
     });
-    // Nothing was sent with the nonce: a later run of the page may use it.
-    const stopped = () => ({
+    // Unless something was sent with the nonce, a later run of the page may use it.
+    const stopped = (tried = false) => ({
       value: { result: outcome({ status: 'stopped', envDigest: digest }) },
-      next: nonce,
+      next: tried ? null : nonce,
     });
     if (isStopped(options)) return stopped();
     if (plan) {
@@ -438,13 +438,6 @@ async function ownerRun(
                   }),
           });
 
-    const probed = await probing;
-    try {
-      options.onProbes?.({ iceServers, ...probed });
-    } catch {
-      // The page's own error: the run goes on.
-    }
-    if (isStopped(options)) return stopped();
     const page = pageInfo(scope);
     const base = {
       payloadVersion: 1 as const,
@@ -461,13 +454,28 @@ async function ownerRun(
       ...(page ? { page } : {}),
     };
     const deferred = report?.deferred ?? [];
-    const sent = await sendPayload(options, scope, fetchFn, 'main', {
-      ...base,
-      nonce,
-      signals: report?.results ?? [],
-      ...(report ? { skipped: skippedOf(report, deferred) } : {}),
-      ...(report && report.blobs.length > 0 ? { blobs: toPayloadBlobs(report.blobs) } : {}),
-    });
+    const outgoing = isStopped(options)
+      ? null
+      : startPayload(options, scope, fetchFn, 'main', {
+          ...base,
+          nonce,
+          signals: report?.results ?? [],
+          ...(report ? { skipped: skippedOf(report, deferred) } : {}),
+          ...(report && report.blobs.length > 0 ? { blobs: toPayloadBlobs(report.blobs) } : {}),
+        });
+    // The probes may take seconds more: a visitor who leaves meanwhile has the payload sent with a
+    // beacon, or by a later page of the tab.
+    const [probed] = await Promise.all([
+      probing,
+      plan?.probes ? outgoing?.sender.prepare() : undefined,
+    ]);
+    try {
+      options.onProbes?.({ iceServers, ...probed });
+    } catch {
+      // The page's own error: the run goes on.
+    }
+    if (!outgoing || isStopped(options)) return stopped(outgoing?.sender.tried);
+    const sent = await sendOrMove(options, scope, fetchFn, outgoing.sender, outgoing.pending);
     const result = outcome({
       status: statusOf(sent, options),
       mode,
@@ -553,13 +561,14 @@ function isLost(ack: Ack | null, sender: PayloadSender, pending: PendingStore): 
   return sender.deferred && !pending.kept;
 }
 
-async function sendPayload(
+/** Keeps a payload of this page in the tab, with a sender for it. */
+function startPayload(
   options: NunchiOptions,
   scope: object,
   fetchFn: FetchLike | undefined,
   kind: string,
   payload: Omit<PendingBody, 'payloadId'>,
-): Promise<Sent> {
+): { readonly pending: PendingStore; readonly sender: PayloadSender } {
   const pending = PendingStore.start(scope, payload.sid, kind, payload);
   const sender = new PayloadSender({
     scope,
@@ -568,6 +577,17 @@ async function sendPayload(
     pending,
     signal: options.signal,
   });
+  return { pending, sender };
+}
+
+async function sendPayload(
+  options: NunchiOptions,
+  scope: object,
+  fetchFn: FetchLike | undefined,
+  kind: string,
+  payload: Omit<PendingBody, 'payloadId'>,
+): Promise<Sent> {
+  const { pending, sender } = startPayload(options, scope, fetchFn, kind, payload);
   return sendOrMove(options, scope, fetchFn, sender, pending);
 }
 
@@ -755,14 +775,13 @@ function armInteraction(
       if (report.results.length === 0 && report.skipped.length === 0) return;
       const payload = payloadOf(report, nonce, sid);
       if (!pending || !sender) {
-        pending = PendingStore.start(scope, sid, 'interaction', payload);
-        sender = new PayloadSender({
+        ({ pending, sender } = startPayload(
+          options,
           scope,
-          endpoint: options.endpoint,
-          fetch: context.fetchFn,
-          pending,
-          signal: options.signal,
-        });
+          context.fetchFn,
+          'interaction',
+          payload,
+        ));
         held = report;
         await sender.prepare();
       } else if (await sender.prepare(payload)) {

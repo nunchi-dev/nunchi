@@ -1,3 +1,4 @@
+import { familyNames } from '../collectors/css/page-fonts.js';
 import { createIceCollector } from '../collectors/network/index.js';
 import { type ProbeParameters, resolveCssProbeStylesheet } from './payload.js';
 import { readProp } from './read.js';
@@ -294,19 +295,29 @@ async function loadCssProbes(
     quietSince = Date.now();
   };
   const watching = [watchLoads(scope, onLoad)];
-  const ownFonts = new Set(fontsOf(document));
+  /** The families of the page's own fonts that the markup has before its stylesheet. */
+  let pageFamilies: readonly string[] = [];
+  const families = new Set<string>();
   const documents = () => [document, ...frames.map((frame) => readProp(frame, 'contentDocument'))];
-  /** Fonts count apart: WebKit does not list each of them, so no list tells that they are over. */
+  /**
+   * Fonts count apart: WebKit does not list each of them, so no list tells that they are over. They
+   * are told from the page's own by their family: Chromium makes new `FontFace` objects of all
+   * rules when this stylesheet, which has fonts, comes before another one of the page.
+   */
   const loadingFonts = () =>
     documents()
       .flatMap(fontsOf)
-      .some((font) => font.status === 'loading' && !ownFonts.has(font));
+      .some(
+        ({ status, family }) =>
+          status === 'loading' && familyNames(String(family)).some((name) => families.has(name)),
+      );
   try {
     const started = Date.now();
     const start = () => {
       (document.head ?? document.documentElement).append(link);
       // Beside the body: no rule or layout of the page's own content counts it.
       document.documentElement.append(host);
+      pageFamilies = familiesOf(scope, host);
     };
     if (!(await request(document, url, link, limit, start, () => requested(url)))) return;
     const took = Date.now() - started;
@@ -314,11 +325,14 @@ async function loadCssProbes(
     // its own Resource Timing lists its loads: it is a `srcdoc` document of the page's origin.
     await limit.race(framed, undefined);
     const images = imagesOf(scope, host, below);
+    for (const name of familiesOf(scope, host)) families.add(name);
+    for (const name of pageFamilies) families.delete(name);
     for (const frame of frames) {
       const window = readProp(frame, 'contentWindow') as Window | null | undefined;
       if (!window) continue;
       watching.push(watchLoads(window, onLoad));
       images.push(...imagesOf(window, window.document, below));
+      for (const name of familiesOf(window, window.document)) families.add(name);
     }
     const quiet = Math.max(CSS_QUIET_MS, took * CSS_QUIET_ROUNDS);
     quietSince = Date.now();
@@ -344,16 +358,27 @@ function askWithCors(Parser: typeof DOMParser, frame: HTMLIFrameElement): void {
   frame.srcdoc = `<!doctype html>${inner.documentElement.outerHTML}`;
 }
 
-/** The images below a path that the elements of a page or of a part of it show. */
-function imagesOf(window: object, root: ParentNode | undefined, below: string): string[] {
+/** The styles of the elements of a page or of a part of it. */
+function stylesOf(window: object, root: ParentNode | undefined): CSSStyleDeclaration[] {
   const styleOf = readProp(window, 'getComputedStyle');
   if (typeof styleOf !== 'function' || !root) return [];
-  return [...root.querySelectorAll('*')].flatMap((element) => {
-    const { backgroundImage } = (styleOf as typeof getComputedStyle).call(window, element);
+  return [...root.querySelectorAll('*')].map((element) =>
+    (styleOf as typeof getComputedStyle).call(window, element),
+  );
+}
+
+/** The images below a path that they show. */
+function imagesOf(window: object, root: ParentNode | undefined, below: string): string[] {
+  return stylesOf(window, root).flatMap(({ backgroundImage }) => {
     // Of an image-set() the browser loads one that it does not tell.
     const image = /^url\((["']?)(.*)\1\)$/.exec(backgroundImage)?.[2];
     return image?.startsWith(below) ? [image] : [];
   });
+}
+
+/** The font families that they ask for. */
+function familiesOf(window: object, root: ParentNode | undefined): string[] {
+  return stylesOf(window, root).flatMap(({ fontFamily }) => familyNames(fontFamily ?? ''));
 }
 
 /** The fonts of a document, those of its stylesheets included. */

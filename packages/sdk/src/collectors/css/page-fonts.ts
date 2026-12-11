@@ -5,7 +5,7 @@ import { asString, readProp } from '../../core/read.js';
 const NAME = /"((?:\\.|[^"\\])*)"|'((?:\\.|[^'\\])*)'|((?:\\.|[^,"'\\])+)/g;
 
 /** The names of a font-family list without quotes and escapes (Firefox: `MS Shell Dlg \32 `). */
-function familyNames(list: string): string[] {
+export function familyNames(list: string): string[] {
   return [...list.matchAll(NAME)]
     .map(([, double, single, plain]) =>
       (double ?? single ?? plain ?? '')

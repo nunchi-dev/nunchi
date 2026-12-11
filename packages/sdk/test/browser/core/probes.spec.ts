@@ -209,6 +209,87 @@ test('a slow link to an API of another origin gets all of them through', async (
   }
 });
 
+test('a visitor who leaves while the probes are under way has sent what was collected', async ({
+  harness,
+  page,
+}) => {
+  // The stylesheet never comes, so the probes take all the time there is.
+  await page.route('**/nunchi/cp/**', () => undefined);
+  const plan = { ...PLAN, collect: ['env.navigator'], probes: { cssProbeStylesheetUrl: CSS } };
+  await harness.configure({ plan });
+  await harness.openCollect({ autorun: '0', contexts: 'off' });
+  await start(page);
+  await expect
+    .poll(() =>
+      page.evaluate(() => Object.keys(sessionStorage).some((key) => key.includes(':pending:'))),
+    )
+    .toBe(true);
+  expect((await harness.captured()).collects).toEqual([]);
+  await page.waitForTimeout(200); // the beacon's body is ready
+  await page.goto('/harness.html');
+  await expect.poll(async () => (await harness.captured()).collects.length).toBe(1);
+  const [sent] = (await harness.captured()).collects;
+  expect(sent).toMatchObject({ transport: 'beacon', answered: 200, payload: { attempt: 1 } });
+  expect(sent?.payload.signals).toMatchObject([{ id: 'env.navigator', ok: true }]);
+});
+
+test("the page's own fonts do not hold the CSS probes up", async ({ harness, page }) => {
+  await page.route('**/nunchi/cp/**', (route) =>
+    route.request().url().endsWith('/s.css')
+      ? route.fulfill({
+          contentType: 'text/css',
+          body:
+            '@font-face{font-family:probe;src:url(h/2)}' +
+            '#probe-a{background:url(h/1);font-family:probe}',
+        })
+      : route.fulfill({ contentType: 'image/gif', body: GIF }),
+  );
+  await page.route('**/own.woff2', () => undefined); // never answered
+  const plan = { ...PLAN, collect: ['env.navigator'], probes: { cssProbeStylesheetUrl: CSS } };
+  await harness.configure({ plan });
+  await harness.openCollect({ autorun: '0', contexts: 'off' });
+  await page.evaluate(() => {
+    const add = (parent: Element, css: string) => {
+      const style = document.createElement('style');
+      style.textContent = css;
+      parent.append(style);
+    };
+    add(
+      document.head,
+      '@font-face{font-family:Own;src:url(/own.woff2)} html,i{font-family:Own,serif}',
+    );
+    // One that follows the stylesheet of the probes: Chromium then builds all fonts anew.
+    add(document.body, 'b{color:red}');
+    document.body.append('Text');
+  });
+  const ownFont = () =>
+    page.evaluate(() =>
+      [...document.fonts].map(({ family, status }) => [family.replaceAll('"', ''), status]),
+    );
+  await expect.poll(ownFont).toEqual([['Own', 'loading']]);
+  const took = await page.evaluate(async () => {
+    const sdk = window.__nunchiSdk;
+    const options = (window as unknown as { __nunchiOptions: NunchiOptions }).__nunchiOptions;
+    let started = 0;
+    let ended = 0;
+    await sdk?.collect({
+      ...options,
+      cssProbeMarkup: (url) => {
+        started = performance.now();
+        return `<i id="probe-a">a</i><iframe srcdoc="<link rel=stylesheet href=${url}>"></iframe>`;
+      },
+      onProbes: () => {
+        ended = performance.now();
+      },
+    });
+    return ended - started;
+  });
+  // All the time that the probes have is 5 s.
+  expect(took).toBeGreaterThan(0);
+  expect(took).toBeLessThan(4900);
+  expect(await ownFont()).toEqual([['Own', 'loading']]);
+});
+
 test('a stopped run sends nothing more to the STUN server', async ({
   harness,
   page,
