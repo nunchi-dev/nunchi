@@ -375,12 +375,14 @@ def test_the_index_is_of_use_once_every_session_was_measured(
     assert not dataset.usable
 
 
+@pytest.mark.parametrize("start", [346.655251808, 592.885994601, 85921.39])
 @pytest.mark.parametrize("what", ["it cannot be measured", "the server fails", "no room"])
 def test_the_index_waits_half_an_hour_for_a_session_that_may_be_measured_yet(
-    dataset: Dataset, clock: list[float], what: str
+    dataset: Dataset, clock: list[float], what: str, start: float
 ) -> None:
     """A server that is in trouble for a while is no reason to count without what it has
     (c81-dataset-r2-1)."""
+    clock[0] = start
     dataset.reset()
     dataset.apply([item("s_1")], "c")
     dataset.caught_up()

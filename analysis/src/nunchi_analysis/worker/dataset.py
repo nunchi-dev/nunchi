@@ -58,7 +58,9 @@ _FILE: Final = "dataset.sqlite3"
 _GRACE: Final = 10.0
 """Seconds before a contributed session is measured for the index alone: it is usually on the
 pending list, too, and its analysis gives the same record."""
-_RETRY: Final = 600.0
+_RETRY: Final = 660.0
+"""Seconds before a session that could not be measured is tried again. They double with each try, so
+that the third comes more than ``_TRIED_FOR`` after the first."""
 _ATTEMPTS: Final = 4
 _STRIKES: Final = 3
 """How often the server may fail with a session, or the work directory, before that counts as an
