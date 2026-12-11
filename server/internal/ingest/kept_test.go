@@ -3,6 +3,7 @@ package ingest
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -55,19 +56,19 @@ func keptHarness(t *testing.T, kept int64) (h *harness, start func(remote string
 	return h, start, choose
 }
 
-// leastHeld is what a session holds that has done nothing yet.
-const leastHeld = sessionBytes + nonceBytes
+// leastHeld is what a session holds that has done nothing yet but opt in.
+const leastHeld = sessionBytes + nonceBytes + visitorBytes
 
 // What the sessions that a network contributes have in the store stays in its memory for a month, so
 // that is bounded by itself: past its share an opt-in is refused, and changes nothing.
 func TestWhatANetworkContributesIsBounded(t *testing.T) {
 	ctx := context.Background()
-	h, start, choose := keptHarness(t, 2*leastHeld+5*observationBytes)
+	h, start, choose := keptHarness(t, 2*leastHeld+2*visitorBytes+5*observationBytes)
 	first := start("192.0.2.77:1", 3)
 	if rec := choose(first, true); rec.Code != http.StatusOK {
 		t.Fatalf("the first opt-in = %d %s", rec.Code, rec.Body)
 	}
-	// A choice that goes back and forth counts once.
+	// A choice that goes back and forth counts once, but for the visitor ids that it issues.
 	for _, contribute := range []bool{false, true, true} {
 		if rec := choose(first, contribute); rec.Code != http.StatusOK {
 			t.Fatalf("contribute %v = %d %s", contribute, rec.Code, rec.Body)
@@ -91,6 +92,9 @@ func TestWhatANetworkContributesIsBounded(t *testing.T) {
 	}
 	if now, _ := h.st.SessionNotes(ctx, second); now[noteKept] != "" || len(now) > len(notes)+1 {
 		t.Errorf("the session's notes are %v", now)
+	}
+	if n, err := h.st.VisitorCount(ctx, second); n != 0 || err != nil {
+		t.Errorf("the session is filed under %d visitor ids, %v", n, err)
 	}
 	// The refusal took nothing of the share: what is left of it is there.
 	if rec := choose(start("192.0.2.5:1", 2), true); rec.Code != http.StatusOK {
@@ -171,7 +175,7 @@ func TestWhatASessionHoldsIsCounted(t *testing.T) {
 	if err != nil || len(conns) != 1 || len(conns[0].Captures) != 3 || len(conns[0].Observations) != 1 {
 		t.Fatalf("the connections %+v, %v", conns, err)
 	}
-	want := int64(sessionBytes + len(nonces)*nonceBytes + observationBytes + connBytes + 4*captureBytes + recordBytes)
+	want := int64(sessionBytes + len(nonces)*nonceBytes + visitorBytes + observationBytes + connBytes + 4*captureBytes + recordBytes)
 	want += store.SegmentSize(segs[0]) + int64(len(conns[0].Observations[0].Data))
 	for _, c := range conns[0].Captures {
 		want += int64(len(c.Meta))
@@ -280,6 +284,163 @@ func TestConnectionsThatAreNotKept(t *testing.T) {
 	}
 }
 
+// A session whose visitor opted out again is kept for its hour, so nothing of it is refused for
+// what its network keeps. If its visitor opts in once more, all that it has by then counts.
+func TestWhatIsNotContributedIsNotRefused(t *testing.T) {
+	ctx := context.Background()
+	h, start, choose := keptHarness(t, 1<<20)
+	const network = "192.0.2.0/24"
+	sid := start("192.0.2.77:1", 1)
+	for _, contribute := range []bool{true, false} {
+		if rec := choose(sid, contribute); rec.Code != http.StatusOK {
+			t.Fatalf("contribute %v = %d %s", contribute, rec.Code, rec.Body)
+		}
+		if contribute { // this counts at once, and not again
+			if err := h.st.ObserveNonce(ctx, h.nonce(sid), probeObservation("dns", 2000)); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	counted := h.kept(network)
+	h.svc.cfg.Rates.KeptPerPrefix = counted
+	id := h.openConn(0x0a0a)
+	h.svc.bindLive(store.WithConnID(ctx, id), sid)
+	if rec, _, err := h.st.ConnRecord(ctx, id); err != nil || len(rec.Captures) != 3 || rec.Dropped != 0 || !slices.Contains(rec.Sessions, sid) {
+		t.Errorf("a connection after the opt-out: %+v, %v", rec, err)
+	}
+	if status, _, raw := h.collect(payloadWith(sid, h.nonce(sid), uuid(1), browserRecords()), nil); status != http.StatusOK {
+		t.Errorf("a payload after the opt-out = %d %s", status, raw)
+	}
+	if err := h.st.ObserveNonce(ctx, h.nonce(sid), probeObservation("dns", 1)); err != nil {
+		t.Errorf("an observation after the opt-out: %v", err)
+	}
+	if got := h.kept(network); got != counted {
+		t.Errorf("%d bytes are kept, want %d", got, counted)
+	}
+	if rec := choose(sid, true); rec.Code != http.StatusTooManyRequests {
+		t.Errorf("an opt-in without room = %d %s", rec.Code, rec.Body)
+	}
+	h.svc.cfg.Rates.KeptPerPrefix = 1 << 20
+	if rec := choose(sid, true); rec.Code != http.StatusOK {
+		t.Errorf("an opt-in with room = %d %s", rec.Code, rec.Body)
+	}
+	held, err := h.svc.heldBytes(ctx, sid)
+	if got := h.kept(network); err != nil || got < held-2*nonceBytes || got > held+2*nonceBytes || got <= counted { // the harness's nonces count only when they are found
+		t.Errorf("%d bytes are kept, want %d, %v", got, held, err)
+	}
+}
+
+// A session is filed under a few visitor ids, which count among what its network keeps, however
+// often its visitor opts in without the cookie. They go with the session.
+func TestVisitorIDsOfASession(t *testing.T) {
+	ctx := context.Background()
+	h, start, choose := keptHarness(t, 1<<20)
+	sid := start("192.0.2.77:1", 0)
+	ids := map[string]bool{}
+	for i := range 2 * store.MaxVisitors {
+		rec := choose(sid, true)
+		if i >= store.MaxVisitors {
+			if rec.Code != http.StatusTooManyRequests || rec.Header().Get("Retry-After") == "" || len(rec.Result().Cookies()) != 0 {
+				t.Errorf("opt-in %d = %d %s", i, rec.Code, rec.Body)
+			}
+			continue
+		}
+		if rec.Code != http.StatusOK {
+			t.Fatalf("opt-in %d = %d %s", i, rec.Code, rec.Body)
+		}
+		for _, c := range rec.Result().Cookies() {
+			if c.Name == FirstPartyCookie {
+				ids[visitorID(c.Value)] = true
+			}
+		}
+		if got, want := h.kept("192.0.2.0/24"), int64(leastHeld+i*visitorBytes); got != want {
+			t.Errorf("after %d opt-ins %d bytes are kept, want %d", i+1, got, want)
+		}
+	}
+	if len(ids) != store.MaxVisitors {
+		t.Errorf("%d visitor ids were issued", len(ids))
+	}
+	if is, _ := h.st.Contribution(ctx, sid); !is {
+		t.Error("the session does not contribute any more")
+	}
+	h.now = h.now.Add(time.Minute) // the requests of the last one are too many
+	if rec := h.demoCall(http.MethodDelete, "/v1/report", sid, ""); rec.Code != http.StatusOK {
+		t.Fatalf("the deletion = %d %s", rec.Code, rec.Body)
+	}
+	for id := range ids {
+		if sids, err := h.st.VisitorSessions(ctx, id); len(sids) != 0 || err != nil {
+			t.Errorf("visitor %s still has %v, %v", id, sids, err)
+		}
+	}
+	// Without room for another id, an opt-in under one is refused.
+	sid = start("198.51.100.7:1", 0)
+	h.svc.cfg.Rates.KeptPerPrefix = leastHeld
+	if rec := choose(sid, true); rec.Code != http.StatusOK {
+		t.Fatalf("opt-in = %d %s", rec.Code, rec.Body)
+	}
+	if rec := choose(sid, true); rec.Code != http.StatusTooManyRequests || !strings.Contains(rec.Body.String(), "contributes as much") {
+		t.Errorf("an opt-in without room = %d %s", rec.Code, rec.Body)
+	}
+	if n, _ := h.st.VisitorCount(ctx, sid); n != 1 {
+		t.Errorf("the session is filed under %d visitor ids", n)
+	}
+}
+
+// A session saves a few re-visit tests, which count as well, and go with it.
+func TestRevisitTestsOfASession(t *testing.T) {
+	ctx := context.Background()
+	h := demoHarness(t)
+	sid := h.visitBrowser(1)
+	h.analyse(sid, map[string]string{"browserFP": "b1", "deviceFP": "d1", "networkFP": "n1"}, map[string]string{"env.navigator": "h1"})
+	if rec := h.demoCall(http.MethodPut, "/v1/report/contribution", sid, `{"contribute":true}`); rec.Code != http.StatusOK {
+		t.Fatalf("opt-in = %d %s", rec.Code, rec.Body)
+	}
+	h.analyse(sid, map[string]string{"browserFP": "b1", "deviceFP": "d1", "networkFP": "n1"}, map[string]string{"env.navigator": "h1"})
+	notes, _ := h.st.SessionNotes(ctx, sid)
+	before := h.kept(notes[notePrefix])
+	var ids []string
+	for i := range store.MaxRevisits + 2 {
+		rec := h.demoCall(http.MethodPost, "/v1/revisit-tests", sid, `{}`)
+		if want := map[bool]int{true: http.StatusCreated, false: http.StatusTooManyRequests}[i < store.MaxRevisits]; rec.Code != want || want == http.StatusTooManyRequests && rec.Header().Get("Retry-After") == "" {
+			t.Errorf("test %d = %d %s", i, rec.Code, rec.Body)
+		}
+		var test struct{ TestID string }
+		if json.Unmarshal(rec.Body.Bytes(), &test); test.TestID != "" {
+			ids = append(ids, test.TestID)
+		}
+	}
+	if got := h.kept(notes[notePrefix]) - before; got != store.MaxRevisits*revisitBytes || len(ids) != store.MaxRevisits {
+		t.Errorf("%d tests count %d bytes", len(ids), got)
+	}
+	if rec := h.demoCall(http.MethodDelete, "/v1/report", sid, ""); rec.Code != http.StatusOK {
+		t.Fatalf("the deletion = %d %s", rec.Code, rec.Body)
+	}
+	for _, id := range ids {
+		if _, state, err := h.st.Revisit(ctx, id); state != store.RevisitUnknown || err != nil {
+			t.Errorf("test %s is known after the deletion: %v, %v", id, state, err)
+		}
+	}
+}
+
+// Whoever keeps the cookie of a session that was replaced gets a few tokens of the one that
+// replaced it, and no more.
+func TestTokensOfASession(t *testing.T) {
+	h := newHarness(t, func(c *Config) {
+		c.Origin, c.Env, c.AllowedOrigins = "visitor", nil, []string{demoOrigin}
+		c.Limits = DefaultLimits()
+		c.Limits.MaxSessionSegments = 2
+		c.Rates = Rates{Window: time.Minute}
+	})
+	old := h.session()
+	h.fill(old)
+	for i := range 2 * store.MaxTokens {
+		rec := h.demoCall(http.MethodPost, "/session", old.SID, "")
+		if want := map[bool]int{true: http.StatusOK, false: http.StatusTooManyRequests}[i < store.MaxTokens]; rec.Code != want {
+			t.Errorf("POST /session %d = %d %s", i, rec.Code, rec.Body)
+		}
+	}
+}
+
 // Page nonces of a contributed session count, and are not refused.
 func TestNoncesOfAContributedSessionCount(t *testing.T) {
 	h, start, choose := keptHarness(t, leastHeld+nonceBytes)
@@ -310,8 +471,9 @@ func (b *endlessBackend) IncrAppend(ctx context.Context, counter, list string, t
 	return b.Backend.IncrAppend(ctx, counter, list, ttl, value)
 }
 
-// A deletion whose end cannot be told to the bundle feed, or to the index, has deleted the visit,
-// and the sweep comes back until it is told.
+// A deletion whose end cannot be told to the bundle feed has deleted the visit, and the sweep comes
+// back until it is told. One that cannot remove the index entry has failed: the bundle's files stay
+// while that is there. The feed is told once in either case, and the session is filed once.
 func TestDeletionsAreToldToTheFeed(t *testing.T) {
 	ctx := context.Background()
 	for _, what := range []string{"feed", "index"} {
@@ -350,7 +512,7 @@ func TestDeletionsAreToldToTheFeed(t *testing.T) {
 					if n, err := h.svc.SweepRetention(ctx); n != 0 || err == nil {
 						t.Errorf("the sweep deleted %d, %v", n, err)
 					}
-				} else if rec := h.demoCall(http.MethodDelete, "/v1/report", sid, ""); rec.Code != http.StatusOK {
+				} else if rec := h.demoCall(http.MethodDelete, "/v1/report", sid, ""); rec.Code != map[string]int{"feed": http.StatusOK, "index": http.StatusInternalServerError}[what] {
 					t.Errorf("the deletion = %d %s", rec.Code, rec.Body)
 				}
 				if _, ok, _ := h.st.Session(ctx, sid); ok {
@@ -359,8 +521,19 @@ func TestDeletionsAreToldToTheFeed(t *testing.T) {
 				if segs, _ := h.st.Segments(ctx, sid); len(segs) != 0 {
 					t.Error("its payloads are there")
 				}
-				if n, err := h.svc.SweepRetention(ctx); n != 0 || err == nil {
-					t.Errorf("the next sweep deleted %d, %v", n, err)
+				for range 9 * 24 * 2 { // for longer than a bucket lasts
+					h.now = h.now.Add(30 * time.Minute)
+					n, err := h.svc.SweepRetention(ctx)
+					if n != 0 || err == nil || strings.Count(err.Error(), "session "+sid+": ingest:") != 1 {
+						t.Fatalf("the next sweep deleted %d, %v", n, err)
+					}
+					buckets, err := h.st.DueRetentions(ctx)
+					if err != nil || len(buckets) != 1 || len(buckets[0].SIDs) != 1 {
+						t.Fatalf("the session is filed %+v, %v", buckets, err)
+					}
+				}
+				if told() != 0 {
+					t.Errorf("the feed is told %d times of a deletion that has not ended", told())
 				}
 				backend.refuses = false
 				if what == "index" {
@@ -372,8 +545,8 @@ func TestDeletionsAreToldToTheFeed(t *testing.T) {
 				if n, err := h.svc.SweepRetention(ctx); n != 1 || err != nil {
 					t.Errorf("a later sweep deleted %d, %v", n, err)
 				}
-				if told() == 0 {
-					t.Error("the feed has no word of the deletion")
+				if told() != 1 {
+					t.Errorf("the feed is told %d times of the deletion", told())
 				}
 				if _, err := os.Stat(entry); !errors.Is(err, fs.ErrNotExist) {
 					t.Errorf("the index has the session: %v", err)
@@ -381,8 +554,7 @@ func TestDeletionsAreToldToTheFeed(t *testing.T) {
 				if marked, _ := h.st.Deleting(ctx, sid); marked {
 					t.Error("the deletion has not ended")
 				}
-				again := told()
-				if n, err := h.svc.SweepRetention(ctx); n != 0 || err != nil || told() != again {
+				if n, err := h.svc.SweepRetention(ctx); n != 0 || err != nil || told() != 1 {
 					t.Errorf("one more sweep deleted %d, %v", n, err)
 				}
 			})
@@ -405,33 +577,44 @@ func (b *stubbornBackend) Del(ctx context.Context, keys ...string) error {
 	return b.Backend.Del(ctx, keys...)
 }
 
-// refusingBackend refuses to write its file anew.
-type refusingBackend struct {
+// rewritingBackend writes its file anew, now and then.
+type rewritingBackend struct {
 	store.Backend
 	asked atomic.Int64
 }
 
-func (b *refusingBackend) RewriteLog(context.Context) (bool, error) {
-	b.asked.Add(1)
-	return false, errors.New("test: the command is unknown")
+func (b *rewritingBackend) RewriteLog(context.Context) (store.Rewrite, error) {
+	switch n := b.asked.Add(1); {
+	case n <= 3:
+		return store.Rewrite{Asked: true}, nil
+	case n <= 6:
+		return store.Rewrite{Asked: true, Failed: true}, nil
+	case n <= 9:
+		return store.Rewrite{}, errors.New("test: the command is unknown")
+	case n <= 12:
+		return store.Rewrite{Asked: true}, nil
+	}
+	return store.Rewrite{}, errors.New("test: the command is forbidden")
 }
 
-// The store is asked for it again and again, and a refusal is logged once.
+// The store is asked for it again and again. When it begins to fail that is logged, and when it
+// works again.
 func TestRewritesOfTheStoresFile(t *testing.T) {
 	h := demoHarness(t)
-	backend := &refusingBackend{Backend: store.NewMemoryBackend(nil)}
+	backend := &rewritingBackend{Backend: store.NewMemoryBackend(nil)}
 	h.over(backend)
 	var logs bytes.Buffer
 	h.svc.log = slog.New(slog.NewTextHandler(&logs, nil))
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() { h.svc.runRewrites(ctx, time.Millisecond); close(done) }()
-	for deadline := time.Now().Add(5 * time.Second); backend.asked.Load() < 4 && time.Now().Before(deadline); {
+	for deadline := time.Now().Add(5 * time.Second); backend.asked.Load() < 16 && time.Now().Before(deadline); {
 		time.Sleep(time.Millisecond)
 	}
 	cancel()
 	<-done
-	if n := backend.asked.Load(); n < 4 || strings.Count(logs.String(), "the command is unknown") != 1 {
+	lines := strings.Count(logs.String(), "\n")
+	if n := backend.asked.Load(); n < 16 || lines != 3 || !strings.Contains(logs.String(), "anew again") || !strings.Contains(logs.String(), "is forbidden") || strings.Contains(logs.String(), "is unknown") {
 		t.Errorf("asked %d times:\n%s", n, logs.String())
 	}
 }

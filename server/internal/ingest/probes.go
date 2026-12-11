@@ -120,7 +120,7 @@ func (s *Service) admitObservation(ctx context.Context, sid string, size int64) 
 		return true
 	}
 	if ok && notes[noteKept] != "" {
-		return s.reserveKept(ctx, network, max(size, observationBytes))
+		return s.keepMore(ctx, sid, max(size, observationBytes))
 	}
 	return ok
 }

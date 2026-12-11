@@ -385,8 +385,14 @@ func TestFailedDeletionIsRepeated(t *testing.T) {
 			}
 			return
 		}
-		if at == 1 && err != nil || at > 1 && !errors.Is(err, errStep) { // the filing is not needed
+		if at == 3 && err != nil || at != 3 && !errors.Is(err, errStep) { // the filing is not needed
 			t.Errorf("step %d: the deletion answers %v", at, err)
+		}
+		if at < 3 { // it has not begun
+			if _, ok, err := plain.Session(ctx, sid); !ok || err != nil {
+				t.Errorf("step %d: the session is gone, %v", at, err)
+			}
+			continue
 		}
 		// An operation may have taken effect and still report a failure: the last one too, after
 		// which nothing is left.
@@ -464,7 +470,7 @@ func TestStoppedDeletionIsSwept(t *testing.T) {
 		if left := keysOf(mem, sid, nonce); !kept && !slices.Equal(left, []string{sessKey(sid, deletingSuffix)}) {
 			t.Fatalf("after %d steps: no retention record beside %v", after, left)
 		}
-		if marked != (after >= 2) || kept && !end.Equal(until) {
+		if marked != (after >= 4) || kept && !end.Equal(until) {
 			t.Errorf("after %d steps: kept until %v, marked %v", after, end, marked)
 		} else if !marked { // not begun
 			if _, ok, _ := plain.Session(ctx, sid); !ok {

@@ -228,17 +228,6 @@ func (s *Service) handleContribution(w http.ResponseWriter, r *http.Request, sid
 	}
 	defer turn.leave()
 	ctx = context.WithoutCancel(tctx)
-	// What a session that is contributed has in the store stays in its memory for a month, so a
-	// network keeps only so much there.
-	if room, err := s.keepSession(ctx, sid); err != nil {
-		s.adminErr(w, r, err)
-		return
-	} else if !room {
-		err := s.errKept()
-		w.Header().Set("Retry-After", retryAfter(err.retryAfter))
-		writeProblem(w, err.status, err.code, err.detail)
-		return
-	}
 	if !hasVisitor {
 		if token, err = newVisitorToken(); err != nil {
 			s.adminErr(w, r, err)
@@ -251,7 +240,7 @@ func (s *Service) handleContribution(w http.ResponseWriter, r *http.Request, sid
 	// The visitor's list first: a contribution is never without the handle that withdraws it. An
 	// entry whose contribution then fails names a session outside the dataset, which the list
 	// drops when it is read (earlierContributions).
-	if err := s.st.AddVisitorSession(ctx, vid, sid, s.cfg.RetentionContributed+time.Hour); err != nil {
+	if err := s.fileVisitor(ctx, vid, sid); err != nil {
 		s.adminErr(w, r, err)
 		return
 	}
@@ -556,7 +545,20 @@ func (s *Service) setContribution(ctx context.Context, sid string, contributes b
 	if err != nil {
 		return err
 	}
+	// What a session that is contributed has in the store stays in its memory for a month, so a
+	// network keeps only so much there.
+	giveBack := func() {}
+	if contributes && !was {
+		if giveBack, err = s.keepSession(ctx, sid); err != nil {
+			return err
+		}
+	} else if was && !contributes {
+		if err := s.noteKeptBytes(ctx, sid); err != nil { // it counts again if it is contributed again
+			s.log.Warn("note what a session kept", "sid", sid, "err", err)
+		}
+	}
 	if err := s.st.SetContribution(ctx, sid, contributes); err != nil {
+		giveBack()
 		return err
 	}
 	if !contributes {
@@ -572,6 +574,8 @@ func (s *Service) setContribution(ctx context.Context, sid string, contributes b
 		if !was {
 			if err := s.st.SetContribution(ctx, sid, false); err != nil {
 				s.log.Error("take back a failed opt-in", "sid", sid, "err", err)
+			} else {
+				giveBack()
 			}
 		}
 		if recorded {
@@ -813,7 +817,7 @@ func (s *Service) handleCreateRevisit(w http.ResponseWriter, r *http.Request, si
 		ID: base64.RawURLEncoding.EncodeToString(raw[:]), CreatedAt: now, ExpiresAt: expires, Layers: p.layers, Signals: p.signals,
 		SessionDigest: digestOf(sid), IPDigest: digestOf(p.ip), PrefixDigest: digestOf(p.prefix), UADigest: digestOf(p.userAgent),
 	}
-	if err := s.st.SaveRevisit(ctx, sid, test); err != nil {
+	if err := s.saveRevisit(ctx, sid, test); err != nil {
 		s.adminErr(w, r, err)
 		return
 	}

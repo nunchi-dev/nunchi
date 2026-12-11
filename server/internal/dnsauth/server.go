@@ -852,9 +852,13 @@ func (s *Server) likeProbe(name string) bool {
 }
 
 // isServiceName reports whether the name of a query with a nonce is _<port>._https.<probe name>:
-// a browser's question about the service at the port of a URL (RFC 9460, section 2.3).
+// a browser's question about the service at the port of a URL (RFC 9460, section 2.3). Nor is
+// _https.<probe name> the probe's: a resolver that minimises query names asks for it on its way.
 func (s *Server) isServiceName(name string) bool {
 	labels := strings.Split(strings.TrimSuffix(strings.ToLower(name), "."+s.probe), ".")
+	if len(labels) == 2 && labels[0] == "_https" {
+		return true
+	}
 	if len(labels) != 3 || labels[1] != "_https" {
 		return false
 	}
@@ -951,6 +955,7 @@ func (s *Server) record(ctx context.Context, g *probe.Gate, nonce string, at tim
 		s.log.Error("dnsauth: record observation", "instance", s.cfg.Instance, "err", err)
 		return probe.Failed
 	}
+	obs.Minor = series.Name == seriesService
 	return g.RecordInSeries(ctx, nonce, obs, series)
 }
 

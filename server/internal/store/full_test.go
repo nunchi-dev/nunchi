@@ -219,15 +219,16 @@ func TestStateEpochInAFullStore(t *testing.T) {
 func TestClaimWhileItsSessionGoes(t *testing.T) {
 	ctx := context.Background()
 	const payload = "0192f4a1-7b3c-7e2d-9a10-5c6d7e8f9a0b"
-	for _, late := range []bool{false, true} { // the server closed the nonce before
+	// The server closed the nonce before, or closes it now, or another request claims the payload.
+	for _, late := range []string{"", "closed", "closing", "claimed"} {
 		for _, deletionFirst := range []bool{false, true} {
 			for at := 1; ; at++ {
 				hooked := false
 				var sid, nonce string
 				var plain *Store
 				claim := func(s *Store) {
-					c, err := s.ClaimPayloadFromHolder(ctx, sid, payload, nonce)
-					if err != nil && !errors.Is(err, ErrSessionClosed) || err == nil && c != Claimed && c != NonceUnknown {
+					c, err := s.claimPayload(ctx, sid, payload, nonce, true, late != "closing")
+					if err != nil && !errors.Is(err, ErrSessionClosed) || err == nil && c != Claimed && c != NonceUnknown && (c != InFlight || late != "claimed") {
 						t.Errorf("step %d: %v, %v", at, c, err)
 					}
 					if c == Claimed { // the payload then finds no session to be stored in
@@ -255,10 +256,21 @@ func TestClaimWhileItsSessionGoes(t *testing.T) {
 				if nonce, err = plain.IssueNonce(ctx, sid); err != nil {
 					t.Fatal(err)
 				}
-				if late {
-					if err := mem.Set(ctx, nonceKey(nonce, ":use"), useRecord(sid, "", plain.now()), time.Hour); err != nil {
-						t.Fatal(err)
+				switch late {
+				case "closed":
+					err = mem.Set(ctx, nonceKey(nonce, ":use"), useRecord(sid, "", plain.now()), time.Hour)
+				case "closing":
+					if err = plain.ObserveNonce(ctx, nonce, dnsObservation("192.0.2.53")); err == nil {
+						err = mem.Set(ctx, nonceKey(nonce, ""), mustJSON(nonceRecord{SID: sid, IssuedAt: plain.now().Add(-time.Hour)}), time.Hour)
 					}
+				case "claimed":
+					var c Claim
+					if c, err = plain.ClaimPayloadFromHolder(ctx, sid, payload, nonce); c != Claimed {
+						t.Error(c)
+					}
+				}
+				if err != nil {
+					t.Fatal(err)
 				}
 				steps.n = 0
 				if deletionFirst {
@@ -269,17 +281,177 @@ func TestClaimWhileItsSessionGoes(t *testing.T) {
 					claim(s)
 				}
 				if !hooked {
-					if at < 5 {
-						t.Errorf("late %v, deletion first %v: %d steps", late, deletionFirst, at)
+					if at < 5 && late != "claimed" { // which needs no more than to see that
+						t.Errorf("%q, deletion first %v: %d steps", late, deletionFirst, at)
 					}
 					break
 				}
+				if late == "claimed" { // the other request finds no session either
+					if err := plain.ReleasePayload(ctx, sid, payload); err != nil {
+						t.Error(err)
+					}
+				}
 				if keys := keysOf(mem, nonce, sid); len(keys) > 0 {
-					t.Errorf("late %v, deletion first %v, step %d: left %v", late, deletionFirst, at, keys)
+					t.Errorf("%q, deletion first %v, step %d: left %v", late, deletionFirst, at, keys)
 				}
 			}
 		}
 	}
+}
+
+// The same payload comes in two requests: one claims it, and the session goes while the other, which
+// has not seen that, claims it too.
+func TestTwoClaimsWhileTheirSessionGoes(t *testing.T) {
+	ctx := context.Background()
+	const payload = "0192f4a1-7b3c-7e2d-9a10-5c6d7e8f9a0b"
+	for at := 1; ; at++ {
+		hooked := false
+		var sid, nonce string
+		var plain *Store
+		s, p, steps, mem := steppedStore(func(n int) error {
+			if n == at {
+				hooked = true
+				if c, err := plain.ClaimPayloadFromHolder(ctx, sid, payload, nonce); err != nil || c != Claimed && c != InFlight {
+					t.Errorf("step %d: the first claim: %v, %v", at, c, err)
+				}
+				if err := plain.deleteWhole(ctx, sid); err != nil {
+					t.Errorf("step %d: %v", at, err)
+				}
+			}
+			return nil
+		})
+		plain, sid = p, NewID("s")
+		startSessions(t, plain, sid)
+		var err error
+		if nonce, err = plain.IssueNonce(ctx, sid); err != nil {
+			t.Fatal(err)
+		}
+		steps.n = 0
+		if c, err := s.ClaimPayloadFromHolder(ctx, sid, payload, nonce); hooked && err == nil && c != InFlight && c != NonceUnknown && c != Claimed {
+			t.Errorf("step %d: %v, %v", at, c, err)
+		}
+		if !hooked {
+			break
+		}
+		if err := plain.ReleasePayload(ctx, sid, payload); err != nil {
+			t.Error(err)
+		}
+		if keys := keysOf(mem, nonce, sid); len(keys) > 0 {
+			t.Errorf("step %d: left %v", at, keys)
+		}
+	}
+}
+
+// A session is filed under a bounded number of visitor ids, and has a bounded number of tokens and
+// re-visit tests. All of them go with it, and what other sessions have of them stays.
+func TestWhatASessionHasManyOf(t *testing.T) {
+	ctx := context.Background()
+	eachBackend(t, func(t *testing.T, s *Store, _ func(time.Duration)) {
+		startSessions(t, s, "s_1", "s_2")
+		id := func(i int) string { return fmt.Sprintf("v_%d", i) }
+		test := func(i int) RevisitTest {
+			return RevisitTest{ID: fmt.Sprintf("r_%d", i), ExpiresAt: s.now().Add(time.Minute)}
+		}
+		for i := range 2 * MaxVisitors {
+			for _, again := range []bool{false, true} {
+				if err := s.AddVisitorSession(ctx, id(i), "s_1", time.Hour); i < MaxVisitors && err != nil || i >= MaxVisitors && !errors.Is(err, ErrVisitorsFull) {
+					t.Errorf("visitor id %d, again %v: %v", i, again, err)
+				}
+			}
+			if err := s.SaveRevisit(ctx, "s_1", test(i)); i < MaxRevisits && err != nil || i >= MaxRevisits && !errors.Is(err, ErrRevisitsFull) {
+				t.Errorf("test %d: %v", i, err)
+			}
+			if _, err := s.IssueToken(ctx, "s_1"); i < MaxTokens && err != nil || i >= MaxTokens && !errors.Is(err, ErrTokensFull) {
+				t.Errorf("token %d: %v", i, err)
+			}
+		}
+		if err := s.AddVisitorSession(ctx, id(0), "s_2", time.Hour); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.SaveRevisit(ctx, "s_2", test(100)); err != nil {
+			t.Fatal(err)
+		}
+		// One that is taken back leaves its place.
+		if err := s.RemoveVisitorSession(ctx, id(1), "s_1"); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.AddVisitorSession(ctx, id(50), "s_1", time.Hour); err != nil {
+			t.Error(err)
+		}
+		if err := s.deleteWhole(ctx, "s_1"); err != nil {
+			t.Fatal(err)
+		}
+		for i := range 2*MaxVisitors + 51 {
+			sids, err := s.VisitorSessions(ctx, id(i))
+			_, kept, gerr := s.b.Get(ctx, visitorKey(id(i)))
+			if i == 0 && (len(sids) != 1 || sids[0] != "s_2") || i != 0 && (len(sids) != 0 || kept) || err != nil || i != 0 && gerr != nil {
+				t.Errorf("visitor %d has %v, %v", i, sids, err)
+			}
+			if _, state, err := s.Revisit(ctx, test(i).ID); (state == RevisitOpen) != (i == 100) && i <= 100 || i != 100 && state != RevisitUnknown || err != nil {
+				t.Errorf("test %d is %v, %v", i, state, err)
+			}
+		}
+		// What comes after the deletion is nothing.
+		if err := s.AddVisitorSession(ctx, "v_late", "s_1", time.Hour); !errors.Is(err, ErrSessionClosed) {
+			t.Errorf("a visitor id of a session that is gone: %v", err)
+		}
+		if err := s.SaveRevisit(ctx, "s_1", test(200)); !errors.Is(err, ErrSessionClosed) {
+			t.Errorf("a test of a session that is gone: %v", err)
+		}
+		for _, key := range []string{visitorKey("v_late"), sessKey("s_1", ":visitors"), sessKey("s_1", ":revisit"), sessKey("s_1", ":revisits"), revisitKey("r_200", ""), revisitKey("r_200", ":known")} {
+			if _, kept, err := s.b.Get(ctx, key); kept || err != nil {
+				t.Errorf("%s is left, %v", key, err)
+			}
+		}
+	})
+}
+
+// A session is filed for one hour, the one that it ends in, whatever its visitor chooses. One that
+// cannot be deleted goes on from hour to hour.
+func TestASessionIsFiledOnce(t *testing.T) {
+	ctx := context.Background()
+	eachBackend(t, func(t *testing.T, s *Store, advance func(time.Duration)) {
+		startSessions(t, s, "s_1")
+		begin := s.now()
+		check := func(what string, want time.Time) {
+			t.Helper()
+			for h := range 24 * 40 {
+				hour := begin.Add(time.Duration(h-24) * time.Hour).Truncate(time.Hour)
+				if filed, err := s.b.HasMember(ctx, retainBucket(hour), "s_1"); err != nil || filed != hour.Equal(want.Truncate(time.Hour)) {
+					t.Errorf("%s: filed for %v: %v, %v", what, hour, filed, err)
+				}
+			}
+		}
+		month, hour := begin.Add(30*24*time.Hour), begin.Add(time.Hour)
+		for _, until := range []time.Time{hour, month, hour, hour, month} {
+			if err := s.ScheduleRetention(ctx, "s_1", until); err != nil {
+				t.Fatal(err)
+			}
+			check("kept until "+until.String(), until)
+		}
+		for range 2 {
+			if err := s.DeleteSession(ctx, "s_1"); err != nil {
+				t.Fatal(err)
+			}
+			check("deleted", s.now())
+		}
+		for range 3 {
+			was := s.now().Truncate(time.Hour)
+			advance(time.Hour)
+			if err := s.DeleteSession(ctx, "s_1"); err != nil {
+				t.Fatal(err)
+			}
+			check("an hour later", was)
+			if err := s.RefileRetention(ctx, was, "s_1"); err != nil {
+				t.Fatal(err)
+			}
+			check("filed again", s.now())
+			if err := s.RefileRetention(ctx, s.now().Truncate(time.Hour), "s_1"); err != nil {
+				t.Fatal(err)
+			}
+			check("filed where it is", s.now())
+		}
+	})
 }
 
 // What a record counts among the budgets is what the store keeps of it, whatever is in it.

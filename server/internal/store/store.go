@@ -512,44 +512,57 @@ func (s *Store) claimPayload(ctx context.Context, sid, payloadID, nonce string, 
 	if err != nil {
 		return 0, err
 	}
-	if c, err := s.useNonce(ctx, sid, payloadID, nonce, probeEnd, ttl, holder); err != nil || c != Claimed {
-		return c, err
+	c, created, err := s.claimWith(ctx, sid, payloadID, nonce, probeEnd, ttl, holder)
+	// The session may have been deleted since its nonce was read, and nothing of one may stay,
+	// whatever came of the claim.
+	live, serr := true, error(nil)
+	if _, live, serr = s.Session(ctx, sid); serr == nil && !live {
+		return 0, errors.Join(ErrSessionClosed, s.dropClaim(context.WithoutCancel(ctx), sid, payloadID, nonce))
 	}
-	created, err := s.b.SetNX(ctx, pkey, claimPending, s.opt.ClaimLease)
+	if err = errors.Join(err, serr); err != nil && created {
+		// Claimed comes only with a nil error: drop the claim so that a retry can take it.
+		_, rerr := s.b.CompareAndDelete(ctx, pkey, claimPending)
+		err = errors.Join(err, rerr)
+	}
 	if err != nil {
 		return 0, err
+	}
+	return c, nil
+}
+
+// claimWith claims a payload with its nonce, and reports whether it made the claim itself.
+func (s *Store) claimWith(ctx context.Context, sid, payloadID, nonce string, probeEnd time.Time, ttl time.Duration, holder bool) (c Claim, created bool, err error) {
+	if c, err := s.useNonce(ctx, sid, payloadID, nonce, probeEnd, ttl, holder); err != nil || c != Claimed {
+		return c, false, err
+	}
+	pkey := sessKey(sid, ":payload:"+part(payloadID))
+	if created, err = s.b.SetNX(ctx, pkey, claimPending, s.opt.ClaimLease); err != nil {
+		return 0, false, err
 	}
 	if !created {
 		v, ok, err := s.b.Get(ctx, pkey)
 		if err != nil || !ok { // released or expired meanwhile: still in flight for this request
-			return InFlight, err
+			return InFlight, false, err
 		}
-		return claimState(v), nil
+		return claimState(v), false, nil
 	}
-	err = s.b.AddMembers(ctx, sessKey(sid, ":nonces"), ttl, nonce)
-	if err == nil {
-		// The session may have been deleted since its nonce was read, and nothing of one may stay.
-		var live bool
-		if _, live, err = s.Session(ctx, sid); err == nil && !live {
-			return 0, errors.Join(ErrSessionClosed, s.dropClaim(context.WithoutCancel(ctx), sid, payloadID, nonce))
-		}
-	}
-	if err != nil {
-		// Claimed comes only with a nil error: drop the claim so that a retry can take it.
-		_, rerr := s.b.CompareAndDelete(ctx, pkey, claimPending)
-		return 0, errors.Join(err, rerr)
-	}
-	return Claimed, nil
+	return Claimed, true, s.b.AddMembers(ctx, sessKey(sid, ":nonces"), ttl, nonce)
 }
 
 // dropClaim takes back what a claim wrote for a session that is gone. Its nonce goes whole: the
 // deletion may still have to read the session's nonces, and does not find this one any more.
 func (s *Store) dropClaim(ctx context.Context, sid, payloadID, nonce string) error {
+	claim := sessKey(sid, ":payload:"+part(payloadID))
+	if st, _, err := s.NonceState(ctx, nonce); err != nil {
+		return err
+	} else if st.SID != "" && st.SID != sid { // another session's, which the claim did not get
+		return s.b.Del(ctx, claim)
+	}
 	series, err := s.seriesKeys(ctx, nonce)
 	if err != nil {
 		return err
 	}
-	keys := append(nonceKeys(nonce), sessKey(sid, ":payload:"+part(payloadID)))
+	keys := append(nonceKeys(nonce), claim)
 	if len(series) > 1 { // more than the key of their names
 		keys = append(keys, series...)
 	}
@@ -1547,7 +1560,11 @@ func (s *Store) observeNonce(ctx context.Context, nonce string, obs Observation,
 	if err != nil {
 		return err
 	}
-	drop := func(refusal error) error { return s.dropObservation(ctx, nonce, st.SID, obs.Kind, ttl, refusal) }
+	counted := obs.Kind
+	if obs.Minor {
+		counted = ""
+	}
+	drop := func(refusal error) error { return s.dropObservation(ctx, nonce, st.SID, counted, ttl, refusal) }
 	if size > MaxObservationBytes {
 		return drop(ErrNonceFull)
 	}
@@ -1674,17 +1691,20 @@ func (s *Store) inVisit(ctx context.Context, sid string, t time.Time) (bool, err
 }
 
 // dropObservation counts an observation of a session, and of a nonce when it names one, that a
-// budget refused, by kind, for as long as the session lives, and returns refusal.
+// budget refused, by kind ("" to count none), for as long as the session lives, and returns refusal.
 // The first refusal of a kind files the session for a reseal: the bundle then says that the kind
 // is incomplete even when no other evidence follows. Later ones change no conclusion and wait
 // for the next reseal.
 func (s *Store) dropObservation(ctx context.Context, nonce, sid, kind string, ttl time.Duration, refusal error) error {
-	n, err := s.b.Incr(ctx, sessKey(sid, ":dropped:"+kind), ttl)
-	if err == nil {
-		err = s.b.AddMembers(ctx, sessKey(sid, ":dropped-kinds"), ttl, kind)
-	}
-	if err == nil && n == 1 {
-		err = s.ScheduleReseal(ctx, sid, s.now())
+	var err error
+	if kind != "" {
+		var n int64
+		if n, err = s.b.Incr(ctx, sessKey(sid, ":dropped:"+kind), ttl); err == nil {
+			err = s.b.AddMembers(ctx, sessKey(sid, ":dropped-kinds"), ttl, kind)
+		}
+		if err == nil && n == 1 {
+			err = s.ScheduleReseal(ctx, sid, s.now())
+		}
 	}
 	// The session may have been deleted meanwhile, and nothing of one may stay. A deletion reads
 	// the kinds once it has marked the session: either it finds this one, or this finds the mark,
@@ -1964,6 +1984,12 @@ func (s *Store) Used(ctx context.Context, name, key string, window time.Duration
 		return 0, err
 	}
 	return strconv.ParseInt(string(v), 10, 64)
+}
+
+// GiveBack takes n units that Reserve charged back.
+func (s *Store) GiveBack(ctx context.Context, name, key string, n int64, window time.Duration) error {
+	_, err := s.AllowN(ctx, name, key, -n, 1, window)
+	return err
 }
 
 // Reserve is AllowN, but a refused request is charged nothing.

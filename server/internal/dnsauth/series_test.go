@@ -362,14 +362,15 @@ func TestServiceQueriesFromManyNetworks(t *testing.T) {
 		ask("_8443._https."+host, i)
 	}
 	ask("_8443._HTTPS."+strings.ToUpper(host), 0)
-	for _, name := range []string{"_x", "_8443._tcp", "_8443._https.x", "_https", "x._8443._https", "_08443._https", "_65536._https", "_._https", "8443._https"} {
+	ask("_https."+host, 0) // a resolver that minimises names asks for it on its way
+	for _, name := range []string{"_x", "_8443._tcp", "_8443._https.x", "_https.x", "x._8443._https", "_08443._https", "_65536._https", "_._https", "8443._https"} {
 		ask(name+"."+host, 0)
 	}
 	got := map[string]int{}
 	for _, o := range f.rec.ByNonce(f.nonce) {
 		got[data[Query](t, o).Type]++
 	}
-	if got["service-query"] != maxResolverNetworks+1 || got["query"] != 9 {
+	if got["service-query"] != maxResolverNetworks+2 || got["query"] != 9 {
 		t.Errorf("recorded %v", got)
 	}
 	f.marks(t, 0)

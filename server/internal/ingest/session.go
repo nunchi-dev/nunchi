@@ -47,9 +47,9 @@ const (
 	// noteRoomUsed holds what the session's payloads take of its room (sessionRoom, JSON), for
 	// POST /plan, which reads no segment: a client decides how large their records are.
 	noteRoomUsed = "room"
-	// noteKept marks a session whose records in the store count in Rates.KeptPerPrefix: those that
-	// it had when its visitor opted in, and each one since (kept.go). It stays when the visitor
-	// opts out, so that none counts twice.
+	// noteKept holds the bytes of a session's records in the store that counted in
+	// Rates.KeptPerPrefix when its visitor last opted in or out (kept.go), so that none counts
+	// twice.
 	noteKept = "kept"
 )
 
@@ -181,7 +181,10 @@ func (s *Service) handleSession(w http.ResponseWriter, r *http.Request) {
 		sid = next
 	}
 	if sid != owner {
-		if token, err = s.st.IssueToken(ctx, sid); err != nil {
+		if token, err = s.st.IssueToken(ctx, sid); errors.Is(err, store.ErrTokensFull) {
+			err = fail(http.StatusTooManyRequests, "rate-limited", "this session was resumed too often")
+		}
+		if err != nil {
 			s.respondErr(w, r, err)
 			return
 		}

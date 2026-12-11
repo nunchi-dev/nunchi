@@ -352,6 +352,30 @@ func TestDeletionsInAFullStore(t *testing.T) {
 	}
 }
 
+// A connection over HTTP/3 of which a store without memory took no record ends with the first answer
+// that binds connections, so that the visit has one that is recorded once there is memory again.
+func TestConnectionWithoutARecordEnds(t *testing.T) {
+	mr := miniredis.RunT(t)
+	full := fullRedis(mr)
+	s := startServer(t, nil, append(allProbes(), "-redis", "redis://"+mr.Addr()+"/0")...)
+	b := s.browser()
+	sess := b.session(b.tcp)
+	full.Store(true)
+	if a := b.call(b.udp, http.MethodGet, "/healthz", nil); a.status != http.StatusOK || a.proto != "HTTP/3.0" {
+		t.Fatalf("GET /healthz = %d over %s", a.status, a.proto)
+	}
+	full.Store(false)
+	for range 2 {
+		if a := b.call(b.udp, http.MethodPost, "/session", nil); a.status != http.StatusOK {
+			t.Fatalf("POST /session = %d %s", a.status, a.body)
+		}
+	}
+	conns, err := s.store.SessionConns(context.Background(), sess.SID)
+	if err != nil || !slices.ContainsFunc(conns, func(c store.ConnRecord) bool { return c.Transport == "quic" && len(c.Captures) == 1 }) {
+		t.Errorf("the session has the connections %+v, %v", conns, err)
+	}
+}
+
 // The list of origins is compared with what browsers send. A value that no browser sends would
 // leave a site whose visitors can neither delete nor choose, without a word.
 func TestOrigins(t *testing.T) {

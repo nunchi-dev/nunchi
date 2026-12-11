@@ -4,72 +4,124 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/alicebob/miniredis/v2"
 	"github.com/alicebob/miniredis/v2/server"
 	"github.com/redis/go-redis/v9"
 )
 
-// Redis is asked to write its append-only file anew when it has one, and when something was
-// deleted or has expired since the last time.
-func TestRewriteLog(t *testing.T) {
-	ctx := context.Background()
-	mr := miniredis.RunT(t)
-	client := redis.NewClient(&redis.Options{Addr: mr.Addr()})
-	defer client.Close()
-	info := map[string]string{}
-	refusal, rewrites := "", 0
-	mr.Server().SetPreHook(func(c *server.Peer, cmd string, args ...string) bool {
+// rewritingRedis is a Redis that answers INFO with info, and refuses to write its file anew with
+// refusal, unless that is "". It counts how often it is asked.
+type rewritingRedis struct {
+	*miniredis.Miniredis
+	info, refusal string
+	full          bool
+	asked         int
+}
+
+func startRewritingRedis(t *testing.T) (*rewritingRedis, *Store) {
+	t.Helper()
+	r := &rewritingRedis{Miniredis: miniredis.RunT(t)}
+	r.Server().SetPreHook(func(c *server.Peer, cmd string, args ...string) bool {
 		switch strings.ToUpper(cmd) {
 		case "INFO":
-			v, ok := info[strings.ToLower(args[0])]
-			if !ok {
+			if r.info == "" {
 				c.WriteError("NOPERM this user has no permissions to run the 'info' command")
 			} else {
-				c.WriteBulk("# " + args[0] + "\r\n" + v)
+				c.WriteBulk("# Persistence\r\n" + r.info)
 			}
-			return true
 		case "BGREWRITEAOF":
-			if rewrites++; refusal != "" {
-				c.WriteError(refusal)
+			if r.asked++; r.refusal != "" {
+				c.WriteError(r.refusal)
 			} else {
 				c.WriteInline("Background append only file rewriting started")
 			}
-			return true
+		case "SET", "SETNX":
+			if r.full {
+				c.WriteError("OOM command not allowed when used memory > 'maxmemory'.")
+			}
+			return r.full
+		default:
+			return false
 		}
-		return false
+		return true
 	})
-	s := New(NewRedisBackend(client, "nunchi:"), NewMemoryBlobs(), Options{})
-	const running = "loading:0\r\naof_enabled:1\r\naof_rewrite_in_progress:0\r\n"
+	return r, r.store(t)
+}
+
+// store is a store of another process that shares the Redis.
+func (r *rewritingRedis) store(t *testing.T) *Store {
+	t.Helper()
+	client := redis.NewClient(&redis.Options{Addr: r.Addr()})
+	t.Cleanup(func() { _ = client.Close() })
+	return New(NewRedisBackend(client, "nunchi:"), NewMemoryBlobs(), Options{})
+}
+
+const rewritable = "loading:0\r\naof_enabled:1\r\naof_rewrite_in_progress:0\r\naof_last_bgrewrite_status:ok\r\n"
+
+// Redis is asked to write its append-only file anew when it has one, and what came of the last
+// time is told.
+func TestRewriteLog(t *testing.T) {
+	ctx := context.Background()
+	failed := strings.Replace(rewritable, "status:ok", "status:err", 1)
 	for _, c := range []struct {
-		what                            string
-		persistence, expired, deletions string
-		refusal                         string
-		asked, done, failed             bool
+		what, info, refusal string
+		full                bool
+		asked               int
+		want                Rewrite
+		fails               bool
 	}{
-		{"INFO is refused", "", "", "", "", false, false, true},
-		{"without a file", "loading:0\r\naof_enabled:0\r\n", "expired_keys:3\r\n", "cmdstat_del:calls=1,usec=3\r\n", "", false, false, false},
-		{"of a Redis that says nothing of one", "loading:0\r\n", "expired_keys:4\r\n", "", "", false, false, false},
-		{"when the server starts", running, "expired_keys:5\r\n", "", "", true, true, false},
-		{"with nothing new", running, "expired_keys:5\r\n", "", "", false, false, false},
-		{"after a deletion", running, "expired_keys:5\r\n", "cmdstat_set:calls=9,usec=3\r\ncmdstat_del:calls=1,usec=3,usec_per_call=3.0\r\n", "", true, true, false},
-		{"with nothing new, but time", running, "expired_keys:5\r\n", "cmdstat_del:calls=1,usec=4\r\n", "", false, false, false},
-		{"after an expiry, refused", running, "expired_keys:6\r\n", "cmdstat_del:calls=1,usec=4\r\n", "ERR unknown command 'BGREWRITEAOF'", true, false, true},
-		{"while one is under way", running, "expired_keys:6\r\n", "cmdstat_del:calls=1,usec=4\r\n", "ERR Background append only file rewriting already in progress", true, false, false},
-		{"once it is over", running, "expired_keys:6\r\n", "cmdstat_del:calls=1,usec=4\r\n", "", true, true, false},
-		{"of a Redis that was started again", running, "expired_keys:0\r\n", "", "", true, true, false},
+		{"INFO is refused", "", "", false, 0, Rewrite{}, true},
+		{"without a file", strings.Replace(failed, "enabled:1", "enabled:0", 1), "", false, 0, Rewrite{}, false},
+		{"of a Redis that says nothing of one", "loading:0\r\n", "", false, 0, Rewrite{}, false},
+		{"with one", rewritable, "", false, 1, Rewrite{Asked: true}, false},
+		{"that could not be written anew", failed, "", false, 1, Rewrite{Asked: true, Failed: true}, false},
+		{"while it is", strings.Replace(failed, "progress:0", "progress:1", 1), "", false, 0, Rewrite{Failed: true}, false},
+		{"while it begins to be", rewritable, "ERR Background append only file rewriting already in progress", false, 1, Rewrite{Asked: true}, false},
+		{"refused", rewritable, "ERR unknown command 'BGREWRITEAOF'", false, 1, Rewrite{}, true},
+		{"without memory", rewritable, "", true, 1, Rewrite{Asked: true}, false},
 	} {
-		clear(info)
-		if c.persistence != "" {
-			info = map[string]string{"persistence": c.persistence, "stats": c.expired, "commandstats": c.deletions}
-		}
-		refusal, rewrites = c.refusal, 0
-		done, err := s.RewriteLog(ctx)
-		if done != c.done || (err != nil) != c.failed || (rewrites == 1) != c.asked || rewrites > 1 {
-			t.Errorf("%s: %v, %v, asked %d times", c.what, done, err, rewrites)
+		r, s := startRewritingRedis(t)
+		r.info, r.refusal, r.full = c.info, c.refusal, c.full
+		got, err := s.RewriteLog(ctx)
+		if got != c.want || (err != nil) != c.fails || r.asked != c.asked {
+			t.Errorf("%s: %+v, %v, asked %d times", c.what, got, err, r.asked)
 		}
 	}
-	if done, err := New(NewMemoryBackend(nil), NewMemoryBlobs(), Options{}).RewriteLog(ctx); done || err != nil {
-		t.Errorf("in memory: %v, %v", done, err)
+	if got, err := New(NewMemoryBackend(nil), NewMemoryBlobs(), Options{}).RewriteLog(ctx); got != (Rewrite{}) || err != nil {
+		t.Errorf("in memory: %+v, %v", got, err)
+	}
+}
+
+// Of the processes that share a Redis one asks, every time that it comes back.
+func TestProcessesShareTheRewrites(t *testing.T) {
+	ctx := context.Background()
+	r, first := startRewritingRedis(t)
+	r.info = rewritable
+	stores := []*Store{first, r.store(t), r.store(t)}
+	ask := func(s *Store) {
+		t.Helper()
+		if _, err := s.RewriteLog(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for round := 1; round <= 4; round++ {
+		for i, s := range stores {
+			ask(s)
+			if r.asked != round {
+				t.Errorf("process %d in round %d: asked %d times", i, round, r.asked)
+			}
+			r.FastForward(RewriteEvery / time.Duration(len(stores)))
+		}
+	}
+	// One that has no memory for the key is asked by each.
+	r.FastForward(RewriteEvery)
+	r.full, r.asked = true, 0
+	for _, s := range stores {
+		ask(s)
+	}
+	if r.asked != len(stores) {
+		t.Errorf("without memory: asked %d times", r.asked)
 	}
 }

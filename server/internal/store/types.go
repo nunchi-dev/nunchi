@@ -67,6 +67,9 @@ type Observation struct {
 	ConnID string          `json:"connId,omitempty"`
 	Nonce  string          `json:"nonce,omitempty"`
 	Data   json.RawMessage `json:"data"`
+	// Minor marks one that no reader draws a conclusion from: when it is not stored, its session
+	// does not count it among the observations that it lacks (Store.DroppedObservations).
+	Minor bool `json:"-"`
 }
 
 // NewID returns prefix + "_" + 32 random lowercase hex characters (128 bits).

@@ -160,6 +160,8 @@ func TestClaimPayloadDedup(t *testing.T) {
 			t.Fatal(err)
 		}
 		p1, p2 := "0192f4a1-7b3c-7e2d-9a10-5c6d7e8f9a0b", "0192f4a1-7b3c-7e2d-9a10-5c6d7e8f9a0c"
+		other := NewID("s")
+		startSessions(t, s, other)
 
 		steps := []struct {
 			name          string
@@ -172,7 +174,7 @@ func TestClaimPayloadDedup(t *testing.T) {
 			{"same nonce, other payload", sid, p2, nonce, true, NonceReused},
 			{"unknown nonce", sid, p2, "n_never_issued_0000", true, NonceUnknown},
 			{"retry after reload with a fresh nonce", sid, p1, "n_fresh_page_nonce", false, InFlight},
-			{"other session reuses nonce", NewID("s"), p2, nonce, false, NonceReused},
+			{"other session reuses nonce", other, p2, nonce, false, NonceReused},
 		}
 		for _, st := range steps {
 			got, err := s.ClaimPayload(ctx, st.sid, st.pid, st.non, st.require)
@@ -182,6 +184,13 @@ func TestClaimPayloadDedup(t *testing.T) {
 			if got != st.want {
 				t.Errorf("%s: claim = %v, want %v", st.name, got, st.want)
 			}
+		}
+		// A session that is not there gets nothing, and takes nothing of another's.
+		if _, err := s.ClaimPayload(ctx, NewID("s"), p2, nonce, false); !errors.Is(err, ErrSessionClosed) {
+			t.Errorf("a session that is not there claims: %v", err)
+		}
+		if st, ok, err := s.NonceState(ctx, nonce); !ok || st.SID != sid || st.UsedBy != p1 || err != nil {
+			t.Errorf("the nonce: %+v, %v, %v", st, ok, err)
 		}
 
 		// A failed store releases the claim so that the retry is accepted.
