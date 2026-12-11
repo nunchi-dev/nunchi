@@ -92,12 +92,20 @@ jobs:
               - 'server/**'
               - 'go.work'
               - 'pnpm-lock.yaml'
+              # The analysis worker.
+              - 'analysis/src/**'
+              - 'analysis/.python-version'
+              - 'analysis/pyproject.toml'
+              - 'analysis/uv.lock'
             # GitHub is often out of macOS runners, so a change to this file alone needs none.
             cssprobesmac:
               - 'packages/css-probes/**'
-            # What the server's image is built from.
+            # What the images of the server and of the worker are built from.
             deploy:
               - 'deploy/**'
+              - 'analysis/src/**'
+              - 'analysis/Dockerfile'
+              - 'analysis/.dockerignore'
               - 'server/**'
               - 'packages/**'
               - 'package.json'
@@ -106,8 +114,9 @@ jobs:
               - 'tsconfig.base.json'
               - '.github/workflows/ci.yml'
 
-  # The capture server as deploy/README.md starts it, and in the probe lab, where headless Chromium
-  # visits it: its report and its bundle must hold what every probe saw.
+  # The capture server and the analysis worker as deploy/README.md starts them, and the server in the
+  # probe lab, where headless Chromium visits it: its report and its bundle must hold what every
+  # probe saw.
   deploy:
     name: deploy
     needs: changes
@@ -116,7 +125,7 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
-      - name: Start the capture server
+      - name: Start the capture server and the worker
         run: docker compose -f deploy/docker-compose.yml up -d --build --wait
       - name: Visit it
         run: |
@@ -124,7 +133,7 @@ jobs:
           curl -ksf -c cookies.txt -X POST https://localhost:8443/session
           curl -ksf -b cookies.txt https://localhost:8443/v1/report | grep '"ja4"'
       # In a Compose project of its own, beside the one above; it can be run again.
-      - name: Delete visits from a real Redis, also from one that is full
+      - name: Delete visits from a real Redis, also from one that is full, and restart the server
         run: |
           sh deploy/check.sh
           sh deploy/check.sh
@@ -301,7 +310,8 @@ jobs:
           if-no-files-found: ignore
 
   # The demo page against the real capture server in Chromium, Firefox and WebKit, all of it on the
-  # runner's loopback interface (packages/demo/test/browser/stack.mjs builds and starts both).
+  # runner's loopback interface (packages/demo/test/browser/stack.mjs builds and starts both), and
+  # with the real analysis worker behind that (packages/demo/test/browser/chain.ts).
   demo-browser:
     name: demo browser tests
     needs: changes
@@ -314,6 +324,7 @@ jobs:
         with:
           go-version: stable
           cache-dependency-path: server/go.sum
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       - uses: pnpm/action-setup@v6
       - uses: actions/setup-node@v7
         with:
