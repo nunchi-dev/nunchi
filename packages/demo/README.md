@@ -19,9 +19,9 @@ layer, and explains what each one reveals:
 
 Owned by track W7 (demo and report UI).
 
-**Status: pre-alpha.** Until the SDK, server and analysis tracks are integrated, the page runs on
-generated sample data and says so on screen. The read model and the API it expects are proposed in
-[docs/proposals/W7-contract.md](../../docs/proposals/W7-contract.md).
+**Status: pre-alpha.** Without a capture server the page runs on generated sample data and says so
+on screen. With one ([live data](#live-data)) it runs `@nunchi/sdk` in the visitor's browser and
+shows the report that the server makes of it ([demo API](../../docs/specs/demo-api.md)).
 
 ## Trust and privacy
 
@@ -30,6 +30,12 @@ generated sample data and says so on screen. The read model and the API it expec
   cookie, and "Delete my results" removes at once everything the browser's cookies reach. The page
   claims no more than an answer proves: what cleared or blocked cookies no longer reach stays until
   it expires, and the page says so.
+- In live mode the page reads the browser at consent tier T1 and no higher, and "What this page sent
+  about your browser" lists every request that carries something about it, word for word. It sends
+  the values only once the server has shown it the visit, so a browser that keeps no cookies sends
+  nothing its visitor could neither see nor delete.
+- Deleting stops the page at once: nothing more is sent by this page, a retry, a `pagehide` beacon
+  or a later page of the tab, and the other open tabs of the visit stop as well.
 - No third-party scripts, fonts or analytics. A Content-Security-Policy allows same-origin code
   only, and `scripts/check-dist.mjs` fails the build if the output references another origin.
   Beyond the page's origin the policy names exactly the deployment's own endpoints: the API
@@ -49,11 +55,43 @@ pnpm --filter @nunchi/sdk build   # the demo imports the registry metadata from 
 pnpm --filter @nunchi/demo dev    # http://localhost:5173, sample data
 pnpm --filter @nunchi/demo test
 pnpm --filter @nunchi/demo build  # dist/: the page, share pages and Open Graph images
+pnpm --filter @nunchi/demo test:browser  # the live page in Chromium, Firefox and WebKit; needs Go
 ```
+
+`test:browser` builds the capture server and the demo, starts both on localhost
+(`test/browser/stack.mjs`) and opens the page. Install the browsers once with
+`pnpm exec playwright install`.
 
 `?persona=` picks a sample browser (`windows-chrome`, `macos-safari`, `linux-firefox`,
 `android-chrome`, `ios-safari`, `brave-vpn`, `headless-bot`, `antidetect`), `?lang=en|ko` the
 language (default: the browser's languages), `?revisit=<testId>` a re-visit comparison.
+
+## Live data
+
+Set `NUNCHI_DEMO_API_BASE` for the build, and start a capture server that lists the page's origin in
+`-allowed-origins`. It has to take the visitor's connections itself: behind a proxy it would show
+the proxy's fingerprint. For example, with the page on `https://localhost:4443` and a certificate
+for localhost that your browser accepts:
+
+```sh
+# The capture server, on https://localhost:8443
+cd server && go run ./cmd/nunchi-server -tls-cert cert.pem -tls-key key.pem \
+  -allowed-origins https://localhost:4443
+
+# The page: serve packages/demo/dist on https://localhost:4443 with any static file server
+NUNCHI_DEMO_API_BASE=https://localhost:8443 pnpm --filter @nunchi/demo build
+```
+
+- The page and the API have to be on one site, or the browser does not send the session cookie. Two
+  ports of localhost are one site, when both speak HTTPS.
+- Served by the capture server itself (`-site packages/demo/dist`), the page has its API on its own
+  origin: build it with `NUNCHI_DEMO_API_BASE=/`, and list that origin in `-allowed-origins` too.
+- Serve the files below `assets/` with `Access-Control-Allow-Origin: *`. One of the SDK's
+  measurements runs in a sandboxed frame, whose origin is opaque; without the header only that
+  measurement is missing.
+- Verdicts, uniqueness and the fingerprints come from the analysis worker. Until it has run, the
+  page says "not analysed yet". Figures of uniqueness also need at least ten other browsers with the
+  visitor's operating system in the research dataset.
 
 ## Configuration
 
@@ -72,23 +110,20 @@ nothing is hard-coded:
 
 | Path                          | Content                                                                                      |
 | ----------------------------- | -------------------------------------------------------------------------------------------- |
-| `src/data/model.ts`           | Visitor report types; JSON Schema draft in `src/data/visitor-report.schema.json`             |
+| `src/data/model.ts`           | Visitor report types; JSON Schema in `src/data/visitor-report.schema.json`                   |
 | `src/data/source.ts`          | `DemoDataSource`, the only interface the UI depends on                                       |
 | `src/data/sample-source.ts`   | Generated data that behaves like the API (layers arrive one by one, storage, re-visit tests) |
-| `src/data/live-source.ts`     | Client for the proposed API (`/v1/report`, contribution, deletion, re-visit tests)           |
+| `src/data/live-source.ts`     | Client for the API (`/session`, `/v1/report`, contribution, deletion, re-visit tests)        |
+| `src/collect/sdk.ts`          | Runs the SDK in live mode and keeps the text of what it sends                                |
 | `src/mock/`                   | Seeded sample personas and generators, shared with the tests                                 |
 | `src/ui/`                     | Views; text goes through text nodes only, never `innerHTML`                                  |
 | `src/i18n/`                   | English and Korean messages; the Korean file must have the same keys (type-checked)          |
 | `src/share/`                  | Share card, pre-rendered share pages and the dependency-free Open Graph PNG renderer         |
 | `src/audio/silent-replica.ts` | Research-mode replica with guaranteed cleanup                                                |
 
-Switching from sample to live data is a configuration change: set `NUNCHI_DEMO_API_BASE` (to `/`
-when the API is at the root of the page's own origin). When the
-SDK track lands, `LiveDataSource`'s `collect` hook runs the SDK on the page.
-
 ## Accessibility
 
 The tests run axe-core against the rendered page in jsdom; colour contrast, which needs layout, is
-checked with axe-core in a browser (light and dark schemes, desktop and 375 px). The page works
-without a mouse, keeps focus when sections update, respects `prefers-reduced-motion` and
+checked with axe-core in a browser (`test:browser`: light and dark schemes, desktop and 375 px). The
+page works without a mouse, keeps focus when sections update, respects `prefers-reduced-motion` and
 `forced-colors`, and every chart has a text or table equivalent.

@@ -302,10 +302,7 @@ export class LiveDataSource implements DemoDataSource {
       if (!this.options.collect) await collecting;
       if (collected && (isComplete(report) || Date.now() >= deadline)) break;
       if (collected) await sleep(interval, signal);
-      else {
-        const pause = report.network === null ? interval : COLLECTING_POLL_MS;
-        await Promise.race([sleep(pause, signal), collecting]);
-      }
+      else await Promise.race([sleep(COLLECTING_POLL_MS, signal), collecting]);
     }
     return report;
   }
