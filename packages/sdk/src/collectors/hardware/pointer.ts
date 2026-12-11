@@ -1,7 +1,7 @@
 import { finiteOrNull } from '../../core/probe.js';
 import { readProp } from '../../core/read.js';
 import type { Collector } from '../../core/types.js';
-import { distinct, POINTER_KINDS, recorderFor } from '../behavior/recorder.js';
+import { distinct, forgetRecorder, POINTER_KINDS, recorderFor } from '../behavior/recorder.js';
 
 /**
  * Raw touch and pointer characteristics (registry: hw.pointer, catalog H3), derived from the
@@ -35,6 +35,7 @@ export const pointerCollector: Collector<PointerRaw> = {
   observe: (env) => {
     recorderFor(env.global, env.now());
   },
+  unobserve: (env) => forgetRecorder(env.global),
   async collect({ env }) {
     const recorder = recorderFor(env.global, env.now());
     const rows = recorder.pointer.rows();

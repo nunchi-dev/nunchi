@@ -1,6 +1,7 @@
 import type { CollectContext, Collector, SignalId } from '../../core/types.js';
 import {
   distinct,
+  forgetRecorder,
   KEY_CLASSES,
   KEY_COLUMNS,
   LIMITS,
@@ -56,6 +57,7 @@ function behaviorCollector<T>(
     observe: (env) => {
       recorderFor(env.global, env.now());
     },
+    unobserve: (env) => forgetRecorder(env.global),
     collect,
   };
 }

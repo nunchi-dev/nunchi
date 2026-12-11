@@ -1,4 +1,5 @@
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { Collection } from '../src/data/collection.js';
 import { LiveDataSource } from '../src/data/live-source.js';
 import { REPORT_LAYERS, type VisitorReport } from '../src/data/model.js';
 import { SampleDataSource } from '../src/data/sample-source.js';
@@ -9,6 +10,7 @@ import {
   keptBriefly,
   NOTHING_STORED,
 } from '../src/mock/generate.js';
+import { stubLocks } from './locks.js';
 
 const NOW = new Date('2026-12-02T10:00:00.000Z');
 const ZERO_DELAYS = { network: 0, browser: 0, verdicts: 0, uniqueness: 0, adapters: 0 };
@@ -132,12 +134,16 @@ describe('SampleDataSource', () => {
     await expect(s.checkRevisit(test.testId)).rejects.toMatchObject({ code: 'expired' });
   });
 
-  it('exposes the raw payload it would have sent', () => {
-    expect(
-      source()
-        .rawPayload()
-        .signals.map((s) => s.id),
-    ).toContain('env.navigator');
+  it('shows the payload that a page would send, and that nothing was sent', async () => {
+    const states: Collection[] = [];
+    await source().loadReport(
+      () => {},
+      new AbortController().signal,
+      (state) => states.push(state),
+    );
+    expect(states).toHaveLength(1);
+    expect(states[0]).toMatchObject({ phase: 'sample', sent: [{ kind: 'payload', answer: null }] });
+    expect(states[0]?.sent[0]?.json).toContain('"env.navigator"');
   });
 });
 
@@ -161,14 +167,27 @@ function fakeFetch(responses: readonly (Response | Error)[]) {
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
 
+/** What `POST /session` answers. */
+const SESSION = { sid: 's_8f2c41d0a7e94b1c', nonce: 'n_3b7e19c25d4f8a60', replaced: [] };
+const ofSession = (report: VisitorReport): VisitorReport => ({ ...report, sessionId: SESSION.sid });
+
 describe('LiveDataSource', () => {
+  beforeEach(() => {
+    stubLocks();
+  });
+
   const noSleep = async () => {};
 
   it('polls the report until every layer has arrived and reports only changes', async () => {
-    const partial = generateReport('android-chrome', { layers: ['network'] });
-    const complete = generateReport('android-chrome');
-    const { fetch, calls } = fakeFetch([json({}), json(partial), json(partial), json(complete)]);
-    const collect = vi.fn(async () => null);
+    const partial = ofSession(generateReport('android-chrome', { layers: ['network'] }));
+    const complete = ofSession(generateReport('android-chrome'));
+    const { fetch, calls } = fakeFetch([
+      json(SESSION),
+      json(partial),
+      json(partial),
+      json(complete),
+    ]);
+    const collect = vi.fn(async () => {});
     const source = new LiveDataSource({
       apiBase: 'https://api.example/base/',
       fetch,
@@ -215,19 +234,21 @@ describe('LiveDataSource', () => {
     expect(report.network).toBe(updates[0]?.network);
   });
 
-  it('opens the session once, before collecting', async () => {
-    const complete = generateReport('android-chrome');
-    const { fetch, calls } = fakeFetch([new Response(null, { status: 204 }), json(complete)]);
+  it('opens the session once, and collects for it after the first report', async () => {
+    const complete = ofSession(generateReport('android-chrome'));
+    const { fetch, calls } = fakeFetch([json(SESSION), json(complete)]);
     const order: string[] = [];
     const collect = vi.fn(async () => {
-      order.push(`collect after ${calls.length} call(s)`);
-      return null;
+      order.push(calls.map((c) => `${c.init.method} ${c.url}`).join(', '));
     });
     const source = new LiveDataSource({ apiBase: '/api', fetch, sleep: noSleep, collect });
     await source.loadReport(() => {}, new AbortController().signal);
     await source.loadReport(() => {}, new AbortController().signal);
     expect(calls.filter((c) => c.url === '/api/session')).toHaveLength(1);
-    expect(order[0]).toBe('collect after 1 call(s)');
+    // The report proves that the browser keeps the session's cookie: the visitor can see what the
+    // page is about to send, and delete it.
+    expect(order[0]).toBe('POST /api/session, GET /api/v1/report');
+    expect(collect.mock.calls[0]).toMatchObject([SESSION, {}]);
   });
 
   it('waits out a rate limit while polling, within the deadline', async () => {
@@ -242,13 +263,15 @@ describe('LiveDataSource', () => {
     expect(sleep).toHaveBeenCalledWith(2000, expect.anything());
   });
 
-  it('keeps the partial report when a rate limit outlasts the deadline', async () => {
+  it('gives up when a rate limit outlasts the deadline, with what has arrived', async () => {
     const partial = generateReport('android-chrome', { layers: ['network'] });
     const limited = new Response('{}', { status: 429, headers: { 'retry-after': '60' } });
     const { fetch } = fakeFetch([json({}), json(partial), limited]);
     const source = new LiveDataSource({ apiBase: '/api', fetch, sleep: noSleep, maxWaitMs: 5_000 });
-    const report = await source.loadReport(() => {}, new AbortController().signal);
-    expect(report.browser).toBeNull();
+    const updates: VisitorReport[] = [];
+    const loading = source.loadReport((r) => updates.push(r), new AbortController().signal);
+    await expect(loading).rejects.toMatchObject({ code: 'rate-limited', retryAfterMs: 60_000 });
+    expect(updates).toEqual([partial]);
   });
 
   it('keeps the partial report when the server stays incomplete past the deadline', async () => {

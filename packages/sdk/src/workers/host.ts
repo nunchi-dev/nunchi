@@ -3,6 +3,7 @@ import { BlobSink } from '../core/blobs.js';
 import { readProp } from '../core/read.js';
 import { failure, referencedBlobs } from '../core/runner.js';
 import type { ContextRunner } from '../core/scheduler.js';
+import { whenStopped } from '../core/stop.js';
 import { isTierAllowed } from '../core/tier.js';
 import { timeLimit } from '../core/time-limit.js';
 import type {
@@ -45,6 +46,14 @@ export interface HostRunOptions extends ContextOptions {
   readonly grantedPermissions: readonly string[];
   readonly only?: readonly SignalId[];
   readonly collectors?: readonly Collector[];
+  /** Once it aborts, the contexts are closed, whatever still runs in them. */
+  readonly stop?: AbortSignal;
+}
+
+/** How long a context may take, and what ends it before. */
+interface Limit {
+  readonly ms: number;
+  readonly stop: AbortSignal | undefined;
 }
 
 const DEFAULT_TIMEOUT_MS = 3000;
@@ -80,7 +89,7 @@ function idsFor(context: ExecContext, options: HostRunOptions): SignalId[] {
 
 function timeout<T>(
   promise: Promise<T>,
-  ms: number,
+  { ms, stop }: Limit,
   what: string,
   cleanup: () => void,
 ): Promise<T> {
@@ -89,6 +98,7 @@ function timeout<T>(
     inTime = timeLimit(ms, () => {
       reject(Object.assign(new Error(`${what} exceeded ${ms} ms`), { name: 'TimeoutError' }));
     });
+    whenStopped(stop, () => reject(stop?.reason));
   });
   return Promise.race([promise, limit]).finally(() => {
     inTime();
@@ -201,7 +211,7 @@ function runDedicatedWorker(
   scope: object,
   url: string,
   req: RunRequest,
-  ms: number,
+  limit: Limit,
   arrived: Arrived,
 ) {
   const WorkerCtor = readProp(scope, 'Worker') as typeof Worker | undefined;
@@ -217,14 +227,14 @@ function runDedicatedWorker(
     };
     worker.postMessage(req);
   });
-  return timeout(answered, ms, 'dedicated worker', () => worker.terminate());
+  return timeout(answered, limit, 'dedicated worker', () => worker.terminate());
 }
 
 function runSharedWorker(
   scope: object,
   url: string,
   req: RunRequest,
-  ms: number,
+  limit: Limit,
   arrived: Arrived,
 ) {
   const SharedCtor = readProp(scope, 'SharedWorker') as typeof SharedWorker | undefined;
@@ -241,10 +251,10 @@ function runSharedWorker(
     shared.port.start();
     shared.port.postMessage(req);
   });
-  return timeout(answered, ms, 'shared worker', () => shared.port.close());
+  return timeout(answered, limit, 'shared worker', () => shared.port.close());
 }
 
-async function runServiceWorker(scope: object, url: string, req: RunRequest, ms: number) {
+async function runServiceWorker(scope: object, url: string, req: RunRequest, limit: Limit) {
   const container = readProp(readProp(scope, 'navigator'), 'serviceWorker') as
     | ServiceWorkerContainer
     | undefined;
@@ -279,7 +289,7 @@ async function runServiceWorker(scope: object, url: string, req: RunRequest, ms:
       channel.port1.close();
     }
   })();
-  return timeout(run, ms, 'service worker', () => {
+  return timeout(run, limit, 'service worker', () => {
     ended = true;
     // Chained to register() itself, not to its result: a registration that resolves after the
     // deadline is removed as soon as it exists instead of staying in the visitor's profile.
@@ -305,14 +315,14 @@ function activeWorker(registration: ServiceWorkerRegistration): Promise<ServiceW
  */
 export function createContextRunners(scope: object, options: HostRunOptions): ContextRunner[] {
   const runners: ContextRunner[] = [];
-  const ms = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  const limit: Limit = { ms: options.timeoutMs ?? DEFAULT_TIMEOUT_MS, stop: options.stop };
 
   const workerIds = idsFor('worker', options);
   const workerUrl = options.workerUrl ?? defaultWorkerUrl();
   if (options.dedicatedWorker !== false && workerIds.length > 0) {
     runners.push(
       guarded(workerIds, 'worker', options, (arrived) =>
-        runDedicatedWorker(scope, workerUrl, request(workerIds, options), ms, arrived),
+        runDedicatedWorker(scope, workerUrl, request(workerIds, options), limit, arrived),
       ),
     );
   }
@@ -320,7 +330,7 @@ export function createContextRunners(scope: object, options: HostRunOptions): Co
   if (options.sharedWorker !== false && sharedIds.length > 0) {
     runners.push(
       guarded(sharedIds, 'sharedworker', options, (arrived) =>
-        runSharedWorker(scope, workerUrl, request(sharedIds, options), ms, arrived),
+        runSharedWorker(scope, workerUrl, request(sharedIds, options), limit, arrived),
       ),
     );
   }
@@ -330,7 +340,7 @@ export function createContextRunners(scope: object, options: HostRunOptions): Co
   if (swEnabled && swIds.length > 0) {
     runners.push(
       guarded(swIds, 'serviceworker', options, () =>
-        runServiceWorker(scope, swUrl, request(swIds, options), ms),
+        runServiceWorker(scope, swUrl, request(swIds, options), limit),
       ),
     );
   }
@@ -339,7 +349,7 @@ export function createContextRunners(scope: object, options: HostRunOptions): Co
     const iframeUrl = options.iframeScriptUrl ?? defaultIframeScriptUrl();
     runners.push(
       guarded(iframeIds, 'iframe', options, () =>
-        runInSandboxedIframe(scope, iframeUrl, request(iframeIds, options), ms),
+        runInSandboxedIframe(scope, iframeUrl, request(iframeIds, options), limit.ms, limit.stop),
       ),
     );
   }

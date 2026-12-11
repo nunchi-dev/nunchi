@@ -1,6 +1,14 @@
 import { VERDICT_KINDS, type Verdict, type VerdictKind, type Verdicts } from '../data/model.js';
 import { evidenceText, type I18n } from '../i18n/index.js';
-import { badge, card, pending, provenance, section, type Tone } from './components.js';
+import {
+  badge,
+  card,
+  outdatedNote,
+  pending,
+  provenance,
+  section,
+  type Tone,
+} from './components.js';
 import { h } from './dom.js';
 
 const OUTCOME_STYLE: Record<Verdict['outcome'], { tone: Tone; icon: string }> = {
@@ -43,7 +51,8 @@ function verdictCard(i18n: I18n, kind: VerdictKind, verdict: Verdict): HTMLEleme
         ? h('p', { class: 'note' }, v.privacyNote)
         : null,
       verdict.evidence.length === 0
-        ? h('p', { class: 'muted' }, v.noEvidence)
+        ? // Without a rule that could be checked, nothing was found because nothing was looked at.
+          h('p', { class: 'muted' }, verdict.outcome === 'unknown' ? v.notChecked : v.noEvidence)
         : [
             h('h4', { class: 'evidence-title' }, v.evidenceTitle),
             h(
@@ -76,17 +85,21 @@ function verdictCard(i18n: I18n, kind: VerdictKind, verdict: Verdict): HTMLEleme
 export function verdictsSection(
   i18n: I18n,
   verdicts: Verdicts | null,
-  settled = false,
+  note: string | null = null,
+  outdated = false,
 ): HTMLElement {
   const v = i18n.t.verdicts;
   return section(
-    { id: 'verdicts', title: v.title, lede: v.lede, busy: !verdicts && !settled },
+    { id: 'verdicts', title: v.title, lede: v.lede, busy: !verdicts && note === null },
     verdicts
-      ? h(
-          'div',
-          { class: 'cards cards-3' },
-          VERDICT_KINDS.map((kind) => verdictCard(i18n, kind, verdicts[kind])),
-        )
-      : pending(i18n, settled),
+      ? [
+          outdatedNote(i18n, outdated),
+          h(
+            'div',
+            { class: 'cards cards-3' },
+            VERDICT_KINDS.map((kind) => verdictCard(i18n, kind, verdicts[kind])),
+          ),
+        ]
+      : pending(i18n, note),
   );
 }

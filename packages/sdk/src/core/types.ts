@@ -49,7 +49,10 @@ export interface CollectContext {
    * for example a stored identifier.
    */
   readonly grantedPermissions: readonly string[];
-  /** Aborted when the collector times out. Long-running collectors must stop when it fires. */
+  /**
+   * Aborted when the collector times out or the run is stopped. Long-running collectors must stop
+   * when it fires.
+   */
   readonly signal: AbortSignal;
   /**
    * When the runner's time limit for this run ends, on the clock of `env.now()`. The limit starts
@@ -96,6 +99,11 @@ export interface Collector<T = unknown> {
    * first interaction are seen. Passive listeners only: never prompts or other side effects.
    */
   observe?(env: CollectEnvironment): void;
+  /**
+   * Ends what `observe` started and forgets what it saw: called when the run is stopped, so that
+   * nothing is recorded, or sent by a later run, without the visitor's consent.
+   */
+  unobserve?(env: CollectEnvironment): void;
   collect(ctx: CollectContext): Promise<T>;
   /** Always called after the runs finish, also on failure: release audio, GPU and worker resources. */
   cleanup?(): Promise<void>;

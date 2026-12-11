@@ -32,6 +32,30 @@ const report = await runCollectors(collectors, {
 });
 ```
 
+## Running on a page
+
+`collect(options)` asks the server for a plan, runs the collectors it lists and sends their results
+(`NunchiOptions` in `src/core/client.ts`; [collect payload](../../docs/specs/collect-payload.md)).
+
+- **Stopping.** A page that lets its visitor delete the visit, or take back their consent, passes
+  `signal`, an `AbortSignal`. Once it aborts, no collector starts and nothing more is sent: requests,
+  collectors and probes under way are aborted, no retry or `pagehide` beacon follows, what the
+  interaction phase recorded is forgotten, and what the tab keeps for a later page is dropped. That
+  holds after `collect()` has resolved, too. Calls that share a run stop it with the signal of any
+  of them; a call after that starts a new run.
+- **Probes.** The main run executes the `probes` of its plan
+  ([probe parameters](../../docs/specs/dedup.md#probe-parameters)) and ends them, within 5 s, before
+  it sends the payload that uses up their nonce. When the visitor leaves meanwhile, a `pagehide`
+  beacon takes the payload if the browser allows one of its size: Chromium and WebKit take about
+  64 KiB, so a full first run is lost there. `onProbes` then gets what they requested, for a
+  page that shows its visitor what was sent. `iceServers` go to `media.ice`, which runs only
+  when the page passes `networkCollectors`. The CSS probes need their markup on the page: one that
+  does not render them on the server passes `cssProbeMarkup`, which gives the markup for a
+  stylesheet URL (`embedMarkup` of `@nunchi/css-probes`); the SDK keeps it out of sight, out of
+  reach and out of the layout. On another origin than the API's it asks for the stylesheet with
+  CORS, so that the browser lists its loads and the SDK knows when they are over. A page with a
+  Content Security Policy has to allow the probes.
+
 ## Registering collectors
 
 Collectors are grouped by registry category. Each directory under `src/collectors/` has an

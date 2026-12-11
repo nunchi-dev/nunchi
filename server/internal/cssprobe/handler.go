@@ -234,6 +234,9 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
+	// For every page, and without credentials, which no probe reads: a page with another origin
+	// asks for the stylesheet with CORS, as the browser then lists its loads for it.
+	w.Header().Set("Access-Control-Allow-Origin", "*")
 	switch {
 	case len(parts) == 3 && parts[2] == "s.css":
 		h.record(nonce, r, c, nil)

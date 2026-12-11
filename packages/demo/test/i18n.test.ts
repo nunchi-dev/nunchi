@@ -101,6 +101,7 @@ const FINDINGS = [
   'tor-exit',
   'vpn-list',
   'proxy-list',
+  'getters-replaced',
 ];
 
 const hit = (finding: string, params: Record<string, string | number | null | string[]>) => ({

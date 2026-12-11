@@ -57,6 +57,16 @@ export function agreement(i18n: I18n, runs: readonly ReplicaRun[]): string {
   return `${ta.someValues(f.number(values.length), total)} ${same ? ta.agreeSome : ta.disagree}`;
 }
 
+/** What the failed run's alert says; null while no run has failed. */
+export function researchAlert({ t }: I18n, state: ResearchState): string | null {
+  return state.phase === 'error' && state.error ? t.ali.failed(state.error) : null;
+}
+
+/** The table and chart of the runs; nothing before the first. */
+export function researchResults(i18n: I18n, runs: readonly ReplicaRun[]): Node {
+  return runs.length > 0 ? results(i18n, runs) : document.createDocumentFragment();
+}
+
 function results(i18n: I18n, runs: readonly ReplicaRun[]): HTMLElement {
   const { t, f } = i18n;
   const ta = t.ali;
@@ -151,38 +161,19 @@ function results(i18n: I18n, runs: readonly ReplicaRun[]): HTMLElement {
   );
 }
 
-export function researchSection(
+/** The consent box, the button and what the run is doing. */
+export function researchControls(
   i18n: I18n,
   state: ResearchState,
   env: ResearchEnv,
   actions: ResearchActions,
-): HTMLElement {
+): Node {
   const { t, f } = i18n;
   const ta = t.ali;
   const running = state.phase === 'running';
   const canRun = env.supported && state.consent && !running;
-  return section(
-    {
-      id: 'research',
-      title: ta.title,
-      lede: ta.lede,
-      headerExtra: h('p', { class: 'tier' }, badge(ta.tier, 'warning')),
-    },
-    h(
-      'p',
-      { class: 'sources' },
-      `${ta.sources}: `,
-      SOURCES.map(([name, url], i) => [
-        i > 0 ? ', ' : '',
-        h('a', { href: url, rel: 'noopener noreferrer' }, name),
-      ]),
-    ),
-    h(
-      'p',
-      { class: env.firefox ? 'note note-strong' : 'note' },
-      ta.firefox,
-      env.firefox ? [' ', h('strong', null, ta.youAreOnFirefox)] : null,
-    ),
+  const controls = document.createDocumentFragment();
+  controls.append(
     env.supported
       ? h(
           'div',
@@ -222,9 +213,36 @@ export function researchSection(
       { class: 'status', role: 'status' },
       running ? ta.running(f.number(state.current + 1), f.number(REPLICA_RUNS)) : '',
     ),
-    state.phase === 'error' && state.error
-      ? h('p', { role: 'alert' }, ta.failed(state.error))
-      : null,
-    state.runs.length > 0 ? results(i18n, state.runs) : null,
+  );
+  return controls;
+}
+
+/** The section around its parts: the controls, the failure alert and the results. */
+export function researchSection(i18n: I18n, env: ResearchEnv, parts: readonly Node[]): HTMLElement {
+  const { t } = i18n;
+  const ta = t.ali;
+  return section(
+    {
+      id: 'research',
+      title: ta.title,
+      lede: ta.lede,
+      headerExtra: h('p', { class: 'tier' }, badge(ta.tier, 'warning')),
+    },
+    h(
+      'p',
+      { class: 'sources' },
+      `${ta.sources}: `,
+      SOURCES.map(([name, url], i) => [
+        i > 0 ? ', ' : '',
+        h('a', { href: url, rel: 'noopener noreferrer' }, name),
+      ]),
+    ),
+    h(
+      'p',
+      { class: env.firefox ? 'note note-strong' : 'note' },
+      ta.firefox,
+      env.firefox ? [' ', h('strong', null, ta.youAreOnFirefox)] : null,
+    ),
+    parts,
   );
 }

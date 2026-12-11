@@ -23,6 +23,7 @@ import type {
   Verdicts,
   VisitorReport,
 } from '../data/model.js';
+import { ANALYSIS_LAYERS } from '../data/model.js';
 import { sampleAdapters } from './adapters.js';
 import { PERSONAS, type Persona, type PersonaId, type RuleHit } from './personas.js';
 import { createRng, type Rng, seedFrom } from './rng.js';
@@ -407,6 +408,7 @@ export function generateReport(personaId: PersonaId, options: GenerateOptions = 
         ? { uniqueness: 'visitor-uniqueness-v1', units: 'units-browser-instance-v1' }
         : {}),
     },
+    analysis: [...ANALYSIS_LAYERS].every((layer) => layers.has(layer)) ? 'current' : 'none',
     network: layers.has('network') ? net : null,
     browser: layers.has('browser') ? browser(persona, options) : null,
     verdicts: layers.has('verdicts') ? verdicts(persona, net) : null,

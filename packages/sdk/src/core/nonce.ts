@@ -111,6 +111,6 @@ export function nonceChain(sid: string, nonce: string): NonceChain {
 export function nonceUnavailable(kind: string): { name: string; message: string } {
   return {
     name: 'NonceUnavailable',
-    message: `no unused nonce for the ${kind} payload: the previous payload of this page was not acknowledged with a follow-up nonce`,
+    message: `no unused nonce for the ${kind} payload: the page's nonce went out with an earlier payload, or may have, and no answer brought the next one`,
   };
 }

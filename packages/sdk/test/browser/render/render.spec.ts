@@ -153,6 +153,40 @@ test('text metrics, DOMRect/SVG, fonts and MathML produce finite measurements', 
   expect(rects.emoji).toHaveLength(10);
 });
 
+test('DOMRect measures the same under a Content Security Policy without inline styles', async ({
+  page,
+}) => {
+  const read = async () => {
+    const report = await runInPage(page, ['render.domrect-svg']);
+    expect(report.results[0]?.err).toBeNull();
+    return report.results[0]?.raw;
+  };
+  const free = await read();
+  const refused: string[] = [];
+  page.on('console', (message) => {
+    if (/content.security.policy|refused to apply/i.test(message.text()))
+      refused.push(message.text());
+  });
+  // The policy of @nunchi/demo and of many other pages: styles come from stylesheets only.
+  await page.route('**/*.html', async (route) => {
+    const response = await route.fetch();
+    const policy = '<meta http-equiv="Content-Security-Policy" content="style-src \'self\'">';
+    const body = (await response.text()).replace('<head>', `<head>${policy}`);
+    await route.fulfill({ response, body });
+  });
+  await page.goto(FIXTURE);
+  await page.evaluate(() => {
+    document.body.insertAdjacentHTML('beforeend', '<i id="styled" style="display: none"></i>');
+  });
+  // The policy is in force: it dropped that style.
+  expect(await page.locator('#styled').evaluate((node) => getComputedStyle(node).display)).toBe(
+    'inline',
+  );
+  refused.length = 0;
+  expect(await read()).toEqual(free);
+  expect(refused).toEqual([]);
+});
+
 test('DOM-measuring collectors never widen the page while they measure', async ({ page }) => {
   // Samples the page's horizontal overflow on every frame while render.fonts, render.domrect-svg
   // and render.mathml run (review sdk-render-3): their 4000px measuring area stays in the page

@@ -83,7 +83,10 @@ Value formats, shared with the probe servers:
   endpoint and the probes under the same base: the plan at `<base>/plan`, the probes under
   `<base>/cp/`. An absolute URL, a root-relative path, `.` and `..` segments and a query are not
   allowed (schema `pattern`), and the SDK ignores such a value, so a plan cannot make a page load a
-  stylesheet from anywhere else. The stylesheet refers to its hit URLs relative to itself.
+  stylesheet from anywhere else. The stylesheet refers to its hit URLs relative to itself. A page of
+  another origin than the API links it with `crossorigin="anonymous"`, also in the frame below, so
+  that the browser lists the loads that it triggers (Resource Timing) and the SDK learns when they
+  are over. The stylesheet and its hit URLs therefore answer with `Access-Control-Allow-Origin: *`.
 - CSS probe markup: the markup of a catalog version links the stylesheet a second time, from
   inside the frame that measures scroll bars (`<iframe srcdoc>`), through a `{{stylesheet}}` token.
   A page that embeds the markup replaces the token with the stylesheet URL it links, escaped twice

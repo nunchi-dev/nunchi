@@ -53,9 +53,10 @@ adapter.compute(evidence) -> AdapterResult(value, components, missing, notes)
   canvas or the audio buffer a library renders.
 - An adapter calculates only with values that are numbers (`plain_number`) or that JavaScript's
   own conversions made numbers; anything else is `malformed`. It writes a value as text only as
-  JavaScript does (`js_string`). Should a value exhaust the
-  interpreter all the same, that adapter alone has no value, and reports `malformed` for every
-  signal it declares.
+  JavaScript does (`js_string`). Should a value exceed Python's recursion or a number's range all
+  the same, that adapter alone has no value, and reports `malformed` for every signal it declares.
+  Running out of memory ends the analysis instead: it depends on the machine, and no sealed document
+  may.
 - When a required input is absent, `value` is `None` and `missing` lists every gap as
   `Missing(signal, reason, field, component)`. Reasons: `not-collected`, `skipped:<reason>` (the
   SDK's skip reason, e.g. `skipped:consent`), `failed:<ErrorName>` (also for a variant whose drawing
