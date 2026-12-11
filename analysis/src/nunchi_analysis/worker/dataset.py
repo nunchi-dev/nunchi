@@ -546,10 +546,11 @@ class Dataset:
     def _newest(self, session: _Session, manifests: Sequence[str], since: float | None) -> bool:
         """Whether a bundle that was exported ``since`` then, and has one of these manifests, is
         as new as all that is known of the session: the feed named it last, or it was exported
-        after the feed named, and the worker measured, whatever else there is."""
+        after the feed named, and the worker measured, whatever else there is. (Not at the same
+        time: a clock may stand still for 16 ms.)"""
         if not session.manifest or session.manifest in manifests:
             return True
-        return since is not None and since >= session.known
+        return since is not None and since > session.known
 
     def _take(
         self,

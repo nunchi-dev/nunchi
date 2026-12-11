@@ -264,6 +264,20 @@ def test_a_measurement_of_an_older_bundle_replaces_no_newer_one(
     assert not dataset.waiting() and dataset.unchanged("s_1", "i2")
 
 
+def test_a_bundle_that_was_exported_at_the_same_time_may_be_older(
+    dataset: Dataset, clock: list[float]
+) -> None:
+    """On Windows, the clock may stand still while a job asks for a bundle and the feed names the
+    next one."""
+    dataset.apply([item("s_1", manifest="m1")], "c1")
+    clock[0] += 11
+    assert dataset.take_due(Lane.FAST) == "s_1"
+    dataset.apply([item("s_1", manifest="m2")], "c2")
+    dataset.measured("s_1", ["m1"], "i1", recent(), since=clock[0])
+    clock[0] += 11
+    assert dataset.take_due(Lane.FAST) == "s_1"
+
+
 def test_a_bundle_that_was_exported_later_is_newer(dataset: Dataset, clock: list[float]) -> None:
     """Also when the feed has not named it yet."""
     contributed(dataset, "s_1", recent("a", full=False))
