@@ -654,7 +654,8 @@ that a budget refused) retires the analysis:
   reaches. The answer is then a `5xx`, which leaves the cookies as they are.
 
   The answer to `DELETE /v1/report` ends the connection that it came on (`Connection: close` over
-  HTTP/1.1, `GOAWAY` over HTTP/2 and HTTP/3), and takes back the offer of HTTP/3. The answer to any
+  HTTP/1.1, `GOAWAY` over HTTP/3; over HTTP/2 the server closes it a moment after the answer, since
+  some browsers drop what they have not read yet at a `GOAWAY`), and takes back the offer of HTTP/3. The answer to any
   request whose connection cannot be bound to its session because the connection's record is gone,
   with a deletion or with the ten minutes that a record waits for a session, ends its connection as
   well. What was deleted never comes back, so the evidence of the visitor's next session comes from
