@@ -209,7 +209,7 @@ func TestTCPConnectionLimit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	serve(t, Config{MaxTCPConns: 2}, probe.NewMemoryRecorder(), ln)
+	serve(t, Config{MaxTCPConns: 2, MaxTCPPerNetwork: 2}, probe.NewMemoryRecorder(), ln)
 	soa := new(dns.Msg)
 	soa.SetQuestion(zone+".", dns.TypeSOA)
 	var held []*dns.Conn

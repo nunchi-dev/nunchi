@@ -35,6 +35,25 @@ const (
 	maxMetaBytes = 32 << 10
 )
 
+// What one connection may take, as the capture front server's connections over TCP (package
+// front): a hundred requests at a time, whose heads come within 10 s and take 64 KiB, and 256 KiB
+// that no handler has read yet.
+const (
+	maxStreams        = 100
+	maxUniStreams     = 16 // control, two for QPACK, and what a client greases with
+	maxUnread         = 256 << 10
+	maxHeaderBytes    = 64 << 10
+	readHeaderTimeout = 10 * time.Second
+	// shutdownGrace is how long Serve waits for the requests under way when it ends.
+	shutdownGrace = 5 * time.Second
+)
+
+// DefaultMaxPerNetwork is how many handshake datagrams (long-header packets) of one client
+// network, an IPv4 /24 or an IPv6 /48, are looked at in a minute: each costs a key derivation
+// and a decryption before its source is proven. A connection sends about six, and the clients of
+// a network past its share stay on TCP.
+const DefaultMaxPerNetwork = 12_000
+
 // MediaType of the capture content: the reassembled ClientHello handshake message, the same
 // bytes store.CaptureTLSClientHello holds for TCP.
 const MediaType = "application/octet-stream"
@@ -123,7 +142,7 @@ type Config struct {
 	// MaxFlows bounds the connections tracked before their handshake completes (default 4096).
 	// When the table is full, the oldest unclaimed flow makes room.
 	MaxFlows int
-	// MaxFlowsPerPrefix bounds the flows of one client network, an IPv4 /24 or an IPv6 /64
+	// MaxFlowsPerPrefix bounds the flows of one client network, an IPv4 /24 or an IPv6 /48
 	// (default 64); its own oldest flow makes room for a new one.
 	MaxFlowsPerPrefix int
 	// MaxPinned bounds the flows of connections that quic-go has created and the front server has
@@ -132,6 +151,30 @@ type Config struct {
 	MaxPinned int
 	// FlowTTL is how long a flow whose handshake never completes is kept (default 30 s).
 	FlowTTL time.Duration
+	// RequireRetry has every client prove its address with a Retry (RFC 9000, section 8.1.2)
+	// before anything but the first datagram is done for it. A forged source then costs the server
+	// no handshake and its victim one packet, shorter than what was sent for it, and what is
+	// counted for a network came from there. It takes a client one more round trip. Without it, the
+	// server asks for the proof only while its tables are half full.
+	RequireRetry bool
+	// MaxPerNetwork is how many handshake datagrams of one client network are taken in a minute
+	// (DefaultMaxPerNetwork when zero).
+	MaxPerNetwork int
+	// IdleTimeout is how long a connection stays open without a request under way (default 30 s),
+	// whatever its client sends to keep it open. RequestTimeout is how long a request may take to
+	// be read and answered (default 60 s).
+	IdleTimeout, RequestTimeout time.Duration
+	// Admit, when set, is called with the remote address of each client, which RequireRetry has
+	// proven, before the handshake. A connection that it refuses is refused; done is called when
+	// one that it admits has ended. It must not block: every client waits for it.
+	Admit func(remote string) (done func(), ok bool)
+	// OnOpen and OnClose are called with each connection, once when it is registered with the
+	// store and once when it has ended. A request may outlive its connection.
+	OnOpen  func(ctx context.Context, connID, remote string)
+	OnClose func(connID string)
+	// AdmitCapture, when set, is called before a capture of n bytes of a connection is stored, and
+	// reports whether it is. The connection goes on either way.
+	AdmitCapture func(ctx context.Context, connID, remote string, n int) bool
 	// Logger receives operational errors; slog.Default() when nil.
 	Logger *slog.Logger
 }
@@ -147,9 +190,12 @@ type Server struct {
 	handler http.Handler
 	log     *slog.Logger
 
+	rate *probe.Rate // of handshake datagrams, by client network
+
 	mu     sync.Mutex
 	flows  *probe.Bounded[string, netip.Prefix, *flow] // by client address, until quic-go creates a connection
 	pinned *probe.Bounded[string, netip.Prefix, *flow] // flows of created connections, until claimed
+	open   map[*connection]struct{}                    // connections that are served
 }
 
 type flow struct {
@@ -188,9 +234,22 @@ func New(cfg Config, rec store.Recorder, tlsConf *tls.Config, handler http.Handl
 	if cfg.FlowTTL <= 0 {
 		cfg.FlowTTL = 30 * time.Second
 	}
-	s := &Server{cfg: cfg, rec: rec, tls: tlsConf, handler: handler, log: cfg.Logger,
+	if cfg.MaxPerNetwork <= 0 {
+		cfg.MaxPerNetwork = DefaultMaxPerNetwork
+	}
+	if cfg.IdleTimeout <= 0 {
+		cfg.IdleTimeout = 30 * time.Second
+	}
+	if cfg.RequestTimeout <= 0 {
+		cfg.RequestTimeout = 60 * time.Second
+	}
+	if cfg.Admit != nil && !cfg.RequireRetry {
+		return nil, errors.New("quiccap: Admit counts proven addresses: it needs RequireRetry")
+	}
+	s := &Server{cfg: cfg, rec: rec, tls: tlsConf, handler: handler, log: cfg.Logger, rate: probe.NewRate(nil),
 		flows:  probe.NewBounded[string, netip.Prefix, *flow](cfg.MaxFlows, cfg.MaxFlowsPerPrefix),
-		pinned: probe.NewBounded[string, netip.Prefix, *flow](cfg.MaxPinned, 0)}
+		pinned: probe.NewBounded[string, netip.Prefix, *flow](cfg.MaxPinned, 0),
+		open:   map[*connection]struct{}{}}
 	if s.log == nil {
 		s.log = slog.Default()
 	}
@@ -212,29 +271,46 @@ func (s *Server) Run(ctx context.Context) error {
 	return s.Serve(ctx, pc)
 }
 
-// Serve serves HTTP/3 on pc until ctx is cancelled, then closes it. It returns nil after a
-// clean shutdown.
+// Serve serves HTTP/3 on pc until ctx is cancelled, then closes it once the requests under way are
+// answered, but no later than shutdownGrace. It returns nil after a clean shutdown.
+//
+// A connection is served once its handshake is complete, and takes no 0-RTT requests: TLS over TCP
+// has none here either, and anyone who recorded a client's 0-RTT flight could send it again, from
+// another address, with the cookies that are in it.
 func (s *Server) Serve(ctx context.Context, pc net.PacketConn) error {
 	tr := &quic.Transport{
 		Conn: &capturingConn{PacketConn: pc, s: s},
 		// Called when quic-go creates a connection for a client's Initial, before the handshake.
-		ConnContext: s.pinFlow,
-		// Under pressure, quic-go answers new clients with a Retry first: a spoofed source never
+		ConnContext: s.admit,
+		// quic-go answers a new client with a Retry first when this says so: a spoofed source never
 		// gets a connection, while a real client proves its address within one round trip.
-		VerifySourceAddress: s.crowded,
+		VerifySourceAddress: func(addr net.Addr) bool { return s.cfg.RequireRetry || s.crowded(addr) },
 	}
-	ln, err := tr.ListenEarly(http3.ConfigureTLSConfig(s.tls.Clone()), &quic.Config{Allow0RTT: true})
+	ln, err := tr.Listen(http3.ConfigureTLSConfig(s.tls.Clone()), &quic.Config{
+		MaxIncomingStreams: maxStreams, MaxIncomingUniStreams: maxUniStreams,
+		InitialStreamReceiveWindow: maxUnread, MaxStreamReceiveWindow: maxUnread,
+		InitialConnectionReceiveWindow: maxUnread, MaxConnectionReceiveWindow: maxUnread,
+	})
 	if err != nil {
 		_ = pc.Close()
 		return fmt.Errorf("quiccap: listen: %w", err)
 	}
-	h3 := &http3.Server{Handler: s.handler, ConnContext: s.connContext}
+	h3 := &http3.Server{
+		Handler: http.HandlerFunc(s.serveRequest), ConnContext: s.connContext,
+		MaxHeaderBytes: maxHeaderBytes, ReadHeaderTimeout: readHeaderTimeout,
+	}
 	errs := make(chan error, 1)
 	go func() { errs <- h3.ServeListener(ln) }()
 	tick := time.NewTicker(s.cfg.FlowTTL / 3)
 	defer tick.Stop()
 	shutdown := func() error {
-		err := errors.Join(h3.Close(), ln.Close(), tr.Close(), pc.Close())
+		s.closeIdle()
+		sctx, cancel := context.WithTimeout(context.Background(), shutdownGrace)
+		defer cancel()
+		if err := h3.Shutdown(sctx); err != nil {
+			s.log.Debug("quiccap: shutdown", "err", err) // it closed what was left
+		}
+		err := errors.Join(ln.Close(), tr.Close(), pc.Close())
 		if errors.Is(err, net.ErrClosed) {
 			err = nil
 		}
@@ -256,6 +332,30 @@ func (s *Server) Serve(ctx context.Context, pc net.PacketConn) error {
 			s.expire(time.Now())
 		}
 	}
+}
+
+var (
+	errUnproven = errors.New("quiccap: the client has not proven its address")
+	errRefused  = errors.New("quiccap: the client's network has its share of connections")
+)
+
+// admit decides about a connection that quic-go is about to create, before its handshake, and
+// pins its first flight.
+func (s *Server) admit(ctx context.Context, info *quic.ClientInfo) (context.Context, error) {
+	if s.cfg.RequireRetry && !info.AddrVerified {
+		return nil, errUnproven
+	}
+	if s.cfg.Admit != nil {
+		done, ok := s.cfg.Admit(info.RemoteAddr.String())
+		if !ok {
+			s.mu.Lock()
+			s.flows.Delete(info.RemoteAddr.String())
+			s.mu.Unlock()
+			return nil, errRefused
+		}
+		context.AfterFunc(ctx, done) // it ends with its connection, also when the handshake fails
+	}
+	return s.pinFlow(ctx, info)
 }
 
 // pinFlow moves the first flight of a connection that quic-go has just created out of the
@@ -326,21 +426,35 @@ func (s *Server) connContext(ctx context.Context, conn *quic.Conn) context.Conte
 	c := store.Conn{ID: id, Transport: "quic", Listener: "quic", Local: conn.LocalAddr().String(), Remote: key, AcceptedAt: time.Now().UTC()}
 	if err := s.rec.OpenConn(rctx, c); err != nil {
 		s.log.Error("quiccap: open connection", "err", err)
-		return ctx
+		_ = conn.CloseWithError(quic.ApplicationErrorCode(http3.ErrCodeInternalError), "")
+		return ctx // without a connection id: its requests are refused
+	}
+	if s.cfg.OnOpen != nil {
+		s.cfg.OnOpen(rctx, id, key)
+	}
+	if s.cfg.OnClose != nil {
+		context.AfterFunc(conn.Context(), func() { s.cfg.OnClose(id) })
 	}
 	if f != nil {
 		f.mu.Lock()
 		meta, hello := f.meta.bounded(), slices.Clone(f.hello)
 		f.mu.Unlock()
-		switch _, err := s.rec.AddCapture(rctx, id, store.CaptureQUICInitial, MediaType, hello, meta); {
-		case err == nil:
-		case errors.Is(err, store.ErrConnFull): // the store counts it on the connection
-			s.log.Debug("quiccap: store first flight", "conn", id, "err", err)
-		default:
-			s.log.Error("quiccap: store first flight", "conn", id, "err", err)
-		}
+		s.storeFlight(rctx, id, key, hello, meta)
 	}
-	return store.WithConnID(ctx, id)
+	return context.WithValue(store.WithConnID(ctx, id), connectionKey{}, s.watch(conn))
+}
+
+func (s *Server) storeFlight(ctx context.Context, id, remote string, hello []byte, meta Initial) {
+	if admit := s.cfg.AdmitCapture; admit != nil && !admit(ctx, id, remote, len(hello)+metaSize(meta)) {
+		return
+	}
+	switch _, err := s.rec.AddCapture(ctx, id, store.CaptureQUICInitial, MediaType, hello, meta); {
+	case err == nil:
+	case errors.Is(err, store.ErrConnFull): // the store counts it on the connection
+		s.log.Debug("quiccap: store first flight", "conn", id, "err", err)
+	default:
+		s.log.Error("quiccap: store first flight", "conn", id, "err", err)
+	}
 }
 
 // track feeds a datagram from src into its flow. It never modifies b.
@@ -518,11 +632,18 @@ type capturingConn struct {
 }
 
 func (cc *capturingConn) ReadFrom(p []byte) (int, net.Addr, error) {
-	n, addr, err := cc.PacketConn.ReadFrom(p)
-	if err == nil {
+	for {
+		n, addr, err := cc.PacketConn.ReadFrom(p)
+		if err != nil {
+			return n, addr, err
+		}
+		// Long headers are those of the handshake; a connection that is open sends short ones.
+		if n > 0 && p[0]&0x80 != 0 && cc.s.rate.Count(probe.SourcePrefix(addr)) > cc.s.cfg.MaxPerNetwork {
+			continue
+		}
 		cc.s.track(p[:n], addr)
+		return n, addr, nil
 	}
-	return n, addr, err
 }
 
 // SetReadBuffer, SetWriteBuffer and SyscallConn let quic-go size the socket buffers and set the

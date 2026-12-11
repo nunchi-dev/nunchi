@@ -1,0 +1,431 @@
+package quiccap
+
+import (
+	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/json"
+	"errors"
+	"io"
+	"net"
+	"net/http"
+	"net/netip"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/quic-go/quic-go"
+	"github.com/quic-go/quic-go/http3"
+
+	"github.com/nunchi-dev/nunchi/server/internal/probe"
+	"github.com/nunchi-dev/nunchi/server/internal/store"
+)
+
+// running is a Server on a loopback socket.
+type running struct {
+	addr string
+	pool *x509.CertPool
+	rec  *probe.MemoryRecorder
+	stop func() error // once
+}
+
+func run(t *testing.T, cfg Config, h http.HandlerFunc) *running {
+	t.Helper()
+	rec := probe.NewMemoryRecorder()
+	cert, pool := selfSigned(t)
+	s, err := New(cfg, rec, &tls.Config{Certificates: []tls.Certificate{cert}}, h)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pc, err := net.ListenPacket("udp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- s.Serve(ctx, pc) }()
+	stop := sync.OnceValue(func() error {
+		cancel()
+		select {
+		case err := <-done:
+			return err
+		case <-time.After(20 * time.Second):
+			return errors.New("Serve did not end")
+		}
+	})
+	t.Cleanup(func() {
+		if err := stop(); err != nil {
+			t.Error(err)
+		}
+	})
+	return &running{addr: pc.LocalAddr().String(), pool: pool, rec: rec, stop: stop}
+}
+
+func (r *running) tls() *tls.Config {
+	return &tls.Config{RootCAs: r.pool, ServerName: "localhost", NextProtos: []string{"h3"}}
+}
+
+func (r *running) client(t *testing.T) *http.Client {
+	tr := &http3.Transport{TLSClientConfig: &tls.Config{RootCAs: r.pool, ServerName: "localhost"}}
+	t.Cleanup(func() { tr.Close() })
+	return &http.Client{Transport: tr, Timeout: 10 * time.Second}
+}
+
+func eventually(t *testing.T, what string, cond func() bool) {
+	t.Helper()
+	for deadline := time.Now().Add(10 * time.Second); !cond(); time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("%s: not within 10 s", what)
+		}
+	}
+}
+
+func ok(w http.ResponseWriter, _ *http.Request) { io.WriteString(w, "ok") }
+
+// Every client proves its address before anything is counted for its network, and the first flight
+// that is captured is the one that answers the Retry.
+func TestClientsProveTheirAddress(t *testing.T) {
+	var admitted, ended atomic.Int64
+	var opened, closed sync.Map
+	r := run(t, Config{
+		RequireRetry: true,
+		Admit: func(remote string) (func(), bool) {
+			if !strings.HasPrefix(remote, "127.0.0.1:") {
+				t.Errorf("admit %q", remote)
+			}
+			admitted.Add(1)
+			return func() { ended.Add(1) }, true
+		},
+		OnOpen:  func(_ context.Context, id, remote string) { opened.Store(id, remote) },
+		OnClose: func(id string) { closed.Store(id, true) },
+	}, ok)
+
+	// A forged source cannot answer the Retry that it never sees. Its victim gets one packet that
+	// is shorter than what was sent for it.
+	raw, err := net.Dial("udp4", r.addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	packet := craftedInitial(t, 7)
+	for range 3 {
+		if _, err := raw.Write(packet); err != nil {
+			t.Fatal(err)
+		}
+		raw.SetReadDeadline(time.Now().Add(5 * time.Second))
+		buf := make([]byte, 2048)
+		n, err := raw.Read(buf)
+		if err != nil {
+			t.Fatal(err)
+		}
+		h, err := parseLongHeader(buf[:n])
+		if err != nil || h.typ != "retry" || n >= len(packet)/4 {
+			t.Fatalf("an answer of %d bytes, type %q, %v", n, h.typ, err)
+		}
+	}
+	raw.SetReadDeadline(time.Now().Add(200 * time.Millisecond))
+	if n, err := raw.Read(make([]byte, 2048)); err == nil {
+		t.Fatalf("%d more bytes", n)
+	}
+	if admitted.Load() != 0 || len(r.rec.Conns()) != 0 {
+		t.Fatalf("%d unproven connections were admitted, %d recorded", admitted.Load(), len(r.rec.Conns()))
+	}
+
+	c := r.client(t)
+	resp, err := c.Get("https://" + r.addr + "/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	conns := r.rec.Conns()
+	if admitted.Load() != 1 || len(conns) != 1 || len(conns[0].Captures) != 1 {
+		t.Fatalf("%d admitted, connections %+v", admitted.Load(), conns)
+	}
+	var m Initial
+	if err := json.Unmarshal(conns[0].Captures[0].Meta, &m); err != nil {
+		t.Fatal(err)
+	}
+	if !m.Complete || len(m.Packets) == 0 || m.Packets[0].TokenLength == 0 || m.SNI != "localhost" {
+		t.Fatalf("first flight %+v", m)
+	}
+	id := conns[0].Conn.ID
+	if v, found := opened.Load(id); !found || v != conns[0].Conn.Remote {
+		t.Fatalf("OnOpen got %v", v)
+	}
+	if ended.Load() != 0 {
+		t.Fatal("an open connection was counted as ended")
+	}
+	c.Transport.(*http3.Transport).Close()
+	eventually(t, "the connection ends", func() bool { _, found := closed.Load(id); return found && ended.Load() == 1 })
+}
+
+// A connection that its network has no place for is refused before its handshake, and nothing of
+// it is recorded.
+func TestConnectionsThatAreNotAdmitted(t *testing.T) {
+	var asked atomic.Int64
+	r := run(t, Config{RequireRetry: true, Admit: func(string) (func(), bool) { asked.Add(1); return nil, false }}, ok)
+	if resp, err := r.client(t).Get("https://" + r.addr + "/"); err == nil {
+		resp.Body.Close()
+		t.Fatal("served")
+	}
+	if asked.Load() == 0 || len(r.rec.Conns()) != 0 {
+		t.Fatalf("asked %d times, recorded %d connections", asked.Load(), len(r.rec.Conns()))
+	}
+	cert, _ := selfSigned(t)
+	if _, err := New(Config{Admit: func(string) (func(), bool) { return nil, true }}, r.rec, &tls.Config{Certificates: []tls.Certificate{cert}}, http.HandlerFunc(ok)); err == nil {
+		t.Fatal("New takes Admit without RequireRetry: anyone could spend the share of any network")
+	}
+}
+
+func TestCapturesThatAreNotAdmitted(t *testing.T) {
+	var asked atomic.Int64
+	r := run(t, Config{AdmitCapture: func(_ context.Context, id, remote string, n int) bool {
+		if !strings.HasPrefix(id, "c_") || !strings.HasPrefix(remote, "127.0.0.1:") || n < 1200 {
+			t.Errorf("a capture of %d bytes of %q from %q", n, id, remote)
+		}
+		asked.Add(1)
+		return false
+	}}, ok)
+	resp, err := r.client(t).Get("https://" + r.addr + "/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if conns := r.rec.Conns(); asked.Load() != 1 || len(conns) != 1 || len(conns[0].Captures) != 0 {
+		t.Fatalf("asked %d times: %+v", asked.Load(), conns)
+	}
+}
+
+// A connection without a request is closed, whatever its client does to keep it open: it pings,
+// and leaves open a stream that holds half a request.
+func TestIdleConnectionsAreClosed(t *testing.T) {
+	r := run(t, Config{IdleTimeout: 300 * time.Millisecond}, ok)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	conn, err := quic.DialAddr(ctx, r.addr, r.tls(), &quic.Config{KeepAlivePeriod: 50 * time.Millisecond})
+	if err != nil {
+		t.Fatal(err)
+	}
+	str, err := conn.OpenStreamSync(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := str.Write([]byte{0x01, 0x40}); err != nil { // the start of a HEADERS frame
+		t.Fatal(err)
+	}
+	select {
+	case <-conn.Context().Done():
+	case <-ctx.Done():
+		t.Fatal("the connection stays open")
+	}
+	var app *quic.ApplicationError
+	if err := context.Cause(conn.Context()); !errors.As(err, &app) || app.ErrorCode != quic.ApplicationErrorCode(http3.ErrCodeNoError) {
+		t.Fatalf("closed with %v", err)
+	}
+}
+
+// A request under way keeps its connection open, but not for longer than a request may take.
+func TestRequestsEnd(t *testing.T) {
+	read := make(chan error, 1)
+	r := run(t, Config{IdleTimeout: 100 * time.Millisecond, RequestTimeout: 600 * time.Millisecond}, func(w http.ResponseWriter, req *http.Request) {
+		_, err := io.ReadAll(req.Body)
+		read <- err
+		io.WriteString(w, "ok")
+	})
+	body, w := io.Pipe()
+	defer w.Close()
+	go w.Write([]byte("half of a body"))
+	req, _ := http.NewRequest(http.MethodPost, "https://"+r.addr+"/", body)
+	start := time.Now()
+	go func() {
+		if resp, err := r.client(t).Do(req); err == nil {
+			resp.Body.Close()
+		}
+	}()
+	select {
+	case err := <-read:
+		if took := time.Since(start); err == nil || took < 500*time.Millisecond {
+			t.Fatalf("the body ended with %v after %v", err, took)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("a request that never ends is never given up")
+	}
+}
+
+// No request is taken as 0-RTT data: whoever recorded a client's flight could send it again, with
+// its cookies, from another address.
+func TestNoEarlyData(t *testing.T) {
+	r := run(t, Config{}, ok)
+	conf := r.tls()
+	conf.ClientSessionCache = tls.NewLRUClientSessionCache(4)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	for i := range 2 {
+		conn, err := quic.DialAddrEarly(ctx, r.addr, conf, &quic.Config{Allow0RTT: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		<-conn.HandshakeComplete()
+		st := conn.ConnectionState()
+		if st.Used0RTT {
+			t.Error("0-RTT was accepted")
+		}
+		if i == 1 && !st.TLS.DidResume {
+			t.Error("the second connection does not resume, so this shows nothing")
+		}
+		time.Sleep(200 * time.Millisecond) // for the session ticket
+		conn.CloseWithError(0, "")
+	}
+}
+
+// What one network sends of handshakes past its share is dropped before it costs anything. The
+// packets of open connections, which have short headers, and other networks are not.
+func TestHandshakesOfOneNetworkAreLimited(t *testing.T) {
+	s := newTestServer(t, Config{MaxPerNetwork: 10})
+	pc := &packets{}
+	long, short := craftedInitial(t, 1), append([]byte{0x40}, make([]byte, 1300)...)
+	for i := range 100 {
+		pc.add(netip.AddrPortFrom(netip.AddrFrom4([4]byte{203, 0, 113, byte(i)}), 443), long)
+	}
+	pc.add(netip.MustParseAddrPort("203.0.113.1:443"), short)
+	pc.add(netip.MustParseAddrPort("198.51.100.7:443"), long)
+	cc := &capturingConn{PacketConn: pc, s: s}
+	var longs, shorts, others int
+	for {
+		buf := make([]byte, 2048)
+		_, from, err := cc.ReadFrom(buf)
+		if err != nil {
+			break
+		}
+		switch {
+		case strings.HasPrefix(from.String(), "198."):
+			others++
+		case buf[0]&0x80 == 0:
+			shorts++
+		default:
+			longs++
+		}
+	}
+	if longs != 10 || shorts != 1 || others != 1 {
+		t.Fatalf("read %d handshake datagrams of one network, %d others of it and %d of another network", longs, shorts, others)
+	}
+}
+
+// packets is a socket with the datagrams that were added to it.
+type packets struct {
+	net.PacketConn
+	list []struct {
+		from netip.AddrPort
+		b    []byte
+	}
+}
+
+func (p *packets) add(from netip.AddrPort, b []byte) {
+	p.list = append(p.list, struct {
+		from netip.AddrPort
+		b    []byte
+	}{from, b})
+}
+
+func (p *packets) ReadFrom(b []byte) (int, net.Addr, error) {
+	if len(p.list) == 0 {
+		return 0, nil, net.ErrClosed
+	}
+	d := p.list[0]
+	p.list = p.list[1:]
+	return copy(b, d.b), net.UDPAddrFromAddrPort(d.from), nil
+}
+
+// A shutdown lets the requests under way end, and does not wait for connections without one.
+func TestShutdown(t *testing.T) {
+	entered := make(chan struct{})
+	r := run(t, Config{}, func(w http.ResponseWriter, req *http.Request) {
+		if req.URL.Path == "/slow" {
+			close(entered)
+			time.Sleep(500 * time.Millisecond)
+		}
+		io.WriteString(w, "ok")
+	})
+	idle := r.client(t)
+	if resp, err := idle.Get("https://" + r.addr + "/"); err != nil {
+		t.Fatal(err)
+	} else {
+		resp.Body.Close()
+	}
+	slow := make(chan string, 1)
+	go func() {
+		resp, err := r.client(t).Get("https://" + r.addr + "/slow")
+		if err != nil {
+			slow <- err.Error()
+			return
+		}
+		defer resp.Body.Close()
+		b, err := io.ReadAll(resp.Body)
+		if err != nil {
+			slow <- err.Error()
+			return
+		}
+		slow <- string(b)
+	}()
+	<-entered
+	if err := r.stop(); err != nil {
+		t.Fatal(err)
+	}
+	if got := <-slow; got != "ok" {
+		t.Errorf("the request under way: %s", got)
+	}
+}
+
+func TestShutdownOfIdleConnectionsIsQuick(t *testing.T) {
+	r := run(t, Config{}, ok)
+	if resp, err := r.client(t).Get("https://" + r.addr + "/"); err != nil {
+		t.Fatal(err)
+	} else {
+		resp.Body.Close()
+	}
+	start := time.Now()
+	if err := r.stop(); err != nil {
+		t.Fatal(err)
+	}
+	if took := time.Since(start); took > shutdownGrace/2 {
+		t.Errorf("the shutdown took %v", took)
+	}
+}
+
+// failingOpen is a store that cannot register connections.
+type failingOpen struct{ *probe.MemoryRecorder }
+
+func (failingOpen) OpenConn(context.Context, store.Conn) error { return errors.New("store down") }
+
+// Without its record, nothing that a connection carries could be evidence: it is closed, as over
+// TCP, and its requests do not reach the handler.
+func TestConnectionThatCannotBeRecorded(t *testing.T) {
+	var handled atomic.Int64
+	cert, pool := selfSigned(t)
+	s, err := New(Config{}, failingOpen{probe.NewMemoryRecorder()}, &tls.Config{Certificates: []tls.Certificate{cert}},
+		http.HandlerFunc(func(http.ResponseWriter, *http.Request) { handled.Add(1) }))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pc, err := net.ListenPacket("udp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- s.Serve(ctx, pc) }()
+	defer func() { cancel(); <-done }()
+	tr := &http3.Transport{TLSClientConfig: &tls.Config{RootCAs: pool, ServerName: "localhost"}}
+	defer tr.Close()
+	if resp, err := (&http.Client{Transport: tr, Timeout: 5 * time.Second}).Get("https://" + pc.LocalAddr().String() + "/"); err == nil {
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusServiceUnavailable {
+			t.Errorf("status %d", resp.StatusCode)
+		}
+	}
+	if handled.Load() != 0 {
+		t.Error("the request was handled")
+	}
+}

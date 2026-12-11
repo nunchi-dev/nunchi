@@ -386,17 +386,17 @@ func craftedInitial(t *testing.T, i int) []byte {
 	return sealClientInitial(t, keys, dcid, unhex(t, "a0a1a2a3a4a5a6a7"), 0, cryptoFrame(0, hello))
 }
 
-// Limits count a client's network, not its address: an IPv6 host holds a whole /64 and can
+// Limits count a client's network, not its address: an IPv6 host may hold a whole /48 and can
 // rotate addresses inside it, and an IPv4 /24 is commonly one operator's.
 func TestFlowLimitsCountPrefixes(t *testing.T) {
 	s := newTestServer(t, Config{MaxFlows: 1000, MaxFlowsPerPrefix: 4})
 	for i := range 100 {
-		v6 := net.IP{0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, byte(i >> 8), byte(i)}
+		v6 := net.IP{0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, byte(i), 0, 0, 0, 0, 0, 0, byte(i >> 8), byte(i)}
 		s.track(craftedInitial(t, i), &net.UDPAddr{IP: v6, Port: 443})
 		s.track(craftedInitial(t, 1000+i), &net.UDPAddr{IP: net.IPv4(203, 0, 113, byte(i)), Port: 443})
 	}
 	if n := s.flows.Len(); n != 8 {
-		t.Fatalf("one /64 and one /24 hold %d flows, want 4 each", n)
+		t.Fatalf("one /48 and one /24 hold %d flows, want 4 each", n)
 	}
 }
 

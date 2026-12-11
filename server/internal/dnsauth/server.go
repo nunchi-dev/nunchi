@@ -50,6 +50,19 @@ const maxOptionHex = 64
 // the store accepts (probe.MaxObservationBytes). The raw message keeps every option.
 const maxOptions = 32
 
+// DefaultMaxPerNetwork is how many queries of one network (an IPv4 /24 or IPv6 /48) get a whole
+// answer over UDP in a minute. The source of a datagram is not proven, so past it the network gets
+// truncated answers, which are no longer than their queries and send a resolver to TCP, where its
+// address is proven: a flood with a resolver's forged addresses neither makes the server flood it
+// nor keeps it from its answers. Past truncateFactor times as many, datagrams are dropped and TCP
+// connections closed. A resolver asks a few times for each page.
+const DefaultMaxPerNetwork = 6_000
+
+const truncateFactor = 4
+
+// tcpLifetime is the longest that a TCP connection stays open, whatever comes on it.
+const tcpLifetime = 30 * time.Second
+
 // Config configures the authoritative server.
 type Config struct {
 	// Instance labels every record, for example "ns1".
@@ -79,6 +92,9 @@ type Config struct {
 	TTL uint32
 	// FetchPath is the path RegisterRoutes serves on probe names (DefaultFetchPath when empty).
 	FetchPath string
+	// FetchPort is the port of the probe URLs (ProbeURL), where browsers reach the front server;
+	// the default port of HTTPS when zero.
+	FetchPort int
 	// Budget bounds the queries one page nonce may add (DefaultBudget when zero).
 	Budget probe.Budget
 	// SessionBudget bounds the queries all nonces of one session may add together
@@ -96,8 +112,12 @@ type Config struct {
 	// are answered at once by the reading loop, so a slow store or a flood of random probe names
 	// never delays the zone's static records.
 	Workers int
-	// MaxTCPConns bounds concurrent TCP connections (default 128); more are closed at once.
-	MaxTCPConns int
+	// MaxTCPConns bounds concurrent TCP connections (default 128), and MaxTCPPerNetwork those of
+	// one network (default an eighth of them); more are closed at once.
+	MaxTCPConns, MaxTCPPerNetwork int
+	// MaxPerNetwork is how many UDP queries of one network get a whole answer in a minute
+	// (DefaultMaxPerNetwork when zero).
+	MaxPerNetwork int
 	// Logger receives operational errors; slog.Default() when nil.
 	Logger *slog.Logger
 	// Now returns the current time; time.Now when nil. For tests.
@@ -119,6 +139,9 @@ type Server struct {
 	refused   *refusedMarks
 	markDelay time.Duration // before a failed mark is tried again; for tests
 	slots     chan struct{} // TCP connection slots
+	tcpShare  *probe.Share  // of the slots, by network
+	jobShare  *probe.Share  // of the places in the queue of the UDP workers, by network
+	rate      *probe.Rate   // of queries, by network
 
 	dropped atomic.Uint64 // UDP probe queries dropped because every worker was busy
 
@@ -126,6 +149,7 @@ type Server struct {
 	closed bool
 	pcs    []net.PacketConn
 	lns    []net.Listener
+	conns  map[net.Conn]struct{} // open TCP connections
 	wg     sync.WaitGroup
 }
 
@@ -178,7 +202,15 @@ func New(cfg Config, rec store.Recorder) (*Server, error) {
 	if cfg.MaxTCPConns <= 0 {
 		cfg.MaxTCPConns = 128
 	}
-	s := &Server{cfg: cfg, rec: rec, log: cfg.Logger, static: map[string][]netip.Addr{}, slots: make(chan struct{}, cfg.MaxTCPConns)}
+	if cfg.MaxTCPPerNetwork <= 0 {
+		cfg.MaxTCPPerNetwork = max(1, cfg.MaxTCPConns/8)
+	}
+	if cfg.MaxPerNetwork <= 0 {
+		cfg.MaxPerNetwork = DefaultMaxPerNetwork
+	}
+	s := &Server{cfg: cfg, rec: rec, log: cfg.Logger, static: map[string][]netip.Addr{}, slots: make(chan struct{}, cfg.MaxTCPConns),
+		tcpShare: probe.NewShare(cfg.MaxTCPPerNetwork), jobShare: probe.NewShare(4 * cfg.Workers), rate: probe.NewRate(cfg.Now),
+		conns: map[net.Conn]struct{}{}}
 	if s.log == nil {
 		s.log = slog.Default()
 	}
@@ -241,6 +273,12 @@ func (s *Server) ProbeHost(nonce string) (string, bool) {
 	return label + "." + strings.TrimSuffix(s.probe, "."), true
 }
 
+// IsProbeHost reports whether a host name, without its port, is the probe label or a name below
+// it, which no page but the probe's may use (see nunchi-server).
+func (s *Server) IsProbeHost(host string) bool {
+	return dns.IsSubDomain(s.probe, strings.ToLower(dns.Fqdn(host)))
+}
+
 func (s *Server) absolute(name string) string {
 	switch {
 	case name == "@" || name == "":
@@ -257,16 +295,34 @@ func (s *Server) Run(ctx context.Context) error {
 	if s.cfg.Listen == "" {
 		return errors.New("dnsauth: Config.Listen is empty")
 	}
-	pc, err := net.ListenPacket("udp", s.cfg.Listen)
+	pc, ln, err := Listen(s.cfg.Listen)
 	if err != nil {
-		return fmt.Errorf("dnsauth: listen udp: %w", err)
-	}
-	ln, err := net.Listen("tcp", pc.LocalAddr().String())
-	if err != nil {
-		_ = pc.Close()
-		return fmt.Errorf("dnsauth: listen tcp: %w", err)
+		return fmt.Errorf("dnsauth: %w", err)
 	}
 	return s.Serve(ctx, pc, ln)
+}
+
+// Listen binds UDP and TCP on the same port, as DNS needs. With port 0 the system picks a UDP
+// port that may already be taken for TCP; then it tries another one.
+func Listen(addr string) (net.PacketConn, net.Listener, error) {
+	_, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return nil, nil, err
+	}
+	for attempt := 1; ; attempt++ {
+		pc, err := net.ListenPacket("udp", addr)
+		if err != nil {
+			return nil, nil, err
+		}
+		ln, err := net.Listen("tcp", pc.LocalAddr().String())
+		if err == nil {
+			return pc, ln, nil
+		}
+		_ = pc.Close()
+		if port != "0" || attempt == 10 {
+			return nil, nil, err
+		}
+	}
 }
 
 // Serve answers queries on pc and ln (either may be nil) until ctx is cancelled, then closes
@@ -288,10 +344,11 @@ func (s *Server) Serve(ctx context.Context, pc net.PacketConn, ln net.Listener) 
 }
 
 type udpQuery struct {
-	q   *dns.Msg
-	raw []byte
-	src net.Addr
-	at  time.Time // when it arrived
+	q       *dns.Msg
+	raw     []byte
+	src     net.Addr
+	network netip.Prefix // of src
+	at      time.Time    // when it arrived
 }
 
 func (s *Server) serveUDP(pc net.PacketConn) error {
@@ -306,6 +363,7 @@ func (s *Server) serveUDP(pc net.PacketConn) error {
 		go func() {
 			defer s.wg.Done()
 			for j := range jobs {
+				s.jobShare.Release(j.network)
 				if s.isClosed() {
 					continue // shutting down: drop what is queued
 				}
@@ -333,9 +391,18 @@ func (s *Server) serveUDP(pc net.PacketConn) error {
 		if n > maxQuerySize {
 			continue
 		}
+		network := probe.SourcePrefix(src)
+		asked := s.rate.Count(network)
+		if asked > truncateFactor*s.cfg.MaxPerNetwork {
+			continue
+		}
 		raw := slices.Clone(buf[:n])
 		q, ok := parseQuery(raw)
 		if !ok {
+			continue
+		}
+		if asked > s.cfg.MaxPerNetwork {
+			s.writeUDP(pc, src, s.truncated(q))
 			continue
 		}
 		if _, ok := s.queryNonce(q); !ok {
@@ -343,13 +410,40 @@ func (s *Server) serveUDP(pc net.PacketConn) error {
 			s.writeUDP(pc, src, out)
 			continue
 		}
+		if !s.jobShare.Take(network) {
+			s.dropped.Add(1)
+			continue
+		}
 		select {
-		case jobs <- udpQuery{q: q, raw: raw, src: src, at: at}:
+		case jobs <- udpQuery{q: q, raw: raw, src: src, network: network, at: at}:
 		default:
 			// Every worker is busy (slow store or flood): drop it; the resolver retries.
+			s.jobShare.Release(network)
 			s.dropped.Add(1)
 		}
 	}
+}
+
+// truncated is the answer to a query of a network that has had its share of whole answers: its
+// question alone, so it is no longer than the query, with the bit that tells a resolver to ask
+// again over TCP. It is nil for what no resolver sends.
+func (s *Server) truncated(q *dns.Msg) []byte {
+	if q.Opcode != dns.OpcodeQuery || len(q.Question) != 1 {
+		return nil
+	}
+	resp := new(dns.Msg)
+	resp.SetReply(q)
+	resp.Truncated = true
+	if q.IsEdns0() != nil {
+		opt := &dns.OPT{Hdr: dns.RR_Header{Name: ".", Rrtype: dns.TypeOPT}}
+		opt.SetUDPSize(1232)
+		resp.Extra = []dns.RR{opt}
+	}
+	out, err := resp.Pack()
+	if err != nil {
+		return nil
+	}
+	return out
 }
 
 func (s *Server) writeUDP(pc net.PacketConn, to net.Addr, resp []byte) {
@@ -399,27 +493,62 @@ func (s *Server) serveTCP(l net.Listener) error {
 			continue
 		}
 		backoff = 0
+		network := probe.SourcePrefix(c.RemoteAddr())
+		if !s.tcpShare.Take(network) {
+			_ = c.Close()
+			continue
+		}
 		select {
 		case s.slots <- struct{}{}:
 		default:
+			s.tcpShare.Release(network)
 			_ = c.Close() // over MaxTCPConns
 			continue
 		}
-		s.wg.Add(1)
+		if !s.hold(c) {
+			_ = c.Close()
+			return nil
+		}
 		go func() {
 			defer s.wg.Done()
 			defer func() { <-s.slots }()
+			defer s.tcpShare.Release(network)
+			defer s.forget(c)
 			s.serveConn(c)
 		}()
 	}
 }
 
+// hold notes an open TCP connection, which a shutdown closes, unless one is under way.
+func (s *Server) hold(c net.Conn) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return false
+	}
+	s.conns[c] = struct{}{}
+	s.wg.Add(1)
+	return true
+}
+
+func (s *Server) forget(c net.Conn) {
+	s.mu.Lock()
+	delete(s.conns, c)
+	s.mu.Unlock()
+}
+
 func (s *Server) serveConn(c net.Conn) {
 	defer c.Close()
 	const maxQueries = 64
+	network := probe.SourcePrefix(c.RemoteAddr())
 	var lenBuf [2]byte
+	end := time.Now().Add(tcpLifetime)
 	for range maxQueries {
-		_ = c.SetDeadline(time.Now().Add(10 * time.Second))
+		deadline := time.Now().Add(10 * time.Second)
+		if deadline.After(end) {
+			deadline = end
+		}
+		_ = c.SetDeadline(deadline)
 		if _, err := io.ReadFull(c, lenBuf[:]); err != nil {
 			return
 		}
@@ -432,6 +561,9 @@ func (s *Server) serveConn(c net.Conn) {
 			return
 		}
 		at := s.cfg.Now()
+		if s.rate.Count(network) > truncateFactor*s.cfg.MaxPerNetwork {
+			return
+		}
 		q, ok := parseQuery(msg)
 		if !ok {
 			return
@@ -485,6 +617,9 @@ func (s *Server) shutdown() error {
 		if err := l.Close(); err != nil && !errors.Is(err, net.ErrClosed) {
 			errs = append(errs, err)
 		}
+	}
+	for c := range s.conns {
+		_ = c.Close() // one may wait for its next query
 	}
 	s.mu.Unlock()
 	s.wg.Wait()
