@@ -15,7 +15,12 @@ import type {
 } from './payload.js';
 import { MAX_MOVE_AGE_MS, type PendingBody, PendingStore } from './pending.js';
 import { defaultFetch, type FetchLike, PLAN_TIMEOUT_MS, requestPlan } from './plan.js';
-import { type CssProbeMarkup, runPlanProbes, withIceServers } from './plan-probes.js';
+import {
+  type CssProbeMarkup,
+  type ProbeReport,
+  runPlanProbes,
+  withIceServers,
+} from './plan-probes.js';
 import { readProp } from './read.js';
 import { runCollectors } from './runner.js';
 import { PHASE_BUDGET_MS, phaseOf, runSchedule, type ScheduleReport } from './scheduler.js';
@@ -71,6 +76,8 @@ export interface NunchiOptions {
    * Without it the SDK leaves the CSS probes alone.
    */
   readonly cssProbeMarkup?: CssProbeMarkup;
+  /** Called with what the plan's probes requested, once they have ended. */
+  readonly onProbes?: (report: ProbeReport) => void;
   readonly build?: Build;
   /** Global scope (default globalThis); injectable for tests. */
   readonly scope?: object;
@@ -360,7 +367,12 @@ async function ownerRun(
       cssProbeMarkup: options.cssProbeMarkup,
       signal: options.signal,
     });
-    const collectors = withIceServers(options.collectors ?? registeredCollectors, plan?.probes);
+    const iceServers: string[] = [];
+    const collectors = withIceServers(
+      options.collectors ?? registeredCollectors,
+      plan?.probes,
+      (urls) => iceServers.push(...urls),
+    );
     const env = currentEnvironment(scope);
     const only = plan ? plan.collect : undefined;
     const grantedPermissions = options.grantedPermissions ?? [];
@@ -404,7 +416,12 @@ async function ownerRun(
                   }),
           });
 
-    await probing;
+    const probed = await probing;
+    try {
+      options.onProbes?.({ iceServers, ...probed });
+    } catch {
+      // The page's own error: the run goes on.
+    }
     if (isStopped(options)) return stopped();
     const page = pageInfo(scope);
     const base = {

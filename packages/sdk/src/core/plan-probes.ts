@@ -12,10 +12,14 @@ import type { Collector } from './types.js';
 // - `cssProbeStylesheetUrl` is linked together with the markup it measures, which the page gives.
 
 /** The probes hold the payload back no longer than this. */
-export const PROBE_LIMIT_MS = 3000;
-/** The stylesheet's loads count as over once none has ended for this long. */
+export const PROBE_LIMIT_MS = 5000;
+/** The CSS probes' loads count as over once none has ended for this long, at least. */
 const CSS_QUIET_MS = 400;
+/** A load takes about a round trip, as the stylesheet did: the quiet time leaves room for more. */
+const CSS_QUIET_ROUNDS = 1.5;
 const CSS_POLL_MS = 50;
+/** How long after a failed image its policy violation may be reported. */
+const VIOLATION_MS = 50;
 
 /**
  * Given the URL of a plan's CSS probe stylesheet, the markup that the stylesheet measures, with
@@ -23,43 +27,70 @@ const CSS_POLL_MS = 50;
  */
 export type CssProbeMarkup = (stylesheetUrl: string) => string | null | Promise<string | null>;
 
+/** What the probes of a plan requested, for a page that shows its visitor what was sent. */
+export interface ProbeReport {
+  /** The STUN and TURN URLs that `media.ice` gathered with. */
+  readonly iceServers: readonly string[];
+  /** The resolver probe's URL, when its image was requested. */
+  readonly resolverProbeUrl: string | null;
+  /**
+   * The URLs that the CSS probes loaded, the stylesheet's first: one for each thing that holds in
+   * this browser, so that the list says what the probe servers learn.
+   */
+  readonly cssProbeUrls: readonly string[];
+}
+
 export interface PlanProbeOptions {
   readonly scope: object;
   readonly probes: ProbeParameters | undefined;
   /** The absolute URL that the plan was asked for at. */
   readonly planUrl: string;
   readonly cssProbeMarkup?: CssProbeMarkup | undefined;
-  /** Once it aborts, no probe starts, and the CSS probes are taken off the page. */
+  /** Once it aborts, no probe starts, and those under way end. */
   readonly signal?: AbortSignal | undefined;
   readonly limitMs?: number;
 }
 
 /**
  * The collectors of a run whose plan has `probes`: `media.ice` gathers with the plan's STUN and
- * TURN servers, which are passed on unchanged. The list gains no collector.
+ * TURN servers, which are passed on unchanged. The list gains no collector. `onGather` gets the
+ * URLs when the collector starts to gather with them.
  */
 export function withIceServers(
   collectors: readonly Collector[],
   probes: ProbeParameters | undefined,
+  onGather: (urls: readonly string[]) => void = () => undefined,
 ): readonly Collector[] {
   const servers: unknown = probes?.iceServers;
   if (!Array.isArray(servers) || servers.length === 0) return collectors;
+  const ice = createIceCollector({ iceServers: servers as readonly RTCIceServer[] });
+  const collect: Collector['collect'] = (ctx) => {
+    onGather((ice.params?.iceServers ?? []) as readonly string[]);
+    return ice.collect(ctx);
+  };
   return collectors.map((collector) =>
-    collector.id === 'media.ice'
-      ? createIceCollector({ iceServers: servers as readonly RTCIceServer[] })
-      : collector,
+    collector.id === 'media.ice' ? { ...ice, collect } : collector,
   );
 }
 
 /**
- * Runs the resolver and CSS probes of a plan. Resolves once they have ended, at the latest after
- * `PROBE_LIMIT_MS` or when the run is stopped; never rejects. A probe that fails leaves its value
- * out of the evidence, and the run goes on.
+ * Runs the resolver and CSS probes of a plan. Resolves with what they requested once they have
+ * ended, at the latest after `PROBE_LIMIT_MS` or when the run is stopped; never rejects. A probe
+ * that fails leaves its value out of the evidence, and the run goes on.
  */
-export async function runPlanProbes(options: PlanProbeOptions): Promise<void> {
+export async function runPlanProbes(
+  options: PlanProbeOptions,
+): Promise<Omit<ProbeReport, 'iceServers'>> {
   const { scope, probes, signal } = options;
+  const requested = { resolverProbeUrl: null as string | null, cssProbeUrls: new Set<string>() };
+  const report = () => ({
+    resolverProbeUrl: requested.resolverProbeUrl,
+    cssProbeUrls: [...requested.cssProbeUrls].sort(
+      (a, b) => Number(b.endsWith('/s.css')) - Number(a.endsWith('/s.css')),
+    ),
+  });
   const document = readProp(scope, 'document') as Document | undefined;
-  if (!probes || !document || signal?.aborted) return;
+  if (!probes || !document || signal?.aborted) return report();
   const { resolverProbeUrl, cssProbeStylesheetUrl } = probes;
   const resolver =
     typeof resolverProbeUrl === 'string' && isHttps(resolverProbeUrl) ? resolverProbeUrl : null;
@@ -67,39 +98,59 @@ export async function runPlanProbes(options: PlanProbeOptions): Promise<void> {
     typeof cssProbeStylesheetUrl === 'string' && options.cssProbeMarkup
       ? resolveCssProbeStylesheet(cssProbeStylesheetUrl, options.planUrl)
       : null;
-  if (!resolver && !stylesheet) return;
+  if (!resolver && !stylesheet) return report();
 
-  let finish: () => void = () => undefined;
-  let finished = false;
-  const over = new Promise<void>((resolve) => {
-    finish = () => {
-      finished = true;
-      resolve();
-    };
-  });
-  const timer = setTimeout(finish, options.limitMs ?? PROBE_LIMIT_MS);
-  signal?.addEventListener('abort', finish, { once: true });
-  const limit: Limit = { over, reached: () => finished };
+  const limit = new Limit(options.limitMs ?? PROBE_LIMIT_MS, signal);
   const quietly = (probe: Promise<void> | null) => probe?.catch(() => undefined);
-  try {
-    await Promise.race([
-      over,
-      Promise.all([
-        quietly(resolver ? loadResolverProbe(document, resolver) : null),
-        quietly(stylesheet ? loadCssProbes(scope, document, stylesheet, options, limit) : null),
-      ]),
-    ]);
-  } finally {
-    clearTimeout(timer);
-    signal?.removeEventListener('abort', finish);
-    finish();
-  }
+  const resolverProbe = resolver
+    ? loadResolverProbe(document, resolver, limit, () => {
+        requested.resolverProbeUrl = resolver;
+      })
+    : null;
+  const cssProbes = stylesheet
+    ? loadCssProbes(scope, document, stylesheet, options, limit, (url) =>
+        requested.cssProbeUrls.add(url),
+      )
+    : null;
+  await Promise.race([limit.over, Promise.all([quietly(resolverProbe), quietly(cssProbes)])]);
+  limit.end();
+  // What the probes put on the page is off it again, and what they requested is known.
+  await Promise.all([quietly(resolverProbe), quietly(cssProbes)]);
+  return report();
 }
 
-/** The end of the probes: their time is over, or the run is stopped. */
-interface Limit {
+/** The end of the probes: they are done, their time is over, or the run is stopped. */
+class Limit {
   readonly over: Promise<void>;
-  reached(): boolean;
+  #reached = false;
+  #end: () => void = () => undefined;
+
+  constructor(ms: number, signal: AbortSignal | undefined) {
+    this.over = new Promise((resolve) => {
+      this.#end = resolve;
+    });
+    const end = () => this.end();
+    const timer = setTimeout(end, ms);
+    signal?.addEventListener('abort', end, { once: true });
+    void this.over.then(() => {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', end);
+    });
+  }
+
+  get reached(): boolean {
+    return this.#reached;
+  }
+
+  end(): void {
+    this.#reached = true;
+    this.#end();
+  }
+
+  /** `promise`, or `fallback` when the probes end first. */
+  race<T, F>(promise: Promise<T>, fallback: F): Promise<T | F> {
+    return Promise.race([promise, this.over.then(() => fallback)]);
+  }
 }
 
 function isHttps(url: string): boolean {
@@ -118,14 +169,88 @@ function loaded(element: HTMLElement): Promise<boolean> {
   });
 }
 
-/** The image is never part of the page: its host's look-up and its one request are the probe. */
-async function loadResolverProbe(document: Document, url: string): Promise<void> {
-  const image = document.createElement('img');
-  const ended = loaded(image);
-  image.referrerPolicy = 'no-referrer';
-  image.src = url;
-  await ended;
+const pause = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+/**
+ * Has `element` request `url` when `start` is called. Resolves whether it loaded, `null` when the
+ * probes end first. `requested` is called unless the page's Content Security Policy kept the
+ * browser from requesting it.
+ */
+async function request(
+  document: Document,
+  url: string,
+  element: HTMLElement,
+  limit: Limit,
+  start: () => void,
+  requested: () => void,
+): Promise<boolean | null> {
+  const { host } = new URL(url);
+  let blocked = false;
+  const onViolation = (event: Event) => {
+    try {
+      blocked ||= new URL((event as SecurityPolicyViolationEvent).blockedURI).host === host;
+    } catch {
+      // Not a URL: another kind of violation.
+    }
+  };
+  document.addEventListener('securitypolicyviolation', onViolation);
+  try {
+    const ended = loaded(element);
+    start();
+    const outcome = await limit.race(ended, null);
+    if (outcome === false) await limit.race(pause(VIOLATION_MS), undefined);
+    if (outcome || !blocked) requested();
+    return outcome;
+  } finally {
+    document.removeEventListener('securitypolicyviolation', onViolation);
+  }
 }
+
+/** The image is never part of the page: its host's look-up and its one request are the probe. */
+async function loadResolverProbe(
+  document: Document,
+  url: string,
+  limit: Limit,
+  requested: () => void,
+): Promise<void> {
+  const image = document.createElement('img');
+  const start = () => {
+    image.referrerPolicy = 'no-referrer';
+    image.src = url;
+  };
+  const outcome = await request(document, url, image, limit, start, requested);
+  if (outcome === null) image.removeAttribute('src'); // cancels the request
+}
+
+/**
+ * Keeps the probe markup out of sight, out of reach and out of the page's layout, also until its
+ * own stylesheet has arrived. Set through the CSSOM, which no Content Security Policy blocks.
+ */
+const HIDDEN = [
+  ['position', 'fixed'],
+  ['left', '0'],
+  ['top', '0'],
+  ['width', '1px'],
+  ['height', '1px'],
+  ['margin', '0'],
+  ['padding', '0'],
+  ['border', '0'],
+  ['overflow', 'hidden'],
+  ['opacity', '0'],
+  ['pointer-events', 'none'],
+] as const;
+
+function hiddenHost(document: Document): HTMLElement {
+  const host = document.createElement('div');
+  host.setAttribute('aria-hidden', 'true');
+  // Nothing in it takes focus, a click or a place in the accessibility tree.
+  host.setAttribute('inert', '');
+  for (const [name, value] of HIDDEN) host.style.setProperty(name, value, 'important');
+  return host;
+}
+
+/** What takes focus by itself, for browsers that do not know `inert`. */
+const FOCUSABLE = 'a,button,input,select,textarea,iframe,[tabindex]';
 
 /**
  * Links the stylesheet, with the markup it measures, until the loads that it triggers are over,
@@ -137,54 +262,75 @@ async function loadCssProbes(
   url: string,
   options: PlanProbeOptions,
   limit: Limit,
+  requested: (url: string) => void,
 ): Promise<void> {
-  const html = await options.cssProbeMarkup?.(url);
+  const html = await limit.race(Promise.resolve(options.cssProbeMarkup?.(url)), null);
   const Parser = readProp(scope, 'DOMParser') as typeof DOMParser | undefined;
-  if (typeof html !== 'string' || typeof Parser !== 'function' || limit.reached()) return;
+  if (typeof html !== 'string' || typeof Parser !== 'function' || limit.reached) return;
   const parsed = new Parser().parseFromString(html, 'text/html');
-  const nodes = [...parsed.body.childNodes].map((node) => document.importNode(node, true));
+  const host = hiddenHost(document);
+  host.append(...[...parsed.body.childNodes].map((node) => document.importNode(node, true)));
+  for (const element of host.querySelectorAll<HTMLElement>(FOCUSABLE)) element.tabIndex = -1;
   const link = document.createElement('link');
   link.rel = 'stylesheet';
   link.href = url;
-  const linked = loaded(link);
+  const frames = [...host.querySelectorAll('iframe')];
+  const framed = Promise.all(frames.map(loaded));
+
+  const below = url.slice(0, url.lastIndexOf('/') + 1);
+  let quietSince = Date.now();
+  const onLoad = (name: string) => {
+    if (!name.startsWith(below)) return;
+    requested(name);
+    quietSince = Date.now();
+  };
+  const watching = [watchLoads(scope, onLoad)];
   try {
-    (document.head ?? document.documentElement).append(link);
-    document.body.append(...nodes);
-    if (!(await Promise.race([linked, limit.over.then(() => false)]))) return;
-    const below = url.slice(0, url.lastIndexOf('/') + 1);
-    const frames = nodes.flatMap((node) =>
-      'querySelectorAll' in node ? [...(node as Element).querySelectorAll('iframe')] : [],
-    );
-    let seen = 0;
-    let quietSince = Date.now();
-    while (!limit.reached() && Date.now() - quietSince < CSS_QUIET_MS) {
-      await new Promise((resolve) => setTimeout(resolve, CSS_POLL_MS));
-      const ended = endedLoads(scope, frames, below);
-      if (ended === seen) continue;
-      seen = ended;
-      quietSince = Date.now();
+    const started = Date.now();
+    const start = () => {
+      (document.head ?? document.documentElement).append(link);
+      // Beside the body: no rule or layout of the page's own content counts it.
+      document.documentElement.append(host);
+    };
+    if (!(await request(document, url, link, limit, start, () => requested(url)))) return;
+    const took = Date.now() - started;
+    // The frame loads the stylesheet again, in some engines only after the page has it, and only
+    // its own Resource Timing lists its loads: it is a `srcdoc` document of the page's origin.
+    await limit.race(framed, undefined);
+    for (const frame of frames) {
+      const window = readProp(frame, 'contentWindow');
+      if (window) watching.push(watchLoads(window as object, onLoad));
     }
+    const quiet = Math.max(CSS_QUIET_MS, took * CSS_QUIET_ROUNDS);
+    quietSince = Date.now();
+    while (!limit.reached && Date.now() - quietSince < quiet) await pause(CSS_POLL_MS);
   } finally {
+    for (const stop of watching) stop();
     link.remove();
-    for (const node of nodes) node.parentNode?.removeChild(node);
+    host.remove();
   }
 }
 
 /**
- * How many loads below `prefix` have ended, those of the markup's scroll bar frame included: it is
- * a `srcdoc` document of the page's origin, and only its own Resource Timing lists them.
+ * Calls `onLoad` with the URL of every load that has ended or ends in a window. An observer sees
+ * them also when the page's Resource Timing buffer is full.
  */
-function endedLoads(scope: object, frames: readonly HTMLIFrameElement[], prefix: string): number {
-  let count = 0;
-  for (const window of [scope, ...frames.map((frame) => frame.contentWindow)]) {
-    try {
-      const timing = readProp(window, 'performance') as Performance | undefined;
-      for (const entry of timing?.getEntriesByType('resource') ?? []) {
-        if (entry.name.startsWith(prefix)) count += 1;
-      }
-    } catch {
-      // A frame that did not load.
-    }
+function watchLoads(window: object, onLoad: (url: string) => void): () => void {
+  const Observer = readProp(window, 'PerformanceObserver') as
+    | typeof PerformanceObserver
+    | undefined;
+  const take = (entries: readonly PerformanceEntry[]) => {
+    for (const entry of entries) onLoad(entry.name);
+  };
+  if (typeof Observer !== 'function') return () => undefined;
+  try {
+    const observer = new Observer((list) => take(list.getEntries()));
+    observer.observe({ type: 'resource', buffered: true });
+    return () => {
+      take(observer.takeRecords());
+      observer.disconnect();
+    };
+  } catch {
+    return () => undefined;
   }
-  return count;
 }
