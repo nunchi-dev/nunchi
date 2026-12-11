@@ -1,20 +1,34 @@
 #!/bin/sh
-# Checks, with the real Redis, what the server does about data that is deleted. Compose is up
-# (README.md), and nobody else uses it: a Redis without memory answers no new visit for a while.
+# Checks, with the real Redis, what the server does about data that is deleted. It starts both in a
+# Compose project of its own, nunchi-check, on a port that is free, so it can run beside the server
+# that README.md starts. When it ends, however it does, nothing is left of the project.
 #
 #   sh deploy/check.sh
 set -eu
 
-page=https://localhost:8443
+# What is set for another server is not for this one.
+for name in $(env | sed -n 's/^\(NUNCHI_[A-Z_]*\)=.*/\1/p'); do unset "$name"; done
+
+page=https://localhost:8443 # the origin of the server's page, wherever its port is published
 dir="$(mktemp -d)"
-compose() { docker compose -f "$(dirname "$0")/docker-compose.yml" "$@"; }
+: >"$dir/env"
+cat >"$dir/check.yml" <<'EOF'
+services:
+  server:
+    image: nunchi-check:local
+    ports: !override
+      - "127.0.0.1::8443/tcp"
+EOF
+compose() {
+  docker compose -p nunchi-check --env-file "$dir/env" \
+    -f "$(dirname "$0")/docker-compose.yml" -f "$dir/check.yml" "$@"
+}
 redis() { compose exec -T redis redis-cli "$@" | tr -d '\r'; }
 persistence() { redis INFO persistence | sed -n "s/^$1://p"; }
-# visit NAME CURL-ARGUMENT...: the status of a request of a visitor.
+# visit NAME METHOD PATH: the status of a request of a visitor.
 visit() {
-  jar="$dir/$1"
-  shift
-  curl -ks -o "$dir/answer" -w '%{http_code}' -b "$jar" -c "$jar" -H "Origin: $page" -H 'Content-Type: application/json' "$@"
+  curl -ks -o "$dir/answer" -w '%{http_code}' -b "$dir/$1" -c "$dir/$1" -X "$2" \
+    -H "Origin: $page" -H 'Content-Type: application/json' "https://$(compose port server 8443)$3"
 }
 expect() {
   if [ "$2" = "$3" ]; then echo "ok   $1"; else
@@ -36,6 +50,24 @@ eventually() {
   echo "FAIL $what: not within two minutes"
   exit 1
 }
+remove() {
+  compose down -v --remove-orphans >/dev/null 2>&1 || true
+  docker image rm nunchi-check:local >/dev/null 2>&1 || true
+}
+end() {
+  status=$?
+  trap - EXIT
+  [ "$status" = 0 ] || compose logs --tail 100 || true
+  remove
+  rm -r "$dir"
+  exit "$status"
+}
+trap end EXIT
+trap 'exit 1' HUP INT TERM
+
+echo "--- the server"
+remove # what is left of a run that was killed
+compose up -d --build --wait
 
 echo "--- Redis's append-only file"
 expect "Redis has one" "$(persistence aof_enabled)" 1
@@ -44,27 +76,28 @@ eventually "the server had it written anew" rewritten
 expect "which went well" "$(persistence aof_last_bgrewrite_status)" ok
 
 echo "--- a Redis without memory"
-expect "a visit" "$(visit one -X POST "$page/session")" 200
+memory="$(redis CONFIG GET maxmemory | sed -n 2p)"
+expect "a visit" "$(visit one POST /session)" 200
 sid="$(sed 's/.*"sid":"\([^"]*\)".*/\1/' "$dir/answer")"
+left() { redis --scan --pattern "nunchi:sess:{$sid}*" | sed 's/.*://' | sort | tr '\n' ' '; }
 redis CONFIG SET maxmemory 1 # byte
-expect "a new visit then" "$(visit two -X POST "$page/session")" 500
-expect "the deletion of the first one" "$(visit one -X DELETE "$page/v1/report")" 200
-expect "what is left of it, but for the mark of its deletion" \
-  "$(redis --scan --pattern "nunchi:sess:{$sid}*")" "nunchi:sess:{$sid}:deleting"
+expect "a new visit then" "$(visit two POST /session)" 500
+expect "the deletion of the first one" "$(visit one DELETE /v1/report)" 200
+expect "what is left of it until the feed is told" "$(left)" "deleting tokens "
 compose restart server
 compose up -d --wait server
-expect "a server that starts then answers" "$(visit two "$page/healthz")" 200
-redis CONFIG SET maxmemory 1gb
-expect "a new visit once there is memory" "$(visit two -X POST "$page/session")" 200
+expect "a server that starts then answers" "$(visit two GET /healthz)" 200
+redis CONFIG SET maxmemory "$memory"
+expect "a new visit once there is memory" "$(visit two POST /session)" 200
 told() { compose exec -T server wget -qO- http://127.0.0.1:9443/admin/v1/bundles | grep -q "\"sid\":\"$sid\"[^}]*\"type\":\"deleted\""; }
 eventually "the bundle feed is told of the deletion" told
-expect "what is left of the visit" "$(redis --scan --pattern "nunchi:sess:{$sid}*")" ""
+gone() { [ -z "$(left)" ]; }
+eventually "nothing is left of the visit" gone
 
 echo "--- what a Redis that died leaves"
 compose exec -T redis touch /data/temp-rewriteaof-bg-1.aof /data/temp-2.rdb
 compose restart redis
 compose up -d --wait
 expect "its files are gone" "$(compose exec -T redis sh -c 'ls /data | grep temp- || true')" ""
-expect "the visits are there" "$(visit two "$page/v1/report")" 200
+expect "the visits are there" "$(visit two GET /v1/report)" 200
 expect "Redis runs as its own user" "$(compose exec -T redis stat -c %U /proc/1 | tr -d '\r')" redis
-rm -r "$dir"
