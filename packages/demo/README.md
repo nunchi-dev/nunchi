@@ -31,11 +31,17 @@ shows the report that the server makes of it ([demo API](../../docs/specs/demo-a
   claims no more than an answer proves: what cleared or blocked cookies no longer reach stays until
   it expires, and the page says so.
 - In live mode the page reads the browser at consent tier T1 and no higher, and "What this page sent
-  about your browser" lists every request that carries something about it, word for word. It sends
-  the values only once the server has shown it the visit, so a browser that keeps no cookies sends
-  nothing its visitor could neither see nor delete.
-- Deleting stops the page at once: nothing more is sent by this page, a retry, a `pagehide` beacon
-  or a later page of the tab, and the other open tabs of the visit stop as well.
+  about your browser" lists what it reported about it: the script's requests word for word, and the
+  test connections that the server's plan asked for (STUN and TURN servers, the resolver probe, and
+  the loads of the CSS probes, as far as the browser lists them). The page says what those loads
+  tell: each gives the server one answer about what the browser has, lacks or supports.
+- The page collects only for the session that the last report of the server named, so nothing is
+  sent that the visitor could neither see nor delete: a browser that keeps no cookies sends no
+  values, and tabs that open at the same time open the session one after another. A tab whose
+  cookie comes to name another session ends what it collects and starts again for that one.
+- Deleting stops the page at once, whatever comes of the deletion: nothing more is sent by this
+  page, a retry, a `pagehide` beacon or a later page of the tab, and the other open tabs of the
+  visit stop as well.
 - No third-party scripts, fonts or analytics. A Content-Security-Policy allows same-origin code
   only, and `scripts/check-dist.mjs` fails the build if the output references another origin.
   Beyond the page's origin the policy names exactly the deployment's own endpoints: the API
@@ -51,7 +57,7 @@ shows the report that the server makes of it ([demo API](../../docs/specs/demo-a
 ## Development
 
 ```sh
-pnpm --filter @nunchi/sdk build   # the demo imports the registry metadata from the SDK
+pnpm --filter "@nunchi/demo^..." build  # the packages that the demo imports, once
 pnpm --filter @nunchi/demo dev    # http://localhost:5173, sample data
 pnpm --filter @nunchi/demo test
 pnpm --filter @nunchi/demo build  # dist/: the page, share pages and Open Graph images
@@ -60,7 +66,7 @@ pnpm --filter @nunchi/demo test:browser  # the live page in Chromium, Firefox an
 
 `test:browser` builds the capture server and the demo, starts both on localhost
 (`test/browser/stack.mjs`) and opens the page. Install the browsers once with
-`pnpm exec playwright install`.
+`pnpm --filter @nunchi/demo exec playwright install`.
 
 `?persona=` picks a sample browser (`windows-chrome`, `macos-safari`, `linux-firefox`,
 `android-chrome`, `ios-safari`, `brave-vpn`, `headless-bot`, `antidetect`), `?lang=en|ko` the
@@ -78,6 +84,8 @@ for localhost that your browser accepts:
 cd server && go run ./cmd/nunchi-server -tls-cert cert.pem -tls-key key.pem \
   -allowed-origins https://localhost:4443
 
+# The packages that the page imports, once
+pnpm --filter "@nunchi/demo^..." build
 # The page: serve packages/demo/dist on https://localhost:4443 with any static file server
 NUNCHI_DEMO_API_BASE=https://localhost:8443 pnpm --filter @nunchi/demo build
 ```
@@ -118,6 +126,7 @@ nothing is hard-coded:
 | `src/data/sample-source.ts`   | Generated data that behaves like the API (layers arrive one by one, storage, re-visit tests) |
 | `src/data/live-source.ts`     | Client for the API (`/session`, `/v1/report`, contribution, deletion, re-visit tests)        |
 | `src/collect/sdk.ts`          | Runs the SDK in live mode and keeps the text of what it sends                                |
+| `src/visits.ts`               | What the open tabs of a browser tell one another about the visit                             |
 | `src/mock/`                   | Seeded sample personas and generators, shared with the tests                                 |
 | `src/ui/`                     | Views; text goes through text nodes only, never `innerHTML`                                  |
 | `src/i18n/`                   | English and Korean messages; the Korean file must have the same keys (type-checked)          |

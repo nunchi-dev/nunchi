@@ -13,7 +13,10 @@ const test = base.extend({
   // have no network part.
   context: async ({ playwright, browserName }, use) => {
     const browser = await playwright[browserName].launch();
-    await use(await browser.newContext());
+    const context = await browser.newContext();
+    await use(context);
+    // Closed on its own: that is when a failed test's trace of the page is saved.
+    await context.close();
     await browser.close();
   },
 });
@@ -48,6 +51,11 @@ function requestsOf(context: BrowserContext) {
 
 const sent = (page: Page) => page.locator('.sent-status');
 const status = (page: Page) => page.locator('.status-line');
+/** The page has stopped asking for the analysis, which is not there (or the server is busy). */
+const settled = (page: Page) =>
+  expect(status(page)).toHaveText(/^(Not analysed yet|Some results did not arrive)/, {
+    timeout: 60_000,
+  });
 
 /** The reading of the browser is over, and the server confirmed it. */
 async function read(page: Page) {
@@ -67,17 +75,39 @@ interface Payload {
   readonly skipped: readonly { readonly id: string; readonly reason: string }[];
 }
 
+/** The texts of everything that the page says it sent. */
+async function sentTexts(page: Page): Promise<Record<string, unknown>[]> {
+  for (const details of await page.locator('#sent details').all()) {
+    await details.evaluate((element: HTMLDetailsElement) => {
+      element.open = true;
+    });
+    // The page lays a text out when it is opened.
+    await expect(details.locator('pre')).not.toBeEmpty();
+  }
+  const texts = await page.locator('#sent pre').allTextContents();
+  return texts.map((text) => JSON.parse(text));
+}
+
 /** The payload that the page says it sent. */
 async function payloadOf(page: Page): Promise<Payload> {
-  const texts = await page.locator('#sent pre').allTextContents();
-  const payloads = texts.map((text) => JSON.parse(text)).filter((json) => 'payloadId' in json);
-  return payloads.at(-1) as Payload;
+  const payloads = (await sentTexts(page)).filter((json) => 'payloadId' in json);
+  return payloads.at(-1) as unknown as Payload;
+}
+
+/** The session's bundle on the server; null when the server has none. */
+async function bundleOf(sid: string): Promise<string | null> {
+  const answer = await fetch(`${ADMIN}/admin/v1/bundles/${sid}`);
+  const text = Buffer.from(await answer.arrayBuffer()).toString('latin1');
+  return answer.ok ? text : null;
 }
 
 /** The session's analysis, as the analysis worker would hand it in. */
-async function analyse(sid: string): Promise<void> {
+async function analyse(
+  sid: string,
+  outcome: 'not-detected' | 'suspected' = 'not-detected',
+): Promise<void> {
   const suite = 'live-test-v1';
-  const clean = { confidence: null, evidence: [], labels: [], outcome: 'not-detected' };
+  const clean = { confidence: null, evidence: [], labels: [], outcome };
   // Canonical JSON: members in order, and one line feed.
   const documents: Readonly<Record<string, unknown>> = {
     'derived/fingerprints.json': { algorithms: {}, sessionId: sid, suite },
@@ -184,6 +214,79 @@ test('visitors see their own browser, network and fingerprints', async ({ page, 
   expect(requests.foreign).toEqual([]);
 });
 
+test('an analysis from before this page sent its values is not taken for theirs', async ({
+  page,
+}) => {
+  await page.goto('/');
+  await read(page);
+  await analyse((await payloadOf(page)).sid);
+  await expect(page.locator('#verdicts .verdict-not-detected')).toHaveCount(3, {
+    timeout: 30_000,
+  });
+  // Another zoom: an environment that the server has no values from. And the page is not one that
+  // was loaded again right after it had sent its values.
+  await page.evaluate(() => localStorage.clear());
+  await page.addInitScript(() => {
+    Object.defineProperty(window, 'devicePixelRatio', { get: () => 1.75 });
+  });
+  await page.reload();
+  await read(page);
+  // The server still has the analysis of the values from before, and the page knows better.
+  await expect(status(page)).toContainText('Still working on: Verdicts');
+  await expect(page.locator('#verdicts .verdict-not-detected')).toHaveCount(0);
+  await analyse((await payloadOf(page)).sid, 'suspected');
+  await expect(page.locator('#verdicts .verdict-suspected')).toHaveCount(3);
+  await expect(status(page)).toHaveText('All results are in.');
+});
+
+test('what was sent opens at once', async ({ page }) => {
+  await page.goto('/');
+  await read(page);
+  const took = await page.evaluate(async () => {
+    const details = [...document.querySelectorAll<HTMLDetailsElement>('#sent details')].at(-1);
+    const summary = details?.querySelector('summary');
+    const frame = () => new Promise((resolve) => requestAnimationFrame(resolve));
+    const opened: number[] = [];
+    for (let i = 0; i < 3; i++) {
+      const at = performance.now();
+      summary?.click();
+      do await frame();
+      while (!details?.querySelector('pre')?.scrollHeight);
+      await frame();
+      opened.push(performance.now() - at);
+      summary?.click();
+      await frame();
+    }
+    const lines = details?.querySelector('pre')?.textContent?.split('\n').length ?? 0;
+    return { lines, opened };
+  });
+  // Of the whole payload, which takes seconds when it is laid out badly.
+  expect(took.lines).toBeGreaterThan(5000);
+  expect(Math.min(...took.opened)).toBeLessThan(1000);
+});
+
+test('a browser that blocks all cookies still shows the page', async ({
+  playwright,
+  browserName,
+}) => {
+  test.skip(browserName !== 'firefox', 'its BroadcastChannel throws then');
+  const browser = await playwright.firefox.launch({
+    firefoxUserPrefs: { 'network.cookie.cookieBehavior': 2 },
+  });
+  try {
+    const page = await browser.newPage();
+    const problems = watch(page);
+    await page.goto('/');
+    await expect(status(page)).toHaveText(
+      'The results could not be loaded. Reload the page to try again.',
+    );
+    await expect(page.locator('#sent .sent-status')).toHaveText('Nothing has been sent yet.');
+    expect(problems).toEqual([]);
+  } finally {
+    await browser.close();
+  }
+});
+
 test('a page with its API on its own origin works as well', async ({ page, context }) => {
   const problems = watch(page);
   // The capture server's origin, with the page's files in place of its "not found".
@@ -261,11 +364,124 @@ test.describe('a visit deleted before it was read', () => {
   });
 });
 
+test.describe('two tabs opened at the same time', () => {
+  /** The sessions that the server opened, and those that its reports named last. */
+  function sessionsOf(page: Page) {
+    const seen = { opened: [] as string[], reported: '' };
+    page.on('response', async (response) => {
+      const { pathname } = new URL(response.url());
+      const isSession = pathname === '/session' && response.request().method() === 'POST';
+      const isReport = pathname === '/v1/report' && response.request().method() === 'GET';
+      if (!response.ok() || !(isSession || isReport)) return;
+      const json = await response.json().catch(() => null);
+      if (isSession && json) seen.opened.push(json.sid);
+      if (isReport && json) seen.reported = json.sessionId;
+    });
+    return seen;
+  }
+
+  /** Both tabs have come to an end, and one of them sent the values. */
+  async function bothRead(pages: readonly Page[]) {
+    const sender = /^The server confirmed that it got/;
+    const said = /^(The server confirmed that it got|Your browser’s values were sent a moment ago)/;
+    for (const page of pages) await expect(sent(page)).toHaveText(said, { timeout: 60_000 });
+    const senders = [];
+    for (const page of pages)
+      if (sender.test((await sent(page).textContent()) ?? '')) senders.push(page);
+    return senders;
+  }
+
+  test('share one visit', async ({ page, context }) => {
+    const other = await context.newPage();
+    const seen = [sessionsOf(page), sessionsOf(other)];
+    await Promise.all([page.goto('/'), other.goto('/')]);
+    const [sender] = await bothRead([page, other]);
+    expect(new Set(seen.flatMap(({ opened }) => opened)).size).toBe(1);
+    const { sid } = await payloadOf(sender as Page);
+    expect(await bundleOf(sid)).toContain('client/payloads/');
+    await page.locator('#trust-delete').click();
+    await page.locator('#trust-delete-confirm').click();
+    await expect(page.locator('#trust-ended')).toBeVisible();
+    expect(await bundleOf(sid)).toBeNull();
+  });
+
+  test('leave nothing behind that neither can delete, also without locks', async ({
+    page,
+    context,
+  }) => {
+    // No lock keeps the two `POST /session` apart: both go out without a cookie.
+    await context.addInitScript(() => {
+      Object.defineProperty(Navigator.prototype, 'locks', { get: () => undefined });
+    });
+    let waiting = 0;
+    let release: () => void = () => {};
+    const both = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    await context.route('**/session', async (route) => {
+      if (route.request().method() === 'POST') waiting += 1;
+      if (waiting === 2) release();
+      await both;
+      await route.continue();
+    });
+    // Sending takes a while: a page learns from its next report that it has the wrong session.
+    await context.route('**/collect', async (route) => {
+      await new Promise((resolve) => setTimeout(resolve, 4000));
+      await route.continue().catch(() => undefined); // the page aborted it
+    });
+    const other = await context.newPage();
+    const seen = [sessionsOf(page), sessionsOf(other)];
+    await Promise.all([page.goto('/'), other.goto('/')]);
+    const senders = await bothRead([page, other]);
+    const opened = new Set(seen.flatMap((tab) => tab.opened));
+    expect(opened.size, 'the tabs got a session each at first').toBe(2);
+    const { sid } = await payloadOf(senders[0] as Page);
+    expect(seen.map(({ reported }) => reported)).toEqual([sid, sid]);
+    for (const other of opened) {
+      const bundle = (await bundleOf(other)) ?? '';
+      expect(bundle.includes('client/payloads/'), other).toBe(other === sid);
+    }
+    await page.locator('#trust-delete').click();
+    await page.locator('#trust-delete-confirm').click();
+    await expect(page.locator('#trust-ended')).toBeVisible();
+    expect(await bundleOf(sid)).toBeNull();
+  });
+});
+
+test('a deletion that fails stops the other tabs too', async ({ page, context }) => {
+  // This tab is sending what it read, and the other one waits for that.
+  await page.route('**/collect', () => undefined);
+  await context.route('**/v1/report', async (route) => {
+    if (route.request().method() === 'DELETE') await route.abort();
+    else await route.continue();
+  });
+  const requests = requestsOf(context);
+  await page.goto('/');
+  await expect.poll(() => requests.to('/collect'), { timeout: 60_000 }).toBe(1);
+  const other = await context.newPage();
+  await other.goto('/');
+  await expect(sent(other)).toContainText('Your browser is being read');
+  await page.locator('#trust-delete').click();
+  await page.locator('#trust-delete-confirm').click();
+  await expect(page.locator('.trust [role=status]')).toContainText('no confirmation');
+  for (const tab of [page, other])
+    await expect(sent(tab)).toHaveText(
+      'This page has stopped: it sends nothing more about your browser.',
+    );
+  await expect(other.locator('.trust [role=status]')).toContainText(
+    'You asked in another tab to delete this visit',
+  );
+  // The other tab had taken over half a second after this one stopped.
+  await other.waitForTimeout(4000);
+  expect(requests.to('/plan')).toBe(1);
+  expect(requests.to('/collect')).toBe(1);
+});
+
 test('a deletion in one tab ends the visit in the others', async ({ page, context }) => {
   await page.goto('/');
   await read(page);
   // This tab has stopped asking for the report, so only the other one can tell it.
-  await expect(status(page)).toHaveText(/^Not analysed yet/, { timeout: 30_000 });
+  await settled(page);
   const other = await context.newPage();
   await other.goto('/');
   // The other tab shows the same visit, without reading the browser all over again.
@@ -286,8 +502,7 @@ test('research mode sends nothing', async ({ page, context }) => {
   const audio = await page.evaluate(() => typeof AudioContext === 'function');
   test.skip(!audio, 'this build of the browser has no Web Audio');
   await read(page);
-  // Until the page has stopped asking for the analysis, which is not there.
-  await expect(status(page)).toHaveText(/^Not analysed yet/, { timeout: 30_000 });
+  await settled(page);
   const before = [...requests.paths];
   await page.locator('#research-consent').check();
   await page.locator('#research-run').click();
@@ -304,7 +519,11 @@ test.describe('the probes of a plan', () => {
   const RESOLVER = `https://n-live-qbz3kfm7xw2pdj4a.r.${PROBE_ZONE}/r.gif?t=h5ry2nw7kd3mq6vb`;
 
   /** The server's own plan with probes in it, and the probe servers' answers. */
-  async function withProbes(page: Page, probes: Readonly<Record<string, unknown>>) {
+  async function withProbes(
+    page: Page,
+    probes: Readonly<Record<string, unknown>>,
+    { cssDelayMs = 0 } = {},
+  ) {
     const answered: string[] = [];
     await page.route('**/plan', async (route) => {
       const response = await route.fetch();
@@ -318,6 +537,7 @@ test.describe('the probes of a plan', () => {
     await page.route('**/cp/**', async (route) => {
       const { pathname } = new URL(route.request().url());
       answered.push(pathname);
+      if (cssDelayMs > 0) await new Promise((resolve) => setTimeout(resolve, cssDelayMs));
       const headers = { 'access-control-allow-origin': DEMO };
       if (pathname.endsWith('/s.css'))
         await route.fulfill({ headers, contentType: 'text/css', body: stylesheet });
@@ -334,32 +554,59 @@ test.describe('the probes of a plan', () => {
     return answered;
   }
 
+  const CSS = 'cp/n_live-hw5tdx2kcm4pr7nb/1';
+  /** Loaded in every browser: an image, a font, and one from the probe frame. */
+  const CONTROLS = [0, 1, 206].map((bit) => `/${CSS}/h/${bit}`);
+
   test('run before the payload goes out, as the policy allows them', async ({ page }) => {
     const problems = watch(page);
     const answered = await withProbes(page, {
       iceServers: [{ urls: ['stun:127.0.0.1:34781'] }],
       resolverProbeUrl: RESOLVER,
-      cssProbeStylesheetUrl: 'cp/n_live-hw5tdx2kcm4pr7nb/1/s.css',
+      cssProbeStylesheetUrl: `${CSS}/s.css`,
     });
     await page.goto('/');
     await read(page);
     expect(answered.filter((what) => what === RESOLVER)).toHaveLength(1);
-    expect(answered).toContain('/cp/n_live-hw5tdx2kcm4pr7nb/1/s.css');
-    // The three controls load in every browser: an image, a font, and one from the probe frame.
+    expect(answered).toContain(`/${CSS}/s.css`);
     const hits = answered.filter((what) => /\/h\/\d+$/.test(what));
     expect(hits.length).toBeGreaterThan(20);
+    expect(hits).toEqual(expect.arrayContaining(CONTROLS));
     expect(answered.indexOf('payload')).toBeGreaterThan(answered.lastIndexOf(hits.at(-1) ?? ''));
     expect(problems).toEqual([]);
     // Nothing of them stays in the page.
     await expect(page.locator('.ncp')).toHaveCount(0);
 
-    // The visitor sees that they ran, and what media.ice gathered.
+    // The visitor sees that they ran, and what media.ice gathered. (The browser lists only some of
+    // the loads here, where the stylesheet has another origin than the page.)
+    const webrtc = await page.evaluate(() => typeof RTCPeerConnection === 'function');
     await expect(page.locator('#sent summary').nth(1)).toHaveText(
-      'Test connections the server asked for',
+      /^Test connections the server asked for \(your browser lists \d+\)$/,
     );
+    await expect(page.locator('#sent')).toContainText(
+      'each of those loads tells the server that answer',
+    );
+    const shown = (await sentTexts(page)).find((json) => 'cssProbeUrls' in json);
+    const urls = (shown?.cssProbeUrls ?? []) as string[];
+    const paths = urls.map((url) => new URL(url).pathname);
+    expect(paths[0]).toBe(`/${CSS}/s.css`);
+    expect(hits).toEqual(expect.arrayContaining(paths.slice(1)));
+    expect(shown?.resolverProbeUrl).toBe(RESOLVER);
+    expect(shown?.iceServers).toEqual(webrtc ? ['stun:127.0.0.1:34781'] : undefined);
     const ice = (await payloadOf(page)).signals.find(({ id }) => id === 'media.ice');
-    if (await page.evaluate(() => typeof RTCPeerConnection === 'function'))
-      expect(ice?.raw).toMatchObject({ iceServers: ['stun:127.0.0.1:34781'] });
+    if (webrtc) expect(ice?.raw).toMatchObject({ iceServers: ['stun:127.0.0.1:34781'] });
+  });
+
+  test('all arrive over a slow link, too', async ({ page }) => {
+    const answered = await withProbes(
+      page,
+      { cssProbeStylesheetUrl: `${CSS}/s.css` },
+      { cssDelayMs: 600 },
+    );
+    await page.goto('/');
+    await read(page);
+    const before = answered.slice(0, answered.indexOf('payload'));
+    expect(before).toEqual(expect.arrayContaining(CONTROLS));
   });
 
   for (const [where, resolverProbeUrl] of [
@@ -376,6 +623,8 @@ test.describe('the probes of a plan', () => {
       await page.goto('/');
       await read(page);
       expect(answered).toEqual(['payload']);
+      // Nor does the page say that they ran.
+      await expect(page.locator('#sent summary', { hasText: 'Test connections' })).toHaveCount(0);
     });
   }
 });
@@ -396,7 +645,7 @@ test.describe('accessibility', () => {
       await page.setViewportSize({ width, height: 800 });
       await page.goto('/');
       await read(page);
-      await expect(status(page)).toHaveText(/^Not analysed yet/, { timeout: 30_000 });
+      await settled(page);
       for (const summary of await page.locator('#sent summary').all()) await summary.click();
       await page.evaluate(axe);
       const violations = await page.evaluate(async () => {
