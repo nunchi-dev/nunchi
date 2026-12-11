@@ -12,7 +12,7 @@ from typing import Any
 
 import pytest
 from synthetic import CHROME_WIN_UA, chrome_windows_session, signal
-from worker_support import Bundle, bundle, schema_problems, session_files, tar_of
+from worker_support import Bundle, bundle, eventually, schema_problems, session_files, tar_of
 
 from nunchi_analysis.contract import SIGNALS
 from nunchi_analysis.layers import BROWSER_FP_COMPONENTS, NETWORK_FP_COMPONENTS
@@ -237,10 +237,15 @@ def test_a_bundle_that_takes_too_long_is_given_up(box: Sandbox, tmp_path: Path) 
 
 
 def test_a_child_that_dies_is_replaced(box: Sandbox, tmp_path: Path) -> None:
-    run(box, tmp_path, bundle(SID))
     big = chrome_windows_session({"env.api-surface": {"windowKeys": ["k"] * 400_000}})
     item = bundle(SID, session_files(big))
-    threading.Timer(0.1, box._process.kill).start()
+    box.start()
+
+    def kill() -> None:
+        eventually(lambda: list(tmp_path.glob("job-*/bundle")), every=0.001)  # it is at work
+        box._process.kill()
+
+    threading.Thread(target=kill).start()
     with pytest.raises(Failed) as caught:
         run(box, tmp_path, item)
     assert caught.value.reason == "crash" and caught.value.transient
