@@ -114,11 +114,18 @@ error is a problem document ([Errors](#errors)).
   from; one counts at least 512 bytes. The budgets of a nonce and of a session ([Nonces](#nonces))
   bound each of them, and this what they add up to. An observation past it is refused and counted
   like one past those budgets, in `network/dropped.json`.
-  - What stays for 30 days has a bound of its own, since the server keeps it in memory: 128 MiB of
-    probe observations, of the sessions that one prefix started and whose visitors opted in, in 30
-    days. A session's observations count at its first opt-in, and after that as they come. An
-    opt-in without room for them gets `429`, with a `Retry-After` to the end of the 30 days, and
-    changes nothing; an observation without room is refused. Opting out gives no room back.
+- **Contributions.** What the server keeps in memory for 30 days has a bound of its own: 128 MiB in
+  30 days, of the sessions that one prefix started and whose visitors opted in. All that a session
+  has there counts, at its first opt-in and after that as it comes: its probe observations, the
+  records of its payloads, its connections with the first flights of those over HTTP/3, and 32 KiB
+  for itself. Past the bound:
+  - an opt-in gets `429`, with a `Retry-After` to the end of the 30 days, and changes nothing;
+  - a payload of a session that is contributed gets the same `429`;
+  - an observation is refused;
+  - a connection is bound without its captures, which its `dropped` counts, or not at all when the
+    session has four or when another session uses it.
+
+  Opting out gives no room back.
 - **Storage budget.** One prefix makes the server store at most 1 GiB per clock hour (UTC) by
   default: payloads at their stored size and 16 times the record of each that the server keeps in
   memory (at least 2 KiB), charged before their nonce is claimed, uploads at the length they
@@ -459,7 +466,9 @@ else, says so in place of these values.
   than it was sent.
 - Requests in 0-RTT data are not accepted: whoever recorded a client's flight could send it again.
 - The capture of a connection is its first flight, `quic-initial` in the
-  [evidence bundle](evidence-bundle.md#records). Request heads over HTTP/3 are not captured.
+  [evidence bundle](evidence-bundle.md#records). One whose ClientHello is not the one that the
+  handshake was made with, as far as the server can tell, is kept as one that is not complete, and
+  has no `ja4Quic`. Request heads over HTTP/3 are not captured.
 
 ### Probes
 
@@ -467,19 +476,20 @@ The server runs the active probes that its operator turns on, and its plans carr
 ([deduplication](dedup.md#probe-parameters)). What they record is evidence of the session whose page
 nonce came with it ([Nonces](#nonces)).
 
-| Probe          | Service                             | What one prefix may ask of it by default                                                                                                                                                   |
-| -------------- | ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| STUN/TURN      | UDP. TURN refuses every allocation. | 12,000 datagrams a minute; others are dropped.                                                                                                                                             |
-| Resolver probe | Authoritative DNS, UDP and TCP      | 6,000 whole answers over UDP a minute; then truncated ones, up to 24,000, which send a resolver to TCP: 16 connections at once and 24,000 queries a minute there, whatever comes over UDP. |
-| CSS probes     | `/cp/`                              | The rate of probe resources ([Collection API](#collection-api)).                                                                                                                           |
+| Probe          | Service                             | What one prefix may ask of it by default                                                                                                                                     |
+| -------------- | ----------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| STUN/TURN      | UDP. TURN refuses every allocation. | 12,000 datagrams a minute; others are dropped.                                                                                                                               |
+| Resolver probe | Authoritative DNS, UDP and TCP      | 6,000 whole answers over UDP a minute; then truncated ones, which send a resolver to TCP: 16 connections at once and 24,000 queries a minute there, whatever comes over UDP. |
+| CSS probes     | `/cp/`                              | The rate of probe resources ([Collection API](#collection-api)).                                                                                                             |
 
-- The DNS server answers for its zone alone and asks no other. Over UDP no answer is longer than
-  its query, except the one for a probe name, which is less than twice as long. What does not fit is
+- The DNS server answers for its zone alone and asks no other. Over UDP an answer is at most three
+  times as long as its query: the one for a probe name, the word that there is nothing with how long
+  that holds, and up to four addresses of another name. What else is longer than its query is
   truncated, so a resolver asks for it over TCP.
 - A UDP source is not proven. A flood with the forged addresses of a prefix uses up the prefix's
-  share of a probe for the minute. That costs evidence: that of its own visitors or, for the prefix
-  of a resolver, of whoever uses it, unless it goes on over TCP. It costs no access, as long as the
-  page's own host is no name of the probe zone.
+  share of a probe for the minute. That costs evidence: STUN's and HTTP/3's of its own visitors or,
+  for the prefix of a resolver that does not go on over TCP, the resolver's of whoever uses it. It
+  costs no access, as long as the page's own host is no name of the probe zone.
 - **Probe hosts.** The names `*.r.<zone>` serve the one resource of the resolver probe; every other
   path there is `404`. A request for another host that comes on a connection to a probe host gets
   `421`, and the browser sends it again on another connection. The TLS server name of such a
@@ -618,17 +628,22 @@ that a budget refused) retires the analysis:
   A server whose memory is full refuses new visits, but still deletes: that is what gives it room. One
   session that cannot be deleted does not hold up the sweep of the others, and is tried again.
 
+  Redis's append-only file, where it has one, still holds what was deleted until Redis writes the
+  file anew. The server has it do so every ten minutes when something was deleted or has expired, so
+  what is deleted is gone from there within about a quarter of an hour.
+
   Evidence that no bundle holds yet, such as the observations of a nonce still in its probe
   window, goes with the session.
 
-  Each deletion appends a `deleted` item to the bundle feed.
+  Each deletion appends a `deleted` item to the bundle feed. When that fails, the visit is deleted
+  all the same, and the sweep appends the item later.
 
   The answer to `DELETE /v1/report` ends the connection that it came on (`Connection: close` over
-  HTTP/1.1, `GOAWAY` over HTTP/2 and HTTP/3) and takes back the offer of HTTP/3. So does the answer to any request whose connection
-  cannot be bound to its session because the connection's record is gone, with a deletion or with
-  the ten minutes that a record waits for a session. What was deleted never comes back, so the
-  evidence of the visitor's next session comes from a new connection. A connection that another
-  session still uses keeps its record and goes on.
+  HTTP/1.1, `GOAWAY` over HTTP/2 and HTTP/3), and takes back the offer of HTTP/3. The answer to any
+  request whose connection cannot be bound to its session because the connection's record is gone,
+  with a deletion or with the ten minutes that a record waits for a session, ends its connection as
+  well. What was deleted never comes back, so the evidence of the visitor's next session comes from
+  a new connection. A connection that another session still uses keeps its record and goes on.
 - **Blob collection.** Blobs are content-addressed and shared between bundles. A collection keeps:
   - the files of every live bundle and of its analysis;
   - what a reseal of a live session reads (segment chunks, uploads, connection captures). A session

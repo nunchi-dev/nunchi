@@ -151,8 +151,9 @@ bound sockets for tests and for hosts that bind them early.
   that shows it, from the first query only, shows it as such. Names with extra leading labels share
   their nonce's `seq`, so a record of one leaves a gap in the probe's numbering and the analysis
   draws no conclusion. One of a service (`_8443._https.<probe name>`), which browsers themselves ask
-  for when the URL names a port (RFC 9460), is recorded with the type `service-query` and without a
-  `seq`, and the analysis reads no such record.
+  for when the URL names a port (RFC 9460), is recorded with the type `service-query`. Its `seq`
+  numbers a series of its own, which takes queries from 8 networks too, and the analysis reads no
+  such record.
 
   What an observer can do to the DNS records, and what comes of it (review round 5):
   - **A. Add.** Its queries are recorded, usually after the visitor's, with the observer's resolver
@@ -438,9 +439,8 @@ keeps it out of review diffs.
 - Certificate for the resolver-probe names. HTTPS pages need `https://<nonce label>-<tag>.r.<zone>/r.gif?t=<fetch tag>`,
   so the front server needs a wildcard certificate for `*.r.<zone>`. ACME validates wildcard names
   only through DNS challenges (DNS-01 looks up TXT records at `_acme-challenge.r.<zone>`), and
-  `dnsauth` serves address records only (`Config.Static`). It needs static TXT or CNAME records (a
-  CNAME to a delegated ACME DNS zone renews without restarts) before a public deployment; until then
-  the certificate has to come from another source.
+  `dnsauth` serves no TXT records. A CNAME (`Config.CNAME`, `-dns-cname`) has the challenge looked up
+  in a zone where the operator can publish it (deploy/README.md).
 - DNSSEC validation probe: a signed zone with a deliberately broken name; validating resolvers
   return SERVFAIL for it.
 - HTTP/3 SETTINGS: quic-go keeps only a map (order and `MAX_FIELD_SECTION_SIZE` are lost); needs an
