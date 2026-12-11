@@ -445,6 +445,12 @@ export function recorderFor(scope: object, now = 0): BehaviorRecorder {
   return recorder;
 }
 
+/** Stops the recorder of a scope and drops what it holds; the next one starts empty. */
+export function forgetRecorder(scope: object): void {
+  recorders.get(scope)?.stop();
+  recorders.delete(scope);
+}
+
 /** Sorted distinct values, at most `limit`. */
 export function distinct(values: Iterable<number>, limit = 64): number[] {
   const set = new Set<number>();

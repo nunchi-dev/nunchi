@@ -26,7 +26,7 @@ import { runCollectors } from './runner.js';
 import { PHASE_BUDGET_MS, phaseOf, runSchedule, type ScheduleReport } from './scheduler.js';
 import { requestSession, SESSION_RETRY_DELAYS_MS } from './session.js';
 import { DEFAULT_LOCK_TTL_MS, singleFlight } from './single-flight.js';
-import { fetchUntil } from './stop.js';
+import { fetchUntil, whenStopped } from './stop.js';
 import { isTierAllowed } from './tier.js';
 import {
   type Ack,
@@ -84,9 +84,10 @@ export interface NunchiOptions {
   readonly fetch?: FetchLike;
   /**
    * Stops the run, for a visitor who deletes the visit or takes back their consent. Once it aborts,
-   * no collector starts and nothing more is sent: requests under way are aborted, neither a retry
-   * nor a pagehide beacon follows, and the payloads kept in the tab are dropped, those of its
-   * earlier pages included, so no later page sends them.
+   * no collector starts and nothing more is sent: requests and collectors under way are aborted,
+   * neither a retry nor a pagehide beacon follows, what the interaction phase recorded is
+   * forgotten, and the payloads kept in the tab are dropped, those of its earlier pages included,
+   * so no later page sends them.
    */
   readonly signal?: AbortSignal;
 }
@@ -130,19 +131,37 @@ export interface CollectOutcome {
   readonly error: SignalError | null;
 }
 
-const inflight = new Map<string, Promise<CollectOutcome>>();
+interface Run {
+  readonly outcome: Promise<CollectOutcome>;
+  /** Stops the run; aborted by the signal of any call that shares it. */
+  readonly stop: AbortController;
+}
+
+const inflight = new Map<string, Run>();
 
 /**
  * Collects once per page and session: repeated calls on the same page share the in-flight run
  * (dedup layer 2), other tabs wait for the tab holding the lock, and the collection plan (layer
- * 1) decides which signals are due.
+ * 1) decides which signals are due. The `signal` of any call stops the run that it shares, and a
+ * call after that starts a new one.
  */
 export function collect(options: NunchiOptions): Promise<CollectOutcome> {
-  const existing = inflight.get(options.sid);
-  if (existing) return existing;
-  const run = runCollection(options).finally(() => inflight.delete(options.sid));
-  inflight.set(options.sid, run);
-  return run;
+  const { sid, signal } = options;
+  const shared = inflight.get(sid);
+  if (shared && !shared.stop.signal.aborted) {
+    whenStopped(signal, () => shared.stop.abort(signal?.reason));
+    return shared.outcome;
+  }
+  const stop = new AbortController();
+  whenStopped(signal, () => stop.abort(signal?.reason));
+  const run: Run = {
+    stop,
+    outcome: runCollection({ ...options, signal: stop.signal }).finally(() => {
+      if (inflight.get(sid) === run) inflight.delete(sid);
+    }),
+  };
+  inflight.set(sid, run);
+  return run.outcome;
 }
 
 function outcome(
@@ -170,11 +189,9 @@ function fetchOf(options: NunchiOptions, scope: object): FetchLike | undefined {
 
 /** Once the run is stopped, no later page of this tab sends what earlier ones left either. */
 function dropLeftWhenStopped({ signal }: NunchiOptions, scope: object): void {
-  const drop = () => {
+  whenStopped(signal, () => {
     for (const pending of PendingStore.left(scope)) pending.discard();
-  };
-  if (signal?.aborted) drop();
-  else signal?.addEventListener('abort', drop, { once: true });
+  });
 }
 
 async function runCollection(options: NunchiOptions): Promise<CollectOutcome> {
@@ -248,6 +265,8 @@ function resendLeft(options: NunchiOptions, scope: object): void {
       pending.release();
       continue;
     }
+    // This page has it now: the stop drops it whatever becomes of it here.
+    whenStopped(options.signal, () => pending.discard());
     void resendKept(options, scope, fetchFn, pending).catch(() => undefined);
   }
 }
@@ -335,9 +354,10 @@ async function ownerRun(
         ...(lastPlanId ? { lastPlanId } : {}),
       },
     });
+    // Nothing was sent with the nonce: a later run of the page may use it.
     const stopped = () => ({
       value: { result: outcome({ status: 'stopped', envDigest: digest }) },
-      next: null,
+      next: nonce,
     });
     if (isStopped(options)) return stopped();
     if (plan) {
@@ -390,6 +410,7 @@ async function ownerRun(
         } catch {
           // Observation is best effort.
         }
+        whenStopped(options.signal, () => collector.unobserve?.(env));
       }
     }
 
@@ -411,6 +432,7 @@ async function ownerRun(
                     consentTier,
                     grantedPermissions,
                     ...(only ? { only } : {}),
+                    ...(options.signal ? { stop: options.signal } : {}),
                     // Contexts run only the caller's collectors, not every registered one.
                     ...(options.collectors ? { collectors: options.collectors } : {}),
                   }),
@@ -593,6 +615,7 @@ async function moveToNewSession(
     url: endpointUrl(options.endpoint, 'session', scope),
     fetch: fetchFn,
     retryDelaysMs: SESSION_RETRY_DELAYS_MS,
+    signal: options.signal,
   });
   const { payloadId: originalId, ...payload } = pending.payload;
   if (isStopped(options)) {
@@ -687,6 +710,7 @@ function armInteraction(
       context: 'window',
       consentTier: options.consentTier ?? 'T1',
       grantedPermissions: options.grantedPermissions ?? [],
+      ...(options.signal ? { stop: options.signal } : {}),
     });
   const payloadOf = (
     report: Awaited<ReturnType<typeof collectNow>>,

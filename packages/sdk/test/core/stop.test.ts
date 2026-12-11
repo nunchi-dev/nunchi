@@ -1,4 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
+import { behaviorCollectors } from '../../src/collectors/behavior/index.js';
+import { iceCollector } from '../../src/collectors/network/index.js';
 import { collect, collectAfterConsent } from '../../src/core/client.js';
 import { PendingStore } from '../../src/core/pending.js';
 import type { Collector } from '../../src/core/types.js';
@@ -245,6 +247,275 @@ describe('a run stopped by its signal', () => {
     expect(kept()).toHaveLength(1);
     controller.abort();
     expect(kept()).toEqual([]);
+  });
+
+  describe('of a payload that a full session refused', () => {
+    /** Leaves one in the tab, as an earlier page would. */
+    const leave = (scope: object, sid: string) => {
+      const pending = PendingStore.start(scope, sid, 'main', {
+        payloadVersion: 1,
+        sid,
+        nonce: 'n_earlier',
+        mode: 'full',
+        envDigest: 'a'.repeat(64),
+        sdk: { version: '0.0.0', buildHash: 'dev' },
+        registryVersion: '0.3.0',
+        startedAt: '2026-12-02T09:15:00.000Z',
+        signals: [],
+      });
+      pending.markSessionFull();
+      pending.release();
+    };
+
+    it.each([
+      ['is asked for a new session', () => new Promise<Response>(() => {})],
+      ['waits to ask again', () => json(503, {})],
+    ])('drops it at once while the server %s', async (_name, session) => {
+      const { scope, kept } = page();
+      const { controller, base } = options();
+      leave(scope, 's_full');
+      let asked = 0;
+      const fetch = async (url: string) => {
+        if (url.endsWith('/plan')) return json(200, PLAN);
+        if (url.endsWith('/collect')) return STORED();
+        asked += 1;
+        return session();
+      };
+      const run = collect({ ...base, scope, fetch });
+      await vi.waitFor(() => expect(asked).toBe(1));
+      expect(kept()).toHaveLength(1);
+      controller.abort();
+      expect(kept()).toEqual([]);
+      await run;
+      await new Promise((resolve) => setTimeout(resolve, 1200));
+      expect(kept()).toEqual([]);
+      expect(asked).toBe(1);
+    });
+
+    it("drops this page's own, and does not wait for the server any longer", async () => {
+      const { scope, kept } = page();
+      const { controller, base } = options();
+      let asked = 0;
+      const fetch = async (url: string) => {
+        if (url.endsWith('/plan')) return json(200, PLAN);
+        if (url.endsWith('/collect')) return json(413, { status: 413, code: 'session-full' });
+        asked += 1;
+        return json(503, {});
+      };
+      const run = collect({ ...base, scope, fetch });
+      await vi.waitFor(() => expect(asked).toBe(1));
+      const at = Date.now();
+      controller.abort();
+      expect(kept()).toEqual([]);
+      expect((await run).status).toBe('stopped');
+      expect(Date.now() - at).toBeLessThan(500);
+      expect(kept()).toEqual([]);
+    });
+  });
+
+  it('keeps nothing again that a sender still records', () => {
+    const { scope, kept } = page();
+    const pending = PendingStore.start(scope, 's_gone', 'main', {} as never);
+    pending.discard();
+    pending.countMoveTry();
+    pending.holdUntil(Date.now() + 1000);
+    pending.nextAttempt();
+    pending.markSessionFull();
+    expect(kept()).toEqual([]);
+  });
+
+  describe('of a collector under way', () => {
+    it('aborts it, cleans it up and does not wait for it', async () => {
+      const { scope } = page();
+      const { fetch } = api(STORED);
+      const { controller, base } = options();
+      const cleanup = vi.fn(async () => {});
+      let aborted = false;
+      const started = vi.fn();
+      const endless: Collector = {
+        ...collector(async () => undefined),
+        collect: ({ signal }) => {
+          started();
+          signal.addEventListener('abort', () => {
+            aborted = true;
+          });
+          return new Promise(() => {});
+        },
+        cleanup,
+      };
+      const run = collect({ ...base, scope, fetch, collectors: [endless] });
+      await vi.waitFor(() => expect(started).toHaveBeenCalled());
+      controller.abort();
+      expect(aborted).toBe(true);
+      expect((await run).status).toBe('stopped');
+      await vi.waitFor(() => expect(cleanup).toHaveBeenCalled());
+    });
+
+    it('closes the worker that others run in', async () => {
+      const { scope } = page();
+      const { fetch } = api(STORED);
+      const { controller, base } = options();
+      const workers: { terminated: boolean }[] = [];
+      class Worker {
+        terminated = false;
+        constructor() {
+          workers.push(this);
+        }
+        postMessage() {}
+        terminate() {
+          this.terminated = true;
+        }
+      }
+      const run = collect({
+        ...base,
+        scope: Object.assign(scope, { Worker }),
+        fetch,
+        collectors: [{ ...collector(async () => ({})), contexts: ['window', 'worker'] }],
+        contexts: { sharedWorker: false, serviceWorker: false, iframe: false },
+      });
+      await vi.waitFor(() => expect(workers).toHaveLength(1));
+      controller.abort();
+      await run;
+      await vi.waitFor(() => expect(workers[0]?.terminated).toBe(true), { timeout: 500 });
+    });
+
+    it('closes the peer connection of media.ice at once', async () => {
+      const closed = vi.fn();
+      const { scope } = page();
+      class RTCPeerConnection {
+        iceGatheringState = 'gathering';
+        createDataChannel() {}
+        async createOffer() {
+          return {};
+        }
+        async setLocalDescription() {}
+        close() {
+          closed();
+        }
+      }
+      const iceServers = [{ urls: ['stun:127.0.0.1:34781'] }];
+      const plan = { ...PLAN, collect: ['media.ice'], probes: { iceServers } };
+      const { controller, base } = options();
+      const opened = vi.spyOn(RTCPeerConnection.prototype, 'setLocalDescription');
+      const run = collect({
+        ...base,
+        scope: Object.assign(scope, { RTCPeerConnection }),
+        fetch: async () => json(200, plan),
+        collectors: [iceCollector],
+      });
+      await vi.waitFor(() => expect(opened).toHaveBeenCalled());
+      expect(closed).not.toHaveBeenCalled();
+      const at = Date.now();
+      controller.abort();
+      await run;
+      await vi.waitFor(() => expect(closed).toHaveBeenCalled());
+      expect(Date.now() - at).toBeLessThan(500);
+    });
+  });
+
+  it('stops what watches the interaction and forgets what it saw', async () => {
+    const { scope } = page();
+    const plan = { ...PLAN, collect: ['behavior.keystroke-timing'] };
+    const bodies: string[] = [];
+    let payloads = 0;
+    const fetch = async (url: string, init?: RequestInit) => {
+      if (url.endsWith('/plan')) return json(200, plan);
+      payloads += 1;
+      bodies.push(await new Response(init?.body as BodyInit).text());
+      return json(200, { status: 'stored', payloadId: 'x', nonce: `n_follow${payloads}` });
+    };
+    const keys = behaviorCollectors.filter(({ id }) => id === 'behavior.keystroke-timing');
+    const type = (text: string) => {
+      for (const letter of text)
+        scope.dispatch('keydown', {
+          type: 'keydown',
+          code: `Key${letter}`,
+          isTrusted: true,
+          timeStamp: 1,
+          // An ordinary field: the recorder leaves secret ones out.
+          composedPath: () => [{ localName: 'textarea', nodeType: 1, getAttribute: () => null }],
+          target: { localName: 'textarea', nodeType: 1, getAttribute: () => null },
+        });
+    };
+    const start = () => {
+      const { controller, base } = options();
+      return {
+        controller,
+        run: collect({
+          ...base,
+          scope,
+          fetch,
+          collectors: keys,
+          consentTier: 'T2',
+          interaction: { windowMs: 20 },
+        }),
+      };
+    };
+    const { recorderFor } = await import('../../src/collectors/behavior/index.js');
+    const first = start();
+    expect((await first.run).status).toBe('sent');
+    type('ABC');
+    const recorder = recorderFor(scope);
+    expect(recorder.running).toBe(true);
+    first.controller.abort();
+    // Consent is withdrawn: nothing is recorded any more, and what was is gone.
+    expect(recorder.running).toBe(false);
+    type('DEF');
+    expect(recorderFor(scope)).not.toBe(recorder);
+    expect(recorderFor(scope).keys.length).toBe(0);
+  });
+
+  describe('that several calls share', () => {
+    const held = () => {
+      let finish: () => void = () => undefined;
+      const read = vi.fn(
+        () =>
+          new Promise<unknown>((resolve) => {
+            finish = () => resolve({});
+          }),
+      );
+      return { read, finish: () => finish() };
+    };
+
+    it.each([
+      ['while it runs', false],
+      ['when it joins', true],
+    ])('ends with the signal of any of them, %s', async (_name, before) => {
+      const { scope } = page();
+      const { fetch, sent } = api(STORED);
+      const { read, finish } = held();
+      const { base } = options(read);
+      const { signal: _signal, ...unstoppable } = base;
+      const first = collect({ ...unstoppable, scope, fetch });
+      await vi.waitFor(() => expect(read).toHaveBeenCalled());
+      const late = new AbortController();
+      if (before) late.abort();
+      const second = collect({ ...unstoppable, scope, fetch, signal: late.signal });
+      late.abort();
+      finish();
+      expect((await first).status).toBe('stopped');
+      expect((await second).status).toBe('stopped');
+      expect(sent).toEqual(['/api/plan']);
+    });
+
+    it('does not pass its end on to a call that comes after it', async () => {
+      const { scope } = page();
+      const { fetch, sent } = api(STORED);
+      const { read, finish } = held();
+      const { controller, base } = options(read);
+      const first = collect({ ...base, scope, fetch });
+      await vi.waitFor(() => expect(read).toHaveBeenCalledOnce());
+      controller.abort();
+      // The same page, session and nonce, which nothing was sent with: a component that mounts
+      // again, say.
+      const second = collect({ ...base, scope, fetch, signal: new AbortController().signal });
+      expect((await first).status).toBe('stopped');
+      await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(2), { timeout: 4000 });
+      expect(collect({ ...base, scope, fetch, signal: new AbortController().signal })).toBe(second);
+      finish();
+      expect((await second).status).toBe('sent');
+      expect(sent).toEqual(['/api/plan', '/api/plan', '/api/collect']);
+    });
   });
 
   it('is no different from a run without a signal while nothing stops it', async () => {

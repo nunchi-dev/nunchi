@@ -91,8 +91,6 @@ export interface ScheduleOptions extends RunOptions {
   /** Runs in other execution contexts; their reports are merged and timed as phase t2. */
   readonly contextRunners?: readonly ContextRunner[];
   readonly idle?: IdleScheduler;
-  /** Once it aborts, no further collector starts; those that run finish. */
-  readonly stop?: AbortSignal;
 }
 
 export interface ScheduleReport extends RunReport {

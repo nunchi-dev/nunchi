@@ -3,6 +3,7 @@ import { MAX_ATTEMPTS, type PendingStore } from './pending.js';
 import { COLLECTION_CREDENTIALS, type FetchLike } from './plan.js';
 import { readProp } from './read.js';
 import { utf8 } from './sha256.js';
+import { wait } from './stop.js';
 import type { CollectedBlob } from './types.js';
 import { toWire } from './wire.js';
 
@@ -206,18 +207,6 @@ export function sendWithBeacon(scope: object, url: string, body: EncodedBody): b
   } catch {
     return false;
   }
-}
-
-/** Resolves after `ms`, or as soon as `signal` aborts. */
-function wait(ms: number, signal: AbortSignal | undefined): Promise<void> {
-  return new Promise((resolve) => {
-    const timer = setTimeout(resolve, ms);
-    const stop = () => {
-      clearTimeout(timer);
-      resolve();
-    };
-    signal?.addEventListener('abort', stop, { once: true });
-  });
 }
 
 export interface SenderOptions {

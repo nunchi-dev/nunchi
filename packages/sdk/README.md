@@ -38,15 +38,19 @@ const report = await runCollectors(collectors, {
 (`NunchiOptions` in `src/core/client.ts`; [collect payload](../../docs/specs/collect-payload.md)).
 
 - **Stopping.** A page that lets its visitor delete the visit, or take back their consent, passes
-  `signal`, an `AbortSignal`. Once it aborts, no collector starts and nothing more is sent: requests
-  under way are aborted, no retry or `pagehide` beacon follows, and what the tab keeps for a later
-  page is dropped. That holds after `collect()` has resolved, too.
+  `signal`, an `AbortSignal`. Once it aborts, no collector starts and nothing more is sent: requests,
+  collectors and probes under way are aborted, no retry or `pagehide` beacon follows, what the
+  interaction phase recorded is forgotten, and what the tab keeps for a later page is dropped. That
+  holds after `collect()` has resolved, too. Calls that share a run stop it with the signal of any
+  of them; a call after that starts a new run.
 - **Probes.** The main run executes the `probes` of its plan
-  ([probe parameters](../../docs/specs/dedup.md#probe-parameters)) and ends them, within 3 s, before
-  it sends the payload that uses up their nonce. `iceServers` go to `media.ice`, which runs only
+  ([probe parameters](../../docs/specs/dedup.md#probe-parameters)) and ends them, within 5 s, before
+  it sends the payload that uses up their nonce. `onProbes` then gets what they requested, for a
+  page that shows its visitor what was sent. `iceServers` go to `media.ice`, which runs only
   when the page passes `networkCollectors`. The CSS probes need their markup on the page: one that
   does not render them on the server passes `cssProbeMarkup`, which gives the markup for a
-  stylesheet URL (`embedMarkup` of `@nunchi/css-probes`). A page with a Content Security Policy has
+  stylesheet URL (`embedMarkup` of `@nunchi/css-probes`); the SDK keeps it out of sight, out of
+  reach and out of the layout. A page with a Content Security Policy has
   to allow the probes.
 
 ## Registering collectors

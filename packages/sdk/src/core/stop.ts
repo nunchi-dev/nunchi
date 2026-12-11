@@ -26,3 +26,22 @@ export function fetchUntil(
     return fetchFn(input, { ...init, signal: init?.signal ? either(stop, init.signal) : stop });
   };
 }
+
+/** Resolves after `ms`, or as soon as `signal` aborts. */
+export function wait(ms: number, signal: AbortSignal | undefined): Promise<void> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(resolve, ms);
+    const stop = () => {
+      clearTimeout(timer);
+      resolve();
+    };
+    if (signal?.aborted) stop();
+    signal?.addEventListener('abort', stop, { once: true });
+  });
+}
+
+/** Calls `stop` when `signal` aborts, at once when it has already. */
+export function whenStopped(signal: AbortSignal | undefined, stop: () => void): void {
+  if (signal?.aborted) stop();
+  else signal?.addEventListener('abort', stop, { once: true });
+}
