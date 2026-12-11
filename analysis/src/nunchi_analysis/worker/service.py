@@ -114,7 +114,7 @@ class Settings:
     feed_pause: float = 5.0
     """Seconds between two requests for the feed: nobody waits for it."""
     give_up: float = float("inf")
-    """Seconds without an answer of the server after which the worker ends."""
+    """Seconds for which the server may be away (``_Gate.silence``) before the worker ends."""
 
 
 def described(error: BaseException) -> str:
@@ -147,15 +147,17 @@ class _Gate:
         self._failures = 0  # in a row
         self._count = 0  # of all of them
         self._ask_at = 0.0
-        self._answered = float("-inf")
-        self._silent_since = time.monotonic()
+        self._silent_since = 0.0  # when it closed, or when the server was last heard of since
 
     @property
     def silence(self) -> float:
-        """For how many seconds the server has not answered. The time for which it asks to be left
-        alone does not count."""
+        """For how many seconds the gate has been closed without a sign of the server: 0 while it
+        is open, and so for a server that answers the asking and fails at everything else. The time
+        for which the server asks to be left alone does not count, and a refusal is a sign."""
         with self._changed:
-            return time.monotonic() - max(self._silent_since, self._answered)
+            if not self._closed:
+                return 0.0
+            return max(0.0, time.monotonic() - self._silent_since)
 
     @property
     def open(self) -> bool:
@@ -178,7 +180,7 @@ class _Gate:
                     self._ask_at = max(self._ask_at, time.monotonic() + error.retry_after)
                     self._silent_since = self._ask_at
             else:
-                self._closed = True
+                self._closed, self._silent_since = True, time.monotonic()
                 first = self._failures == 0
                 self._pause(error)
                 self._changed.notify_all()
@@ -192,7 +194,7 @@ class _Gate:
             delay = min(0.5 * 2 ** min(self._failures - 1, 10), _BACKOFF_MAX)
         # A Retry-After that another request got stands, whatever the asking got.
         self._ask_at = max(self._ask_at, time.monotonic() + max(delay, 0.25))
-        if error.retry_after is not None:
+        if error.retry_after is not None:  # it is there, and is silent because it said so
             self._silent_since = self._ask_at
 
     def check(self) -> None:
@@ -202,6 +204,7 @@ class _Gate:
         with self._changed:
             if not self._closed:
                 self._closed, self._ask_at = True, time.monotonic()
+                self._silent_since = self._ask_at
                 self._count += 1
                 self._changed.notify_all()
 
@@ -210,7 +213,6 @@ class _Gate:
         with self._changed:
             if count != self._count:
                 return
-            self._answered = time.monotonic()
             before, self._failures = self._failures, 0
         if before:
             log.info("the capture server is available again")
@@ -246,11 +248,19 @@ class _Gate:
             if error is not None:
                 first = self._failures == 0  # it was closed by ``check``
                 self._pause(error)
-            elif count == self._count:
-                self._closed = False
-                self._changed.notify_all()
+            else:
+                # It is there, also when it has failed again meanwhile.
+                self._silent_since = max(self._silent_since, time.monotonic())
+                if count == self._count:
+                    self._closed = False
+                    self._changed.notify_all()
         if first and not self._stop.is_set():
             log.warning("the capture server is not available (%s); trying again", error)
+
+    def heard(self) -> None:
+        """The server gave an answer that lets nobody through: it is there, all the same."""
+        with self._changed:
+            self._silent_since = max(self._silent_since, time.monotonic())
 
 
 class _Exports:
@@ -484,6 +494,7 @@ class Worker:
             error = unavailable
         except Refused as refused:  # it does not let the worker in, for one
             self._was_refused("the pending list", refused)
+            self._gate.heard()
             error = Unavailable(str(refused))
         self._gate.asked(count, error)
 

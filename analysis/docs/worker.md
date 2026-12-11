@@ -39,7 +39,9 @@ bundle reaches a disk.
 
 When the server's container is started again, it gets a new network namespace, and the worker's has no
 server in it any more. With `--give-up-after` the worker ends then, and Docker starts it again, in the
-new one.
+new one. What counts is the time for which the worker has asked whether the server is there (below,
+"no usable answer") and got no sign of it. A refusal is a sign, and so is a `Retry-After`: neither that
+time counts, nor the time of a server that answers the pending list and fails at the rest.
 
 | Option                           | Meaning                                                                                                                                    |
 | -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -47,7 +49,7 @@ new one.
 | `--token-file FILE`              | Holds the bearer token. It may come from the environment variable `NUNCHI_ADMIN_TOKEN` instead, and never from the command line.           |
 | `--ca-file FILE`                 | The PEM CA certificates to trust instead of the system's. Certificates must be as RFC 5280 says: Python checks that since 3.13.          |
 | `--client-cert`, `--client-key`  | PEM client certificate and key, for mutual TLS.                                                                                            |
-| `--give-up-after SECONDS`        | Ends the worker when the server has not answered for so long, at least 60. Default: never.                                                 |
+| `--give-up-after SECONDS`        | Ends the worker when the server has been away for so long, at least 60. Default: never.                                                    |
 | `--state-dir DIR`                | Keeps the dataset index across restarts. Without it the index is in memory, and a restart analyses every contributed bundle again.         |
 | `--work-dir DIR`                 | Holds each bundle while it is analysed. Default: a private directory below the system's temporary directory.                               |
 | `--jobs N`                       | Bundles analysed at once, besides one slow one. Default 2.                                                                                 |

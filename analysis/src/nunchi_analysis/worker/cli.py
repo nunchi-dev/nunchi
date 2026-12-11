@@ -21,8 +21,8 @@ __all__ = ["main"]
 TOKEN_ENV: Final = "NUNCHI_ADMIN_TOKEN"
 URL_ENV: Final = "NUNCHI_ADMIN_URL"
 MIN_GIVE_UP: Final = 60.0
-"""The least that ``--give-up-after`` may be: a server that is there may take nearly a minute for
-an answer, when there is nothing new."""
+"""The least that ``--give-up-after`` may be: a server that is there again is asked up to ten
+seconds later, and may take half a minute for its answer."""
 
 log = logging.getLogger(__name__)
 
@@ -56,7 +56,7 @@ def _parser() -> argparse.ArgumentParser:
         "--give-up-after",
         type=float,
         metavar="SECONDS",
-        help="end with status 1 when the server has not answered for so long (default: never)",
+        help="end with status 1 when the server has been away for so long (default: never)",
     )
     work = parser.add_argument_group("the work")
     work.add_argument(

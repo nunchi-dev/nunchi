@@ -592,17 +592,103 @@ def test_a_worker_may_give_up_a_server_that_is_gone(
     assert "has not answered for" in caplog.text
 
 
-def test_a_server_that_asks_for_patience_is_not_gone() -> None:
-    gate = _Gate(threading.Event())
-    time.sleep(0.1)
-    assert gate.silence >= 0.09
-    gate.worked(gate.count)
-    assert gate.silence < 0.09
-    gate.failed(Unavailable("503", retry_after=100))
-    assert gate.silence < -99
-    time.sleep(0.1)
+def test_a_worker_gives_up_a_server_that_went(
+    api: FakeAdmin,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """From when it went, however long it was there before."""
+    monkeypatch.setattr(service, "_BACKOFF_MAX", 0.5)
+    api.seal(bundle("s_first0000"))
+    with working(api.url, tmp_path, give_up=2.0) as worker:
+        eventually(lambda: api.uploaded("s_first0000"))
+        time.sleep(2.5)
+        assert not worker._failed
+        api.down = problem(0, "")
+        went = time.monotonic()
+        eventually(lambda: worker._failed)
+        assert 2.0 <= time.monotonic() - went < 5.0
+    assert "has not answered for" in caplog.text
+
+
+@pytest.mark.parametrize(
+    "answers",
+    ["the list alone", "with a refusal", "with a refusal, after a time away", "with a request"],
+)
+def test_a_server_that_answers_is_not_gone(
+    api: FakeAdmin,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    answers: str,
+) -> None:
+    """It is in the worker's network, and to start the worker again changes nothing."""
+    monkeypatch.setattr(service, "_BACKOFF_MAX", 0.5)
+    refusal = problem(401, "unauthorized")
+    if answers == "the list alone":
+        api.trouble = {FEED: 0, STATS: 0}
+    elif answers == "with a refusal":
+        api.down = refusal
+    elif answers == "with a request":  # for patience
+        api.down = 503, {"Content-Type": "application/problem+json", "Retry-After": "1"}, b"{}"
+    else:
+        api.down = problem(0, "")
+    with working(api.url, tmp_path, give_up=2.0) as worker:
+        if answers == "with a refusal, after a time away":
+            eventually(lambda: not worker._gate.open)
+            api.down = refusal
+        time.sleep(5.0)
+        assert not worker._failed and not worker._stop.is_set()
+        assert worker._gate.silence < 2.0
+    assert "has not answered for" not in caplog.text
+
+
+def test_the_silence_is_that_behind_a_closed_gate(gate: tuple[_Gate, list[float]]) -> None:
+    gate, now = gate
+    now[0] += 100
+    assert gate.silence == 0  # nothing was asked for, and nothing has failed
     gate.failed(Unavailable("no answer"))
-    assert gate.silence < -99
+    now[0] += 5
+    assert gate.silence == 5
+    gate.failed(Unavailable("503", retry_after=100))  # it is there, and asks for patience
+    assert gate.silence == 0
+    now[0] += 103
+    assert gate.silence == 3
+    count = gate.to_ask()
+    assert count is not None
+    gate.failed(Unavailable("no answer"))  # to a request of before the asking
+    gate.asked(count, None)  # it answered, and what failed meanwhile keeps the gate closed
+    assert not gate.open and gate.silence == 0
+    now[0] += 2
+    assert gate.silence == 2
+    gate.heard()
+    assert gate.silence == 0
+    now[0] += 1
+    count = gate.to_ask()
+    assert count is not None
+    gate.asked(count, None)
+    now[0] += 50
+    assert gate.open and gate.silence == 0
+    gate.check()  # a request broke off
+    now[0] += 4
+    assert gate.silence == 4
+
+
+def test_a_request_for_patience_stands_when_the_server_answers_the_asking(
+    gate: tuple[_Gate, list[float]],
+) -> None:
+    gate, now = gate
+    gate.failed(Unavailable("no answer"))
+    now[0] += 0.5
+    count = gate.to_ask()
+    assert count is not None
+    gate.failed(Unavailable("503", retry_after=60.0))  # to a request of before the asking
+    gate.asked(count, None)
+    now[0] += 59
+    assert not gate.open and gate.silence == 0
+    now[0] += 3
+    assert gate.silence == 2
 
 
 def test_a_server_that_answers_the_list_alone_is_tried_ever_more_slowly(
