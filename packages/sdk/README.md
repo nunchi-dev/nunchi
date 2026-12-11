@@ -45,8 +45,9 @@ const report = await runCollectors(collectors, {
   of them; a call after that starts a new run.
 - **Probes.** The main run executes the `probes` of its plan
   ([probe parameters](../../docs/specs/dedup.md#probe-parameters)) and ends them, within 5 s, before
-  it sends the payload that uses up their nonce; when the visitor leaves meanwhile, a `pagehide`
-  beacon takes what was collected. `onProbes` then gets what they requested, for a
+  it sends the payload that uses up their nonce. When the visitor leaves meanwhile, a `pagehide`
+  beacon takes the payload if the browser allows one of its size: Chromium and WebKit take about
+  64 KiB, so a full first run is lost there. `onProbes` then gets what they requested, for a
   page that shows its visitor what was sent. `iceServers` go to `media.ice`, which runs only
   when the page passes `networkCollectors`. The CSS probes need their markup on the page: one that
   does not render them on the server passes `cssProbeMarkup`, which gives the markup for a

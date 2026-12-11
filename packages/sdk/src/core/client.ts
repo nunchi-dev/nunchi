@@ -464,7 +464,8 @@ async function ownerRun(
           ...(report && report.blobs.length > 0 ? { blobs: toPayloadBlobs(report.blobs) } : {}),
         });
     // The probes may take seconds more: a visitor who leaves meanwhile has the payload sent with a
-    // beacon, or by a later page of the tab.
+    // beacon, or by a later page of the tab, if it is small enough. A full first run is over the
+    // 64 KiB that Chromium and WebKit give a beacon, and over what the tab keeps: it is lost there.
     const [probed] = await Promise.all([
       probing,
       plan?.probes ? outgoing?.sender.prepare() : undefined,
