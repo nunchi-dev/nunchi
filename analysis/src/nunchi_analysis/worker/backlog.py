@@ -129,6 +129,7 @@ class Backlog:
         self._lines = {lane: _Line() for lane in Lane}
         self._not_before: dict[str, float] = {}  # of those that wait
         self._running: dict[str, str] = {}  # sid: the inputs that are being analysed
+        self._ranks: dict[str, int] = {}  # sid: the rank that a session being analysed had
         self._resting: OrderedDict[str, _Rest] = OrderedDict()
         self._slow: OrderedDict[str, None] = OrderedDict()
         self._strikes: OrderedDict[str, tuple[float, float]] = OrderedDict()
@@ -197,6 +198,7 @@ class Backlog:
                 for item in line:
                     if item.sid in self._running or self._not_before.get(item.sid, 0.0) > now:
                         continue
+                    self._ranks[item.sid] = line.rank(item.sid)
                     line.pop(item.sid)
                     self._not_before.pop(item.sid, None)
                     self._running[item.sid] = item.inputs
@@ -211,6 +213,7 @@ class Backlog:
         """The session was analysed, with the bundle's ``inputs``, or is gone."""
         with self._changed:
             self._running.pop(item.sid, None)
+            self._ranks.pop(item.sid, None)
             self._resting.pop(item.sid, None)
             self._strikes.pop(item.sid, None)
             self._cramped.pop(item.sid, None)
@@ -221,12 +224,13 @@ class Backlog:
             self._changed.notify_all()
 
     def later(self, item: Pending, delay: float) -> None:
-        """The session is to be tried again, after ``delay`` seconds."""
+        """The session is to be tried again, after ``delay`` seconds, where it was before."""
         with self._changed:
             self._running.pop(item.sid, None)
+            rank = self._ranks.pop(item.sid, _NEW)
             if self._line_of(item.sid).get(item.sid) is None:  # else with newer evidence
                 self._not_before[item.sid] = time.monotonic() + delay
-                self._put(item, _NEW)
+                self._put(item, rank)
             self._changed.notify_all()
 
     def interrupted(self, item: Pending, *, up: bool, exported: float) -> bool:
@@ -259,8 +263,9 @@ class Backlog:
         """The session is for the slow lane."""
         with self._changed:
             self._running.pop(item.sid, None)
+            rank = self._ranks.pop(item.sid, _NEW)
             if not self._to_slow(item.sid):
-                self._put(item, _NEW)
+                self._put(item, rank)
 
     def _to_slow(self, sid: str) -> bool:
         """Keeps the session to the slow lane from here. Whether newer evidence of it waits."""
@@ -274,6 +279,7 @@ class Backlog:
 
     def _rest(self, item: Pending, rest: _Rest) -> None:
         self._running.pop(item.sid, None)
+        self._ranks.pop(item.sid, None)
         self._resting.pop(item.sid, None)
         self._resting[item.sid] = rest
         while len(self._resting) > _REMEMBERED_MAX:

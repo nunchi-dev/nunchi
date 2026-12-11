@@ -178,7 +178,18 @@ class _Gate:
         delay = error.retry_after
         if delay is None:
             delay = min(0.5 * 2 ** min(self._failures - 1, 10), _BACKOFF_MAX)
-        self._ask_at = time.monotonic() + max(delay, 0.25)
+        # A Retry-After that another request got stands, whatever the asking got.
+        self._ask_at = max(self._ask_at, time.monotonic() + max(delay, 0.25))
+
+    def check(self) -> None:
+        """Has the server asked at once whether it is there, as after a failure, but without
+        holding anything against it: a request broke off, which may have been the bundle's
+        trouble, or the server's end."""
+        with self._changed:
+            if not self._closed:
+                self._closed, self._ask_at = True, time.monotonic()
+                self._count += 1
+                self._changed.notify_all()
 
     def worked(self, count: int) -> None:
         """The server did something that it was asked for when it had failed ``count`` times."""
@@ -215,12 +226,16 @@ class _Gate:
 
     def asked(self, count: int, error: Unavailable | None) -> None:
         """What became of the asking, which began when the server had failed ``count`` times."""
+        first = False
         with self._changed:
             if error is not None:
+                first = self._failures == 0  # it was closed by ``check``
                 self._pause(error)
             elif count == self._count:
                 self._closed = False
                 self._changed.notify_all()
+        if first and not self._stop.is_set():
+            log.warning("the capture server is not available (%s); trying again", error)
 
 
 class _Exports:
@@ -421,7 +436,9 @@ class Worker:
         if isinstance(error, ExportFailed):
             self._exports.failed(error)
             return exports_up
-        if not isinstance(error, Interrupted):  # that is one bundle's trouble
+        if isinstance(error, Interrupted):  # one bundle's trouble, or the server's end
+            self._gate.check()
+        else:
             self._gate.failed(error)
         return True
 
@@ -550,6 +567,8 @@ class Worker:
             self._backlog.wait_for_payload(item, self._settings.patience)
             return
         except Unavailable as error:
+            if self._stop.is_set():  # it was the worker that broke the request off
+                return
             exported = self._exports.worked_at
             up = self._failed_with(error, up)
             if self._backlog.interrupted(item, up=up, exported=exported):
@@ -615,6 +634,8 @@ class Worker:
         except Stopped:
             return
         except Unavailable as error:
+            if self._stop.is_set():  # it was the worker that broke the request off
+                return
             exported = self._exports.worked_at
             up = self._failed_with(error, up)
             self._dataset.interrupted(sid, _REFUSED_WAIT, up=up, exported=exported)
@@ -665,7 +686,9 @@ class Worker:
             limit = min(limit, self._settings.fast_bundle)
             timeout = self._settings.fast_timeout
         inputs, parts, record = "", {}, None
-        for _ in range(_CONFLICTS):
+        for attempt in range(_CONFLICTS):
+            if attempt and not self._gate.wait():  # it may have closed while one was analysed
+                raise Stopped
             since = time.monotonic()
             with self._room() as folder:
                 archive = folder / "bundle.tar"
@@ -695,6 +718,8 @@ class Worker:
             if not upload:
                 self._dataset.measured(sid, [export.manifest], inputs, record, since=since)
                 return inputs
+            if not self._gate.wait():  # the server failed while the bundle was analysed
+                raise Stopped
             upload_parts, count = self._parts(sid, parts, record), self._gate.count
             try:
                 sealed = client.upload(sid, export.manifest, upload_parts)

@@ -2068,3 +2068,129 @@ def test_the_fake_server_seals_what_the_real_one_does() -> None:
     manifest = manifest_of("s_0123456789", session_files())
     assert schema_problems(manifest, "evidence-bundle") == []
     assert tar_of([("a", b"b")]) == tar_of([("a", b"b")])
+
+
+# ── What the review of the gate found (f39c7d97) ────────────────────────────────────────────────
+
+
+def test_a_retry_after_stands_when_the_asking_fails(gate: tuple[_Gate, list[float]]) -> None:
+    gate, now = gate
+    gate.failed(Unavailable("no answer"))
+    now[0] += 0.5
+    count = gate.to_ask()
+    assert count is not None
+    gate.failed(Unavailable("503", retry_after=60.0))  # to a request of before the asking
+    gate.asked(count, Unavailable("no answer"))
+    assert pause(gate, now) >= 60
+
+
+def test_a_request_that_broke_off_has_the_server_asked_at_once(
+    gate: tuple[_Gate, list[float]], caplog: pytest.LogCaptureFixture
+) -> None:
+    gate, now = gate
+    before = gate.count
+    gate.check()
+    assert not gate.open and gate.to_ask() is not None
+    gate.worked(before)  # what was asked before says nothing
+    gate.asked(gate.to_ask(), Unavailable("no answer"))  # the server is gone
+    assert "is not available" in caplog.text
+    assert pause(gate, now) == 0.5  # doubles from there as after any failure
+    gate.asked(gate.to_ask(), None)
+    assert gate.open
+    gate.check()
+    gate.asked(gate.to_ask(), None)  # it was the bundle's trouble
+    assert gate.open and caplog.text.count("is not available") == 1
+
+
+def test_a_session_put_back_keeps_its_place() -> None:
+    """A visitor's new evidence that a job took when the gate closed goes first again."""
+    backlog = Backlog()
+    visitor = "s_visitor"
+    backlog.offer(Pending(visitor, "m1", "early", "2026-12-10T09:00:00.000001Z"))
+    item = backlog.take(Lane.FAST, 0)
+    assert item is not None
+    backlog.wait_for_payload(item, 900)
+    for number in range(2, 5):  # sessions without a payload, sealed later
+        backlog.offer(Pending(f"s_flood{number}", "m1", "x", f"2026-12-10T09:00:00.00000{number}Z"))
+    backlog.offer(Pending(visitor, "m2", "payload", "2026-12-10T09:00:00.000001Z"))
+    first = backlog.take(Lane.FAST, 0)
+    assert first is not None and first.sid == visitor
+    backlog.later(first, 0.0)  # the gate closed meanwhile
+    order = []
+    while (taken := backlog.take(Lane.FAST, 0)) is not None:
+        order.append(taken.sid)
+    assert order == [visitor, "s_flood4", "s_flood3", "s_flood2"]
+
+
+def test_an_upload_waits_for_the_server_that_went_away_meanwhile(
+    api: FakeAdmin, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Instead of a strike for a bundle that met a working server."""
+    analysing, go_on = threading.Event(), threading.Event()
+    analyse = Sandbox.analyse
+
+    def slow_analyse(box: Sandbox, *arguments: Any, **options: Any) -> Any:
+        analysing.set()
+        go_on.wait(30)
+        return analyse(box, *arguments, **options)
+
+    monkeypatch.setattr(Sandbox, "analyse", slow_analyse)
+    monkeypatch.setattr(service, "_FEED_WAIT", 0.1)  # for uniqueness, which the feed may not give
+    innocent = bundle("s_innocent0")
+    with working(api.url, tmp_path) as worker:
+        api.seal(innocent)
+        eventually(analysing.is_set)
+        api.down = problem(0, "")
+        eventually(lambda: not worker._gate.open, 10)
+        go_on.set()
+        time.sleep(1.5)
+        assert not api.asked(put(innocent.sid))
+        api.down = None
+        eventually(lambda: api.uploaded(innocent.sid), 20)
+        assert innocent.sid not in worker._backlog._strikes
+    assert len(api.asked(export(innocent.sid))) == 1
+
+
+def test_a_bundle_that_broke_off_costs_the_next_one_nothing(
+    api: FakeAdmin, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The server fell over with a bundle in the middle of it: the next is not taken to it."""
+    poison, visitor = bundle("s_poison000"), bundle("s_visitor01")
+    handle = FakeAdmin._handle
+
+    def handle_and_fall(self: FakeAdmin, request: Any) -> None:
+        handle(self, request)
+        if request.command == "GET" and request.path.startswith(f"/admin/v1/bundles/{poison.sid}"):
+            with self.lock:
+                self.down = problem(0, "")
+
+    monkeypatch.setattr(FakeAdmin, "_handle", handle_and_fall)
+    names = {"Nunchi_Manifest": poison.manifest, "Nunchi_Analysis_Inputs": poison.inputs}
+    api.answer(export(poison.sid), 200, poison.tar[:1000], Cut="1", **names)
+    with working(api.url, tmp_path, again=600, wait=60) as worker:
+        api.seal(visitor)
+        api.seal(poison)  # sealed last: taken first
+        eventually(lambda: api.asked(export(poison.sid)))
+        eventually(lambda: not worker._gate.open, 10)
+        time.sleep(0.3)
+        assert visitor.sid not in worker._backlog._strikes
+        api.down = None
+        eventually(lambda: api.uploaded(visitor.sid), 20)
+        assert visitor.sid not in worker._backlog._strikes
+
+
+@pytest.mark.parametrize("contributes", [False, True])
+def test_a_worker_that_stops_holds_nothing_against_the_bundle_it_exports(
+    api: FakeAdmin, tmp_path: Path, contributes: bool
+) -> None:
+    """It is the worker that breaks the export off, not the server."""
+    held = bundle("s_held000000")
+    api.holds[export(held.sid)] = threading.Event()
+    api.seal(held, contributes=contributes, pending=not contributes)
+    with working(api.url, tmp_path) as worker:
+        eventually(lambda: api.asked(export(held.sid)))
+        time.sleep(0.2)
+    api.holds[export(held.sid)].set()
+    assert held.sid not in worker._backlog._strikes
+    due = worker._dataset._due.get(held.sid)
+    assert due is None or due.strikes == 0

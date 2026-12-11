@@ -93,7 +93,7 @@ with the same `--state-dir` does not start.
 | Any other `5xx` on an export                          | Exports nothing for a while, up to ten seconds; after some tries, leaves that bundle alone for 10 minutes.         |
 | `429`, `502`, `503`, `504`, no usable answer          | Asks for nothing but the pending list, at its `Retry-After` or ever more seldom (0.5 to 10 s), until it answers.   |
 | The server goes away three times with the same bundle | Leaves the bundle alone for 10 minutes: it may be what the server falls over.                                      |
-| `401`, `403`, `421`, any other refusal of a list      | Says so in the log and tries again every 30 seconds.                                                               |
+| `401`, `403`, `421`, any other refusal of a list      | Says so in the log and tries again every 30 seconds; while it asks for nothing but the list, as above.             |
 | `400`, `413`, `422` on one of the statistics          | Does without it, until there are new ones. The others are sent.                                                    |
 | Any other refusal of one of the statistics            | Says so in the log and tries again a minute later. The others are sent.                                            |
 | The work directory takes no more (a full disk)        | Says so in the log and tries again soon; after three tries, leaves that bundle alone for 10 minutes, then 20, 40 … |
