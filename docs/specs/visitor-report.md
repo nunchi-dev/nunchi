@@ -20,9 +20,13 @@ returns it from `GET /v1/report` ([demo API](demo-api.md)). Schema:
 - One report per session, built from the session's [evidence bundle](evidence-bundle.md) and kept
   no longer than the bundle. `DELETE /v1/report` deletes both.
 - Layers arrive at different times: `network` with the first request, `browser` after the SDK
-  payload, then `verdicts`, `uniqueness` and `adapters` after analysis. A layer is `null` until it
-  is produced and never returns to `null` within the session. Clients poll until no layer is
-  `null` ([demo API](demo-api.md#get-v1report)).
+  payload, then `verdicts`, `uniqueness` and `adapters` together after analysis. A layer is `null`
+  until it is produced, and apart from `uniqueness` it never returns to `null` within the session.
+  Clients poll until no layer but `uniqueness` is `null` ([demo API](demo-api.md#get-v1report)).
+- `uniqueness` stays `null` after analysis when there is too little to compare: the dataset holds
+  fewer than 10 other browser instances of the visitor's OS family, or the session has no browser
+  signals. Once `verdicts` and `adapters` are there, a client therefore shows a `null` as "not enough
+  data yet" instead of waiting for it.
 - The API's JSON need not be canonical. Parts of a report sealed into an evidence bundle follow the
   bundle's canonical JSON (RFC 8785: keys sorted by UTF-16 code units, no insignificant
   whitespace, numbers in ECMAScript `Number#toString` form), like every derived file. Parts that
@@ -39,7 +43,7 @@ returns it from `GET /v1/report` ([demo API](demo-api.md)). Schema:
 | `registryVersion`, `consentLevel`                          | As in the [collect payload](collect-payload.md): the registry the collectors followed and the highest consented tier.                                                                                                                                                                      |
 | `source`                                                   | `live` for a report derived from this session. `sample` marks generated demo data: the API never returns it, the demo's offline sample source does, and the page then says so.                                                                                                             |
 | `algorithms`                                               | Versions of the algorithms behind the layers, keyed by output: `verdicts` (`verdicts-v1`), `uniqueness` (`visitor-uniqueness-v1`), `units` (`units-browser-instance-v1`). A key appears with its layer.                                                                                    |
-| `network`, `browser`, `verdicts`, `uniqueness`, `adapters` | The layers below; `null` while pending.                                                                                                                                                                                                                                                    |
+| `network`, `browser`, `verdicts`, `uniqueness`, `adapters` | The layers below; `null` while pending ([lifecycle](#lifecycle-and-format)).                                                                                                                                                                                                               |
 | `storage`                                                  | What the server keeps about the visitor: this session beyond the page view, and earlier contributions (see [storage state](#storage-state)).                                                                                                                                               |
 | `evidence`                                                 | `merkleRoot` and number of `files` of the session's evidence bundle; `null` while the bundle is being written.                                                                                                                                                                             |
 
@@ -194,7 +198,9 @@ pointer events as a blob.
 ## Uniqueness
 
 How unique the visitor's fingerprint is among the browsers of the same OS family
-(`visitor-uniqueness-v1`).
+(`visitor-uniqueness-v1`). The layer needs at least 10 browser instances in that cohort besides the
+visitor's own, as `cohorts[]` does: among fewer, the figures would tell the visitor about single
+contributors, signal by signal.
 
 | Field                   | Meaning                                                                                                                                                                                                                                                               |
 | ----------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -202,7 +208,7 @@ How unique the visitor's fingerprint is among the browsers of the same OS family
 | `algorithm`             | Algorithm id of that layer, for example `browser-fp-v1`.                                                                                                                                                                                                              |
 | `os`                    | The visitor's cohort: their OS family.                                                                                                                                                                                                                                |
 | `unit`, `window`        | Counting unit `browser-instance`, counted once per `window` (`from`, `to` inclusive, `days`), as in [deduplication](dedup.md#5-unit-of-counting-in-analysis). Dates are UTC: the window runs from 00:00Z on `from` to the end of `to`, so `days` = `to` − `from` + 1. |
-| `sampleSize`, `matches` | N, the browser instances in the cohort, and k, those with exactly the visitor's fingerprint. Both leave out the visitor's own instance when it is in the data.                                                                                                        |
+| `sampleSize`, `matches` | N, the browser instances in the cohort (at least 10), and k, those with exactly the visitor's fingerprint. Both leave out the visitor's own instance when it is in the data.                                                                                          |
 | `oneIn`                 | (N + 1) / (k + 1), exact: with the visitor added, one browser in that many shares the fingerprint. Clients round it for display and always show N with it.                                                                                                            |
 | `dataset`               | `label` and `origin` of the data compared against: `synthetic`, `lab` or `opt-in`. Visitors who did not opt in are never part of it.                                                                                                                                  |
 | `cohorts[]`             | Every OS cohort with at least 10 browser instances (the default `minCount` of the report statistics; the report is public): `os`, `sampleSize`, the unbiased Simpson index `simpson` = Σnᵢ(nᵢ−1)/N(N−1) and `shareUnique`.                                            |

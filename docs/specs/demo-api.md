@@ -60,11 +60,13 @@ visitor opts in.
 ### `GET /v1/report`
 
 Answers the session's [visitor report](visitor-report.md). Layers that are still being produced
-are `null`; the demo polls every 400 ms until no layer is `null`, for at most 15 seconds. Polling
-has its own limit of about 120 requests a minute per session; a `429` is waited out with its
-`Retry-After` within those 15 seconds. A server-sent events variant may replace polling later.
-The report's `storage` also lists the contributions of earlier sessions that the visitor cookie
-reaches. `404`: the cookie names no session, or its data was deleted.
+are `null`; the demo polls every 400 ms until no layer but `uniqueness` is `null`, for at most 15
+seconds. `uniqueness` arrives with `verdicts` and `adapters`, and is `null` beside them when there is
+[too little to compare](visitor-report.md#uniqueness). Polling has its own limit of about 120
+requests a minute per session; a `429` is waited out with its `Retry-After` within those 15 seconds.
+A server-sent events variant may replace polling later. The report's `storage` also lists the
+contributions of earlier sessions that the visitor cookie reaches. `404`: the cookie names no
+session, or its data was deleted.
 
 ### `PUT /v1/report/contribution`
 
