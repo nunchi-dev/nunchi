@@ -514,17 +514,16 @@ type failingOpen struct{ *probe.MemoryRecorder }
 func (failingOpen) OpenConn(context.Context, store.Conn) error { return errors.New("store down") }
 
 // A connection of which the store takes no record is served all the same, as over TCP: a visitor's
-// deletion may come on it. It has no id, so nothing of it is evidence.
+// deletion may come on it. It has an id, which the store does not know: so it ends with the first
+// answer that would bind it.
 func TestConnectionThatCannotBeRecorded(t *testing.T) {
 	var handled atomic.Int64
 	rec := probe.NewMemoryRecorder()
 	cert, pool := selfSigned(t)
 	s, err := New(Config{OnOpen: func(context.Context, string, string) { t.Error("the connection is opened") }}, failingOpen{rec}, &tls.Config{Certificates: []tls.Certificate{cert}},
 		http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
-			if id, ok := store.ConnIDFrom(r.Context()); !ok {
+			if _, ok := store.ConnIDFrom(r.Context()); ok {
 				handled.Add(1)
-			} else {
-				t.Errorf("the connection is %q", id)
 			}
 		}))
 	if err != nil {

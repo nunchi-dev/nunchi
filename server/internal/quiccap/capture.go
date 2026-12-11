@@ -18,6 +18,7 @@ import (
 	"sync"
 	"syscall"
 	"time"
+	"weak"
 
 	"github.com/quic-go/quic-go"
 	"github.com/quic-go/quic-go/http3"
@@ -89,8 +90,9 @@ type Initial struct {
 	// DatagramSizes lists the size of every datagram in Datagrams.
 	DatagramSizes []int    `json:"datagramSizes"`
 	Packets       []Packet `json:"packets"`
-	// Complete reports that the whole ClientHello was received, and that it is the one that the
-	// handshake was made with: no byte of it came twice with two values, and crypto/tls saw it.
+	// Complete reports that the whole ClientHello was received, and that nothing shows another one to
+	// be the handshake's: no byte or packet of it came twice in two forms, no other flight came from
+	// the same address meanwhile, and it is like the one that crypto/tls saw.
 	Complete bool `json:"complete"`
 	// TLSExtensions lists the ClientHello's extension types in wire order.
 	TLSExtensions []uint16 `json:"tlsExtensions"`
@@ -218,8 +220,10 @@ type flow struct {
 	datagrams [][]byte      // as received, at most maxFlowDatagrams
 	stream    *cryptoStream // what came of the ClientHello, until that is whole
 	hello     []byte        // the ClientHello, once it is whole
-	conflict  bool          // whether a byte of the ClientHello came twice, with two values
-	seen      *seenHello    // what crypto/tls saw, once it did
+	packets   packetSums    // the Initial packets that came
+	token     bool          // whether it answers a Retry
+	conflict  bool          // whether quic-go may have read another ClientHello
+	seen      *helloSummary // what crypto/tls saw, once it did
 	started   time.Time
 }
 
@@ -380,12 +384,15 @@ func (s *Server) pinFlow(ctx context.Context, info *quic.ClientInfo) (context.Co
 	key := info.RemoteAddr.String()
 	s.mu.Lock()
 	f, ok := s.flows.Delete(key)
+	if _, other := s.pinned.Get(key); other {
+		ok = false // another connection from this address is being made: one of them has a capture
+	}
 	if ok {
 		s.pinned.Add(key, probe.SourcePrefix(info.RemoteAddr), f)
 	}
 	s.mu.Unlock()
 	if ok {
-		ctx = context.WithValue(ctx, flowKey{}, f)
+		ctx = context.WithValue(ctx, flowKey{}, weak.Make(f))
 		context.AfterFunc(ctx, func() {
 			s.mu.Lock()
 			defer s.mu.Unlock()
@@ -427,15 +434,16 @@ func (s *Server) expire(now time.Time) {
 	})
 }
 
-// record registers an accepted connection and its first flight with the store, and returns its id:
-// "" for one that the store takes no record of. It is served all the same, as one over TCP is: a
-// visitor's deletion may come on it, which a full store waits for.
+// record registers an accepted connection and its first flight with the store, and returns its id.
+// One that the store takes no record of is served all the same, as one over TCP is: a visitor's
+// deletion may come on it, which a full store waits for. It ends with the first answer that would
+// need the record.
 func (s *Server) record(conn *quic.Conn) (id string) {
 	key := conn.RemoteAddr().String()
+	f := flightOf(conn.Context()) // and no other that came from the address
 	s.mu.Lock()
-	f, ok := s.pinned.Delete(key)
-	if !ok {
-		f, _ = s.flows.Delete(key)
+	if cur, _ := s.pinned.Get(key); cur == f {
+		s.pinned.Delete(key)
 	}
 	s.mu.Unlock()
 
@@ -447,7 +455,7 @@ func (s *Server) record(conn *quic.Conn) (id string) {
 	c := store.Conn{ID: id, Transport: "quic", Listener: "quic", Local: conn.LocalAddr().String(), Remote: key, AcceptedAt: time.Now().UTC()}
 	if err := s.rec.OpenConn(ctx, c); err != nil {
 		s.log.Error("quiccap: open connection", "err", err)
-		return ""
+		return id
 	}
 	if s.cfg.OnOpen != nil {
 		s.cfg.OnOpen(ctx, id, key)
@@ -483,14 +491,14 @@ func (s *Server) track(b []byte, src net.Addr) {
 	}
 	key := src.String()
 	s.mu.Lock()
-	f, ok := s.pinned.Get(key)
-	if !ok {
-		f, _ = s.flows.Get(key)
-	}
+	made, _ := s.pinned.Get(key) // of the connection that is being made
+	waits, _ := s.flows.Get(key)
 	s.mu.Unlock()
-	if f != nil && f.sameConnection(b, h) {
-		f.add(b)
-		return
+	for _, f := range []*flow{made, waits} {
+		if f != nil && f.sameConnection(b, h) {
+			f.add(b)
+			return
+		}
 	}
 	// Only a client's first Initial starts a flow, and its Destination Connection ID has at least
 	// 8 bytes (RFC 9000, section 7.2). Later Initials address the connection ID the server chose,
@@ -504,17 +512,12 @@ func (s *Server) track(b []byte, src net.Addr) {
 	if err != nil || !startsHandshake(b, h, keys) {
 		return
 	}
-	nf := &flow{keys: keys, version: h.version, odcid: slices.Clone(h.dcid), started: time.Now()}
+	nf := &flow{keys: keys, version: h.version, odcid: slices.Clone(h.dcid), token: h.tokenLen > 0, started: time.Now()}
 	s.mu.Lock()
-	if f != nil {
-		// A new connection from the same address (or the same client after a Retry); the tracked
-		// flow never completed its handshake.
-		if cur, _ := s.flows.Get(key); cur == f {
-			s.flows.Delete(key)
-		}
-		if cur, _ := s.pinned.Get(key); cur == f {
-			s.pinned.Delete(key)
-		}
+	if old, ok := s.flows.Delete(key); ok {
+		// The same client after a Retry, or a new connection from its address. The next connection
+		// that quic-go makes may be either one's, unless only the new one can be proven.
+		nf.conflict = !nf.token || old.token
 	}
 	s.flows.Add(key, probe.SourcePrefix(src), nf) // evicts the oldest flow when the table is full
 	s.mu.Unlock()
@@ -561,11 +564,15 @@ func (f *flow) add(datagram []byte) {
 	if f.stream == nil {
 		f.stream = new(cryptoStream)
 	}
-	eachPacket(datagram, f.keys, func(_ longHeader, _ *uint64, _ int, payload []byte) {
+	eachPacket(datagram, f.keys, func(_ longHeader, pn *uint64, _ int, payload []byte) {
+		if pn != nil && !f.packets.add(*pn, payload) {
+			f.conflict = true
+		}
 		_ = eachFrame(payload, func(fr frame) { f.stream.add(fr.offset, fr.data) })
 	})
 	if hello, whole := f.stream.hello(); whole {
-		f.hello, f.conflict, f.stream = hello, f.stream.conflict, nil
+		f.conflict = f.conflict || f.stream.conflict
+		f.hello, f.stream = hello, nil
 	}
 }
 
@@ -656,7 +663,7 @@ func (f *flow) describe(instance string) (Initial, []byte) {
 	switch {
 	case f.complete():
 		s, err := parseClientHello(hello)
-		if f.conflict || f.seen != nil && !f.seen.is(s) {
+		if f.conflict || f.seen == nil || !f.seen.like(s) {
 			m.Complete = false
 		} else if err == nil {
 			m.TLSExtensions = s.Extensions

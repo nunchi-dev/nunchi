@@ -311,6 +311,9 @@ func flowOf(s *Server, addr string) *flow {
 
 // metaOf returns the meta of a flow as a server with the instance "h3" records it.
 func metaOf(f *flow) Initial {
+	if hello, err := parseClientHello(f.hello); err == nil && f.seen == nil {
+		f.seen = &hello // as crypto/tls does when a connection is made
+	}
 	m, _ := f.describe("h3")
 	return m
 }
