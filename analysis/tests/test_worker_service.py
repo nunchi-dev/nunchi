@@ -240,7 +240,7 @@ def test_a_bundle_that_changes_is_exported_again(
     api.answer(put(item.sid), 409, b'{"code":"bundle-changed"}')
     with working(api.url, tmp_path):
         eventually(lambda: api.uploaded(item.sid))
-    assert len(api.times[export(item.sid)]) == 2 and not later  # at once
+        assert len(api.times[export(item.sid)]) == 2 and not later  # at once
 
 
 def test_a_bundle_that_changed_meanwhile_is_uploaded_for_what_it_is(
@@ -350,6 +350,30 @@ def test_a_server_that_goes_away_is_waited_for(
             api.trouble.clear()
         eventually(lambda: api.uploaded("s_first0000"))
     assert 1 <= caplog.text.count("is not available") <= 2  # not once per try
+
+
+@pytest.mark.parametrize("what", ["a visit", "a measurement", "the statistics"])
+def test_a_server_that_does_something_is_there_again(
+    api: FakeAdmin,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    what: str,
+) -> None:
+    """The lists may not be answered for a long time: nothing is new."""
+    monkeypatch.setattr(service, "_STATS_PAUSE", 0.0)
+    monkeypatch.setattr(service, "_REFUSED_WAIT", 0.2)
+    monkeypatch.setattr(dataset_module, "_GRACE", 0.0)
+    caplog.set_level(logging.INFO)
+    item = bundle("s_first0000", **at(0))
+    api.answer(STATS if what == "the statistics" else export(item.sid), 503)
+    with working(api.url, tmp_path, wait=60) as worker:
+        if what != "the statistics":
+            eventually(lambda: len(api.stats) == 3)
+            time.sleep(0.5)  # the lists are asked for, and wait
+            api.seal(item, contributes=what == "a measurement", pending=what == "a visit")
+        eventually(lambda: "the capture server is available again" in caplog.text, 20)
+        assert worker._gate.up
 
 
 def test_a_server_that_lost_its_state_is_begun_anew(

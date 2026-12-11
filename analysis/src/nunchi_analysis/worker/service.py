@@ -517,6 +517,8 @@ class Worker:
         except Exception as error:
             log.error("cannot measure %s: %s", sid, described(error))
             self._dataset.unmeasured(sid)
+        else:
+            self._gate.worked()
 
     def _examine(
         self,
@@ -663,6 +665,7 @@ class Worker:
                 if error.status in _LASTING:
                     left.discard(fingerprint)
             else:
+                self._gate.worked()
                 left.discard(fingerprint)
                 sent.append(fingerprint)
         if sent:
