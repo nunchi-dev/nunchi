@@ -47,6 +47,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - License confirmed: Apache License 2.0 ([ADR 0003](docs/adr/0003-license-apache-2.md) accepted).
 - `verdicts-v1` evidence of `bot-behavior` lists the untrusted event types in `untrustedTypes`[]
   in place of `untrustedPointerRows`, as the analysis writes them.
+- The admin API's bundle export takes `maxBytes` and answers `413 bundle-too-large` for a larger
+  bundle before it reads any of its files. It sends one file at a time instead of building the
+  archive in memory, and a file that cannot be sent ends the connection. The bundle feed reads only
+  what is new to its reader, and the pending list never shows a bundle behind a cursor already given.
+- A visitor report's `uniqueness` is also `null` when the session was analysed while the dataset was
+  still being measured.
 - Getters replaced by JavaScript are a `verdicts-v1` indicator of their own, `tampered-getters`
   (info, privacy), and no longer count as `automation-traces`.
 - Verdict evidence `params` are bounded: a string longer than 256 characters is cut to its first

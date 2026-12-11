@@ -29,74 +29,131 @@ func EncodeManifest(m *contract.BundleManifest) ([]byte, error) {
 	return canonjson.Line(m)
 }
 
-// entries returns manifest.json followed by the files, sorted by path, with verified contents.
-func entries(ctx context.Context, m *contract.BundleManifest, blobs Getter) ([]string, [][]byte, error) {
+// Size returns how many bytes a bundle's files and its manifest.json have together, as its manifest
+// says: a tar archive of it (WriteTar) adds a header and some padding to each.
+func Size(m *contract.BundleManifest) (int64, error) {
 	manifest, err := EncodeManifest(m)
 	if err != nil {
-		return nil, nil, err
+		return 0, err
 	}
-	paths, contents := []string{"manifest.json"}, [][]byte{manifest}
+	size := int64(len(manifest))
+	for _, f := range m.Files {
+		size += f.Bytes
+	}
+	return size, nil
+}
+
+// Sizer reports whether a content is stored, and its size, without reading it (store.Blobs
+// satisfies it).
+type Sizer interface {
+	Size(ctx context.Context, digest string) (size int64, ok bool, err error)
+}
+
+// Check reports an error when a file of the bundle is not stored, or not with the size that the
+// manifest gives, or may not be exported by its name. It reads no content.
+func Check(ctx context.Context, m *contract.BundleManifest, blobs Sizer) error {
+	for _, f := range m.Files {
+		if !ValidPath(f.Path) {
+			return fmt.Errorf("bundle: invalid path %q", f.Path)
+		}
+		size, ok, err := blobs.Size(ctx, f.SHA256)
+		switch {
+		case err != nil:
+			return fmt.Errorf("bundle: %s: %w", f.Path, err)
+		case !ok:
+			return fmt.Errorf("bundle: %s is not stored", f.Path)
+		case size != f.Bytes:
+			return fmt.Errorf("bundle: %s does not match the manifest", f.Path)
+		}
+	}
+	return nil
+}
+
+// each calls fn with manifest.json and then with every file, sorted by path. Each content is read
+// and verified just before its call, so there is never more than one in memory.
+func each(ctx context.Context, m *contract.BundleManifest, blobs Getter, fn func(path string, content []byte) error) error {
+	manifest, err := EncodeManifest(m)
+	if err != nil {
+		return err
+	}
+	if err := fn("manifest.json", manifest); err != nil {
+		return err
+	}
 	files := append([]contract.FileEntry(nil), m.Files...)
 	SortFiles(files)
 	for _, f := range files {
 		if !ValidPath(f.Path) {
-			return nil, nil, fmt.Errorf("bundle: invalid path %q", f.Path)
+			return fmt.Errorf("bundle: invalid path %q", f.Path)
+		}
+		if err := ctx.Err(); err != nil { // whoever wanted the bundle is gone
+			return err
 		}
 		content, err := blobs.Get(ctx, f.SHA256)
 		if err != nil {
-			return nil, nil, fmt.Errorf("bundle: %s: %w", f.Path, err)
+			return fmt.Errorf("bundle: %s: %w", f.Path, err)
 		}
 		if !equalDigest(content, f.SHA256) || int64(len(content)) != f.Bytes {
-			return nil, nil, fmt.Errorf("bundle: %s does not match the manifest", f.Path)
+			return fmt.Errorf("bundle: %s does not match the manifest", f.Path)
 		}
-		paths = append(paths, f.Path)
-		contents = append(contents, content)
-	}
-	return paths, contents, nil
-}
-
-// ExportDir writes a self-contained bundle directory: manifest.json and every file, copied out of
-// the content store. dir must not exist yet.
-func ExportDir(ctx context.Context, m *contract.BundleManifest, blobs Getter, dir string) error {
-	paths, contents, err := entries(ctx, m, blobs)
-	if err != nil {
-		return err
-	}
-	if _, err := os.Stat(dir); err == nil {
-		return fmt.Errorf("bundle: %s already exists", dir)
-	}
-	for i, p := range paths {
-		target := filepath.Join(dir, filepath.FromSlash(p))
-		if err := os.MkdirAll(filepath.Dir(target), 0o700); err != nil {
-			return err
-		}
-		if err := os.WriteFile(target, contents[i], 0o600); err != nil {
+		if err := fn(f.Path, content); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-// WriteTar writes the bundle as a deterministic tar archive: entries sorted by path (manifest
-// first), mtime 0, uid and gid 0, mode 0644. Compress it with zstd to obtain the .tar.zst form of
-// the specification.
-func WriteTar(ctx context.Context, w io.Writer, m *contract.BundleManifest, blobs Getter) error {
-	paths, contents, err := entries(ctx, m, blobs)
-	if err != nil {
+// verify reads every file of the bundle and checks it, before the first byte of it is written.
+func verify(ctx context.Context, m *contract.BundleManifest, blobs Getter) error {
+	return each(ctx, m, blobs, func(string, []byte) error { return nil })
+}
+
+// ExportDir writes a self-contained bundle directory: manifest.json and every file, copied out of
+// the content store. dir must not exist yet.
+func ExportDir(ctx context.Context, m *contract.BundleManifest, blobs Getter, dir string) error {
+	if err := verify(ctx, m, blobs); err != nil {
 		return err
 	}
+	if _, err := os.Stat(dir); err == nil {
+		return fmt.Errorf("bundle: %s already exists", dir)
+	}
+	return each(ctx, m, blobs, func(path string, content []byte) error {
+		target := filepath.Join(dir, filepath.FromSlash(path))
+		if err := os.MkdirAll(filepath.Dir(target), 0o700); err != nil {
+			return err
+		}
+		return os.WriteFile(target, content, 0o600)
+	})
+}
+
+// WriteTar writes the bundle as a deterministic tar archive: entries sorted by path (manifest
+// first), mtime 0, uid and gid 0, mode 0644. Compress it with zstd to obtain the .tar.zst form of
+// the specification. It reads every file twice: nothing is written of a bundle with a damaged or
+// missing one.
+func WriteTar(ctx context.Context, w io.Writer, m *contract.BundleManifest, blobs Getter) error {
+	if err := verify(ctx, m, blobs); err != nil {
+		return err
+	}
+	return StreamTar(ctx, w, m, blobs)
+}
+
+// StreamTar is WriteTar without the first look at every file: each is read once, and verified
+// before it is written. After an error, what was written is the beginning of an archive, which
+// must not pass for a whole one.
+func StreamTar(ctx context.Context, w io.Writer, m *contract.BundleManifest, blobs Getter) error {
 	tw := tar.NewWriter(w)
-	for i, p := range paths {
+	err := each(ctx, m, blobs, func(path string, content []byte) error {
 		hdr := &tar.Header{
-			Typeflag: tar.TypeReg, Name: p, Size: int64(len(contents[i])), Mode: 0o644,
+			Typeflag: tar.TypeReg, Name: path, Size: int64(len(content)), Mode: 0o644,
 			ModTime: time.Unix(0, 0), Format: tar.FormatPAX,
 		}
 		if err := tw.WriteHeader(hdr); err != nil {
 			return err
 		}
-		if _, err := tw.Write(contents[i]); err != nil {
-			return err
-		}
+		_, err := tw.Write(content)
+		return err
+	})
+	if err != nil {
+		return err
 	}
 	return tw.Close()
 }
