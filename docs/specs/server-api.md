@@ -438,6 +438,10 @@ The analysis worker and the operator use a separate listener, which is off by de
   too, as `"missingBlobs"`: a blob that arrives, or a reason that changes, is new input.
 - A session is pending while its bundle has no analysis of its current inputs. Sealing the worker's
   documents changes neither, so it never puts the session back on the list.
+- The seal at `POST /session` holds no payload yet (`segments` is empty). It is listed like any
+  other, but the worker waits 15 minutes before it analyses such a bundle: a report that shows an
+  analysis made without the payload looks complete, and the page would stop polling. The payload is
+  new input, and the worker analyses that at once.
 - `next` is an opaque cursor: pass it as `after` to list the sessions sealed after those. A bundle
   that the worker cannot analyse stays on the list, and the cursor passes it, so that nobody who
   sends many of them hides newer bundles. A session that is sealed again comes after the cursor

@@ -16,6 +16,8 @@ the [visitor report](visitor-report.md)) and
   (`/session`, `/plan`, `/collect`, `/blobs`) carry no version; only the demo API is under `/v1`.
 - `/v1/*` endpoints find the session by the cookie token only, and the demo sends every request
   with credentials.
+- The demo sends the browser's values only once a report has answered for its session: a browser that
+  keeps no session cookie sends nothing that its visitor could neither see nor delete.
 - Opting in to the research dataset sets a second cookie, `nunchi_vid` (`Secure`, `HttpOnly`,
   `SameSite=Lax`). It lives as long as the contribution, 30 days, and each opt-in renews it.
   - It lets the dataset count a browser once, and it is the visitor's handle on what they
@@ -60,11 +62,14 @@ visitor opts in.
 ### `GET /v1/report`
 
 Answers the session's [visitor report](visitor-report.md). Layers that are still being produced
-are `null`; the demo polls every 400 ms until no layer is `null`, for at most 15 seconds. Polling
-has its own limit of about 120 requests a minute per session; a `429` is waited out with its
-`Retry-After` within those 15 seconds. A server-sent events variant may replace polling later.
-The report's `storage` also lists the contributions of earlier sessions that the visitor cookie
-reaches. `404`: the cookie names no session, or its data was deleted.
+are `null`. The demo polls every 2 seconds while the SDK collects, then every 400 ms until no layer
+but `uniqueness` is `null`, for at most 15 seconds after it has sent the browser's values.
+`uniqueness` arrives with `verdicts` and `adapters`, and is `null` beside them when there is
+[too little to compare](visitor-report.md#uniqueness). Polling has its own limit of about 120
+requests a minute per session; a `429` is waited out with its `Retry-After` within those 15 seconds.
+A server-sent events variant may replace polling later. The report's `storage` also lists the
+contributions of earlier sessions that the visitor cookie reaches. `404`: the cookie names no
+session, or its data was deleted.
 
 ### `PUT /v1/report/contribution`
 
@@ -160,7 +165,7 @@ The answer follows `schemas/report-stats.schema.json`:
 | `statsVersion`, `generatedAt`, `registryVersion`, `source` | As in the visitor report; `source` is `live`, or `sample` for data the dashboard generates itself.                                                                                                                                                                                                                        |
 | `dataset`                                                  | `label` and `origin` (`synthetic`, `lab` or `opt-in`) of the analysis store.                                                                                                                                                                                                                                              |
 | `unit`, `window`                                           | Counting unit `browser-instance`, counted once per `window` `{from, to, days}` ([deduplication](dedup.md#5-unit-of-counting-in-analysis)). Every figure below counts these units.                                                                                                                                         |
-| `algorithms`                                               | Versions behind the figures, keyed by output, for example `units-browser-instance-v1`, `uniqueness-v1`, `smr-v1`.                                                                                                                                                                                                         |
+| `algorithms`                                               | Versions behind the figures, keyed by output, for example `units-browser-instance-v1`, `uniqueness-v2`, `smr-v1`.                                                                                                                                                                                                         |
 | `fingerprint`                                              | `{id, algorithm}`: the identifier layer the uniqueness and SMR figures refer to.                                                                                                                                                                                                                                          |
 | `minCount`                                                 | The k-anonymity threshold applied.                                                                                                                                                                                                                                                                                        |
 | `cohorts[]`                                                | Per OS family: `sampleSize`, `shareUnique`, the unbiased Simpson index `simpson` and Shannon `entropyBits` of the fingerprint.                                                                                                                                                                                            |
