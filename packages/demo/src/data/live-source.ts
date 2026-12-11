@@ -60,7 +60,7 @@ const MAX_SESSIONS = 3;
 
 /** How long `POST /session` waits for those of the other tabs: another's takes no longer. */
 export const SESSION_TURN_MS = REQUEST_LIMIT_MS + 5000;
-/** How long a deletion waits for them, before it is sent all the same. */
+/** How long a deletion waits for those of other tabs, before it is sent all the same. */
 const DELETE_TURN_MS = 10_000;
 /**
  * In a browser without locks another tab's session may take the place of this one's a moment
@@ -133,12 +133,22 @@ async function pageSession(response: Response): Promise<PageSession | null> {
   };
 }
 
+/** The page sent something about the browser, if only a short record. */
+const hasSent = ({ sent }: Collection): boolean => sent.some(({ kind }) => kind === 'payload');
+
+/** Values went out, by this page or another tab: an analysis from before them is an old one. */
+const hasSentValues = ({ phase, sent }: Collection): boolean =>
+  phase === 'other-tab' ||
+  sent.some(({ kind, count, answer }) => kind === 'payload' && count !== 0 && answer !== 'refused');
+
 /** The collection of the browser's values for one session. */
 interface Run {
   /** It is over, or not waited for any more: what may still come of it changes nothing. */
   over: boolean;
   /** Resolves once it is over; never rejects. */
   readonly ended: Promise<void>;
+  /** What it did so far. */
+  readonly state: () => Collection;
   stop(): void;
 }
 
@@ -300,6 +310,7 @@ export class LiveDataSource implements DemoDataSource {
       ended: work().then(() => {
         run.over = true;
       }),
+      state: () => state,
       stop: () => stop.abort(),
     };
     return run;
@@ -321,6 +332,10 @@ export class LiveDataSource implements DemoDataSource {
    * - The server keeps showing an analysis until the next one, also when there are newer values.
    *   So the analysis counts as not there while values are being collected, and until it is the
    *   current one. Once the time is over, the page gets the one before.
+   * - A report that was asked for while values went out may still call the analysis from before
+   *   them the current one, and the page gets it as the previous one. A short record holds no
+   *   values: the analysis that was the current one before it stays so, although the server counts
+   *   the record as new evidence and calls it the previous one.
    */
   async loadReport(
     onUpdate: (report: VisitorReport) => void,
@@ -335,6 +350,10 @@ export class LiveDataSource implements DemoDataSource {
     let entered = false;
     let run = null as Run | null;
     let report = null as VisitorReport | null;
+    /** `report` was asked for before the run ended: it may be from before what the run sent. */
+    let early = true;
+    /** What the last report before the run sent anything said of the analysis. */
+    let before: VisitorReport['analysis'] = 'none';
     /** When the first report that names the session came. */
     let named = null as number | null;
     /** The analysis of `report` is not shown. */
@@ -355,12 +374,22 @@ export class LiveDataSource implements DemoDataSource {
       return started;
     };
 
+    /** Nothing but a short record was sent: the analysis is as current as before it. */
+    const stands = () => run?.state().phase === 'known' && before === 'current';
+    /** A report with what the page knows better about its analysis. */
+    const told = (report: VisitorReport): VisitorReport => {
+      if (stands())
+        return report.analysis === 'previous' ? { ...report, analysis: 'current' } : report;
+      return early && run && hasSentValues(run.state()) && report.analysis === 'current'
+        ? { ...report, analysis: 'previous' }
+        : report;
+    };
+
     try {
       for (;;) {
         let next: VisitorReport;
-        // A report that was asked for while the page was sending may be from before its values.
-        const early = !run?.over;
         const asked = Date.now();
+        const underWay = !run?.over;
         try {
           if (!entered) session = await this.openSession(signal);
           entered = true;
@@ -381,6 +410,7 @@ export class LiveDataSource implements DemoDataSource {
         // of the layers that did not change.
         const merged = keepUnchanged(report, next);
         report = merged.report;
+        early = underWay;
 
         if (this.strayed(session, report)) {
           const left = run;
@@ -398,6 +428,7 @@ export class LiveDataSource implements DemoDataSource {
           }
         } else {
           named ??= Date.now();
+          if (!run || (!run.over && !hasSent(run.state()))) before = report.analysis;
           const settled =
             this.alone || !session || !this.options.collect || asked >= named + SECOND_REPORT_MS;
           if (settled) run ??= start();
@@ -406,13 +437,14 @@ export class LiveDataSource implements DemoDataSource {
 
         const timeUp = over(Date.now());
         // (Without a collection there is nothing that a report could be early for.)
-        const final = run?.over === true && (!early || !this.options.collect);
+        const final = run?.over === true && (!early || stands() || !this.options.collect);
+        const shown = told(report);
         const withhold =
-          report.analysis !== 'none' && !(final && report.analysis === 'current') && !timeUp;
+          shown.analysis !== 'none' && !(final && shown.analysis === 'current') && !timeUp;
         if (merged.changed || withhold !== withheld)
-          onUpdate(withhold ? withoutAnalysis(report) : report);
+          onUpdate(withhold ? withoutAnalysis(shown) : shown);
         withheld = withhold;
-        if (timeUp || (final && isComplete(report))) return report;
+        if (timeUp || (final && isComplete(shown))) return shown;
         if (run) await pause(run.over ? interval : COLLECTING_POLL_MS);
         // The second report that the page waits for, or one of the session it enters.
         else
@@ -422,7 +454,7 @@ export class LiveDataSource implements DemoDataSource {
       }
     } catch (error) {
       // What there is stays on the page.
-      if (report && withheld) onUpdate(report);
+      if (report && withheld) onUpdate(told(report));
       throw error;
     } finally {
       // The session that the reports name was never entered: nothing is collected for it.
@@ -443,9 +475,10 @@ export class LiveDataSource implements DemoDataSource {
   }
 
   /**
-   * Waits for the opening of the session, when one is under way. A call that needs the session,
-   * or that deletes it, never overtakes `POST /session`: a deletion answered first would leave the
-   * session that opens after it on the server, and any other call would find none.
+   * Waits for the end of this tab's own `POST /session`, when one is under way; a request has a
+   * time limit. A call that needs the session, or that deletes it, never overtakes it: a deletion
+   * answered first would leave the session that opens after it on the server, and any other call
+   * would find none.
    */
   private async opened(): Promise<void> {
     await this.session?.catch(() => undefined);
@@ -459,16 +492,12 @@ export class LiveDataSource implements DemoDataSource {
   async deleteResults(): Promise<StorageState> {
     // At once, and whatever comes of the deletion: the visitor wants nothing more sent.
     this.stopCollecting();
-    const send = () => this.request<StorageState>('DELETE', '/v1/report');
-    const storage = await inTurn(
-      async (alone) => {
-        // Without locks, at least not while this tab opens its own session.
-        const waited = new Promise((resolve) => setTimeout(resolve, DELETE_TURN_MS));
-        if (!alone) await Promise.race([this.opened(), waited]);
-        return send();
-      },
-      { waitMs: DELETE_TURN_MS, late: send },
-    );
+    const send = async () => {
+      await this.opened();
+      return this.request<StorageState>('DELETE', '/v1/report');
+    };
+    // Another tab's turn is overtaken after a while. This tab's own never is.
+    const storage = await inTurn(send, { waitMs: DELETE_TURN_MS, late: send });
     this.options.forget?.();
     return storage;
   }

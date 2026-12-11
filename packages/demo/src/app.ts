@@ -332,6 +332,19 @@ export function startApp(root: HTMLElement, config: DemoConfig, env: AppEnv): Ap
     });
   };
 
+  /** This page's own deletion, as long as it is under way. */
+  let deletion: Promise<void> = Promise.resolve();
+
+  /**
+   * Ends the visit because a poll or a test start found its session gone. While this page's own
+   * deletion is under way, that is most likely what it did, so its answer decides: one that worked
+   * ends the visit as a deletion, and after one that failed the visit ends all the same.
+   */
+  const lostSession = async () => {
+    await deletion;
+    if (!state.trust.ended) closeVisit();
+  };
+
   const urlWith = (changes: Record<string, string | null>): string => {
     const next = new URLSearchParams(env.location.search);
     for (const [key, value] of Object.entries(changes)) {
@@ -382,11 +395,11 @@ export function startApp(root: HTMLElement, config: DemoConfig, env: AppEnv): Ap
     } catch (error) {
       // Loading was stopped on purpose; whatever the abort broke on the way is no failure.
       if (signal.aborted || (error instanceof DataSourceError && error.code === 'aborted')) return;
-      // "Not found" for a proven session: the cookies no longer reach it, whether a deletion went
-      // through while this poll was under way or they were cleared (closeVisit). What arrived
-      // stays on the page. For a session without proof it is a failure to load (sessionProven).
+      // "Not found" for a proven session: the cookies no longer reach it (lostSession). What
+      // arrived stays on the page. For a session without proof it is a failure to load
+      // (sessionProven).
       if (error instanceof DataSourceError && error.code === 'not-found' && sessionProven) {
-        closeVisit();
+        await lostSession();
         return;
       }
       const failure =
@@ -546,13 +559,13 @@ export function startApp(root: HTMLElement, config: DemoConfig, env: AppEnv): Ap
       focusById('trust-delete');
     },
     // The report keeps loading while the deletion runs, so a deletion that fails loses nothing.
-    // One that the server answers ends the visit (closeVisit); a poll that learns of it first
-    // ends the visit itself (load).
+    // One that the server answers ends the visit (closeVisit), also when a poll learns of it first
+    // (lostSession).
     onConfirmDelete: () => {
       // Before this page stops: a tab that waits for its turn to collect would take over then. And
       // whatever comes of the deletion: the visitor wants nothing more sent.
       otherTabs?.tell('stop');
-      void withTrust({
+      deletion = withTrust({
         action: () => session.deleteResults(),
         done: state.i18n.t.trust.deleted,
         focus: 'trust-delete',
@@ -635,7 +648,7 @@ export function startApp(root: HTMLElement, config: DemoConfig, env: AppEnv): Ap
         if (code === 'not-found' && sessionProven) {
           // The cookies no longer reach the session: the section says so instead of offering the
           // test again.
-          closeVisit();
+          await lostSession();
           focusById('revisit-ended');
           return;
         }

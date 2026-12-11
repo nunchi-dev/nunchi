@@ -822,6 +822,37 @@ describe('the session that the page collects for', () => {
       expect(made(DELETE)).toBe(1);
     });
 
+    it('and never before the session of its own tab, which a request has a time for', async () => {
+      vi.useFakeTimers();
+      const { opened, answers, made } = tabs(1);
+      await vi.advanceTimersByTimeAsync(500);
+      void opened[0]?.source.deleteResults();
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect([made(POST), made(DELETE)]).toEqual([1, 0]);
+      answers[0]?.(json(SESSION));
+      await vi.advanceTimersByTimeAsync(10);
+      expect(made(DELETE)).toBe(1);
+    });
+
+    it('which it does not wait for any longer than a request may take', async () => {
+      vi.useFakeTimers();
+      const { fetch, requests } = server({ 'POST /session': () => new Promise(() => {}) });
+      const made = (what: string) => requests.filter((request) => request === what).length;
+      const source = live((url, init) => {
+        const aborted = new Promise<never>((_, reject) => {
+          init?.signal?.addEventListener('abort', () => reject(new DOMException('', 'AbortError')));
+        });
+        return Promise.race([fetch(url, init), aborted]);
+      });
+      source.loadReport(() => {}, new AbortController().signal).catch(() => undefined);
+      await vi.advanceTimersByTimeAsync(500);
+      void source.deleteResults();
+      await vi.advanceTimersByTimeAsync(29_000);
+      expect(made(DELETE)).toBe(0);
+      await vi.advanceTimersByTimeAsync(1000);
+      expect([made(POST), made(DELETE)]).toEqual([1, 1]);
+    });
+
     it.each([
       ['has none', undefined],
       ['refuses them', { request: () => Promise.reject(new DOMException('', 'SecurityError')) }],
@@ -872,7 +903,7 @@ describe('the session that the page collects for', () => {
       });
       open(live(fetch));
       deleteResults();
-      await vi.advanceTimersByTimeAsync(1000);
+      await vi.advanceTimersByTimeAsync(20_000);
       expect(requests).toEqual(['POST /session']);
       answers[0]?.(json(SESSION));
       await vi.advanceTimersByTimeAsync(10);
@@ -889,12 +920,16 @@ describe('an analysis from before the newest values', () => {
   const BEFORE: VisitorReport = { ...TOO_FEW, verdicts: verdictsOf('not-detected') };
   const OLD: VisitorReport = { ...BEFORE, analysis: 'previous' };
   const NEW: VisitorReport = { ...COMPLETE, verdicts: verdictsOf('suspected') };
+  /** A short record, without values. */
+  const RECORD = { phase: 'known', sent: [{ ...SENT.sent[0], count: 0 }] } as Partial<Collection>;
 
   function page(report: VisitorReport) {
     vi.useFakeTimers();
     const control = collection();
-    const at = { report };
-    const { fetch, requests } = server({ 'GET /v1/report': () => json(at.report) });
+    const at = { report, answer: null as Answer | null };
+    const { fetch, requests } = server({
+      'GET /v1/report': () => at.answer?.() ?? json(at.report),
+    });
     const options = { collect: control.hook, pollIntervalMs: 400, maxWaitMs: 15_000 };
     const { state } = open(live(fetch, options));
     const polls = () => requests.filter((request) => request === 'GET /v1/report').length;
@@ -920,12 +955,10 @@ describe('an analysis from before the newest values', () => {
   const PREVIOUS =
     'From an analysis before the newest values: Verdicts and Fingerprints. Reload the page later to see them up to date.';
 
-  // The page sent them itself; or another tab did, or this one before a reload; or it sent a
-  // record that is evidence as well.
+  // The page sent them itself; or another tab did, or this one before a reload.
   it.each([
     ['sent', SENT],
     ['other-tab', { phase: 'other-tab' }],
-    ['known', { phase: 'known', sent: [{ ...SENT.sent[0], count: 0 }] }],
     ['unconfirmed', { phase: 'unconfirmed', sent: [{ ...SENT.sent[0], answer: 'none' }] }],
   ] as [string, Partial<Collection>][])(
     'is neither shown nor taken for the last word: %s',
@@ -983,24 +1016,152 @@ describe('an analysis from before the newest values', () => {
     expect(text('#uniqueness .outdated')).not.toBe('');
   });
 
-  it('is shown as what it is when the server cannot be reached any more', async () => {
-    vi.useFakeTimers();
-    const control = collection();
-    let reachable = true;
-    const { fetch } = server({
-      'GET /v1/report': () =>
-        reachable ? json(OLD) : Promise.reject(new TypeError('Failed to fetch')),
+  describe('that the last report still calls the current one, as it was asked for before them,', () => {
+    /** The page sent its values, and gets no report from then on but what `answer` gives. */
+    async function cutOff(answer: Answer, sent: Partial<Collection> = SENT, report = BEFORE) {
+      const at = page(report);
+      await vi.advanceTimersByTimeAsync(3000);
+      waits();
+      at.at.answer = answer;
+      at.control.tell(sent);
+      at.control.end();
+      await vi.advanceTimersByTimeAsync(20_000);
+      return at;
+    }
+    const unreachable = () => Promise.reject(new TypeError('Failed to fetch'));
+    const OFFLINE =
+      'The server could not be reached. Check your connection, then reload the page to try again.';
+
+    it('is shown as what it is when the server cannot be reached any more', async () => {
+      const { state } = await cutOff(unreachable);
+      expect(state().phase).toBe('error');
+      told(`Some results did not arrive: Uniqueness. ${PREVIOUS} ${OFFLINE}`);
     });
-    const { state } = open(live(fetch, { collect: control.hook, maxWaitMs: 15_000 }));
-    await vi.advanceTimersByTimeAsync(3000);
-    control.tell(SENT);
-    reachable = false;
-    control.end();
-    await vi.advanceTimersByTimeAsync(20_000);
-    expect(state().phase).toBe('error');
-    told(
-      `Some results did not arrive: Uniqueness. ${PREVIOUS} The server could not be reached. Check your connection, then reload the page to try again.`,
+
+    it('is shown as what it is when another tab sent them', async () => {
+      await cutOff(unreachable, { phase: 'other-tab' });
+      told(`Some results did not arrive: Uniqueness. ${PREVIOUS} ${OFFLINE}`);
+    });
+
+    it('is shown as what it is when the visit is not found any more', async () => {
+      const { state } = await cutOff(() => json({}, 404));
+      expect(state().trust.ended).toBe('unreached');
+      expect(state().phase).toBe('partial');
+      told(
+        'Some results did not arrive: Uniqueness. This analysis is from before the newest values of this visit, which were not analysed yet.',
+      );
+    });
+
+    it('is shown as what it is when the next answer comes too late', async () => {
+      const { control, at, state } = page(BEFORE);
+      await vi.advanceTimersByTimeAsync(1500);
+      let late: (response: Response) => void = () => {};
+      at.answer = () => new Promise((resolve) => (late = resolve));
+      await vi.advanceTimersByTimeAsync(1500);
+      control.tell(SENT);
+      control.end();
+      await vi.advanceTimersByTimeAsync(16_000);
+      waits();
+      late(json(BEFORE));
+      await vi.advanceTimersByTimeAsync(10);
+      expect(state().phase).toBe('partial');
+      told(`Not analysed yet: Uniqueness. Reload the page later to see them. ${PREVIOUS}`);
+    });
+
+    it('is shown as what it is when the visit is not found while they are on the way', async () => {
+      const { control, at, state } = page(BEFORE);
+      await vi.advanceTimersByTimeAsync(3000);
+      control.tell({ sent: [{ ...SENT.sent[0], answer: 'pending' }] } as Partial<Collection>);
+      at.answer = () => json({}, 404);
+      await vi.advanceTimersByTimeAsync(3000);
+      expect(state().trust.ended).toBe('unreached');
+      expect(text('#verdicts .outdated')).not.toBe('');
+      expect(text('.status-line')).not.toContain('All results are in');
+    });
+
+    it.each([
+      ['nothing was sent', { phase: 'declined' }],
+      [
+        'the server refused them',
+        { phase: 'refused', sent: [{ ...SENT.sent[0], answer: 'refused' }] },
+      ],
+      ['only a short record was sent', RECORD],
+    ] as [string, Partial<Collection>][])('is the current one when %s', async (_name, sent) => {
+      await cutOff(unreachable, sent, COMPLETE);
+      expect(text('.status-line')).toBe(OFFLINE);
+      expect(document.querySelector('.outdated')).toBeNull();
+      expect(text('.hero-figure')).not.toBe('');
+    });
+  });
+
+  describe('is none after a short record', () => {
+    const stands = () => {
+      expect(app?.state().phase).toBe('done');
+      expect(text('.status-line')).toBe('All results are in.');
+      expect(text('#verdicts')).toContain('Not detected');
+      expect(text('#uniqueness')).toContain('Not enough contributions yet');
+      expect(document.querySelector('.outdated')).toBeNull();
+    };
+
+    it.each([
+      ['this tab', RECORD],
+      ['another', { phase: 'known' }],
+    ] as [string, Partial<Collection>][])(
+      'of %s that followed the current one, whatever the server says of it then',
+      async (_name, sent) => {
+        const { control, at, polls } = page(BEFORE);
+        await vi.advanceTimersByTimeAsync(3000);
+        waits();
+        control.tell(sent);
+        control.end();
+        at.report = OLD;
+        await vi.advanceTimersByTimeAsync(500);
+        stands();
+        const before = polls();
+        await vi.advanceTimersByTimeAsync(60_000);
+        expect(polls()).toBe(before);
+      },
     );
+
+    it('also when the server says so while the page is still at it', async () => {
+      const { control, at } = page(BEFORE);
+      await vi.advanceTimersByTimeAsync(1000);
+      control.tell({ ...RECORD, phase: 'collecting' });
+      at.report = OLD;
+      await vi.advanceTimersByTimeAsync(5000);
+      waits();
+      control.tell(RECORD);
+      control.end();
+      await vi.advanceTimersByTimeAsync(500);
+      stands();
+    });
+
+    it('with the newer one, when there is one already', async () => {
+      const { control, at, state } = page(BEFORE);
+      await vi.advanceTimersByTimeAsync(3000);
+      control.tell(RECORD);
+      control.end();
+      at.report = NEW;
+      await vi.advanceTimersByTimeAsync(500);
+      expect(state().phase).toBe('done');
+      expect(text('#verdicts')).toContain('Suspected');
+    });
+
+    it.each([
+      ['was an old one before it', OLD],
+      ['was not there before it', { ...NETWORK, browser: BEFORE.browser }],
+    ])('but only then: not when the analysis %s', async (_name, report) => {
+      const { control, at, state } = page(report);
+      await vi.advanceTimersByTimeAsync(3000);
+      control.tell(RECORD);
+      control.end();
+      at.report = OLD;
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(state().phase).toBe('loading');
+      waits();
+      await vi.advanceTimersByTimeAsync(11_000);
+      told(`Not analysed yet: Uniqueness. Reload the page later to see them. ${PREVIOUS}`);
+    });
   });
 
   it('is said to be one also after the visit has ended', async () => {

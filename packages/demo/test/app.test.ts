@@ -695,24 +695,51 @@ describe('deleting while the report is still loading', () => {
     expect(text('.status-line')).toBe('All results are in.');
   });
 
-  it('ends the visit, not the page, when a poll learns of the deletion first', async () => {
-    let answer: (storage: typeof NOTHING_STORED) => void = () => {};
-    const control = loading(() => new Promise((resolve) => (answer = resolve)));
-    start('', ['en-US'], () => control.source);
-    await settle();
-    await confirmDelete();
-    // The server deleted the session, and the next poll says so before the deletion's answer.
-    control.fail(new DataSourceError('Not found.', 'not-found'));
-    await settle();
-    expect(app?.state().phase).toBe('partial');
-    expect(text('.status-line')).not.toContain('could not be loaded');
-    answer(NOTHING_STORED);
-    await settle();
-    expect(text('.trust .status')).toBe(i18n('en').t.trust.deleted);
-    expect(byId('trust-ended')).not.toBeNull();
-    // The poll's "not found" came first, and it does not say why: the deletion's answer that
-    // follows does not change that verdict.
-    expect(app?.state().trust.ended).toBe('unreached');
+  describe('when a poll learns of the deletion first', () => {
+    /** The server deleted the session, and the next poll says so before the deletion's answer. */
+    async function learns() {
+      const answer = {
+        with: (_storage: typeof NOTHING_STORED) => {},
+        fail: (_error: unknown) => {},
+      };
+      const control = loading(
+        () =>
+          new Promise((resolve, reject) => {
+            answer.with = resolve;
+            answer.fail = reject;
+          }),
+      );
+      start('', ['en-US'], () => control.source);
+      await settle();
+      await confirmDelete();
+      control.fail(new DataSourceError('Not found.', 'not-found'));
+      await settle();
+      // It does not say why: the answer does.
+      expect(app?.state().trust.ended).toBeNull();
+      expect(byId('trust-ended')).toBeNull();
+      expect(text('.status-line')).not.toContain('could not be loaded');
+      return answer;
+    }
+
+    it('reads as a deletion all the same', async () => {
+      const answer = await learns();
+      answer.with(NOTHING_STORED);
+      await settle();
+      expect(app?.state().phase).toBe('partial');
+      expect(app?.state().trust.ended).toBe('gone');
+      expect(text('#trust-ended')).toBe(i18n('en').t.trust.ended);
+      expect(text('.trust .status')).toBe(i18n('en').t.trust.deleted);
+    });
+
+    it('ends the visit all the same when its answer does not come', async () => {
+      const answer = await learns();
+      answer.fail(new DataSourceError('Failed to fetch.', 'network'));
+      await settle();
+      expect(app?.state().phase).toBe('partial');
+      expect(app?.state().trust.ended).toBe('unreached');
+      expect(text('#trust-ended')).toBe(i18n('en').t.trust.endedUnreached);
+      expect(text('.trust .status')).toContain('no confirmation that your results were deleted');
+    });
   });
 
   it('takes no aborted body read for a failure once the deletion went through', async () => {
@@ -1366,9 +1393,10 @@ describe('the end of a visit, whatever the order of answers', () => {
       ],
       { report: true },
     ],
+    // This page's own deletion, of a session it has proof of.
     [
       'a poll is answered 404 before the answer to the deletion',
-      'unreached',
+      'gone',
       '',
       [
         sessionOpens,
@@ -1380,7 +1408,20 @@ describe('the end of a visit, whatever the order of answers', () => {
       ],
       { report: true },
     ],
-    // This page's own deletion, of a session it has proof of.
+    [
+      'a test start is answered 404 before the answer to the deletion',
+      'gone',
+      '',
+      [
+        sessionOpens,
+        reportArrives(),
+        visitorStartsTest,
+        visitorDeletes,
+        testFindsNoSession,
+        deletionIsAnswered,
+      ],
+      { report: true },
+    ],
     [
       'the report arrives, then the deletion is answered',
       'gone',
@@ -1674,18 +1715,14 @@ describe('the end of a visit, whatever the order of answers', () => {
 
     /**
      * What an ended visit shows when a storage action meets an end that finds no session. The
-     * order of their answers does not matter, with one exception: this page's own deletion ends
-     * the visit itself when it is answered first.
+     * order of their answers does not matter: the end leaves it to this page's own deletion how
+     * the visit ended.
      */
-    const afterStorageAction = (
-      action: ActionCase,
-      outcome: Outcome,
-      actionFirst: boolean,
-    ): Ended => {
+    const afterStorageAction = (action: ActionCase, outcome: Outcome): Ended => {
       const contributed = outcome === action.contributesWhenIt;
       if (outcome === 'succeeds') {
         return {
-          ended: action.deletes && actionFirst ? 'gone' : 'unreached',
+          ended: action.deletes ? 'gone' : 'unreached',
           status: action.done,
           lastListed: action.listsEarlier,
           contributed,
@@ -1720,7 +1757,7 @@ describe('the end of a visit, whatever the order of answers', () => {
                 ...end.starts,
                 ...(actionFirst ? [answered, ends] : [ends, answered]),
               ]);
-              await expectEnded(server, afterStorageAction(action, outcome, actionFirst));
+              await expectEnded(server, afterStorageAction(action, outcome));
             });
           }
         }
@@ -1793,8 +1830,9 @@ describe('the end of a visit, whatever the order of answers', () => {
               ...end.starts,
               ...(startFirst ? [answered, ends] : [ends, answered]),
             ]);
-            // A test start that finds no session ends the visit itself, and its verdict stays.
-            const startEnded = startFirst && outcome === 'is not found';
+            // A test start that finds no session ends the visit itself, and its verdict stays;
+            // it waits for this page's own deletion though.
+            const startEnded = startFirst && outcome === 'is not found' && end.key !== DELETE;
             await expectEnded(server, { ...end, ended: startEnded ? 'unreached' : end.ended });
           });
         }

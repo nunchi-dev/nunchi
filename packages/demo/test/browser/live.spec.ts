@@ -341,9 +341,7 @@ test('a page with its API on its own origin works as well', async ({ page, conte
   await expect(page.locator('#browser .user-agent')).toContainText(
     await page.evaluate(() => navigator.userAgent),
   );
-  // Deleting needs the page's own origin on the server's list. A poll that is answered before the
-  // deletion would have the page say less (closeVisit).
-  await settled(page);
+  // Deleting needs the page's own origin on the server's list.
   await page.locator('#trust-delete').click();
   await page.locator('#trust-delete-confirm').click();
   await expect(page.locator('#trust-ended')).toContainText('ended with your deletion');
@@ -548,8 +546,6 @@ test('a deletion in one tab ends the visit in the others', async ({ page, contex
     /^(Your browser’s values were sent a moment ago|The server already had)/,
     { timeout: 30_000 },
   );
-  // A poll that is answered before the deletion would have the page say less (closeVisit).
-  await settled(other);
   await other.locator('#trust-delete').click();
   await other.locator('#trust-delete-confirm').click();
   await expect(other.locator('#trust-ended')).toContainText('ended with your deletion');
