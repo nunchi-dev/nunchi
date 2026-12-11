@@ -19,7 +19,7 @@ type Losses struct {
 	timer *time.Timer // runs while n is not zero
 }
 
-// NewLosses returns a Losses that calls say with what was lost.
+// NewLosses returns a Losses that calls say with what was lost, from any goroutine.
 func NewLosses(say func(n int)) *Losses { return &Losses{say: say} }
 
 // Add counts n more.
