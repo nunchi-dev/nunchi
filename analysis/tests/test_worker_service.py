@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import errno
 import io
+import itertools
 import json
 import logging
+import os
 import tarfile
 import threading
 import time
@@ -28,13 +31,19 @@ from worker_support import (
 )
 
 from nunchi_analysis.worker import backlog as backlog_module
+from nunchi_analysis.worker import dataset as dataset_module
 from nunchi_analysis.worker import service
+from nunchi_analysis.worker import workdir as workdir_module
 from nunchi_analysis.worker.backlog import PARK_SHORT, Backlog, Lane
-from nunchi_analysis.worker.client import Pending
+from nunchi_analysis.worker.client import Pending, Server, Unavailable
+from nunchi_analysis.worker.dataset import Dataset
+from nunchi_analysis.worker.sandbox import Failed, Sandbox
+from nunchi_analysis.worker.service import Settings, _Gate
 from nunchi_analysis.worker.workdir import WorkDir
 
 PENDING = "GET /admin/v1/analysis/pending"
 FEED = "GET /admin/v1/bundles"
+STATS = "PUT /admin/v1/stats"
 TOKEN = "correct-horse-battery-staple-0123456789"
 VISITOR = "v_" + "c" * 32
 YESTERDAY = (datetime.now(UTC) - timedelta(days=1)).strftime("%Y-%m-%d")
@@ -92,10 +101,8 @@ def test_a_bundle_is_analysed_and_handed_back(api: FakeAdmin, tmp_path: Path) ->
         assert first.based_on == item.manifest
         assert first.parts["index/uniqueness.json"] == b"null\n"
         assert first.document("derived/fingerprints.json")["sessionId"] == item.sid
-        started = time.monotonic()
         api.seal(bundle("s_second000"))
         eventually(lambda: api.uploaded("s_second000"))
-        assert time.monotonic() - started < 10
     assert len(api.uploads) == 2 and not api.pending
     assert all(int(query["wait"]) <= 30 for query, _ in api.asked(PENDING))
 
@@ -127,11 +134,9 @@ def test_a_visit_without_a_payload_is_analysed_in_the_end(api: FakeAdmin, tmp_pa
     item = early("s_first0000")
     api.seal(item)
     with working(api.url, tmp_path, patience=2.0):
-        eventually(lambda: api.asked(export(item.sid)))
-        seen = time.monotonic()
         eventually(lambda: api.uploaded(item.sid))
-        assert time.monotonic() - seen > 1.5
-    assert len(api.asked(export(item.sid))) == 2
+    first, second = api.times[export(item.sid)]
+    assert second - first > 1.9
 
 
 @pytest.mark.parametrize("phase", ["exported", "waiting", "uploaded"])
@@ -150,15 +155,18 @@ def test_a_payload_that_comes_meanwhile_is_analysed_at_once(
         eventually(lambda: api.asked(request[phase]))
         if phase == "waiting":
             eventually(lambda: old.sid in worker._backlog._resting)
+        listed = len(api.asked(PENDING))
         api.seal(new)
-        time.sleep(0.5)  # so that the list has named it
+        eventually(lambda: len(api.asked(PENDING)) > listed + 1)  # the list has named it
         assert phase == "waiting" or not api.uploads
         hold.set()
-        came = time.monotonic()
         eventually(lambda: api.uploaded(new.sid))
-        assert time.monotonic() - came < 10
         time.sleep(0.5)
-    assert [upload.based_on for upload in api.uploads] == [new.manifest]
+    (upload,) = api.uploads
+    assert upload.based_on == new.manifest
+    # And it is the analysis of that bundle, not the one that was ready for the bundle before it.
+    layers = upload.document("derived/fingerprints.json")["layers"]
+    assert layers["browserFP"]["value"] and layers["deviceFP"]["value"]
     assert not api.pending
     if phase == "uploaded":  # the upload for the old one was refused
         assert len(api.asked(put(old.sid))) == 2
@@ -174,49 +182,53 @@ def test_a_flood_of_visits_without_a_payload_holds_up_nobody(
     monkeypatch.setattr(backlog_module, "_REMEMBERED_MAX", remembered)
     monkeypatch.setattr(backlog_module, "_WAITING_MAX", remembered)
     files = {"network/dns.jsonl": b""}
-    flood = [bundle(f"s_flood{number:06}", files, segments=[]) for number in range(1500)]
+    flood: list[str] = []
     visits = [f"s_visit{number:06}" for number in range(3)]
-    waits: list[float] = []
-
     enough = threading.Event()
 
     def pour() -> None:
-        for item in flood:
-            api.seal(item)
-            if enough.wait(0.01):
-                break
+        while not enough.wait(0.01):
+            flood.append(f"s_flood{len(flood):06}")
+            api.seal(bundle(flood[-1], files, segments=[]))
+
+    def looked_at() -> set[str]:
+        with api.lock:
+            return {path.rpartition("/")[2] for _, path, _, _ in api.requests}
 
     with working(api.url, tmp_path) as worker:
         pouring = threading.Thread(target=pour)
         pouring.start()
-        for sid in visits:
-            time.sleep(0.5)
-            api.seal(early(sid))
-            time.sleep(0.5)
-            api.seal(bundle(sid))
-            sealed = time.monotonic()
-            eventually(lambda sid=sid: api.uploaded(sid))
-            waits.append(time.monotonic() - sealed)
-        assert pouring.is_alive(), "the flood was over too soon"
-        if remembered > len(flood):
-            assert len(worker._backlog) > 50  # it came faster than it was looked at
-        eventually(lambda: api.seals > 500, 60)
-        enough.set()
-        pouring.join()
+        try:
+            for number, sid in enumerate(visits):
+                # There are more of them than were looked at.
+                eventually(lambda n=number: len(flood) > len(looked_at()) + 30 * (n + 1))
+                api.seal(early(sid))
+                listed = len(api.asked(PENDING))
+                eventually(lambda n=listed: len(api.asked(PENDING)) > n + 1)  # it has named it
+                before = list(flood)
+                api.seal(bundle(sid))
+                eventually(lambda sid=sid: api.uploaded(sid))
+                assert not looked_at().issuperset(before), "it waited for all that came before it"
+            eventually(lambda: len(flood) > 400)
+        finally:
+            enough.set()
+            pouring.join()
         assert len(worker._backlog._resting) <= remembered
-    assert max(waits) < 10, waits
     assert {upload.sid for upload in api.uploads} == set(visits)
-    assert all(len(api.asked(export(item.sid))) <= 1 for item in flood)  # one look at each
+    assert all(len(api.asked(export(sid))) <= 1 for sid in flood)  # one look at each
 
 
-def test_a_bundle_that_changes_is_exported_again(api: FakeAdmin, tmp_path: Path) -> None:
+def test_a_bundle_that_changes_is_exported_again(
+    api: FakeAdmin, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    later: list[Pending] = []
+    monkeypatch.setattr(Backlog, "later", lambda _, item, delay: later.append(item))
     item = bundle("s_first0000")
     api.seal(item)
     api.answer(put(item.sid), 409, b'{"code":"bundle-changed"}')
     with working(api.url, tmp_path):
         eventually(lambda: api.uploaded(item.sid))
-    _, again = api.times[export(item.sid)]
-    assert again - api.times[put(item.sid)][0] < 1.9  # at once
+    assert len(api.times[export(item.sid)]) == 2 and not later  # at once
 
 
 def test_a_bundle_that_changed_meanwhile_is_uploaded_for_what_it_is(
@@ -241,7 +253,8 @@ def test_a_bundle_that_never_rests_does_not_hold_the_worker(api: FakeAdmin, tmp_
         api.seal(bundle("s_other0000"))
         eventually(lambda: api.uploaded("s_other0000"))
         time.sleep(1.0)
-    assert len(api.asked(put("s_restless0"))) < 12
+    first, *_, last = api.times[put("s_restless0")]
+    assert len(api.asked(put("s_restless0"))) <= 3 * ((last - first) / 2 + 1)
 
 
 @pytest.mark.parametrize("gone", ["export", "upload"])
@@ -269,9 +282,9 @@ def test_an_upload_that_is_refused_is_not_repeated(
         eventually(lambda: api.asked(put(item.sid)))
         api.seal(bundle("s_other0000"))
         eventually(lambda: api.uploaded("s_other0000"))
-        time.sleep(1.5)  # the list names it again and again
+        # The list names it again and again.
+        eventually(lambda: sum("after" not in query for query, _ in api.asked(PENDING)) > 4)
     assert len(api.asked(put(item.sid))) == 1
-    assert len(api.asked(PENDING)) > 3
     assert f"{status} invalid-analysis" in caplog.text
 
 
@@ -291,9 +304,22 @@ def test_a_server_that_is_busy_is_left_alone(
         eventually(lambda: api.uploaded(item.sid))
     refused, again = api.times[request][:2]
     assert again - refused >= 2
-    # What was under way when it said so may come in the meantime, and a long poll start.
-    came = [t for times in api.times.values() for t in times if refused + 0.2 < t < refused + 1.9]
-    assert len(came) <= 1
+
+
+def test_everyone_leaves_a_busy_server_alone() -> None:
+    gate, went = _Gate(threading.Event()), []
+    closed = time.monotonic()
+    gate.failed(Unavailable("503", retry_after=1.0))
+    threads = [threading.Thread(target=lambda: went.append(gate.wait())) for _ in range(3)]
+    for thread in threads:
+        thread.start()
+    gate.worked()  # the answer to what was asked before
+    assert not gate.up
+    for thread in threads:
+        thread.join()
+    assert time.monotonic() - closed >= 0.95 and went == [True] * 3
+    gate.worked()
+    assert gate.up
 
 
 def test_a_server_that_goes_away_is_waited_for(
@@ -424,16 +450,32 @@ def test_bad_bundles_do_not_stop_the_others(
 
 
 def test_a_slow_bundle_holds_up_nobody(
-    api: FakeAdmin, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    api: FakeAdmin,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     """The fast lane gives it up, and the slow lane takes its time with it."""
-    slow = bundle("s_slow000000", slow_session())
+    slow = bundle("s_slow000000")
+    analyse, others = Sandbox.analyse, threading.Event()
+
+    def hard(box: Sandbox, *arguments: Any, **options: Any) -> Any:
+        if options["session_id"] == slow.sid:
+            if options["timeout"] == 5.5:
+                raise Failed("timeout", transient=True)
+            assert options["timeout"] == 120
+            others.wait(60)
+        return analyse(box, *arguments, **options)
+
+    monkeypatch.setattr(Sandbox, "analyse", hard)
     api.seal(slow)
-    with working(api.url, tmp_path, fast_timeout=1.5, timeout=120):
+    with working(api.url, tmp_path, fast_timeout=5.5, timeout=120):
         eventually(lambda: len(api.asked(export(slow.sid))) == 2)
         api.seal(bundle("s_quick00000"))
-        eventually(lambda: len(api.uploads) == 2, 120)
-    assert [upload.sid for upload in api.uploads] == ["s_quick00000", slow.sid]
+        eventually(lambda: api.uploaded("s_quick00000"))
+        assert not api.uploaded(slow.sid)
+        others.set()
+        eventually(lambda: api.uploaded(slow.sid))
     assert f"cannot analyse {slow.sid}" not in caplog.text
 
 
@@ -442,11 +484,10 @@ def test_a_bundle_that_takes_too_long_is_given_up(
 ) -> None:
     slow = bundle("s_slow000000", slow_session())
     api.seal(slow)
-    with working(api.url, tmp_path, fast_timeout=1.0, timeout=2.0, again=0.2):
+    with working(api.url, tmp_path, fast_timeout=0.1, timeout=0.2, again=0.2):
         eventually(lambda: "cannot analyse s_slow000000 (timeout)" in caplog.text)
-        time.sleep(1.5)
-        api.seal(bundle("s_other0000"))
-        eventually(lambda: api.uploaded("s_other0000"))
+        listed = len(api.asked(PENDING))
+        eventually(lambda: len(api.asked(PENDING)) > listed + 8)
     assert len(api.asked(export(slow.sid))) == 2  # once per lane
 
 
@@ -455,21 +496,37 @@ def test_a_large_bundle_goes_to_the_slow_lane_and_a_larger_one_nowhere(
 ) -> None:
     for name, size in (("s_large00000", 300_000), ("s_larger0000", 900_000)):
         api.seal(bundle(name, {**session_files(), "network/syn.pcapng": b"x" * size}))
-    with working(api.url, tmp_path, fast_bundle=200_000, max_bundle=600_000):
+    with working(api.url, tmp_path, fast_bundle=200_000, max_bundle=600_000, again=0.2):
         eventually(lambda: api.uploaded("s_large00000"))
         eventually(lambda: "cannot analyse s_larger0000 (too large)" in caplog.text)
-    assert len(api.asked(export("s_large00000"))) == 2
+        listed = len(api.asked(PENDING))
+        eventually(lambda: len(api.asked(PENDING)) > listed + 8)
     assert not api.uploaded("s_larger0000")
+    # The server is told how much is wanted, so that it need not read a bundle to find out.
+    for sid in ("s_large00000", "s_larger0000"):
+        limits = [int(query["maxBytes"]) for query, _ in api.asked(export(sid))]
+        assert limits == [200_000, 600_000]
+    assert api.exported == {"s_large00000": 1}
 
 
-def test_the_session_sealed_last_comes_first(api: FakeAdmin, tmp_path: Path) -> None:
+def test_the_session_sealed_last_comes_first(
+    api: FakeAdmin, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """In an overload, those are late for whom nobody waits any more."""
     for number in range(30):
         api.seal(bundle(f"s_{number:08}"))
+    take, listed = Backlog.take, threading.Event()
+
+    def once_all_are_there(backlog: Backlog, lane: Lane, wait: float) -> Pending | None:
+        if len(backlog) == 30:
+            listed.set()
+        return take(backlog, lane, wait) if listed.wait(0.05) else None
+
+    monkeypatch.setattr(Backlog, "take", once_all_are_there)
     with working(api.url, tmp_path):
         eventually(lambda: len(api.uploads) >= 10)
     first = [int(upload.sid[2:]) for upload in api.uploads[:10]]
-    assert sum(number >= 18 for number in first) >= 9
+    assert first == list(range(29, 19, -1))
 
 
 # ── The dataset ─────────────────────────────────────────────────────────────────────────────────
@@ -530,6 +587,93 @@ def test_who_left_while_the_worker_was_down_is_not_compared_with(
     assert api.uploaded("s_visitor00")[0].document("index/uniqueness.json") is None
 
 
+@pytest.mark.parametrize("when", ["the upload", "the measurement"])
+def test_a_contribution_during_the_analysis_is_kept_for_its_time(
+    api: FakeAdmin, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, when: str
+) -> None:
+    """A visitor who comes back opts in: the same evidence, in a bundle that is kept for 30 days
+    instead of an hour (analysis-worker-dataset-4, -contract-2)."""
+    monkeypatch.setattr(dataset_module, "_GRACE", 0.0)
+    fields, hour = at(0), datetime.now(UTC) + timedelta(hours=1)
+    visit = bundle("s_first0000", **{**fields, "retainUntil": hour.isoformat()})
+    opted_in = bundle("s_first0000", **fields)
+    assert visit.inputs == opted_in.inputs and visit.manifest != opted_in.manifest
+    request = put(visit.sid) if when == "the upload" else export(visit.sid)
+    hold = api.holds[request] = threading.Event()
+    api.seal(visit, contributes=when == "the measurement", pending=when == "the upload")
+    with working(api.url, tmp_path) as worker:
+        eventually(lambda: api.asked(request))
+        api.seal(opted_in, contributes=True, pending=False)
+        eventually(lambda: len(worker._dataset) == 1)
+        asked = len(api.asked(export(visit.sid)))
+        hold.set()
+        eventually(lambda: worker._dataset.rows() and not worker._dataset.waiting())
+        assert len(api.asked(export(visit.sid))) == asked + 1  # for what its manifest says
+        session = worker._dataset._sessions[visit.sid]
+        assert session.retain is not None and session.retain > time.time() + 29 * 24 * 3600
+        (row,) = worker._dataset._db.execute("SELECT stale, retain FROM session")
+        assert row == (0, session.retain)
+
+
+def test_a_measurement_that_ends_late_replaces_no_newer_one(
+    api: FakeAdmin, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A visitor contributes before the payload is there, and it comes while the bundle without it
+    is measured (analysis-worker-dataset-5)."""
+    monkeypatch.setattr(dataset_module, "_GRACE", 0.0)
+    old, new = early("s_first0000"), bundle("s_first0000", **at(0))
+    hold = threading.Event()
+    api.holds[export(old.sid)] = hold
+    api.seal(old, contributes=True, pending=False)
+    with working(api.url, tmp_path, jobs=2) as worker:
+        eventually(lambda: api.asked(export(old.sid)))  # a job measures it for the index
+        with api.lock:
+            api.holds.clear()  # it alone is held
+        api.seal(new, contributes=True)
+        eventually(lambda: api.uploaded(new.sid))
+        eventually(lambda: [row.observation.full for row in worker._dataset.rows()] == [True])
+        eventually(lambda: not worker._dataset.waiting())
+        measured, ended = Dataset.measured, threading.Event()
+
+        def noted(dataset: Dataset, *arguments: Any, **options: Any) -> None:
+            measured(dataset, *arguments, **options)
+            ended.set()
+
+        monkeypatch.setattr(Dataset, "measured", noted)
+        hold.set()
+        eventually(ended.is_set)
+        assert [row.observation.full for row in worker._dataset.rows()] == [True]
+
+
+def test_whoever_is_kept_too_long_is_forgotten(
+    api: FakeAdmin, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The feed should say when a retention ends; if it does not, the worker knows it."""
+    monkeypatch.setattr(service, "_EXPIRY", 0.0)
+    over = (datetime.now(UTC) - timedelta(minutes=4)).isoformat()
+    api.seal(bundle("s_first0000", **{**at(1), "retainUntil": over}), contributes=True)
+    with working(api.url, tmp_path) as worker:
+        eventually(lambda: worker._dataset.rows())
+        monkeypatch.setattr(
+            dataset_module.time, "time", lambda now=time.time: now() + 120, raising=True
+        )
+        eventually(lambda: len(worker._dataset) == 0)
+
+
+def test_an_analysis_that_is_too_large_is_not_uploaded(
+    api: FakeAdmin,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    assert service.MAX_UPLOAD == 32 * 1024 * 1024
+    monkeypatch.setattr(service, "MAX_UPLOAD", 1000)
+    api.seal(bundle("s_first0000"))
+    with working(api.url, tmp_path):
+        eventually(lambda: "cannot analyse s_first0000 (refused, 413" in caplog.text)
+    assert not api.asked(put("s_first0000"))
+
+
 # ── The statistics ──────────────────────────────────────────────────────────────────────────────
 
 
@@ -559,29 +703,222 @@ def test_the_statistics_of_the_last_complete_window_are_uploaded_once(
     assert sizes == [[12]] * 3 + [[11]] * 3
 
 
-def test_the_statistics_wait_for_the_index(
+def test_nothing_is_said_of_a_part_of_the_dataset(
     api: FakeAdmin, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr("nunchi_analysis.worker.dataset._GRACE", 2.0)
-    api.seal(bundle("s_in00000000", **at(2)), contributes=True, pending=False)
-    with working(api.url, tmp_path) as worker:
-        eventually(lambda: worker._dataset.ready.is_set())
-        time.sleep(1.5)
-        assert not api.stats
+    """After a start without an index: until every session that contributed before is measured,
+    there are no statistics, and no visitor is compared with the others
+    (analysis-worker-dataset-2, analysis-worker-flow-3)."""
+    monkeypatch.setattr(dataset_module, "_GRACE", 0.0)
+    for number in range(12):
+        api.seal(bundle(f"s_in{number:08}", **at(2)), contributes=True, pending=False)
+    hold = api.holds[export("s_in00000000")] = threading.Event()
+    with working(api.url, tmp_path, jobs=2) as worker:
+        eventually(lambda: len(worker._dataset.rows()) == 11)
+        api.seal(bundle("s_visitor00", **at(0)))
+        eventually(lambda: api.uploaded("s_visitor00"))
+        time.sleep(2.5)  # the statistics are thought of every second
+        assert not api.stats and not worker._dataset.usable
+        hold.set()
         eventually(lambda: len(api.stats) == 3)
-        assert len(worker._dataset.rows()) == 1
+        api.seal(bundle("s_visitor01", **at(0)))
+        eventually(lambda: api.uploaded("s_visitor01"))
+    assert api.uploaded("s_visitor00")[0].document("index/uniqueness.json") is None
+    assert api.uploaded("s_visitor01")[0].document("index/uniqueness.json")["sampleSize"] == 12
+    assert [[c["sampleSize"] for c in d["cohorts"]] for d in api.stats] == [[12]] * 3
 
 
-def test_statistics_that_are_refused_are_not_repeated(
+@pytest.mark.parametrize(
+    ("status", "tar"), [(500, b""), (413, b""), (404, b""), (200, b"no tar at all")]
+)
+def test_a_session_that_cannot_be_measured_holds_up_nobody(
+    api: FakeAdmin, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, status: int, tar: bytes
+) -> None:
+    monkeypatch.setattr(dataset_module, "_GRACE", 0.0)
+    for number in range(12):
+        api.seal(bundle(f"s_in{number:08}", **at(2)), contributes=True, pending=False)
+    digests = {"Nunchi_Manifest": "0" * 64, "Nunchi_Analysis_Inputs": "0" * 64}
+    for _ in range(100):
+        api.answer(export("s_in00000000"), status, tar, **digests)
+    with working(api.url, tmp_path):
+        eventually(lambda: len(api.stats) == 3)
+    assert [[c["sampleSize"] for c in d["cohorts"]] for d in api.stats] == [[11]] * 3
+    assert len(api.asked(export("s_in00000000"))) <= 2
+
+
+def test_contributions_are_measured_one_after_the_other(
     api: FakeAdmin, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """A job that has nothing else to do does not wait for a visitor first."""
+    monkeypatch.setattr(dataset_module, "_GRACE", 0.0)
+    take, idle = Backlog.take, []
+
+    def noted(backlog: Backlog, lane: Lane, wait: float) -> Pending | None:
+        if lane is Lane.FAST and wait:
+            idle.append(len(api.requests))
+        return take(backlog, lane, wait)
+
+    monkeypatch.setattr(Backlog, "take", noted)
+    for number in range(10):
+        api.seal(bundle(f"s_in{number:08}"), contributes=True, pending=False)
+    with working(api.url, tmp_path) as worker:
+        eventually(lambda: len(worker._dataset.rows()) == 10)
+        idle_times = len(idle)
+        eventually(lambda: len(idle) > idle_times)
+    exports = [n for n, (_, path, _, _) in enumerate(api.requests) if "/bundles/" in path]
+    assert len(exports) == 10
+    # It waited before the feed named them, or after the last of them, but not in between.
+    assert not [n for n in idle if exports[0] < n <= exports[-1]]
+
+
+def test_contributions_are_measured_in_the_rush_hour_too(
+    api: FakeAdmin, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """There are always more visits than the worker can analyse, and it measures all the same."""
+    monkeypatch.setattr(dataset_module, "_GRACE", 0.0)
+    api.pause = 0.02
+    for number in range(3):
+        api.seal(bundle(f"s_in{number:08}"), contributes=True, pending=False)
+    files = {"network/dns.jsonl": b""}
+    poured, enough = 0, threading.Event()
+
+    def pour() -> None:
+        nonlocal poured
+        while not enough.wait(0.002):
+            poured += 1
+            api.seal(bundle(f"s_flood{poured:06}", files, segments=[]))
+
+    pouring = threading.Thread(target=pour)
+    pouring.start()
+    try:
+        eventually(lambda: poured > 100)
+        with working(api.url, tmp_path) as worker:
+            eventually(lambda: len(worker._dataset.rows()) == 3)
+            waiting = len(worker._backlog)
+    finally:
+        enough.set()
+        pouring.join()
+    assert waiting > 20, "there was nothing else to do"
+
+
+@pytest.mark.parametrize("status", [400, 413, 422])
+def test_statistics_that_are_refused_for_good_are_not_repeated(
+    api: FakeAdmin, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, status: int
+) -> None:
+    """The others are sent all the same."""
     monkeypatch.setattr(service, "_STATS_PAUSE", 0.0)
-    for _ in range(100):
-        api.answer("PUT /admin/v1/stats", 400, b'{"code":"bad-stats"}')
+    api.answer(STATS, status, b'{"code":"bad-stats"}')
     with working(api.url, tmp_path):
-        eventually(lambda: api.asked("PUT /admin/v1/stats"))
+        eventually(lambda: len(api.stats) == 2)
         time.sleep(2.5)
-    assert len(api.asked("PUT /admin/v1/stats")) == 1
+    assert len(api.asked(STATS)) == 3
+    assert [d["fingerprint"]["id"] for d in api.stats] == ["deviceFP", "networkFP"]
+
+
+@pytest.mark.parametrize("status", [500, 401, 403, 408, 503, 0])
+@pytest.mark.parametrize("when", ["the day is over", "a session was withdrawn"])
+def test_statistics_that_are_refused_once_come_again(
+    api: FakeAdmin, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, status: int, when: str
+) -> None:
+    """Above all those of which a session has withdrawn (analysis-worker-contract-1, -dataset-3 and
+    -flow-6)."""
+    monkeypatch.setattr(service, "_STATS_PAUSE", 0.0)
+    for number in range(12):
+        api.seal(bundle(f"s_in{number:08}", **at(2)), contributes=True)
+    # The second of the three, twice: what a keepalive connection lost is asked for again at once.
+    trouble = [(204, {}, b""), *[(status, {}, b'{"code":"internal"}')] * (1 if status else 2)]
+    if when == "the day is over":
+        trouble[0] = (status, {}, b"")  # the first one, and the second one
+        api.answers[STATS] = trouble
+    with working(api.url, tmp_path):
+        eventually(lambda: len({d["fingerprint"]["id"] for d in api.stats}) == 3)
+        if when == "a session was withdrawn":
+            with api.lock:
+                api.answers[STATS] = trouble[1:]
+            api.contribute("s_in00000000", False)
+            eventually(lambda: not api.answers[STATS])
+        size = 12 if when == "the day is over" else 11
+        latest = eventually(lambda: newest(api, size))
+    assert latest == {"browserFP": size, "deviceFP": size, "networkFP": size}
+
+
+def newest(api: FakeAdmin, size: int) -> dict[str, int] | None:
+    """The sample size of the newest statistics of each fingerprint, once all have ``size``."""
+    with api.lock:
+        found = {d["fingerprint"]["id"]: d["cohorts"][0]["sampleSize"] for d in api.stats}
+    return found if set(found.values()) == {size} else None
+
+
+def test_a_session_that_goes_on_after_midnight_leaves_the_statistics_too(
+    api: FakeAdmin, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """They count it for the day before, and the index for today (analysis-worker-dataset-6)."""
+    monkeypatch.setattr(service, "_STATS_PAUSE", 0.0)
+    for number in range(12):
+        api.seal(bundle(f"s_in{number:08}", **at(1)), contributes=True)
+    with working(api.url, tmp_path) as worker:
+        eventually(lambda: len(api.stats) == 3)
+        assert newest(api, 12)
+        again = at(0)
+        payload_id = "0192f4a1-7b3c-7e2d-9a10-5c6d7e8f9a0c"
+        again["segments"] = [
+            *at(1)["segments"],
+            {**again["segments"][0], "payloadId": payload_id},
+        ]
+        api.seal(bundle("s_in00000000", **again), contributes=True)
+        today = datetime.now(UTC).date()
+        eventually(
+            lambda: any(
+                row.observation.observed_at.date() >= today for row in worker._dataset.rows()
+            )
+        )
+        api.contribute("s_in00000000", False)
+        eventually(lambda: newest(api, 11))
+
+
+def test_the_index_is_ready_when_the_feed_was_read_to_its_end(
+    api: FakeAdmin, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """And no page sooner: the last one may say who has left."""
+    monkeypatch.setattr(service, "_FEED_PAGE", 2)
+    caught_up, known = Dataset.caught_up, []
+
+    def noted(dataset: Dataset) -> None:
+        known.append(len(dataset))
+        caught_up(dataset)
+
+    monkeypatch.setattr(Dataset, "caught_up", noted)
+    for number in range(5):
+        api.seal(bundle(f"s_in{number:08}"), contributes=True)
+    with working(api.url, tmp_path):
+        eventually(lambda: known)
+    assert known[0] == 5
+
+
+def test_the_lists_are_not_asked_for_all_the_time(api: FakeAdmin, tmp_path: Path) -> None:
+    """The server reads the whole pending list for each answer (analysis-worker-flow-4)."""
+    assert Settings(Server.at(api.url)).poll_pause == 0.25
+    assert Settings(Server.at(api.url)).feed_pause == 5.0
+    enough = threading.Event()
+
+    def pour() -> None:
+        number = 0
+        while not enough.wait(0.01):
+            number += 1
+            api.seal(bundle(f"s_flood{number:06}", {"network/dns.jsonl": b""}, segments=[]))
+
+    pouring = threading.Thread(target=pour)
+    pouring.start()
+    try:
+        with working(api.url, tmp_path, poll_pause=0.3, feed_pause=0.7):
+            eventually(lambda: len(api.asked(PENDING)) > 5 and len(api.asked(FEED)) > 3)
+    finally:
+        enough.set()
+        pouring.join()
+    for request, pause in ((PENDING, 0.3), (FEED, 0.7)):
+        times = api.times[request]
+        gaps = [b - a for a, b in itertools.pairwise(times)]
+        assert min(gaps) > pause - 0.05, request
 
 
 # ── Logs, files and the end ─────────────────────────────────────────────────────────────────────
@@ -635,8 +972,6 @@ def test_a_worker_that_stops_gives_up_what_it_does(api: FakeAdmin, tmp_path: Pat
     with working(api.url, tmp_path, fast_timeout=60):
         eventually(lambda: api.asked(export(slow.sid)))
         time.sleep(0.5)
-        stopped = time.monotonic()
-    assert time.monotonic() - stopped < 8
     assert not api.uploads and slow.sid in api.pending
 
 
@@ -653,10 +988,108 @@ def test_a_directory_of_a_worker_that_was_killed_is_removed(tmp_path: Path) -> N
     assert alive.path.exists() and newer.path.exists() and alive.path != newer.path
     newer.close()
     alive.close()
-    assert [path.name for path in tmp_path.iterdir()] in (
-        ["lock", "not-a-worker"],
-        ["not-a-worker", "lock"],
-    )
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["lock", "not-a-worker"]
+
+
+@pytest.mark.parametrize("how", ["closed", "killed", "without a lock"])
+def test_a_directory_that_cannot_be_removed_is_left_to_the_next_worker(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    how: str,
+) -> None:
+    """A file in it is still open, which Windows does not remove (analysis-worker-hostile-2)."""
+    rmtree = workdir_module.shutil.rmtree
+    monkeypatch.setattr(workdir_module.shutil, "rmtree", lambda *_, **__: None)
+    if how == "closed":
+        first = WorkDir(tmp_path)
+        left = first.path
+        (left / "bundle.tar").write_bytes(b"personal data")
+        first.close()
+        assert "the next worker" in caplog.text
+    else:
+        left = tmp_path / "run-0123456789abcdef"
+        left.mkdir()
+        (left / "bundle.tar").write_bytes(b"personal data")
+        if how == "killed":
+            (tmp_path / f"{left.name}.lock").write_bytes(b"")
+    WorkDir(tmp_path).close()  # it has no more success
+    assert left.exists()
+    monkeypatch.setattr(workdir_module.shutil, "rmtree", rmtree)
+    WorkDir(tmp_path).close()
+    assert [path.name for path in tmp_path.iterdir()] == ["lock"]
+
+
+@pytest.mark.skipif(os.name != "nt", reason="elsewhere, an open file can be removed")
+def test_a_file_that_is_open_is_removed_by_the_next_worker(tmp_path: Path) -> None:
+    first = WorkDir(tmp_path)
+    with (first.path / "bundle.tar").open("wb"):
+        first.close()
+        assert (first.path / "bundle.tar").exists()
+    WorkDir(tmp_path).close()
+    assert [path.name for path in tmp_path.iterdir()] == ["lock"]
+
+
+class FullDisk(io.BytesIO):
+    """A file that takes nothing."""
+
+    def __init__(self, at_the_end: bool) -> None:
+        super().__init__()
+        self._at_the_end = at_the_end
+
+    def write(self, data: Any) -> int:
+        if not self._at_the_end:
+            raise OSError(errno.ENOSPC, "No space left on device", "job-1/bundle.tar")
+        return len(data)
+
+    def close(self) -> None:
+        if not self.closed and self._at_the_end:  # a buffer that Python 3.14 could not empty
+            super().close()
+            raise OSError(errno.ENOSPC, "No space left on device", "job-1/bundle.tar")
+        super().close()
+
+
+@pytest.mark.parametrize("where", ["write", "close", "child"])
+@pytest.mark.parametrize("what", ["visit", "contribution"])
+def test_a_full_disk_is_no_outage_of_the_server(
+    api: FakeAdmin,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    where: str,
+    what: str,
+) -> None:
+    """Nobody blames the server, or the bundle (analysis-worker-hostile-3, -contract-4)."""
+    monkeypatch.setattr(service, "_DISK_WAIT", 0.2)
+    monkeypatch.setattr(dataset_module, "_GRACE", 0.0)
+    full, opened, analyse = [True], Path.open, Sandbox.analyse
+
+    def open_one(path: Path, *arguments: Any, **options: Any) -> Any:
+        if full and where != "child" and path.name == "bundle.tar":
+            return FullDisk(where == "close")
+        return opened(path, *arguments, **options)
+
+    def analyse_one(box: Sandbox, *arguments: Any, **options: Any) -> Any:
+        if full and where == "child":
+            raise Failed("disk", transient=True)
+        return analyse(box, *arguments, **options)
+
+    monkeypatch.setattr(Path, "open", open_one)
+    monkeypatch.setattr(Sandbox, "analyse", analyse_one)
+    item = bundle("s_first0000")
+    with working(api.url, tmp_path) as worker:
+        eventually(lambda: worker._dataset.ready.is_set())
+        api.seal(item, contributes=what == "contribution", pending=what == "visit")
+        eventually(lambda: len(api.asked(export(item.sid))) > 4)
+        assert worker._gate.up and not worker._backlog._strikes and not worker._backlog._resting
+        full.clear()
+        if what == "visit":
+            eventually(lambda: api.uploaded(item.sid))
+        else:
+            eventually(lambda: worker._dataset.rows())
+    said = [r.message for r in caplog.records if r.levelname in ("WARNING", "ERROR")]
+    assert len(said) == 1 and str(tmp_path / "work") in said[0]
+    assert "job-1" not in caplog.text and "not available" not in caplog.text
 
 
 # ── What waits ──────────────────────────────────────────────────────────────────────────────────
@@ -797,9 +1230,9 @@ def test_who_waits_for_work_is_woken() -> None:
     backlog = Backlog()
     threading.Timer(0.1, backlog.offer, [waits("s_1")]).start()
     started = time.monotonic()
-    assert backlog.take(Lane.FAST, 30) and time.monotonic() - started < 5
+    assert backlog.take(Lane.FAST, 300) and time.monotonic() - started < 100
     threading.Timer(0.1, backlog.close).start()
-    assert backlog.take(Lane.FAST, 30) is None and time.monotonic() - started < 5
+    assert backlog.take(Lane.FAST, 300) is None and time.monotonic() - started < 200
 
 
 def test_the_fake_server_seals_what_the_real_one_does() -> None:

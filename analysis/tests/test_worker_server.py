@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 import os
 import tempfile
 import time
@@ -18,6 +19,8 @@ from worker_support import (
     schema_problems,
     working,
 )
+
+from nunchi_analysis.worker.client import AdminClient, Server, TooLarge
 
 
 @pytest.fixture(scope="module")
@@ -104,6 +107,18 @@ def test_the_report_gets_its_verdicts_adapters_and_uniqueness(
     status, anomalies = server.admin("/v1/anomalies")
     assert status == 200 and schema_problems(anomalies, "report-stats", "anomalyPage") == []
     assert not [text for text in server.log if '"ERROR"' in text]
+
+
+def test_the_server_sends_no_bundle_that_is_too_large(server: CaptureServer) -> None:
+    """The worker says how much it takes (analysis-worker-hostile-1, analysis-worker-flow-1)."""
+    sid = arrive(server).sid
+    client = AdminClient(Server.at(server.admin_url))
+    to = io.BytesIO()
+    with pytest.raises(TooLarge):
+        client.export(sid, to, limit=70_000)
+    assert not to.getvalue()  # a first piece of 64 KiB would have been written
+    client.export(sid, to, limit=64 * 1024 * 1024)
+    assert len(to.getvalue()) > 100_000
 
 
 def test_a_worker_follows_a_server_that_restarts(program: Path, data: Path, tmp_path: Path) -> None:

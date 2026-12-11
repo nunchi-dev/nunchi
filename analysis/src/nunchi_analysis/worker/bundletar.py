@@ -34,6 +34,7 @@ __all__ = [
     "has_payload",
     "manifest_root",
     "merkle_root",
+    "terms",
     "unpack",
 ]
 
@@ -189,6 +190,12 @@ def _copy(source: IO[bytes], entry: _Entry, target: Path | None) -> None:
 def has_payload(bundle: Path) -> bool:
     """Whether the bundle that was unpacked there holds a payload of the browser."""
     return bool(read_json((bundle / MANIFEST).read_bytes()).get("segments"))
+
+
+def terms(bundle: Path) -> tuple[str | None, str | None]:
+    """Until when the bundle that was unpacked there is kept, and its origin."""
+    manifest = read_json((bundle / MANIFEST).read_bytes())
+    return manifest.get("retainUntil"), manifest.get("origin")
 
 
 def unpack(

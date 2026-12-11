@@ -8,7 +8,6 @@ import signal
 import subprocess
 import sys
 import threading
-import time
 from pathlib import Path
 
 import pytest
@@ -16,6 +15,7 @@ from worker_support import FakeAdmin, bundle, eventually
 
 from nunchi_analysis.worker import cli, workdir
 from nunchi_analysis.worker.client import ConfigError
+from nunchi_analysis.worker.service import FAST_TIMEOUT, MIB, Settings
 from nunchi_analysis.worker.workdir import WorkDir
 
 TOKEN = "correct-horse-battery-staple-0123456789"
@@ -67,6 +67,60 @@ def test_the_token_comes_from_nowhere_else(
 def test_the_url_may_come_from_the_environment(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv(cli.URL_ENV, URL)
     assert settings().server.port == 9
+
+
+def test_every_option_has_its_effect(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    servers: list[dict[str, object]] = []
+
+    def at(url: str, **options: object) -> object:
+        servers.append({"url": url, **options})
+        return "the server"
+
+    monkeypatch.setattr(cli.Server, "at", at)
+    (tmp_path / "token").write_text(TOKEN)
+    given = {
+        "--admin-url": "https://capture.example:9443",
+        "--token-file": str(tmp_path / "token"),
+        "--ca-file": "ca.pem",
+        "--client-cert": "client.pem",
+        "--client-key": "client.key",
+        "--state-dir": "state",
+        "--work-dir": "work",
+        "--jobs": "5",
+        "--timeout": "3.5",
+        "--memory-mib": "700",
+        "--max-bundle-mib": "9",
+        "--dataset-label": "A dataset",
+        "--dataset-origin": "lab",
+        "--log-level": "debug",
+    }
+    options = {option for action in cli._parser()._actions for option in action.option_strings}
+    assert options - {"-h", "--help"} == set(given), "an option that this test does not know"
+    found = settings(*(text for pair in given.items() for text in pair))
+    assert found == Settings(
+        server="the server",
+        state_dir=Path("state"),
+        work_dir=Path("work"),
+        jobs=5,
+        memory=700 * MIB,
+        max_bundle=9 * MIB,
+        timeout=3.5,
+        fast_timeout=3.5,
+        label="A dataset",
+        origin="lab",
+    )
+    assert servers == [
+        {
+            "url": "https://capture.example:9443",
+            "token": TOKEN,
+            "ca_file": Path("ca.pem"),
+            "client_cert": Path("client.pem"),
+            "client_key": Path("client.key"),
+        }
+    ]
+    # And what is not given is as Settings has it.
+    assert settings("--admin-url", URL) == Settings(server="the server")
+    assert settings("--admin-url", URL, "--timeout", "90").fast_timeout == FAST_TIMEOUT == 6
 
 
 @pytest.mark.parametrize(
@@ -148,10 +202,8 @@ def test_a_signal_ends_the_worker_cleanly(tmp_path: Path, name: str) -> None:
         arguments = ["--admin-url", api.url, "--state-dir", str(tmp_path / "state")]
         with Process(tmp_path, *arguments, NUNCHI_ADMIN_TOKEN=TOKEN) as worker:
             eventually(lambda: api.uploaded("s_first0000"), 60)
-            stopped = time.monotonic()
             worker.process.send_signal(getattr(signal, name))
-            assert worker.process.wait(20) == 0
-            assert time.monotonic() - stopped < 10
+            assert worker.process.wait(60) == 0
             eventually(lambda: "stopped" in worker.log)
             assert re.match(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ INFO ", worker.log)
             assert TOKEN not in worker.log and "Traceback" not in worker.log

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import http.server
 import io
 import shutil
@@ -25,6 +26,7 @@ from nunchi_analysis.worker.client import (
     Server,
     TooLarge,
     Unavailable,
+    Unwritable,
 )
 
 TOKEN = "correct-horse-battery-staple-0123456789"
@@ -128,9 +130,30 @@ def test_a_bundle_is_exported_up_to_a_limit(api: FakeAdmin) -> None:
     to = io.BytesIO()
     export = client.export(SID, to, limit=len(item.tar))
     assert (export.manifest, export.inputs, to.getvalue()) == (item.manifest, item.inputs, item.tar)
-    with pytest.raises(TooLarge):
+    to = io.BytesIO()
+    with pytest.raises(TooLarge):  # says the server
+        client.export(SID, to, limit=item.size - 1)
+    assert not to.getvalue() and api.exported == {SID: 1}
+    with pytest.raises(TooLarge):  # it did not, for the tar is larger than what is in it
         client.export(SID, io.BytesIO(), limit=len(item.tar) - 1)
     assert client.export(SID, io.BytesIO(), limit=len(item.tar)) == export  # on a new connection
+    sizes = [len(item.tar), item.size - 1, len(item.tar) - 1, len(item.tar)]
+    asked = [query for query, _ in api.asked(f"GET /admin/v1/bundles/{SID}")]
+    assert asked == [{"maxBytes": str(size)} for size in sizes]
+
+
+def test_a_file_that_cannot_be_written_is_not_the_servers_fault(api: FakeAdmin) -> None:
+    client = AdminClient(Server.at(api.url))
+    api.seal(bundle(SID))
+
+    class Full(io.BytesIO):
+        def write(self, data: object) -> int:
+            raise OSError(errno.ENOSPC, "No space left on device")
+
+    with pytest.raises(Unwritable) as caught:
+        client.export(SID, Full(), limit=10**9)
+    assert caught.value.errno == errno.ENOSPC
+    client.export(SID, io.BytesIO(), limit=10**9)
 
 
 def test_an_analysis_is_uploaded(api: FakeAdmin) -> None:

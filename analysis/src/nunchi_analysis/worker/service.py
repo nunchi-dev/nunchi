@@ -3,8 +3,8 @@
 - ``poll`` reads the pending list into the backlog;
 - ``feed`` follows the bundle feed into the dataset index;
 - the fast lane's jobs and the slow lane's one job take sessions from the backlog, analyse their
-  bundles and upload the results. With nothing to do, they measure contributed sessions that the
-  index does not know yet;
+  bundles and upload the results. With nothing to do, and now and then when there is much, they
+  measure contributed sessions that the index does not know yet;
 - ``stats`` uploads the report statistics once a day, and looks after the end of retentions.
 
 Each is a thread with a connection of its own. The analysis itself runs in child processes
@@ -17,16 +17,18 @@ type and place, since its message may hold any of them.
 
 from __future__ import annotations
 
+import contextlib
 import logging
+import os
 import sqlite3
 import threading
 import time
 import traceback
-from collections.abc import Callable
-from dataclasses import dataclass
+from collections.abc import Callable, Iterator, Sequence
+from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
-from typing import Final
+from typing import Any, Final
 
 from nunchi_analysis.canonical import canonical_bytes
 from nunchi_analysis.worker.backlog import PARK_LONG, PARK_SHORT, Backlog, Lane
@@ -38,11 +40,12 @@ from nunchi_analysis.worker.client import (
     Server,
     TooLarge,
     Unavailable,
+    Unwritable,
 )
 from nunchi_analysis.worker.dataset import Dataset
-from nunchi_analysis.worker.population import WINDOW_DAYS, Population
-from nunchi_analysis.worker.result import UNIQUENESS_PART, Record
-from nunchi_analysis.worker.sandbox import Early, Failed, Sandbox, Stopped
+from nunchi_analysis.worker.population import WINDOW_DAYS, Population, Row
+from nunchi_analysis.worker.result import FINGERPRINTS, UNIQUENESS_PART, Record
+from nunchi_analysis.worker.sandbox import DISK, Early, Failed, Sandbox, Stopped
 from nunchi_analysis.worker.stats import report_statistics
 from nunchi_analysis.worker.workdir import WorkDir
 
@@ -60,8 +63,12 @@ _FEED_WAIT: Final = 3.0
 """Seconds an analysis waits for the feed, after a start, before it goes without uniqueness."""
 _BACKOFF_MAX: Final = 10.0
 _REFUSED_WAIT: Final = 30.0
-_SETTLE: Final = 600.0
-"""Seconds the statistics wait for the index to be measured, after a start."""
+_LASTING: Final = (400, 413, 422)
+"""The refusals that another try does not change."""
+_SHARE: Final = 8
+"""How many sessions a job analyses, when there is no end to them, before it measures one."""
+_DISK_WAIT: Final = 10.0
+"""Seconds to wait when the work directory takes no more."""
 _STATS_PAUSE: Final = 60.0
 _EXPIRY: Final = 60.0
 _SUMMARY: Final = 300.0
@@ -94,6 +101,10 @@ class Settings:
     """Seconds after which the pending list is read from its start again."""
     patience: float = 900.0
     """Seconds that a bundle without a payload is left alone."""
+    poll_pause: float = 0.25
+    """Seconds between two requests for the pending list, which the server reads as a whole."""
+    feed_pause: float = 5.0
+    """Seconds between two requests for the feed: nobody waits for it."""
 
 
 def described(error: BaseException) -> str:
@@ -101,6 +112,13 @@ def described(error: BaseException) -> str:
     frames = traceback.extract_tb(error.__traceback__)
     place = f" at {Path(frames[-1].filename).name}:{frames[-1].lineno}" if frames else ""
     return f"{type(error).__name__}{place}"
+
+
+class _NoRoom(Exception):
+    """A bundle cannot be analysed on this machine now, for want of room as a rule."""
+
+    def __init__(self, errno: int | None) -> None:
+        super().__init__("no room" if errno is None else os.strerror(errno))
 
 
 class _Gate:
@@ -175,8 +193,8 @@ class Worker:
         self._counts = _Counts()
         self._lock = threading.Lock()
         self._refused_at = float("-inf")
+        self._no_room_at = float("-inf")
         self._failed = False
-        self._stats_done: date | None = None
 
     # ── Life ────────────────────────────────────────────────────────────────────────────────────
 
@@ -248,14 +266,16 @@ class Worker:
     def _summary(self) -> None:
         with self._lock:
             counts, self._counts = self._counts, _Counts()
-        waiting = len(self._backlog)
-        if counts.analysed or counts.failed or waiting:
+        waiting, to_measure = len(self._backlog), self._dataset.waiting()
+        if counts.analysed or counts.failed or waiting or to_measure:
             log.info(
-                "analysed %d bundles, could not analyse %d, %d wait; %d contributed sessions",
+                "analysed %d bundles, could not analyse %d, %d wait; %d contributed sessions, "
+                "%d to measure",
                 counts.analysed,
                 counts.failed,
                 waiting,
                 len(self._dataset),
+                to_measure,
             )
 
     def _was_refused(self, what: str, error: Refused) -> None:
@@ -267,6 +287,18 @@ class Worker:
             self._refused_at = now
         hint = ": check the token and the certificates" if error.status in (401, 403) else ""
         log.error("the capture server refuses %s (%s)%s", what, error, hint)
+
+    def _has_no_room(self, error: _NoRoom) -> None:
+        """Says, now and then, that the work directory cannot be used, and waits a little: no
+        bundle fares better than this one."""
+        with self._lock:
+            now = time.monotonic()
+            said = now - self._no_room_at < _REFUSED_WAIT
+            if not said:
+                self._no_room_at = now
+        if not said:
+            log.error("cannot work in the directory %s (%s)", self._work.path.parent, error)
+        self._stop.wait(_DISK_WAIT / 2)
 
     # ── The pending list ────────────────────────────────────────────────────────────────────────
 
@@ -292,6 +324,7 @@ class Worker:
             for item in page.items:
                 self._backlog.offer(item)
             now = time.monotonic()
+            self._stop.wait(self._settings.poll_pause)
             if not page.items and not ended:  # a long list is not read all the time
                 ended, due = True, began + max(self._settings.again, 20 * (now - began))
             if now >= due:
@@ -305,7 +338,7 @@ class Worker:
 
     def _feed(self, client: AdminClient) -> None:
         while self._gate.wait():
-            cursor, asked = self._dataset.cursor, time.monotonic()
+            cursor = self._dataset.cursor
             wait = self._settings.wait if self._dataset.ready.is_set() else 0.0
             try:
                 page = client.feed(cursor, limit=_FEED_PAGE, wait=wait)
@@ -317,7 +350,6 @@ class Worker:
                 if error.status in (400, 410) and cursor:
                     log.info("the capture server does not know the feed cursor: starting over")
                     self._dataset.reset()
-                    self._stats_done = None
                 else:
                     self._dataset.ready.clear()
                     self._was_refused("the bundle feed", error)
@@ -327,9 +359,8 @@ class Worker:
             if page.items or page.next != cursor:
                 self._dataset.apply(page.items, page.next)
             if len(page.items) < _FEED_PAGE:
-                self._dataset.ready.set()
-            if wait and not page.items and time.monotonic() - asked < 0.5:
-                self._stop.wait(1.0)  # the server does not wait
+                self._dataset.caught_up()
+                self._stop.wait(self._settings.feed_pause)
 
     # ── The analysis ────────────────────────────────────────────────────────────────────────────
 
@@ -338,15 +369,24 @@ class Worker:
         if lane is Lane.FAST and memory:
             memory = min(memory, self._settings.fast_memory)
         sandbox = Sandbox(memory, self._stop.is_set)
+        served = 0
         try:
             if lane is Lane.FAST:
                 sandbox.start()
             while self._gate.wait():
-                item = self._backlog.take(lane, 1.0)
+                # A visitor's session first, but for one of _SHARE; a contributed one when nobody
+                # waits; and with neither, whatever comes.
+                item = self._backlog.take(lane, 0.0) if served < _SHARE else None
+                if item is None:
+                    served = 0
+                    sid = self._dataset.take_due(lane)
+                    if sid is not None:
+                        self._measure(sid, lane, client, sandbox)
+                        continue
+                    item = self._backlog.take(lane, 1.0)
                 if item is not None:
+                    served += 1
                     self._analyse(item, lane, client, sandbox)
-                elif (sid := self._dataset.take_due(lane)) is not None:
-                    self._measure(sid, lane, client, sandbox)
         finally:
             sandbox.close()
 
@@ -379,8 +419,12 @@ class Worker:
                 self._backlog.later(item, _REFUSED_WAIT)
                 self._stop.wait(1.0)
             else:
-                lasting = error.status in (400, 413, 422)
+                lasting = error.status in _LASTING
                 self._given_up(item, f"refused, {error}", PARK_LONG if lasting else PARK_SHORT)
+            return
+        except _NoRoom as error:
+            self._backlog.later(item, _DISK_WAIT)
+            self._has_no_room(error)
             return
         except TooLarge:
             if lane is Lane.FAST:
@@ -425,20 +469,29 @@ class Worker:
             return
         except Unavailable as error:
             self._gate.failed(error)
-            if was_up:
-                self._dataset.unmeasured(sid)
-            else:
-                self._dataset.postpone(sid, _REFUSED_WAIT)
+            self._dataset.postpone(sid, _REFUSED_WAIT, strike=was_up)
         except Refused as error:
             if error.status == 404:
                 self._dataset.forget(sid)
+            elif error.status in (401, 403, 421):
+                self._was_refused("an export", error)
+                self._dataset.postpone(sid, _REFUSED_WAIT)
+                self._stop.wait(1.0)
             else:
-                self._dataset.unmeasured(sid)
+                self._dataset.unmeasured(sid, lasting=error.status in _LASTING)
+        except _NoRoom as error:
+            self._dataset.postpone(sid, _DISK_WAIT)
+            self._has_no_room(error)
         except TooLarge:
-            self._dataset.unmeasured(sid, lane=Lane.SLOW if lane is Lane.FAST else None)
+            if lane is Lane.FAST:
+                self._dataset.unmeasured(sid, lane=Lane.SLOW)
+            else:
+                self._dataset.unmeasured(sid, lasting=True)
         except Failed as error:
-            slow = lane is Lane.FAST and error.transient
-            self._dataset.unmeasured(sid, lane=Lane.SLOW if slow else None)
+            if lane is Lane.FAST and error.transient:
+                self._dataset.unmeasured(sid, lane=Lane.SLOW)
+            else:
+                self._dataset.unmeasured(sid, lasting=not error.transient)
         except sqlite3.Error:
             raise
         except Exception as error:
@@ -458,32 +511,37 @@ class Worker:
         """Exports the session's bundle, analyses it, and uploads the analysis, or only records
         it. Returns the digest of the inputs it analysed. ``early`` says whether a bundle without
         a payload is analysed, too."""
-        fast = lane is Lane.FAST
-        limit = self._settings.max_bundle
-        if fast:
+        limit, timeout = self._settings.max_bundle, self._settings.timeout
+        if lane is Lane.FAST:
             limit = min(limit, self._settings.fast_bundle)
+            timeout = self._settings.fast_timeout
         inputs, parts, record = "", {}, None
         for _ in range(_CONFLICTS):
-            with self._work.folder() as folder:
+            since = time.monotonic()
+            with self._room() as folder:
                 archive = folder / "bundle.tar"
                 with archive.open("xb") as file:
                     export = client.export(sid, file, limit=limit)
-                if not upload and self._dataset.unchanged(sid, export.manifest, export.inputs):
+                what: dict[str, Any] = {
+                    "session_id": sid,
+                    "manifest": export.manifest,
+                    "max_bytes": limit,
+                    "timeout": timeout,
+                }
+                if not upload and self._dataset.unchanged(sid, export.inputs):
+                    terms = sandbox.terms(archive, folder, **what)
+                    self._dataset.renewed(sid, export.manifest, export.inputs, terms, since=since)
                     return export.inputs
-                if record is None or inputs != export.inputs:
-                    outcome = sandbox.analyse(
-                        archive,
-                        folder,
-                        session_id=sid,
-                        manifest=export.manifest,
-                        max_bytes=limit,
-                        timeout=self._settings.fast_timeout if fast else self._settings.timeout,
-                        early=early,
-                    )
+                if record is not None and inputs == export.inputs:
+                    # The same evidence. Until when it may be kept is said by the newest manifest.
+                    terms = sandbox.terms(archive, folder, **what)
+                    record = replace(record, retain_until=terms.retain_until, origin=terms.origin)
+                else:
+                    outcome = sandbox.analyse(archive, folder, **what, early=early)
                     inputs, record = export.inputs, outcome.record
                     parts = outcome.read() if upload else {}
             if not upload:
-                self._dataset.measured(sid, [export.manifest], inputs, record)
+                self._dataset.measured(sid, [export.manifest], inputs, record, since=since)
                 return inputs
             try:
                 sealed = client.upload(sid, export.manifest, self._parts(sid, parts, record))
@@ -491,9 +549,23 @@ class Worker:
                 if error.status == 409:  # the bundle changed: export again
                     continue
                 raise
-            self._dataset.measured(sid, [export.manifest, sealed], inputs, record)
+            self._dataset.measured(sid, [export.manifest, sealed], inputs, record, since=since)
             return inputs
         raise Refused(409, "bundle-changed")
+
+    @contextlib.contextmanager
+    def _room(self) -> Iterator[Path]:
+        """A directory for one bundle. ``_NoRoom`` when it cannot be used for that, which is
+        nothing that the server or the bundle has done."""
+        try:
+            with self._work.folder() as folder:
+                yield folder
+        except (OSError, Unwritable) as error:  # the client's other errors are its own
+            raise _NoRoom(error.errno) from None
+        except Failed as error:
+            if error.reason == DISK:
+                raise _NoRoom(None) from None
+            raise
 
     def _parts(self, sid: str, parts: dict[str, bytes], record: Record) -> dict[str, bytes]:
         """The upload: everything at once, so that a report has all the layers or none."""
@@ -506,38 +578,66 @@ class Worker:
     # ── The statistics ──────────────────────────────────────────────────────────────────────────
 
     def _stats(self, client: AdminClient) -> None:
-        since, next_at, withdrawn, expired = time.monotonic(), 0.0, False, 0.0
+        """Uploads the statistics of the last complete window when there is a new one, and again
+        when a session that they count leaves."""
+        expired = next_at = float("-inf")
+        of: tuple[date, int] | None = None  # the window's last day, and the index it is of
+        wanted: set[str] = set()  # the documents that the server does not have yet
+        counted: set[str] = set()  # the sessions in those that it may have
         while not self._stop.wait(1.0):
             now = time.monotonic()
             if now - expired >= _EXPIRY:
                 expired = now
                 self._dataset.expire()
-            if not self._dataset.ready.is_set():
-                since = now
+            if not counted.isdisjoint(self._dataset.departed()):
+                wanted = set(FINGERPRINTS)
+            if not self._dataset.usable:
                 continue
             to = datetime.now(UTC).date() - timedelta(days=1)
-            days = self._dataset.withdrawn()
-            withdrawn |= any(to - timedelta(days=WINDOW_DAYS) < day <= to for day in days)
-            settled = self._dataset.waiting() == 0 or now - since >= _SETTLE
-            if now < next_at or not (withdrawn if self._stats_done == to else settled):
+            if of != (to, self._dataset.generation):
+                of, wanted = (to, self._dataset.generation), set(FINGERPRINTS)
+            if not wanted or now < next_at:
                 continue
-            withdrawn = False
-            next_at = now + _STATS_PAUSE
             if not self._gate.wait():
                 return
+            rows = self._dataset.rows()
+            window = {row.observation.session_id for row in rows if _within(row, to)}
+            counted |= window  # it is too late for the one that leaves from here
+            whole = wanted == set(FINGERPRINTS)
+            wanted = self._upload_statistics(client, rows, to, wanted)
+            if whole and not wanted:
+                counted = window
+            took = time.monotonic() - now
+            next_at = now + max(_STATS_PAUSE, 20 * took)
+
+    def _upload_statistics(
+        self, client: AdminClient, rows: Sequence[Row], to: date, wanted: set[str]
+    ) -> set[str]:
+        """Uploads the ``wanted`` ones of the statistics of the window that ends with ``to``.
+        Returns those that are to be tried again."""
+        documents = report_statistics(Population(rows, to), self._dataset.about)
+        left, sent = set(wanted), []
+        for fingerprint, document in zip(FINGERPRINTS, documents, strict=True):
+            if fingerprint not in wanted:
+                continue
             try:
-                for document in report_statistics(
-                    Population(self._dataset.rows(), to), self._dataset.about
-                ):
-                    client.put_stats(document)
+                client.put_stats(document)
             except Unavailable as error:
                 self._gate.failed(error)
-                withdrawn = True
-                continue
+                break
             except Refused as error:
-                self._was_refused("the statistics", error)
+                self._was_refused(f"the statistics of {fingerprint}", error)
+                if error.status in _LASTING:
+                    left.discard(fingerprint)
             else:
-                log.info("uploaded the statistics up to %s", to)
-            if self._dataset.ready.is_set():  # else the server lost its state meanwhile
-                self._stats_done = to
-            next_at = max(next_at, now + 20 * (time.monotonic() - now))
+                left.discard(fingerprint)
+                sent.append(fingerprint)
+        if sent:
+            log.info("uploaded the statistics of %s up to %s", ", ".join(sent), to)
+        return left
+
+
+def _within(row: Row, to: date) -> bool:
+    """Whether a session was observed in the window that ends with ``to``."""
+    day = row.observation.observed_at.astimezone(UTC).date()
+    return to - timedelta(days=WINDOW_DAYS) < day <= to

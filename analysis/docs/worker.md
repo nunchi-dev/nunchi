@@ -55,9 +55,9 @@ with the same `--state-dir` does not start.
 
 ## How it works
 
-- **The pending list** is long-polled with its cursor, so that a bundle is taken up as it is sealed: a
-  report usually has its analysis within half a second. An empty page starts the list over about once
-  a minute, and so does a server that was away.
+- **The pending list** is long-polled with its cursor, up to four times a second, so that a bundle is
+  taken up as it is sealed: a report usually has its analysis within a second. An empty page starts
+  the list over about once a minute, and so does a server that was away.
 - **A bundle without a payload waits for one.** Every visit begins with such a bundle, since the
   server seals one at `POST /session`. An analysis of it would be shown until the next one, beside
   the values of the payload that comes seconds later, and the page would take it for its own. So the
@@ -66,10 +66,17 @@ with the same `--state-dir` does not start.
   sessions, then those that were left alone and whose time is over; among each other, the one sealed
   last. A visitor waits 15 seconds at most, so in an overload the visits that nobody waits for any
   more are late instead of all of them, and a flood of visits that never send a payload holds up
-  none that does.
+  none that does. Contributed sessions that [the index](#the-dataset-index) does not know are
+  measured when no visitor waits, and one for every eight visits when there is no end to those.
 - **Two lanes.** The fast lane (`--jobs`) gives a bundle up after 6 seconds or 8 MiB and hands it to
   the slow lane, which takes one at a time, for up to `--timeout` and `--max-bundle-mib`. A session
   that was slow once stays there, whatever it adds.
+- **Large bundles.** Visitors decide how much they upload. With each export the worker tells the server
+  how much the lane takes, and the server refuses a larger bundle without reading it. One that is
+  too large for the slow lane is therefore never exported, nor analysed. The report of such a visit
+  has its `network` and `browser` layers, but `verdicts`, `adapters` and `uniqueness` stay what they
+  were before it grew so large: `null` as a rule, which its page gives up waiting for after 15
+  seconds. If it contributes, the dataset counts it for what it was then, too.
 - **Bounds.** The worker remembers 20,000 sessions that wait in a lane and 50,000 that it leaves
   alone. Past that it forgets the oldest, which the pending list names again. One that was left
   alone is not looked at again before its time, even so.
@@ -79,12 +86,16 @@ with the same `--state-dir` does not start.
 | ------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------- |
 | `404`                                                  | Lets the session go, in the index too.                                                                                |
 | `409` on an upload                                     | Exports the bundle again, up to three times at once. The analysis is done again only if the inputs changed.           |
-| `400`, `413`, `422` on an upload, a malformed bundle   | Leaves the bundle alone for six hours, or until new evidence changes its inputs.                                      |
+| A bundle that is malformed, or too large               | Leaves the bundle alone for six hours, or until new evidence changes its inputs.                                      |
+| `400`, `413`, `422` on an upload                       | The same.                                                                                                             |
 | A timeout, too much memory                             | Tries the slow lane; after that, leaves the bundle alone for 10 minutes, then 20, 40 and so on.                       |
 | `500`                                                  | Leaves the bundle alone for 10 minutes, then 20, 40 and so on.                                                        |
 | `429`, `502`, `503`, `504`, no connection              | Leaves the server alone for its `Retry-After`, or for a time that doubles up to ten seconds.                          |
 | The server goes away three times with the same bundle  | Leaves the bundle alone for 10 minutes: it may be what the server falls over.                                         |
 | `401`, `403`, `421`, any other refusal of a list       | Says so in the log and tries again every 30 seconds.                                                                  |
+| `400`, `413`, `422` on one of the statistics           | Does without it, until there are new ones. The others are sent.                                                       |
+| Any other refusal of one of the statistics             | Says so in the log and tries again a minute later. The others are sent.                                               |
+| The work directory takes no more (a full disk)         | Says so in the log and tries again every few seconds. It is neither the server's fault nor the bundle's.              |
 | `410` on the feed (or a cursor that is refused)        | Forgets the whole index and builds it anew from the feed's start.                                                     |
 
 ## Bundles are untrusted
@@ -101,23 +112,25 @@ Clients decide most of what a bundle holds.
   long. On Linux its address space is limited, too, and it is the first process that a container out
   of memory loses. A child never gets the token.
 - A bundle lies in a private directory while it is analysed. The directory of a worker that was
-  killed is removed by the next one.
+  killed, or could not remove it, is removed by the next one.
 - The logs name a session by its public id when its bundle cannot be analysed (and at level `debug`).
   They never hold the token, a value from a bundle or a visitor id; exceptions are logged by type and
   place, since a message may quote a value.
 
 ## The dataset index
 
-The index follows the [bundle feed](../../docs/specs/server-api.md#bundle-feed) and holds contributed
-sessions only. For each it keeps:
+The index follows the [bundle feed](../../docs/specs/server-api.md#bundle-feed), which it asks for five
+seconds after the last answer, and holds contributed sessions only. For each it keeps:
 
 - its session id and manifest digest, when it was observed and when its retention ends, its OS family,
   whether a payload covered the whole browser and whether it was automation;
 - a keyed digest of its first-party ids, whose key is drawn with the index;
 - 16-byte digests: the identifier layers, what each signal put into them, and the L1 hashes of the
-  signals. Signals that are about a visit or a visitor are left out: those that the registry calls
-  volatile (`stability: V`) and those of storage;
+  signals, but for [those of a visit](#signals-that-are-left-out);
 - whether each rule hit, passed or was skipped.
+
+The newest bundle of a session counts, and with it the retention and the origin in its manifest: a
+visitor who comes back and opts in changes nothing but those.
 
 It forgets:
 
@@ -125,9 +138,43 @@ It forgets:
 - a session whose retention ended five minutes ago, should the feed not say it;
 - everything, when the feed's cursor expired.
 
-The file is written with SQLite's `secure_delete`, so what is forgotten is overwritten. Nobody is
-compared with the index before the worker has read the feed to its end, so a session that left while
-the worker was down counts for nothing either.
+The file is written with SQLite's `secure_delete`, so what is forgotten is overwritten.
+
+After a start, nobody is compared with the index, and no statistics are uploaded, before it is whole:
+
+- the worker has read the feed to its end, so a session that left while it was down counts for
+  nothing;
+- every contributed session that the feed had named by then was measured, or could not be. Figures of a
+  part of the dataset would be wrong, and those of the day would stay so. What is contributed later
+  does not hold this up. Of the sessions that are handed to the slow lane, the index waits for 20.
+
+With `--state-dir`, that takes seconds. Without it, or after an update that changes what is kept of a
+session, each contributed bundle is analysed again: several in a second, with two jobs.
+
+### Signals that are left out
+
+The index leaves out the signals that are about a visit or a visitor instead of a browser. They would
+make browsers look unique that are not:
+
+- those that the registry calls volatile (`stability: V`), and those of storage;
+- those in `PER_VISIT` (`worker/result.py`). The registry has them as stable, but part of their values
+  is another one at each visit by its nature, and the normalizers of the latest suite leave it in:
+
+| Signal          | What changes with each visit                                                                    |
+| --------------- | ----------------------------------------------------------------------------------------------- |
+| `engine.timers` | The time at which the page began to load, the offset of its clock, how long its frames took.    |
+| `env.storage`   | The bytes that the site has stored in the browser (`usage`, and Chromium's `quota` with it).    |
+| `media.sdp`     | The id, the credentials and the key that the browser makes up for each offer of a connection.   |
+
+They were found by visiting the capture server with Playwright's Chromium, Firefox and WebKit, 16 times
+each: in fresh contexts, and in one profile that came back. The L1 hash of every signal that was there
+was compared. What else differed is of the browser, or comes back, and is recorded:
+
+- Firefox changes the images of `render.canvas2d` and `render.webgl-image`, and with them its `browserFP`,
+  for each private session and each restart. That is how it protects itself from fingerprinting.
+- The order in which a browser lists its features (`env.api-surface` of Firefox, `render.webgpu` of
+  Chromium) and fonts that load late (`render.fonts` of Firefox) vary between a few forms. They
+  make a browser look rarer than it is, until a suite has normalizers for them.
 
 ### Uniqueness
 
@@ -138,7 +185,8 @@ It is `null`
 - when fewer than ten other browser instances are there to compare with: the report is public, and
   against fewer, the figures would tell the visitor what the others are;
 - when the session has no `full` payload, or no browser fingerprint;
-- while the worker has not read the feed to its end, after a start (it waits three seconds for that).
+- while the index is not whole, after a start (the worker waits three seconds for the feed). A session
+  that was analysed meanwhile keeps its `null` until it has new evidence.
 
 Sessions whose `bot` verdict is `detected` count as automation, so no visitor is compared with them.
 The figures are computed when a session is analysed; they do not follow the dataset afterwards.
@@ -147,8 +195,8 @@ The figures are computed when a session is analysed; they do not follow the data
 
 When a UTC day is over, and after each start, the worker uploads the statistics of the 30 days that end
 with the last complete day, for each identifier layer, with the k-anonymity threshold of ten
-([demo API](../../docs/specs/demo-api.md#get-v1stats)). When a session leaves before its retention ends,
-they are computed and uploaded again, within about a minute.
+([demo API](../../docs/specs/demo-api.md#get-v1stats)). When a session that they count leaves before its
+retention ends, they are computed and uploaded again, within about a minute.
 
 - `topValues[].label` is the first 12 hex digits of the value's L1 hash (`stats-label-v1`): the index
   holds no raw value for a readable label.
@@ -159,8 +207,13 @@ they are computed and uploaded again, within about a minute.
 ## What it does not do
 
 - It does not check the signature of a bundle (see above).
-- It cannot tell a visitor from somebody who sends many payloads that each take seconds to analyse:
-  they share the `--jobs`. The server's rate limits bound how many one network can send.
+- It cannot tell a visitor from somebody who sends a flood: they share the `--jobs`, and ordinary
+  payloads suffice. One takes a job about 0.2 seconds, and one network may open 600 sessions a minute,
+  which is all that two jobs can do. From there on, the session sealed last goes first, so some of the
+  other visitors, a tenth to a third of them in experiments, get no analysis while their page waits
+  for it. They get it later, and nothing is lost. More `--jobs` help, if there are processors for
+  them: with four, hardly anyone was passed over. The server's limit of 1 GiB an hour for a network
+  ends such a flood after some minutes.
 - Statistics of earlier windows, which the server goes on keeping, still count a session that left
   after they were computed. They hold aggregates of at least ten browsers only, and the sessions they
   were computed from are gone, so they cannot be computed again.

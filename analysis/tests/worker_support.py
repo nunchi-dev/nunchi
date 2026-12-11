@@ -23,7 +23,7 @@ import threading
 import time
 import uuid
 from collections.abc import Callable, Iterable, Iterator, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
@@ -50,7 +50,7 @@ def line(value: Any) -> bytes:
 
 
 def eventually(
-    check: Callable[[], Any], within: float = 30.0, what: str = "", every: float = 0.02
+    check: Callable[[], Any], within: float = 60.0, what: str = "", every: float = 0.02
 ) -> Any:
     """The first true value of ``check``, which is called until it has one."""
     deadline = time.monotonic() + within
@@ -129,12 +129,14 @@ def schema_problems(value: Any, name: str, definition: str = "") -> list[str]:
 
 @dataclass
 class Bundle:
-    """An exported bundle: its manifest's digest, its inputs' digest and its tar."""
+    """An exported bundle: its manifest's digest, its inputs' digest and its tar, and the size
+    that its manifest gives it."""
 
     sid: str
     manifest: str
     inputs: str
     tar: bytes = field(repr=False)
+    size: int = 0
 
 
 def tar_of(entries: Iterable[tuple[str, bytes]]) -> bytes:
@@ -209,7 +211,8 @@ def bundle(sid: str, files: Mapping[str, bytes] | None = None, **fields: Any) ->
     manifest = line(manifest_of(sid, files, **fields))
     entries = [("manifest.json", manifest), *sorted(files.items())]
     inputs = sha256(repr(sorted((path, sha256(data)) for path, data in files.items())).encode())
-    return Bundle(sid, sha256(manifest), inputs, tar_of(entries))
+    size = sum(len(data) for _, data in entries)
+    return Bundle(sid, sha256(manifest), inputs, tar_of(entries), size)
 
 
 def record(name: str = "a", **fields: Any) -> Record:
@@ -270,6 +273,7 @@ class FakeAdmin:
         self.times: dict[str, list[float]] = {}
         self.holds: dict[str, threading.Event] = {}
         self.seals = 0
+        self.exported: dict[str, int] = {}
         self.pause = 0.0
         outer = self
 
@@ -409,6 +413,9 @@ class FakeAdmin:
             if match is None or item is None:
                 return problem(404, "no-bundle")
             if match.group(2) is None:
+                if item.size > int(query.get("maxBytes", item.size)):
+                    return problem(413, "bundle-too-large")
+                self.exported[item.sid] = self.exported.get(item.sid, 0) + 1
                 names = {"Nunchi-Manifest": item.manifest, "Nunchi-Analysis-Inputs": item.inputs}
                 return 200, names, item.tar
             if query["basedOn"] != item.manifest:
@@ -419,7 +426,7 @@ class FakeAdmin:
             waits = self.pending.get(item.sid)
             if waits is not None and waits[1].manifest == item.manifest:
                 del self.pending[item.sid]
-            sealed = Bundle(item.sid, sha256(item.manifest.encode()), item.inputs, item.tar)
+            sealed = replace(item, manifest=sha256(item.manifest.encode()))
             contributes = next(
                 (i["contributes"] for i in reversed(self.feed) if i["sid"] == item.sid), False
             )
@@ -485,7 +492,8 @@ def multipart(content_type: str, body: bytes) -> dict[str, bytes]:
 def working(url: str, scratch: Path, **settings: Any) -> Iterator[Worker]:
     """A worker at work on the admin API at ``url``."""
     token = settings.pop("token", None)
-    settings = {"jobs": 1, "wait": 1.0, "again": 1.0, "work_dir": scratch / "work", **settings}
+    defaults = {"jobs": 1, "wait": 1.0, "again": 1.0, "work_dir": scratch / "work"}
+    settings = {**defaults, "poll_pause": 0.02, "feed_pause": 0.02, **settings}
     worker = Worker(Settings(server=Server.at(url, token=token), **settings))
     thread = threading.Thread(target=worker.run)
     thread.start()

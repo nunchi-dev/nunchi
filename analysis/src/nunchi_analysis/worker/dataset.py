@@ -9,9 +9,12 @@ browser are told to be that, and nothing more.
 A session that is withdrawn or deleted is forgotten with the feed item that says so, its row
 overwritten (``secure_delete``). One whose retention ended is forgotten by the clock, should the
 feed not say it. When the feed's cursor expires, the whole index is forgotten and built anew from
-the feed's start, so nothing stays that the server does not know any more. Nobody is compared
-with the index before the worker has read the feed to its end, so what was withdrawn while it
-was down counts for nothing either.
+the feed's start, so nothing stays that the server does not know any more.
+
+The index says nothing of anybody before it is ``usable``. The worker has then read the feed to
+its end, so what was withdrawn while it was down counts for nothing; and every contributed
+session that the feed had named by then was measured, or given up on, so that no figure is of a
+part of the dataset.
 
 With a state directory the index is an SQLite file, so that a restart does not analyse every
 contributed bundle again. Without one it lives in memory.
@@ -21,6 +24,7 @@ from __future__ import annotations
 
 import contextlib
 import hashlib
+import heapq
 import hmac
 import json
 import logging
@@ -30,7 +34,7 @@ import sqlite3
 import threading
 import time
 from collections.abc import Iterable, Iterator, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any, Final
@@ -40,6 +44,7 @@ from nunchi_analysis.worker.backlog import Lane
 from nunchi_analysis.worker.client import ConfigError, FeedItem
 from nunchi_analysis.worker.population import LAYOUT, Population, Row, packed
 from nunchi_analysis.worker.result import Record, parse_time
+from nunchi_analysis.worker.sandbox import Terms
 
 __all__ = ["ORIGINS", "Dataset"]
 
@@ -55,6 +60,11 @@ _GRACE: Final = 10.0
 pending list, too, and its analysis gives the same record."""
 _RETRY: Final = 600.0
 _ATTEMPTS: Final = 4
+_STRIKES: Final = 3
+"""How often a session may take the server down with it before that counts as an attempt."""
+_SLOW_AWAITED: Final = 20
+"""Contributed sessions that the fast lane gives up, and that the index waits for all the same: the
+slow lane may need a minute for each, and anyone may contribute any number of them."""
 _STALE_MAX: Final = 60.0
 _CURSOR_PAUSE: Final = 60.0
 
@@ -69,13 +79,17 @@ CREATE TABLE IF NOT EXISTS session (
 
 @dataclass(slots=True)
 class _Session:
-    """A contributed session. ``same`` are the manifests of the evidence that ``row`` is of."""
+    """A contributed session: ``manifest`` is the newest that is known of it, and ``row`` what
+    was measured, of the evidence with the digest ``inputs``, which the bundles with the manifests
+    ``same`` hold. ``known`` is when the newest of this came to be known: a bundle exported later
+    is as new."""
 
     manifest: str
     inputs: str | None = None
     row: Row | None = None
     retain: float | None = None
     same: frozenset[str] = frozenset()
+    known: float = 0.0
 
 
 @dataclass(slots=True)
@@ -84,6 +98,7 @@ class _Due:
 
     at: float
     attempts: int = 0
+    strikes: int = 0
     lane: Lane = field(default=Lane.FAST)
 
 
@@ -104,17 +119,24 @@ class Dataset:
             raise ConfigError("the dataset needs a label")
         self.about = {"label": label, "origin": origin}
         self.ready = threading.Event()
-        """Set once the feed was read to its end."""
+        """Set while the index holds all that the feed said (``caught_up``)."""
+        self.generation = 0
+        """Counts how often the index was begun anew."""
         self._max = max_sessions
         self._lock = threading.RLock()
         self._sessions: dict[str, _Session] = {}
         self._due: dict[str, _Due] = {}
+        self._queues: dict[Lane, list[tuple[float, str]]] = {lane: [] for lane in Lane}
+        # Heaps of when who is due. An entry that is not as ``_due`` has it is out of date.
+        self._awaited: set[str] | None = None
+        # The sessions that must be measured before the index is whole: not known at first.
+        self._slow = 0  # how many of them the fast lane gave up
         self._cursor = ""
         self._key = b""
         self._population: tuple[int, date, float, Population] | None = None
         self._version = 0  # of what is measured
         self._cost = 0.0  # seconds to build a population
-        self._withdrawn: set[date] = set()
+        self._departed: set[str] = set()
         self._written = float("-inf")  # when the cursor was
         self._full = False
         self._db = self._open(directory)
@@ -185,12 +207,13 @@ class Dataset:
         for sid, manifest, inputs, stale, retain, observed, *rest in self._db.execute(
             "SELECT * FROM session"
         ):
-            session = self._sessions[sid] = _Session(manifest, inputs, retain=retain)
+            session = _Session(manifest, inputs, retain=retain, known=now)
+            self._sessions[sid] = session
             if observed is not None:
                 session.row = _row(sid, observed, *rest)
                 session.same = frozenset() if stale else frozenset({manifest})
             if stale:
-                self._due[sid] = _Due(now)
+                self._expect(sid, _Due(now))
 
     def _start(self, about: str) -> None:
         """Begins an empty index, with a key of its own."""
@@ -204,6 +227,11 @@ class Dataset:
         self._cursor = ""
         self._sessions.clear()
         self._due.clear()
+        for queue in self._queues.values():
+            queue.clear()
+        self._awaited, self._slow = None, 0
+        self._departed.clear()
+        self.generation += 1
         self._forgot()
 
     def close(self) -> None:
@@ -240,6 +268,29 @@ class Dataset:
                 self._db.execute("INSERT OR REPLACE INTO meta VALUES ('cursor', ?)", (cursor,))
             self._written = time.monotonic()
 
+    def caught_up(self) -> None:
+        """The feed was read to its end. The first time, this says which contributed sessions the
+        index waits for: those that come later are no part of what it lacks."""
+        with self._lock:
+            if self._awaited is None:
+                self._awaited = {sid for sid, due in self._due.items() if not due.attempts}
+                if self._awaited:
+                    log.info("contributed sessions to measure first: %d", len(self._awaited))
+            self.ready.set()
+
+    @property
+    def usable(self) -> bool:
+        """Whether the index holds the whole dataset, so that its figures are right."""
+        with self._lock:
+            return self.ready.is_set() and self._awaited is not None and not self._awaited
+
+    def _await_no_more(self, sid: str) -> None:
+        """The session was measured, is gone, or cannot be measured."""
+        if self._awaited and sid in self._awaited:
+            self._awaited.remove(sid)
+            if not self._awaited:
+                log.info("the dataset index is whole")
+
     def reset(self) -> None:
         """The server does not know the cursor: forgets everything."""
         with self._lock:
@@ -259,8 +310,11 @@ class Dataset:
             if not session.manifest and manifest is None:  # no evidence yet
                 self._save(sid, session)
             return
-        session.manifest, session.same = manifest, frozenset()
-        self._due[sid] = _Due(time.monotonic() + _GRACE)
+        now = time.monotonic()
+        session.manifest, session.same, session.known = manifest, frozenset(), now
+        due = self._due.get(sid)
+        # Whoever is sealed again and again is measured all the same.
+        self._expect(sid, _Due(now + _GRACE if due is None else min(due.at, now + _GRACE)))
         self._save(sid, session)
 
     def forget(self, sid: str) -> None:
@@ -273,14 +327,14 @@ class Dataset:
     def _forget(self, sid: str) -> None:
         session = self._sessions.pop(sid, None)
         self._due.pop(sid, None)
+        self._await_no_more(sid)
         self._db.execute("DELETE FROM session WHERE sid = ?", (sid,))
         if session is None:
             return
         self._full = False
         if session.row is not None:
-            at = session.row.observation.observed_at.astimezone(UTC).date()
             if session.retain is None or time.time() < session.retain:
-                self._withdrawn.add(at)
+                self._departed.add(sid)
             self._forgot()
 
     def _forgot(self) -> None:
@@ -297,78 +351,120 @@ class Dataset:
             for sid in old:
                 self.forget(sid)
 
-    def withdrawn(self) -> set[date]:
-        """The days of the sessions that were withdrawn, or deleted before their time, since
-        this was last asked."""
+    def departed(self) -> set[str]:
+        """The sessions that were withdrawn, or deleted before their time, since this was last
+        asked, of those that were measured."""
         with self._lock:
-            days, self._withdrawn = self._withdrawn, set()
-            return days
+            gone, self._departed = self._departed, set()
+            return gone
 
     # ── Measuring ───────────────────────────────────────────────────────────────────────────────
 
+    def _expect(self, sid: str, due: _Due) -> None:
+        """The session is to be measured when it is due."""
+        self._due[sid] = due
+        heapq.heappush(self._queues[due.lane], (due.at, sid))
+
     def take_due(self, lane: Lane) -> str | None:
-        """A contributed session that is to be measured now, for ``measured``, ``unchanged``,
-        ``unmeasured`` or ``forget``. It is given to nobody else for a while."""
-        now = time.monotonic()
+        """A contributed session that is to be measured now, for ``measured``, ``renewed``,
+        ``unmeasured``, ``postpone`` or ``forget``. It is given to nobody else for a while."""
+        now, queue = time.monotonic(), self._queues[lane]
         with self._lock:
-            found = [(due.at, sid) for sid, due in self._due.items() if due.lane is lane]
-            if not found or min(found)[0] > now:
-                return None
-            sid = min(found)[1]
-            self._due[sid].at = now + _RETRY
-            return sid
+            while queue:
+                at, sid = queue[0]
+                due = self._due.get(sid)
+                if due is not None and due.lane is lane and due.at == at:
+                    if at > now:
+                        return None
+                    heapq.heappop(queue)
+                    self._expect(sid, replace(due, at=now + _RETRY))
+                    return sid
+                heapq.heappop(queue)  # out of date
+            return None
 
     def waiting(self) -> int:
-        """The contributed sessions that were not measured yet, nor tried."""
+        """The contributed sessions that are to be measured."""
         with self._lock:
-            return sum(1 for due in self._due.values() if due.attempts == 0)
+            return len(self._due)
 
-    def unmeasured(self, sid: str, *, lane: Lane | None = None) -> None:
-        """The session could not be measured: in another ``lane`` at once, else later."""
+    def unmeasured(self, sid: str, *, lane: Lane | None = None, lasting: bool = False) -> None:
+        """The session could not be measured: in another ``lane`` at once, or later, or, when
+        that is ``lasting``, not before it is sealed again."""
+        now = time.monotonic()
         with self._lock:
             due = self._due.get(sid)
             if due is None:
                 return
             if lane is not None:
-                due.lane, due.at = lane, time.monotonic()
+                self._expect(sid, replace(due, lane=lane, at=now))
+                if self._awaited and sid in self._awaited:
+                    self._slow += 1
+                    if self._slow > _SLOW_AWAITED:
+                        self._await_no_more(sid)
                 return
-            due.attempts += 1
-            due.at = time.monotonic() + _RETRY * 2**due.attempts
-            if due.attempts >= _ATTEMPTS:  # until it is sealed again
+            self._await_no_more(sid)
+            attempts = due.attempts + 1
+            if lasting or attempts >= _ATTEMPTS:
                 del self._due[sid]
+                return
+            self._expect(sid, replace(due, attempts=attempts, at=now + _RETRY * 2**attempts))
 
-    def postpone(self, sid: str, delay: float) -> None:
-        """The server was not there: the session is to be measured later."""
+    def postpone(self, sid: str, delay: float, *, strike: bool = False) -> None:
+        """Nothing is known of the session: it is to be measured later. The ``_STRIKES``-th
+        ``strike`` counts as an attempt."""
         with self._lock:
-            if sid in self._due:
-                self._due[sid].at = time.monotonic() + delay
+            due = self._due.get(sid)
+            if due is None:
+                return
+            strikes = due.strikes + strike
+            if strikes >= _STRIKES:
+                self.unmeasured(sid)
+            else:
+                self._expect(sid, replace(due, strikes=strikes, at=time.monotonic() + delay))
 
-    def unchanged(self, sid: str, manifest: str, inputs: str) -> bool:
-        """Whether the bundle with this manifest holds the evidence that was measured already."""
+    def unchanged(self, sid: str, inputs: str) -> bool:
+        """Whether the evidence with the digest ``inputs`` is what was measured of the session."""
+        with self._lock:
+            session = self._sessions.get(sid)
+            return session is not None and session.row is not None and session.inputs == inputs
+
+    def renewed(
+        self, sid: str, manifest: str, inputs: str, terms: Terms, *, since: float | None = None
+    ) -> None:
+        """The session's bundle has another manifest, which says ``terms``, but holds the evidence
+        that was measured (``unchanged``). Its export began at the time ``since``."""
         with self._lock:
             session = self._sessions.get(sid)
             if session is None or session.row is None or session.inputs != inputs:
-                return False
-            with self._transaction():
-                self._settle(sid, session, {manifest})
-            return True
+                return
+            self._await_no_more(sid)
+            if self._newest(session, [manifest], since):
+                self._take(sid, session, [manifest], terms.origin, terms.retain_until)
 
-    def measured(self, sid: str, manifests: Iterable[str], inputs: str, record: Record) -> None:
+    def measured(
+        self,
+        sid: str,
+        manifests: Iterable[str],
+        inputs: str,
+        record: Record,
+        *,
+        since: float | None = None,
+    ) -> None:
         """The session's record, of the evidence with the digest ``inputs``, which the bundles
-        with ``manifests`` hold, the latest last. It is kept if the session contributes."""
+        with ``manifests`` hold, the latest last. Their export began at the time ``since``. The
+        record is kept if the session contributes, unless there is one of a newer bundle."""
         with self._lock:
             session = self._sessions.get(sid)
             if session is None:
                 return
-            if ORIGINS[self.about["origin"]] != record.origin:
-                self._due.pop(sid, None)
+            self._await_no_more(sid)
+            manifests = list(manifests)
+            newest = self._newest(session, manifests, since)
+            if not newest and session.row is not None:
                 return
             values, rules = packed(record)
             observed = parse_time(record.observed_at)
             session.inputs = inputs
-            session.retain = (
-                parse_time(record.retain_until).timestamp() if record.retain_until else None
-            )
             ids = [self._blinded(stored_id) for stored_id in record.stored_ids]
             session.row = _row(
                 sid,
@@ -381,17 +477,39 @@ class Dataset:
                 rules,
             )
             self._version += 1
-            with self._transaction():
-                self._settle(sid, session, manifests)
+            self._take(
+                sid, session, manifests if newest else [], record.origin, record.retain_until
+            )
 
-    def _settle(self, sid: str, session: _Session, manifests: Iterable[str]) -> None:
-        """The session's row is of the evidence that these manifests hold."""
-        manifests = list(manifests)
+    def _newest(self, session: _Session, manifests: Sequence[str], since: float | None) -> bool:
+        """Whether a bundle that was exported ``since`` then, and has one of these manifests, is
+        as new as all that is known of the session: the feed named it last, or it was exported
+        after the feed named, and the worker measured, whatever else there is."""
         if not session.manifest or session.manifest in manifests:
-            session.manifest = manifests[-1]
-            session.same = frozenset(manifests)
+            return True
+        return since is not None and since >= session.known
+
+    def _take(
+        self,
+        sid: str,
+        session: _Session,
+        manifests: Sequence[str],
+        origin: str | None,
+        retain_until: str | None,
+    ) -> None:
+        """The session's row is of the evidence that the bundles with these manifests hold, which
+        are the newest; with none, there is a newer one, and the session stays due."""
+        session.retain = parse_time(retain_until).timestamp() if retain_until else None
+        if manifests:
+            session.manifest, session.same = manifests[-1], frozenset(manifests)
+            session.known = time.monotonic()
             self._due.pop(sid, None)
-        self._save(sid, session)  # else it was sealed again meanwhile, and stays due
+        if ORIGINS[self.about["origin"]] != origin:  # it is no part of this dataset
+            session.row = None
+            self._due.pop(sid, None)
+            self._forgot()
+        with self._transaction():
+            self._save(sid, session)
 
     def _save(self, sid: str, session: _Session) -> None:
         values: list[Any] = [sid, session.manifest, session.inputs, sid in self._due]
@@ -437,8 +555,11 @@ class Dataset:
         self, session_id: str, record: Record, *, wait: float = 0.0
     ) -> dict[str, Any] | None:
         """The visitor report's ``uniqueness`` of a session, or ``None`` when the dataset says
-        nothing of it (``Population.compare``). Waits up to ``wait`` seconds for the feed."""
-        if not self.ready.wait(wait) or ORIGINS[self.about["origin"]] != record.origin:
+        nothing of it (``Population.compare``), or is not whole. Waits up to ``wait`` seconds for
+        the feed."""
+        if not self.ready.wait(wait) or not self.usable:
+            return None
+        if ORIGINS[self.about["origin"]] != record.origin:
             return None
         with self._lock:
             found = self._counted(datetime.now(UTC).date()).compare(

@@ -24,6 +24,7 @@ from nunchi_analysis.worker.client import ConfigError, FeedItem
 from nunchi_analysis.worker.dataset import Dataset
 from nunchi_analysis.worker.population import MIN_COUNT, Population, Row, packed
 from nunchi_analysis.worker.result import RECORDED_SIGNALS, Record
+from nunchi_analysis.worker.sandbox import Terms
 from nunchi_analysis.worker.stats import report_statistics
 
 NOW = datetime.now(UTC)
@@ -62,7 +63,7 @@ def _no_waiting_for_the_disk(monkeypatch: pytest.MonkeyPatch) -> None:
 @pytest.fixture
 def dataset() -> Iterator[Dataset]:
     one = Dataset()
-    one.ready.set()
+    one.caught_up()
     yield one
     one.close()
 
@@ -186,8 +187,9 @@ def test_a_session_that_was_sealed_again_is_measured_again(
     assert sessions(dataset) == {"s_1"}  # it counts for what it was meanwhile
     clock[0] += 11
     assert dataset.take_due(Lane.FAST) == "s_1"
-    assert not dataset.unchanged("s_1", "m3", "i3")
-    assert dataset.unchanged("s_1", "m3", "i1")  # the same evidence: nothing to do
+    assert not dataset.unchanged("s_1", "i3")
+    assert dataset.unchanged("s_1", "i1")  # the same evidence: nothing to do
+    dataset.renewed("s_1", "m3", "i1", Terms(None, "visitor"))
     clock[0] += 1000
     assert dataset.take_due(Lane.FAST) is None
 
@@ -224,6 +226,181 @@ def test_a_session_that_cannot_be_measured_is_left_alone(
     assert dataset.take_due(Lane.SLOW) is None
     clock[0] += 2
     assert dataset.take_due(Lane.SLOW) == "s_1"
+
+
+def test_whoever_is_sealed_again_and_again_is_measured_all_the_same(
+    dataset: Dataset, clock: list[float]
+) -> None:
+    taken = None
+    for number in range(4):
+        dataset.apply([item("s_1", manifest=f"m{number}")], "c")
+        taken = taken or dataset.take_due(Lane.FAST)
+        clock[0] += 4
+    assert taken == "s_1"
+
+
+def test_a_measurement_of_an_older_bundle_replaces_no_newer_one(
+    dataset: Dataset, clock: list[float]
+) -> None:
+    dataset.apply([item("s_1", manifest="m1")], "c1")
+    clock[0] += 11
+    assert dataset.take_due(Lane.FAST) == "s_1"
+    began = clock[0]  # a job measures m1, and takes long
+    clock[0] += 1
+    dataset.apply([item("s_1", manifest="m2")], "c2")
+    clock[0] += 1
+    dataset.measured("s_1", ["m2", "m3"], "i2", recent("b", full=True), since=clock[0])
+    clock[0] += 1
+    dataset.measured("s_1", ["m1"], "i1", recent("a", full=False), since=began)
+    assert [row.observation.full for row in dataset.rows()] == [True]
+    assert not dataset.waiting() and dataset.unchanged("s_1", "i2")
+
+
+def test_a_bundle_that_was_exported_later_is_newer(dataset: Dataset, clock: list[float]) -> None:
+    """Also when the feed has not named it yet."""
+    contributed(dataset, "s_1", recent("a", full=False))
+    clock[0] += 1
+    dataset.measured("s_1", ["m2", "m3"], "i2", recent("b", full=True), since=clock[0])
+    assert [row.observation.full for row in dataset.rows()] == [True]
+    dataset.apply([item("s_1", manifest="m2"), item("s_1", manifest="m3")], "c")
+    assert not dataset.waiting()
+
+
+def test_the_retention_and_the_origin_are_those_of_the_newest_bundle(
+    dataset: Dataset, clock: list[float]
+) -> None:
+    hour, month = (NOW + timedelta(hours=1)).isoformat(), (NOW + timedelta(days=30)).isoformat()
+
+    def retain() -> float | None:
+        session = dataset._sessions["s_1"]
+        ((kept,),) = dataset._db.execute("SELECT retain FROM session")
+        assert kept == session.retain
+        return kept
+
+    contributed(dataset, "s_1", recent(retain_until=hour))
+    assert retain() == datetime.fromisoformat(hour).timestamp()
+    began = clock[0]
+    clock[0] += 1
+    dataset.apply([item("s_1", manifest="m2")], "c")  # the visitor opts in: the same evidence
+    clock[0] += 11
+    assert dataset.take_due(Lane.FAST) == "s_1" and dataset.unchanged("s_1", "i1")
+    dataset.renewed("s_1", "m2", "i1", Terms(month, "visitor"), since=clock[0])
+    assert retain() == datetime.fromisoformat(month).timestamp() and not dataset.waiting()
+    dataset.renewed("s_1", "m1", "i1", Terms(hour, "visitor"), since=began)  # it is older
+    dataset.renewed("s_1", "m4", "i9", Terms(hour, "visitor"), since=clock[0])  # other evidence
+    dataset.renewed("s_2", "m1", "i1", Terms(hour, "visitor"), since=clock[0])  # somebody else
+    assert retain() == datetime.fromisoformat(month).timestamp()
+    dataset.apply([item("s_1", manifest="m5")], "c")
+    dataset.renewed("s_1", "m5", "i1", Terms(month, "lab"), since=clock[0])
+    assert not dataset.rows() and not dataset.waiting()
+
+
+def test_who_is_due_first_is_measured_first(dataset: Dataset, clock: list[float]) -> None:
+    rng, taken = random.Random(3), 0
+    for step in range(3000):
+        sid = f"s_{rng.randrange(12)}"
+        match rng.randrange(8):
+            case 0:
+                dataset.apply([item(sid, manifest=f"m{step}")], "c")
+            case 1:
+                dataset.apply([item(sid, "deleted", None, False)], "c")
+            case 2:
+                dataset.unmeasured(sid, lane=rng.choice([None, *Lane]))
+            case 3:
+                dataset.postpone(sid, rng.randrange(60), strike=rng.random() < 0.2)
+            case 4:
+                clock[0] += rng.choice([0.5, 3, 11, 700])
+            case _:
+                lane = rng.choice(list(Lane))
+                due = [(d.at, s) for s, d in dataset._due.items() if d.lane is lane]
+                expected = min(due) if due and min(due)[0] <= clock[0] else None
+                found = dataset.take_due(lane)
+                assert found == (expected and expected[1])
+                taken += found is not None
+    assert taken > 200
+
+
+# ── When it is whole ────────────────────────────────────────────────────────────────────────────
+
+
+ENDS = {
+    "measured": lambda d: d.measured("s_1", ["m1"], "i1", recent()),
+    "measured as it was": lambda d: d.measured("s_1", ["m0"], "i1", recent()),
+    "of another origin": lambda d: d.measured("s_1", ["m1"], "i1", recent(origin="lab")),
+    "not measured": lambda d: d.unmeasured("s_1"),
+    "never to be": lambda d: d.unmeasured("s_1", lasting=True),
+    "deleted": lambda d: d.apply([item("s_1", "deleted", None, False)], "c"),
+    "not there": lambda d: d.forget("s_1"),
+    "too much for the server": lambda d: [d.postpone("s_1", 1, strike=True) for _ in range(3)],
+}
+
+
+@pytest.mark.parametrize("end", list(ENDS))
+def test_the_index_is_of_use_once_every_session_was_measured(
+    dataset: Dataset, clock: list[float], end: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Or given up on: none may hold it up for ever (analysis-worker-dataset-2, -flow-3)."""
+    caplog.set_level(logging.INFO)
+    dataset.reset()
+    filled(dataset, 12)
+    dataset.apply([item("s_1"), item("s_2")], "c")
+    dataset.measured("s_2", ["m1"], "i1", recent())
+    assert not dataset.usable
+    dataset.caught_up()
+    assert dataset.ready.is_set() and not dataset.usable
+    assert "contributed sessions to measure first: 1" in caplog.text
+    assert dataset.uniqueness("s_visitor", recent()) is None
+    dataset.unmeasured("s_1", lane=Lane.SLOW)  # it is still to come
+    dataset.postpone("s_1", 30)
+    dataset.postpone("s_1", 30, strike=True)
+    dataset.apply([item("s_1", manifest="m1")], "c")
+    dataset.apply([item("s_later")], "c")  # it is no part of what is waited for
+    dataset.caught_up()
+    assert not dataset.usable
+    ENDS[end](dataset)
+    assert dataset.usable and "the dataset index is whole" in caplog.text
+    assert dataset.uniqueness("s_visitor", recent()) is not None
+    dataset.ready.clear()  # the server is away
+    assert not dataset.usable
+    dataset.apply([item("s_even_later")], "c")
+    dataset.caught_up()
+    assert dataset.usable
+    dataset.reset()
+    assert not dataset.usable
+
+
+def test_an_index_that_was_kept_lacks_what_was_sealed_meanwhile(tmp_path: Path) -> None:
+    first = Dataset(tmp_path)
+    contributed(first, "s_1")
+    contributed(first, "s_2")
+    first.close()
+    second = Dataset(tmp_path)
+    second.apply([item("s_2", manifest="m2")], "c")
+    second.caught_up()
+    assert not second.usable
+    second.measured("s_2", ["m2"], "i2", recent())
+    assert second.usable
+    second.close()
+
+
+def test_slow_sessions_do_not_hold_up_the_index_for_hours(
+    dataset: Dataset, clock: list[float]
+) -> None:
+    """Anyone may contribute any number of them, and the slow lane takes one at a time."""
+    dataset.reset()
+    names = [f"s_{number:02}" for number in range(50)]
+    dataset.apply([item(sid) for sid in names], "c")
+    dataset.caught_up()
+    for sid in names:
+        dataset.unmeasured(sid, lane=Lane.SLOW)
+    clock[0] += 1
+    measured = 0
+    while not dataset.usable:
+        sid = dataset.take_due(Lane.SLOW)
+        assert sid is not None
+        dataset.measured(sid, ["m1"], "i1", recent())
+        measured += 1
+    assert measured == 20 and dataset.waiting() == 30
 
 
 # ── Forgetting for real ─────────────────────────────────────────────────────────────────────────
@@ -288,7 +465,7 @@ def test_a_session_is_forgotten_when_its_retention_ends(dataset: Dataset) -> Non
     contributed(dataset, "s_open", recent())
     dataset.expire()
     assert sessions(dataset) == {"s_new", "s_open"}
-    assert not dataset.withdrawn()
+    assert not dataset.departed()
 
 
 def test_withdrawals_are_told_from_the_end_of_the_retention(dataset: Dataset) -> None:
@@ -297,9 +474,10 @@ def test_withdrawals_are_told_from_the_end_of_the_retention(dataset: Dataset) ->
     contributed(dataset, "s_1", recent(days=3, retain_until=ends))
     contributed(dataset, "s_2", recent(days=5, retain_until=ends))
     contributed(dataset, "s_3", recent(days=30, retain_until=over))
-    dataset.apply([item(f"s_{n}", "deleted", None, False) for n in (1, 2, 3)], "c")
-    assert dataset.withdrawn() == {TODAY - timedelta(days=3), TODAY - timedelta(days=5)}
-    assert not dataset.withdrawn()
+    dataset.apply([item("s_4")], "c")  # it was not measured: it counted for nothing
+    dataset.apply([item(f"s_{n}", "deleted", None, False) for n in (1, 2, 3, 4)], "c")
+    assert dataset.departed() == {"s_1", "s_2"}
+    assert not dataset.departed()
 
 
 @pytest.mark.parametrize("what", ["other layout", "damaged", "not a database"])
@@ -348,15 +526,18 @@ def filled(dataset: Dataset, count: int, **fields: Any) -> None:
         contributed(dataset, f"s_{fields.get('os', 'windows')}_{number}", recent("a", **fields))
 
 
-def test_uniqueness_is_null_below_ten_other_browsers(dataset: Dataset) -> None:
+def test_uniqueness_is_null_below_ten_other_browsers(
+    dataset: Dataset, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(dataset_module, "_STALE_MAX", 0.0)
     filled(dataset, MIN_COUNT - 1)
+    filled(dataset, MIN_COUNT - 1, os="android")  # too few to be named to anyone
     filled(dataset, 30, os="macos")
     filled(dataset, 30, os="linux", automation=True)
     assert dataset.uniqueness("s_visitor", recent()) is None
     assert dataset.uniqueness("s_visitor", recent(os="linux")) is None
     assert dataset.uniqueness("s_visitor", recent(os="other")) is None
     contributed(dataset, "s_tenth", recent("b"))
-    time.sleep(0.05)
     found = dataset.uniqueness("s_visitor", recent())
     assert found is not None and (found["sampleSize"], found["matches"]) == (10, 9)
     assert found["oneIn"] == 11 / 10
@@ -374,7 +555,10 @@ def test_uniqueness_is_null_below_ten_other_browsers(dataset: Dataset) -> None:
 
 
 @pytest.mark.parametrize("own", ["session", "stored id", "older stored id"])
-def test_the_visitor_is_not_compared_with_itself(dataset: Dataset, own: str) -> None:
+def test_the_visitor_is_not_compared_with_itself(
+    dataset: Dataset, own: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(dataset_module, "_STALE_MAX", 0.0)
     filled(dataset, MIN_COUNT - 1)
     ids = {"session": (), "stored id": (VISITOR,), "older stored id": ("v_old", VISITOR)}[own]
     visitor = recent(stored_ids=ids)
@@ -382,7 +566,6 @@ def test_the_visitor_is_not_compared_with_itself(dataset: Dataset, own: str) -> 
     contributed(dataset, "s_mine", recent(stored_ids=ids[-1:]))
     assert dataset.uniqueness(sid, visitor) is None  # nine others
     contributed(dataset, "s_tenth", recent("b"))
-    time.sleep(0.05)
     found = dataset.uniqueness(sid, visitor)
     assert found is not None and (found["sampleSize"], found["matches"]) == (10, 9)
     assert dataset.uniqueness("s_another", recent())["sampleSize"] == 11
@@ -408,7 +591,7 @@ def test_nobody_is_compared_before_the_feed_was_read(tmp_path: Path) -> None:
     dataset.close()
     dataset = Dataset(tmp_path)
     assert len(dataset) == 20 and dataset.uniqueness("s_visitor", recent()) is None
-    dataset.ready.set()
+    dataset.caught_up()
     assert dataset.uniqueness("s_visitor", recent()) is not None
     dataset.reset()
     assert dataset.uniqueness("s_visitor", recent()) is None
@@ -544,24 +727,26 @@ def test_the_statistics_follow_their_schema() -> None:
 
 def test_the_statistics_keep_to_ten_browsers() -> None:
     first, second = RECORDED_SIGNALS[:2]
+    other = next(rule.id for rule in population.RULES if rule.id != "ua-vs-platform")
 
     def one(value: str, **fields: Any) -> Record:
         return recent(signals={first: sha256(value.encode())[:32], second: None}, **fields)
 
     records = [one("common", rules={"ua-vs-platform": "hit"}) for _ in range(12)]
-    records += [one("rare", rules={}) for _ in range(9)]
+    records += [one("rare", rules={other: "pass"}) for _ in range(9)]
+    records += [recent(signals={first: None}, rules={}) for _ in range(4)]  # it failed there
     records += [one("common", os="linux") for _ in range(9)]
     records += [one("common", automation=True) for _ in range(50)]
     document = statistics(records)[0]
-    assert [c["sampleSize"] for c in document["cohorts"]] == [21]
+    assert [c["sampleSize"] for c in document["cohorts"]] == [25]
     ((row,),) = [s["byOs"] for s in document["signals"] if s["signal"] == first]
     assert row["topValues"] == [{"label": sha256(b"common")[:12], "count": 12}]
     assert (row["otherCount"], row["sampleSize"], row["distinctValues"]) == (9, 21, 2)
-    assert row["successRate"] == 1
+    assert row["successRate"] == 21 / 25
     assert second not in {s["signal"] for s in document["signals"]}  # it never gave a value
     assert "linux" not in json.dumps(document)
     (rule,) = document["rules"]  # evaluated on twelve; the others were skipped or fewer
-    assert rule["byOs"] == [{"os": "windows", "hits": 12, "evaluated": 12, "sampleSize": 21}]
+    assert rule["byOs"] == [{"os": "windows", "hits": 12, "evaluated": 12, "sampleSize": 25}]
 
 
 def test_removal_is_of_the_signals_of_the_fingerprint() -> None:

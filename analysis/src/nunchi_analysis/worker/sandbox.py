@@ -13,6 +13,7 @@ the time is limited.
 from __future__ import annotations
 
 import contextlib
+import errno
 import json
 import multiprocessing
 import signal
@@ -27,12 +28,28 @@ from typing import Any, Final
 
 from nunchi_analysis.worker.result import Record
 
-__all__ = ["BUNDLES_PER_CHILD", "Early", "Failed", "Outcome", "Sandbox", "Stopped"]
+__all__ = [
+    "BUNDLES_PER_CHILD",
+    "DISK",
+    "Early",
+    "Failed",
+    "Outcome",
+    "Sandbox",
+    "Stopped",
+    "Terms",
+]
 
 BUNDLES_PER_CHILD: Final = 200
 _START_TIME: Final = 60.0
 _MAX_ANSWER: Final = 4 * 1024 * 1024
 _SLICE: Final = 0.25
+DISK: Final = "disk"
+"""The reason of a ``Failed`` that is no bundle's fault: the work directory takes no more."""
+_DISK_ERRORS: Final = frozenset(
+    getattr(errno, name)
+    for name in ("ENOSPC", "EDQUOT", "EROFS", "EIO", "EMFILE", "ENFILE")
+    if hasattr(errno, name)
+)
 
 _context = multiprocessing.get_context("spawn")  # no threads or sockets of the parent in a child
 _processes = threading.Lock()
@@ -41,7 +58,7 @@ _processes = threading.Lock()
 
 class Failed(Exception):
     """A bundle could not be analysed. ``reason`` is a word or two that hold nothing of the
-    bundle: ``timeout``, ``memory``, ``crash``, ``bundle <code>`` or ``error <type>``.
+    bundle: ``timeout``, ``memory``, ``crash``, ``disk``, ``bundle <code>`` or ``error <type>``.
     ``transient`` says whether another try may do better."""
 
     def __init__(self, reason: str, *, transient: bool) -> None:
@@ -68,6 +85,15 @@ class Outcome:
 
     def read(self) -> dict[str, bytes]:
         return {name: path.read_bytes() for name, path in self.parts.items()}
+
+
+@dataclass(frozen=True, slots=True)
+class Terms:
+    """What a bundle's manifest says beside its evidence: until when it is kept, and where it
+    comes from."""
+
+    retain_until: str | None
+    origin: str | None
 
 
 class Sandbox:
@@ -108,8 +134,6 @@ class Sandbox:
         """Analyses the tar ``archive`` of the session's bundle with that manifest, with files in
         the existing directory ``folder``. Raises ``Failed``, ``Stopped``, or ``Early`` for a
         bundle without a payload, unless ``early`` ones are to be analysed, too."""
-        self.start()
-        assert self._pipe is not None
         job = {
             "archive": str(archive),
             "early": early,
@@ -118,6 +142,40 @@ class Sandbox:
             "maxBytes": max_bytes,
             "sessionId": session_id,
         }
+        answer = self._ask(job, timeout)
+        if answer.get("early"):
+            raise Early
+        return Outcome(
+            suite=answer["suite"],
+            parts={name: Path(path) for name, path in answer["parts"].items()},
+            record=Record.from_dict(answer["record"]),
+        )
+
+    def terms(
+        self,
+        archive: Path,
+        folder: Path,
+        *,
+        session_id: str,
+        manifest: str,
+        max_bytes: int,
+        timeout: float,
+    ) -> Terms:
+        """Reads a bundle's manifest alone, like ``analyse``."""
+        job = {
+            "archive": str(archive),
+            "folder": str(folder),
+            "manifest": manifest,
+            "maxBytes": max_bytes,
+            "sessionId": session_id,
+            "terms": True,
+        }
+        return Terms(**self._ask(job, timeout)["terms"])
+
+    def _ask(self, job: Mapping[str, Any], timeout: float) -> dict[str, Any]:
+        """Gives the child a bundle. Its answer, unless that is a failure."""
+        self.start()
+        assert self._pipe is not None
         try:
             if self._bundles == 0:
                 self._answer(_START_TIME)  # it says when it is ready
@@ -130,18 +188,12 @@ class Sandbox:
             self.close()
             raise
         self._bundles += 1
-        if answer.get("early"):
-            raise Early
         failure = answer.get("failed")
         if failure == "memory" or self._bundles >= BUNDLES_PER_CHILD:
             self.close()
         if failure is not None:
-            raise Failed(failure, transient=failure in ("memory", "error OSError"))
-        return Outcome(
-            suite=answer["suite"],
-            parts={name: Path(path) for name, path in answer["parts"].items()},
-            record=Record.from_dict(answer["record"]),
-        )
+            raise Failed(failure, transient=failure in ("memory", DISK, "error OSError"))
+        return answer
 
     def _answer(self, timeout: float) -> dict[str, Any]:
         assert self._pipe is not None
@@ -201,6 +253,9 @@ def _child(pipe: Connection, memory: int) -> None:
             answer = {"failed": "memory"}
         except bundletar.BundleRejected as error:
             answer = {"failed": f"bundle {error.code}"}
+        except OSError as error:
+            full = error.errno in _DISK_ERRORS
+            answer = {"failed": DISK if full else f"error {type(error).__name__}"}
         except Exception as error:  # its message may hold a raw value
             answer = {"failed": f"error {type(error).__name__}"}
         pipe.send_bytes(json.dumps(answer).encode("utf-8"))
@@ -217,6 +272,9 @@ def _run(job: Mapping[str, Any], bundletar: Any, result: Any) -> dict[str, Any]:
         max_bytes=job["maxBytes"],
     )
     archive.unlink()  # its room may be memory
+    if job.get("terms"):
+        retain_until, origin = bundletar.terms(bundle)
+        return {"terms": {"retain_until": retain_until, "origin": origin}}
     if not job["early"] and not bundletar.has_payload(bundle):
         return {"early": True}
     analysis = result.analyse(bundle)

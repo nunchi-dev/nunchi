@@ -36,6 +36,7 @@ __all__ = [
     "Server",
     "TooLarge",
     "Unavailable",
+    "Unwritable",
 ]
 
 MAX_UPLOAD: Final = 32 * 1024 * 1024
@@ -75,6 +76,14 @@ class Refused(Exception):
 
 class TooLarge(Exception):
     """A bundle is larger than the limit."""
+
+
+class Unwritable(Exception):
+    """The file that a bundle goes to cannot be written: not the server's doing."""
+
+    def __init__(self, errno: int | None) -> None:
+        super().__init__("the file of a bundle cannot be written")
+        self.errno = errno
 
 
 def _loopback(host: str) -> bool:
@@ -289,11 +298,15 @@ class AdminClient:
 
     def export(self, sid: str, to: BinaryIO, *, limit: int) -> Export:
         """``GET /admin/v1/bundles/{sid}``: writes the bundle's tar to ``to``. ``TooLarge`` when
-        it holds more than ``limit`` bytes."""
+        it holds more than ``limit`` bytes, which the server says before it reads any of them, and
+        ``Unwritable`` when ``to`` does not take them."""
         deadline = time.monotonic() + _EXPORT_TIME
-        with self._answering("GET", f"/admin/v1/bundles/{quote(sid, safe='')}") as answer:
+        path, query = f"/admin/v1/bundles/{quote(sid, safe='')}", {"maxBytes": str(limit)}
+        with self._answering("GET", path, query) as answer:
             if answer.status != 200:
                 body = answer.read(_MAX_ANSWER)
+                if answer.status == 413:
+                    raise TooLarge(f"a bundle of more than {limit} bytes")
                 raise _problem(answer.status, answer.getheader("Retry-After"), body)
             manifest = answer.getheader("Nunchi-Manifest") or ""
             inputs = answer.getheader("Nunchi-Analysis-Inputs") or ""
@@ -306,7 +319,10 @@ class AdminClient:
                     raise TooLarge(f"a bundle of more than {limit} bytes")
                 if time.monotonic() > deadline:
                     raise Unavailable("the export takes too long")
-                to.write(chunk)
+                try:
+                    to.write(chunk)
+                except OSError as error:
+                    raise Unwritable(error.errno) from None
         return Export(manifest=manifest, inputs=inputs)
 
     def upload(self, sid: str, based_on: str, parts: Mapping[str, bytes]) -> str:
