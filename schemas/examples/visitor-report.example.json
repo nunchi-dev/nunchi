@@ -10,6 +10,7 @@
     "uniqueness": "visitor-uniqueness-v1",
     "units": "units-browser-instance-v1"
   },
+  "analysis": "current",
   "network": {
     "ip": {
       "status": "ok",

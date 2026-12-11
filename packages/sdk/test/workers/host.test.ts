@@ -61,7 +61,7 @@ function fakeServiceWorkers(options: { activated?: boolean } = {}) {
   };
 }
 
-function serviceWorkerRunner(container: object, timeoutMs: number) {
+function serviceWorkerRunner(container: object, timeoutMs: number, stop?: AbortSignal) {
   const [runner] = createContextRunners(
     { navigator: { serviceWorker: container } },
     {
@@ -74,6 +74,7 @@ function serviceWorkerRunner(container: object, timeoutMs: number) {
       serviceWorker: true,
       serviceWorkerUrl: 'https://lab.example/sdk/workers/sw.js',
       timeoutMs,
+      ...(stop ? { stop } : {}),
     },
   );
   if (!runner) throw new Error('expected a service worker runner');
@@ -123,7 +124,7 @@ describe('dedicated worker', () => {
   });
   const blob = (sha256: string) => ({ sha256, mediaType: 'x/y', data: new Uint8Array(1) });
 
-  function run(timeoutMs: number) {
+  function run(timeoutMs: number, stop?: AbortSignal) {
     const { Worker, workers } = fakeWorkers();
     const [runner] = createContextRunners(
       { Worker },
@@ -136,6 +137,7 @@ describe('dedicated worker', () => {
         iframe: false,
         workerUrl: 'https://lab.example/sdk/workers/worker.js',
         timeoutMs,
+        ...(stop ? { stop } : {}),
       },
     );
     if (!runner) throw new Error('expected a worker runner');
@@ -195,6 +197,16 @@ describe('dedicated worker', () => {
     expect((await report).results.map(({ id }) => id)).toEqual([...IDS]);
   });
 
+  it('is terminated as soon as the run is stopped', async () => {
+    const stop = new AbortController();
+    const { report, worker } = run(5000, stop.signal);
+    worker.send({ type: 'nunchi:result', result: result('env.intl'), blobs: [] });
+    expect(worker.terminated).toBe(false);
+    stop.abort();
+    expect((await report).results.filter(({ ok }) => ok).map(({ id }) => id)).toEqual(['env.intl']);
+    expect(worker.terminated).toBe(true);
+  });
+
   it('keeps what is waiting in the queue when the page was blocked past the limit', async () => {
     const { report, worker } = run(60);
     const end = performance.now() + 150;
@@ -237,6 +249,32 @@ describe('sandboxed iframe', () => {
     expect(listeners.size).toBe(0);
     expect(removed).toBe(1);
   });
+
+  it('is removed as soon as the run is stopped', async () => {
+    const listeners = new Set<unknown>();
+    const children = new Set<object>();
+    const iframe: object = {
+      setAttribute() {},
+      style: {},
+      remove: () => children.delete(iframe),
+    };
+    const scope = {
+      document: {
+        createElement: () => iframe,
+        body: { appendChild: (child: object) => children.add(child) },
+      },
+      addEventListener: (_: string, listener: unknown) => listeners.add(listener),
+      removeEventListener: (_: string, listener: unknown) => listeners.delete(listener),
+    };
+    const stop = new AbortController();
+    const request = { type: 'nunchi:run', id: 'r' } as RunRequest;
+    const url = 'https://lab.example/probe.js';
+    const report = runInSandboxedIframe(scope, url, request, 5000, stop.signal);
+    expect([children.size, listeners.size]).toEqual([1, 1]);
+    stop.abort();
+    await expect(report).rejects.toMatchObject({ name: 'AbortError' });
+    expect([children.size, listeners.size]).toEqual([0, 0]);
+  });
 });
 
 describe('probe service worker', () => {
@@ -264,6 +302,18 @@ describe('probe service worker', () => {
     await settle();
     expect(sw.posted).toEqual([]);
     expect(sw.unregisterCalls()).toBe(1);
+  });
+
+  it('posts nothing and is unregistered when the run is stopped', async () => {
+    const sw = fakeServiceWorkers();
+    const stop = new AbortController();
+    const report = serviceWorkerRunner(sw.container, 5000, stop.signal)();
+    stop.abort();
+    expect((await report).results).toMatchObject([{ ok: false, err: { name: 'AbortError' } }]);
+    sw.register();
+    await vi.waitFor(() => expect(sw.unregisterCalls()).toBe(1));
+    await settle();
+    expect(sw.posted).toEqual([]);
   });
 
   it('unregisters once after the probe answered in time', async () => {

@@ -3,6 +3,7 @@ import axe from 'axe-core';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { type App, createSource, startApp } from '../src/app.js';
 import { readConfig } from '../src/config.js';
+import type { CollectHook } from '../src/data/collection.js';
 import { LiveDataSource } from '../src/data/live-source.js';
 import type { StorageState } from '../src/data/model.js';
 import { SampleDataSource } from '../src/data/sample-source.js';
@@ -16,9 +17,10 @@ import {
   type VisitEnd,
 } from '../src/ui/layout.js';
 import { networkSection } from '../src/ui/network.js';
-import { agreement, researchSection } from '../src/ui/research.js';
+import { agreement, researchResults } from '../src/ui/research.js';
 import { revisitResultSection, revisitSection } from '../src/ui/revisit.js';
 import { uniquenessSection } from '../src/ui/uniqueness.js';
+import { stubLocks } from './locks.js';
 
 const NOW = new Date('2026-12-02T10:00:00.000Z');
 const ZERO = { network: 0, browser: 0, verdicts: 0, uniqueness: 0, adapters: 0 };
@@ -140,7 +142,7 @@ describe('demo page', () => {
   it('keeps a visit for at most an hour, says so, and deletes on request', async () => {
     await mount();
     expect(text('.trust-status')).toContain(
-      'To show you these results, the server keeps them for at most one hour',
+      'for at most one hour. The last raw files leave its disk within about 70 minutes after that.',
     );
     expect(text('.trust-sample')).toContain('nothing leaves your browser');
     byId<HTMLInputElement>('trust-contribute').click();
@@ -154,7 +156,7 @@ describe('demo page', () => {
     await settle();
     // The answer proves only what the browser's cookies reached, so the page claims no more.
     expect(text('.trust .status')).toBe(
-      "Deleted everything this browser's cookies reached on the server. Anything they did not reach, because they had been cleared or were blocked, is deleted when it expires: a visit when its hour ends, a contribution when its 30 days end.",
+      "Deleted. What this browser's cookies reached on the server can no longer be read through this page or the API, and the last raw files leave its disk within about 70 minutes. Anything the cookies did not reach, because they had been cleared or were blocked, expires later: a visit when its hour ends, a contribution when its 30 days end.",
     );
     expect(document.querySelectorAll('.trust-status')).toHaveLength(0);
     expect(byId<HTMLInputElement>('trust-contribute').checked).toBe(false);
@@ -195,7 +197,6 @@ describe('demo page', () => {
       deleteResults: () => sample.deleteResults(),
       startRevisitTest: () => sample.startRevisitTest(),
       checkRevisit: (testId) => sample.checkRevisit(testId),
-      rawPayload: () => null,
     };
     await mount('?persona=ios-safari&lang=ko', ['en-US'], () => live);
     byId('revisit-start').click();
@@ -500,7 +501,7 @@ describe('a returning contributor', () => {
     byId('trust-delete-confirm').click();
     await settle();
     expect(text('.trust .status')).toContain(
-      '이 브라우저의 쿠키로 닿은 서버의 데이터를 모두 삭제했습니다.',
+      '마지막 원본 파일은 약 70분 안에 디스크에서 지워집니다.',
     );
     expect(status()).toEqual([]);
     expect(document.getElementById('trust-withdraw')).toBeNull();
@@ -534,13 +535,12 @@ describe('a report the server has not finished', () => {
       deleteResults: () => sample.deleteResults(),
       startRevisitTest: () => sample.startRevisitTest(),
       checkRevisit: (testId) => sample.checkRevisit(testId),
-      rawPayload: () => null,
     };
     await mount('', ['en-US'], () => live);
     await settle();
-    expect(text('.intro')).toContain('Some results did not arrive: Verdicts.');
+    expect(text('.intro')).toContain('Not analysed yet: Verdicts.');
     expect(byId('verdicts').getAttribute('aria-busy')).toBeNull();
-    expect(text('#verdicts .not-ready')).toContain('the server has not produced this part');
+    expect(text('#verdicts .not-ready')).toContain('Not analysed yet');
     expect(document.querySelectorAll('#adapters li.adapter')).toHaveLength(8);
     expect(document.querySelector('.loading')).toBeNull();
   });
@@ -558,7 +558,6 @@ describe('a report the server has not finished', () => {
       checkRevisit: async () => {
         throw new DataSourceError('Not ready.', 'not-ready');
       },
-      rawPayload: () => null,
     };
     await mount('?revisit=rt_abcdefgh', ['en-US'], () => live);
     expect(text('#revisit-result [role="alert"]')).toContain(
@@ -580,10 +579,13 @@ describe('data source choice', () => {
 
 describe('live polling', () => {
   it('leaves the page alone while the polls only restamp the report', async () => {
-    const partial = generateReport('windows-chrome', { layers: ['network', 'browser'] });
+    const sid = 's_0123456789abcdef';
+    const layers = ['network', 'browser'] as const;
+    const partial = { ...generateReport('windows-chrome', { layers }), sessionId: sid };
     let polls = 0;
     const fetch = (async (url: string | URL | Request) => {
-      if (String(url).endsWith('/session')) return new Response(null, { status: 204 });
+      if (String(url).endsWith('/session'))
+        return new Response(JSON.stringify({ sid, nonce: 'n_0123456789' }));
       polls += 1;
       // Like W3's server: the same report, with a new generatedAt on every answer.
       const generatedAt = new Date(NOW.getTime() + polls * 400).toISOString();
@@ -597,18 +599,33 @@ describe('live polling', () => {
         wakeups.push(resolve);
         signal.addEventListener('abort', () => reject(new DataSourceError('aborted', 'aborted')));
       });
-    start('', ['en-US'], () => new LiveDataSource({ apiBase: '/api', fetch, sleep }));
-    await vi.waitFor(() => expect(wakeups).toHaveLength(1));
-    const details = document.querySelector<HTMLDetailsElement>('#browser details');
+    const collect: CollectHook = async (_session, { onChange }) =>
+      onChange({
+        phase: 'sent',
+        retryAt: null,
+        sent: [{ id: 'x', kind: 'payload', json: '{}', bytes: 2, count: 1, answer: 'accepted' }],
+      });
+    stubLocks();
+    start('', ['en-US'], () => new LiveDataSource({ apiBase: '/api', fetch, sleep, collect }));
+    // The collection ends at once, and the report is polled once more.
+    await vi.waitFor(() => expect(wakeups).toHaveLength(2));
+    const details = document.querySelector<HTMLDetailsElement>('#sent details');
     if (details) details.open = true;
-    const selectors = ['#network', '#browser', '#trust-delete', '.status-line', '.site-footer'];
+    const selectors = [
+      '#network',
+      '#browser',
+      '#sent',
+      '#trust-delete',
+      '.status-line',
+      '.site-footer',
+    ];
     const before = selectors.map((selector) => document.querySelector(selector));
     expect(before.every((node) => node !== null)).toBe(true);
     for (let i = 0; i < 3; i++) {
-      wakeups.shift()?.();
+      for (const wake of wakeups.splice(0)) wake();
       await vi.waitFor(() => expect(wakeups).toHaveLength(1));
     }
-    expect(polls).toBe(4);
+    expect(polls).toBe(5);
     selectors.forEach((selector, i) => {
       expect(document.querySelector(selector), selector).toBe(before[i]);
     });
@@ -645,7 +662,6 @@ describe('deleting while the report is still loading', () => {
         deleteResults,
         startRevisitTest: () => sample.startRevisitTest(),
         checkRevisit: (testId) => sample.checkRevisit(testId),
-        rawPayload: () => null,
       } satisfies DemoDataSource,
     };
     return control;
@@ -679,24 +695,51 @@ describe('deleting while the report is still loading', () => {
     expect(text('.status-line')).toBe('All results are in.');
   });
 
-  it('ends the visit, not the page, when a poll learns of the deletion first', async () => {
-    let answer: (storage: typeof NOTHING_STORED) => void = () => {};
-    const control = loading(() => new Promise((resolve) => (answer = resolve)));
-    start('', ['en-US'], () => control.source);
-    await settle();
-    await confirmDelete();
-    // The server deleted the session, and the next poll says so before the deletion's answer.
-    control.fail(new DataSourceError('Not found.', 'not-found'));
-    await settle();
-    expect(app?.state().phase).toBe('partial');
-    expect(text('.status-line')).not.toContain('could not be loaded');
-    answer(NOTHING_STORED);
-    await settle();
-    expect(text('.trust .status')).toContain("Deleted everything this browser's cookies reached");
-    expect(byId('trust-ended')).not.toBeNull();
-    // The poll's "not found" came first, and it does not say why: the deletion's answer that
-    // follows does not change that verdict.
-    expect(app?.state().trust.ended).toBe('unreached');
+  describe('when a poll learns of the deletion first', () => {
+    /** The server deleted the session, and the next poll says so before the deletion's answer. */
+    async function learns() {
+      const answer = {
+        with: (_storage: typeof NOTHING_STORED) => {},
+        fail: (_error: unknown) => {},
+      };
+      const control = loading(
+        () =>
+          new Promise((resolve, reject) => {
+            answer.with = resolve;
+            answer.fail = reject;
+          }),
+      );
+      start('', ['en-US'], () => control.source);
+      await settle();
+      await confirmDelete();
+      control.fail(new DataSourceError('Not found.', 'not-found'));
+      await settle();
+      // It does not say why: the answer does.
+      expect(app?.state().trust.ended).toBeNull();
+      expect(byId('trust-ended')).toBeNull();
+      expect(text('.status-line')).not.toContain('could not be loaded');
+      return answer;
+    }
+
+    it('reads as a deletion all the same', async () => {
+      const answer = await learns();
+      answer.with(NOTHING_STORED);
+      await settle();
+      expect(app?.state().phase).toBe('partial');
+      expect(app?.state().trust.ended).toBe('gone');
+      expect(text('#trust-ended')).toBe(i18n('en').t.trust.ended);
+      expect(text('.trust .status')).toBe(i18n('en').t.trust.deleted);
+    });
+
+    it('ends the visit all the same when its answer does not come', async () => {
+      const answer = await learns();
+      answer.fail(new DataSourceError('Failed to fetch.', 'network'));
+      await settle();
+      expect(app?.state().phase).toBe('partial');
+      expect(app?.state().trust.ended).toBe('unreached');
+      expect(text('#trust-ended')).toBe(i18n('en').t.trust.endedUnreached);
+      expect(text('.trust .status')).toContain('no confirmation that your results were deleted');
+    });
   });
 
   it('takes no aborted body read for a failure once the deletion went through', async () => {
@@ -708,7 +751,7 @@ describe('deleting while the report is still loading', () => {
     expect(text('.status-line')).toBe(
       'Some results did not arrive: Browser, Verdicts, Uniqueness, and Fingerprints.',
     );
-    expect(text('.trust .status')).toContain("Deleted everything this browser's cookies reached");
+    expect(text('.trust .status')).toBe(i18n('en').t.trust.deleted);
   });
 });
 
@@ -986,7 +1029,7 @@ describe('the end of a visit, whatever the order of answers', () => {
       json({ ...returning.storage, contributing: true, retainUntil: '2027-01-01T10:00:00.000Z' }),
     );
   const KEPT =
-    /keeps them for at most one hour|deletes them at|You contribute these results|Your fingerprint is kept|next retention sweep/;
+    /the server keeps them until|You contribute these results|Your fingerprint is kept|hour is over/;
 
   /** What an ended visit shows. */
   interface Ended {
@@ -1350,9 +1393,10 @@ describe('the end of a visit, whatever the order of answers', () => {
       ],
       { report: true },
     ],
+    // This page's own deletion, of a session it has proof of.
     [
       'a poll is answered 404 before the answer to the deletion',
-      'unreached',
+      'gone',
       '',
       [
         sessionOpens,
@@ -1364,7 +1408,20 @@ describe('the end of a visit, whatever the order of answers', () => {
       ],
       { report: true },
     ],
-    // This page's own deletion, of a session it has proof of.
+    [
+      'a test start is answered 404 before the answer to the deletion',
+      'gone',
+      '',
+      [
+        sessionOpens,
+        reportArrives(),
+        visitorStartsTest,
+        visitorDeletes,
+        testFindsNoSession,
+        deletionIsAnswered,
+      ],
+      { report: true },
+    ],
     [
       'the report arrives, then the deletion is answered',
       'gone',
@@ -1658,18 +1715,14 @@ describe('the end of a visit, whatever the order of answers', () => {
 
     /**
      * What an ended visit shows when a storage action meets an end that finds no session. The
-     * order of their answers does not matter, with one exception: this page's own deletion ends
-     * the visit itself when it is answered first.
+     * order of their answers does not matter: the end leaves it to this page's own deletion how
+     * the visit ended.
      */
-    const afterStorageAction = (
-      action: ActionCase,
-      outcome: Outcome,
-      actionFirst: boolean,
-    ): Ended => {
+    const afterStorageAction = (action: ActionCase, outcome: Outcome): Ended => {
       const contributed = outcome === action.contributesWhenIt;
       if (outcome === 'succeeds') {
         return {
-          ended: action.deletes && actionFirst ? 'gone' : 'unreached',
+          ended: action.deletes ? 'gone' : 'unreached',
           status: action.done,
           lastListed: action.listsEarlier,
           contributed,
@@ -1704,7 +1757,7 @@ describe('the end of a visit, whatever the order of answers', () => {
                 ...end.starts,
                 ...(actionFirst ? [answered, ends] : [ends, answered]),
               ]);
-              await expectEnded(server, afterStorageAction(action, outcome, actionFirst));
+              await expectEnded(server, afterStorageAction(action, outcome));
             });
           }
         }
@@ -1777,8 +1830,9 @@ describe('the end of a visit, whatever the order of answers', () => {
               ...end.starts,
               ...(startFirst ? [answered, ends] : [ends, answered]),
             ]);
-            // A test start that finds no session ends the visit itself, and its verdict stays.
-            const startEnded = startFirst && outcome === 'is not found';
+            // A test start that finds no session ends the visit itself, and its verdict stays;
+            // it waits for this page's own deletion though.
+            const startEnded = startFirst && outcome === 'is not found' && end.key !== DELETE;
             await expectEnded(server, { ...end, ended: startEnded ? 'unreached' : end.ended });
           });
         }
@@ -2263,7 +2317,6 @@ describe('the end of a visit, whatever the order of answers', () => {
       deleteResults: async () => NOTHING_STORED,
       startRevisitTest: () => sample.startRevisitTest(),
       checkRevisit: (testId) => sample.checkRevisit(testId),
-      rawPayload: () => null,
     };
     start('?lang=en', ['en-US'], () => stubborn);
     await flush();
@@ -2310,10 +2363,9 @@ describe('the end of a visit, whatever the order of answers', () => {
       deleteResults: () => sample.deleteResults(),
       startRevisitTest: () => sample.startRevisitTest(),
       checkRevisit: (testId) => sample.checkRevisit(testId),
-      rawPayload: () => null,
     };
     const { root } = await mount('?lang=en', ['en-US'], () => expired);
-    expect(statusLines().join(' ')).toContain('keeps them for at most one hour');
+    expect(statusLines().join(' ')).toContain('the server keeps them until');
     byId<HTMLInputElement>('trust-contribute').click();
     await flush();
     // "Not found" does not say why, so the page says neither that the visit was deleted nor that
@@ -2341,8 +2393,8 @@ describe('a visit past its hour', () => {
     // The browser's clock runs two hours fast; the server's report says it is 10:00 there.
     await mount('', ['en-US'], undefined, '/', () => new Date(NOW.getTime() + 2 * 3_600_000));
     const status = [...document.querySelectorAll('.trust-status')].map((p) => p.textContent);
-    expect(status.join(' ')).toContain('the server keeps them for at most one hour');
-    expect(status.join(' ')).not.toContain('next retention sweep');
+    expect(status.join(' ')).toContain('the server keeps them until');
+    expect(status.join(' ')).not.toContain('hour is over');
   });
 
   it('says the next sweep deletes it when the visitor opts out after the hour', async () => {
@@ -2368,7 +2420,7 @@ describe('a visit past its hour', () => {
     await settle();
     const status = [...document.querySelectorAll('.trust-status')].map((p) => p.textContent);
     expect(status).toEqual([
-      "This visit's hour is over: the server deletes its data at its next retention sweep, shortly.",
+      "This visit's hour is over: the server deletes the results shortly, and the last raw files leave its disk within about 70 minutes.",
     ]);
     // By then the session is gone: contributing again finds none.
     byId<HTMLInputElement>('trust-contribute').click();
@@ -2404,7 +2456,6 @@ describe('a visit that has ended', () => {
       deleteResults: () => sample.deleteResults(),
       startRevisitTest: gone,
       checkRevisit: (testId) => sample.checkRevisit(testId),
-      rawPayload: () => null,
     };
     await mount('', ['en-US'], () => live);
     byId<HTMLInputElement>('trust-contribute').click();
@@ -2428,7 +2479,6 @@ describe('a visit that has ended', () => {
         throw new DataSourceError('Not found.', 'not-found');
       },
       checkRevisit: (testId) => sample.checkRevisit(testId),
-      rawPayload: () => null,
     };
     await mount('', ['en-US'], () => live);
     byId('revisit-start').focus();
@@ -2566,13 +2616,8 @@ describe('research summary', () => {
   });
 
   it('shows the summary under the runs', () => {
-    const section = researchSection(
-      i18n('en'),
-      { consent: true, phase: 'done', current: 2, runs: [null, null, null].map(run), error: null },
-      { supported: true, firefox: false },
-      { onConsent() {}, onRun() {} },
-    );
-    expect(section.textContent).toContain('No run produced a value within 1 s');
-    expect(section.textContent).not.toContain('All runs produced the same value.');
+    const { textContent } = researchResults(i18n('en'), [null, null, null].map(run));
+    expect(textContent).toContain('No run produced a value within 1 s');
+    expect(textContent).not.toContain('All runs produced the same value.');
   });
 });

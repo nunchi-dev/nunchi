@@ -56,6 +56,9 @@ for (const file of files(dist)) {
     if (/<script(?![^>]*\bsrc=)[^>]*>\s*\S/i.test(text)) report(file, 'contains an inline script');
     if (!/http-equiv="Content-Security-Policy"/.test(text)) report(file, 'has no CSP meta tag');
   }
+  if (file.endsWith('.js') && /data:(text|application)\/javascript/.test(text))
+    // A bundler inlines a worker's script so; the content security policy does not run it.
+    report(file, 'holds a script as a data: URL');
   if (file.endsWith('.css')) {
     for (const [, url] of text.matchAll(/url\(\s*['"]?([^'")]+)/gi)) {
       if (external(url)) report(file, `url(${url}) loads from another origin`);

@@ -3,6 +3,7 @@ import { MAX_ATTEMPTS, type PendingStore } from './pending.js';
 import { COLLECTION_CREDENTIALS, type FetchLike } from './plan.js';
 import { readProp } from './read.js';
 import { utf8 } from './sha256.js';
+import { wait } from './stop.js';
 import type { CollectedBlob } from './types.js';
 import { toWire } from './wire.js';
 
@@ -218,6 +219,8 @@ export interface SenderOptions {
   readonly compress?: boolean;
   readonly retryDelaysMs?: readonly number[];
   readonly fetchTimeoutMs?: number;
+  /** Once it aborts, the payload is dropped: no retry, no beacon, and the tab keeps it no more. */
+  readonly signal?: AbortSignal | undefined;
 }
 
 /**
@@ -236,13 +239,18 @@ export class PayloadSender {
   /** The server asked to wait longer than a page does: the payload is a later page's. */
   #deferred = false;
   #beaconed = false;
+  #tried = false;
   /** `send` was called or a beacon went out: the body under this payload id no longer changes. */
   #fixed = false;
   #beacon: { body: EncodedBody; attempt: number } | null = null;
   #listening = false;
   readonly #onPageHide = () => this.flushWithBeacon();
 
-  constructor(private readonly options: SenderOptions) {}
+  constructor(private readonly options: SenderOptions) {
+    const { signal } = options;
+    if (signal?.aborted) this.#settle();
+    else signal?.addEventListener('abort', () => this.#settle(), { once: true });
+  }
 
   get acknowledged(): boolean {
     return this.#acked;
@@ -256,6 +264,11 @@ export class PayloadSender {
   /** A beacon went out: the payload may have reached the server, and its nonce with it. */
   get beaconed(): boolean {
     return this.#beaconed;
+  }
+
+  /** A request or a beacon with the payload was made: its nonce may be used up. */
+  get tried(): boolean {
+    return this.#tried;
   }
 
   /**
@@ -296,6 +309,7 @@ export class PayloadSender {
    * 429 or 503; resolves with the last answer.
    */
   async send(): Promise<Ack | null> {
+    if (this.options.signal?.aborted) return null;
     this.#fixed = true;
     this.#listen();
     const delays = this.options.retryDelaysMs ?? RETRY_DELAYS_MS;
@@ -305,13 +319,15 @@ export class PayloadSender {
       if (attempt === null) break;
       const body = await this.#encode(attempt);
       await this.#prepareBeacon(attempt + 1);
-      if (!this.options.fetch) break;
+      if (!this.options.fetch || this.options.signal?.aborted) break;
+      this.#tried = true;
       last = await sendWithFetch(
         this.options.fetch,
         endpointUrl(this.options.endpoint, 'collect', this.options.scope),
         body,
         this.options.fetchTimeoutMs,
       );
+      if (this.options.signal?.aborted) return last;
       if (isSessionFull(last)) {
         this.#refuse();
         return last;
@@ -328,7 +344,7 @@ export class PayloadSender {
       }
       const delay = delays[i];
       if (delay === undefined) break;
-      await new Promise((resolve) => setTimeout(resolve, Math.max(delay, retryAfter)));
+      await wait(Math.max(delay, retryAfter), this.options.signal);
     }
     return last;
   }
@@ -347,6 +363,7 @@ export class PayloadSender {
       this.options.pending.nextAttempt();
       this.#beacon = null;
       this.#beaconed = true;
+      this.#tried = true;
       void this.#prepareBeacon(attempt + 1);
     }
     return sent;
@@ -371,7 +388,8 @@ export class PayloadSender {
       return;
     }
     try {
-      this.#beacon = { body: await this.#encode(attempt), attempt };
+      const body = await this.#encode(attempt);
+      this.#beacon = this.options.signal?.aborted ? null : { body, attempt };
     } catch {
       this.#beacon = null;
     }

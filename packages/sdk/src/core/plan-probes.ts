@@ -1,0 +1,416 @@
+import { familyNames } from '../collectors/css/page-fonts.js';
+import { createIceCollector } from '../collectors/network/index.js';
+import { type ProbeParameters, resolveCssProbeStylesheet } from './payload.js';
+import { readProp } from './read.js';
+import type { Collector } from './types.js';
+
+// The probes of a collection plan (docs/specs/dedup.md, "Probe parameters"): loads and connections
+// that the deployment's own probe servers observe. They belong to the page's unused nonce, which
+// the main payload uses up, so the main run ends them before it sends that payload:
+//
+// - `iceServers` go to the `media.ice` collector, when the page passes it (`networkCollectors`);
+// - `resolverProbeUrl` is loaded once, as an image: only the visitor's DNS resolver sees its name;
+// - `cssProbeStylesheetUrl` is linked together with the markup it measures, which the page gives.
+
+/** The probes hold the payload back no longer than this. */
+export const PROBE_LIMIT_MS = 5000;
+/** The CSS probes' loads count as over once none has ended for this long, at least. */
+const CSS_QUIET_MS = 400;
+/** A load takes about a round trip, as the stylesheet did: the quiet time leaves room for more. */
+const CSS_QUIET_ROUNDS = 2;
+const CSS_POLL_MS = 50;
+/** How long after a failed image its policy violation may be reported. */
+const VIOLATION_MS = 50;
+
+/**
+ * Given the URL of a plan's CSS probe stylesheet, the markup that the stylesheet measures, with
+ * that URL in place (`embedMarkup` of `@nunchi/css-probes`); `null` without markup of its version.
+ */
+export type CssProbeMarkup = (stylesheetUrl: string) => string | null | Promise<string | null>;
+
+/** What the probes of a plan requested, for a page that shows its visitor what was sent. */
+export interface ProbeReport {
+  /** The STUN and TURN URLs that `media.ice` gathered with. */
+  readonly iceServers: readonly string[];
+  /** The resolver probe's URL, when its image was requested. */
+  readonly resolverProbeUrl: string | null;
+  /**
+   * The URLs that the CSS probes loaded, the stylesheet's first. Each tells the probe servers one
+   * thing about the browser. They are those that the browser lists (Resource Timing), which
+   * may not be all: Firefox leaves out images of another origin, and WebKit at times a font.
+   */
+  readonly cssProbeUrls: readonly string[];
+}
+
+export interface PlanProbeOptions {
+  readonly scope: object;
+  readonly probes: ProbeParameters | undefined;
+  /** The absolute URL that the plan was asked for at. */
+  readonly planUrl: string;
+  readonly cssProbeMarkup?: CssProbeMarkup | undefined;
+  /** Once it aborts, no probe starts, and those under way end. */
+  readonly signal?: AbortSignal | undefined;
+  readonly limitMs?: number;
+}
+
+/**
+ * The collectors of a run whose plan has `probes`: `media.ice` gathers with the plan's STUN and
+ * TURN servers, which are passed on unchanged. The list gains no collector. `onGather` gets the
+ * URLs when the collector starts to gather with them.
+ */
+export function withIceServers(
+  collectors: readonly Collector[],
+  probes: ProbeParameters | undefined,
+  onGather: (urls: readonly string[]) => void = () => undefined,
+): readonly Collector[] {
+  const servers: unknown = probes?.iceServers;
+  if (!Array.isArray(servers) || servers.length === 0) return collectors;
+  const ice = createIceCollector({ iceServers: servers as readonly RTCIceServer[] });
+  const collect: Collector['collect'] = (ctx) => {
+    onGather((ice.params?.iceServers ?? []) as readonly string[]);
+    return ice.collect(ctx);
+  };
+  return collectors.map((collector) =>
+    collector.id === 'media.ice' ? { ...ice, collect } : collector,
+  );
+}
+
+/**
+ * Runs the resolver and CSS probes of a plan. Resolves with what they requested once they have
+ * ended, at the latest after `PROBE_LIMIT_MS` or when the run is stopped; never rejects. A probe
+ * that fails leaves its value out of the evidence, and the run goes on.
+ */
+export async function runPlanProbes(
+  options: PlanProbeOptions,
+): Promise<Omit<ProbeReport, 'iceServers'>> {
+  const { scope, probes, signal } = options;
+  const requested = { resolverProbeUrl: null as string | null, cssProbeUrls: new Set<string>() };
+  const report = () => ({
+    resolverProbeUrl: requested.resolverProbeUrl,
+    cssProbeUrls: [...requested.cssProbeUrls].sort(
+      (a, b) => Number(b.endsWith('/s.css')) - Number(a.endsWith('/s.css')),
+    ),
+  });
+  const document = readProp(scope, 'document') as Document | undefined;
+  if (!probes || !document || signal?.aborted) return report();
+  const { resolverProbeUrl, cssProbeStylesheetUrl } = probes;
+  const resolver =
+    typeof resolverProbeUrl === 'string' && isHttps(resolverProbeUrl) ? resolverProbeUrl : null;
+  const stylesheet =
+    typeof cssProbeStylesheetUrl === 'string' && options.cssProbeMarkup
+      ? resolveCssProbeStylesheet(cssProbeStylesheetUrl, options.planUrl)
+      : null;
+  if (!resolver && !stylesheet) return report();
+
+  const limit = new Limit(options.limitMs ?? PROBE_LIMIT_MS, signal);
+  const quietly = (probe: Promise<void> | null) => probe?.catch(() => undefined);
+  const resolverProbe = resolver
+    ? loadResolverProbe(document, resolver, limit, () => {
+        requested.resolverProbeUrl = resolver;
+      })
+    : null;
+  const cssProbes = stylesheet
+    ? loadCssProbes(scope, document, stylesheet, options, limit, (url) =>
+        requested.cssProbeUrls.add(url),
+      )
+    : null;
+  await Promise.race([limit.over, Promise.all([quietly(resolverProbe), quietly(cssProbes)])]);
+  limit.end();
+  // What the probes put on the page is off it again, and what they requested is known.
+  await Promise.all([quietly(resolverProbe), quietly(cssProbes)]);
+  return report();
+}
+
+/** The end of the probes: they are done, their time is over, or the run is stopped. */
+class Limit {
+  readonly over: Promise<void>;
+  #reached = false;
+  #end: () => void = () => undefined;
+
+  constructor(ms: number, signal: AbortSignal | undefined) {
+    this.over = new Promise((resolve) => {
+      this.#end = resolve;
+    });
+    const end = () => this.end();
+    const timer = setTimeout(end, ms);
+    signal?.addEventListener('abort', end, { once: true });
+    void this.over.then(() => {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', end);
+    });
+  }
+
+  get reached(): boolean {
+    return this.#reached;
+  }
+
+  end(): void {
+    this.#reached = true;
+    this.#end();
+  }
+
+  /** `promise`, or `fallback` when the probes end first. */
+  race<T, F>(promise: Promise<T>, fallback: F): Promise<T | F> {
+    return Promise.race([promise, this.over.then(() => fallback)]);
+  }
+}
+
+function isHttps(url: string): boolean {
+  try {
+    return new URL(url).protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
+/** Resolves whether the element loaded. */
+function loaded(element: HTMLElement): Promise<boolean> {
+  return new Promise((resolve) => {
+    element.addEventListener('load', () => resolve(true), { once: true });
+    element.addEventListener('error', () => resolve(false), { once: true });
+  });
+}
+
+const pause = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+/**
+ * Has `element` request `url` when `start` is called. Resolves whether it loaded, `null` when the
+ * probes end first. `requested` is called unless the page's Content Security Policy kept the
+ * browser from requesting it.
+ */
+async function request(
+  document: Document,
+  url: string,
+  element: HTMLElement,
+  limit: Limit,
+  start: () => void,
+  requested: () => void,
+): Promise<boolean | null> {
+  const { host } = new URL(url);
+  let blocked = false;
+  const onViolation = (event: Event) => {
+    try {
+      blocked ||= new URL((event as SecurityPolicyViolationEvent).blockedURI).host === host;
+    } catch {
+      // Not a URL: another kind of violation.
+    }
+  };
+  document.addEventListener('securitypolicyviolation', onViolation);
+  try {
+    const ended = loaded(element);
+    start();
+    const outcome = await limit.race(ended, null);
+    if (outcome === false) await limit.race(pause(VIOLATION_MS), undefined);
+    if (outcome || !blocked) requested();
+    return outcome;
+  } finally {
+    document.removeEventListener('securitypolicyviolation', onViolation);
+  }
+}
+
+/** The image is never part of the page: its host's look-up and its one request are the probe. */
+async function loadResolverProbe(
+  document: Document,
+  url: string,
+  limit: Limit,
+  requested: () => void,
+): Promise<void> {
+  const image = document.createElement('img');
+  const start = () => {
+    image.referrerPolicy = 'no-referrer';
+    image.src = url;
+  };
+  const outcome = await request(document, url, image, limit, start, requested);
+  if (outcome === null) image.removeAttribute('src'); // cancels the request
+}
+
+/**
+ * Keeps the probe markup out of sight, out of reach and out of the page's layout, also until its
+ * own stylesheet has arrived. Set through the CSSOM, which no Content Security Policy blocks.
+ */
+const HIDDEN = [
+  ['position', 'fixed'],
+  ['left', '0'],
+  ['top', '0'],
+  ['width', '1px'],
+  ['height', '1px'],
+  ['margin', '0'],
+  ['padding', '0'],
+  ['border', '0'],
+  ['overflow', 'hidden'],
+  ['opacity', '0'],
+  ['pointer-events', 'none'],
+] as const;
+
+function hiddenHost(document: Document): HTMLElement {
+  const host = document.createElement('div');
+  host.setAttribute('aria-hidden', 'true');
+  // Nothing in it takes focus, a click or a place in the accessibility tree.
+  host.setAttribute('inert', '');
+  for (const [name, value] of HIDDEN) host.style.setProperty(name, value, 'important');
+  return host;
+}
+
+/** What takes focus by itself, for browsers that do not know `inert`. */
+const FOCUSABLE = 'a,button,input,select,textarea,iframe,[tabindex]';
+
+/**
+ * Links the stylesheet, with the markup it measures, until the loads that it triggers are over,
+ * and takes both off the page again.
+ */
+async function loadCssProbes(
+  scope: object,
+  document: Document,
+  url: string,
+  options: PlanProbeOptions,
+  limit: Limit,
+  requested: (url: string) => void,
+): Promise<void> {
+  const html = await limit.race(Promise.resolve(options.cssProbeMarkup?.(url)), null);
+  const Parser = readProp(scope, 'DOMParser') as typeof DOMParser | undefined;
+  if (typeof html !== 'string' || typeof Parser !== 'function' || limit.reached) return;
+  const parsed = new Parser().parseFromString(html, 'text/html');
+  const host = hiddenHost(document);
+  host.append(...[...parsed.body.childNodes].map((node) => document.importNode(node, true)));
+  for (const element of host.querySelectorAll<HTMLElement>(FOCUSABLE)) element.tabIndex = -1;
+  const frames = [...host.querySelectorAll('iframe')];
+  const link = document.createElement('link');
+  link.rel = 'stylesheet';
+  // Chromium and WebKit list what the stylesheet of another origin loads when it was asked for with
+  // CORS, which the probe paths answer for every page. Firefox lists its fonts, and no image.
+  if (new URL(url).origin !== readProp(readProp(scope, 'location'), 'origin')) {
+    link.crossOrigin = 'anonymous';
+    for (const frame of frames) askWithCors(Parser, frame);
+  }
+  link.href = url;
+  const framed = Promise.all(frames.map(loaded));
+
+  const below = url.slice(0, url.lastIndexOf('/') + 1);
+  let quietSince = Date.now();
+  const listed = new Set<string>();
+  const onLoad = (name: string) => {
+    if (!name.startsWith(below) || name === url) return;
+    requested(name);
+    listed.add(name);
+    quietSince = Date.now();
+  };
+  const watching = [watchLoads(scope, onLoad)];
+  /** The families of the page's own fonts that the markup has before its stylesheet. */
+  let pageFamilies: readonly string[] = [];
+  const families = new Set<string>();
+  const documents = () => [document, ...frames.map((frame) => readProp(frame, 'contentDocument'))];
+  /**
+   * Fonts count apart: WebKit does not list each of them, so no list tells that they are over. They
+   * are told from the page's own by their family: Chromium makes new `FontFace` objects of all
+   * rules when this stylesheet, which has fonts, comes before another one of the page.
+   */
+  const loadingFonts = () =>
+    documents()
+      .flatMap(fontsOf)
+      .some(
+        ({ status, family }) =>
+          status === 'loading' && familyNames(String(family)).some((name) => families.has(name)),
+      );
+  try {
+    const started = Date.now();
+    const start = () => {
+      (document.head ?? document.documentElement).append(link);
+      // Beside the body: no rule or layout of the page's own content counts it.
+      document.documentElement.append(host);
+      pageFamilies = familiesOf(scope, host);
+    };
+    if (!(await request(document, url, link, limit, start, () => requested(url)))) return;
+    const took = Date.now() - started;
+    // The frame loads the stylesheet again, in some engines only after the page has it, and only
+    // its own Resource Timing lists its loads: it is a `srcdoc` document of the page's origin.
+    await limit.race(framed, undefined);
+    const images = imagesOf(scope, host, below);
+    for (const name of familiesOf(scope, host)) families.add(name);
+    for (const name of pageFamilies) families.delete(name);
+    for (const frame of frames) {
+      const window = readProp(frame, 'contentWindow') as Window | null | undefined;
+      if (!window) continue;
+      watching.push(watchLoads(window, onLoad));
+      images.push(...imagesOf(window, window.document, below));
+      for (const name of familiesOf(window, window.document)) families.add(name);
+    }
+    const quiet = Math.max(CSS_QUIET_MS, took * CSS_QUIET_ROUNDS);
+    quietSince = Date.now();
+    // Some load in every browser, so where it lists none, or leaves some of the images out, that
+    // it is quiet says nothing: they get all the time there is.
+    const over = () =>
+      listed.size > 0 &&
+      images.every((image) => listed.has(image)) &&
+      !loadingFonts() &&
+      Date.now() - quietSince >= quiet;
+    while (!limit.reached && !over()) await pause(CSS_POLL_MS);
+  } finally {
+    for (const stop of watching) stop();
+    link.remove();
+    host.remove();
+  }
+}
+
+/** Has the stylesheet that the document of a probe frame links asked for with CORS. */
+function askWithCors(Parser: typeof DOMParser, frame: HTMLIFrameElement): void {
+  const inner = new Parser().parseFromString(frame.srcdoc, 'text/html');
+  for (const link of inner.querySelectorAll('link')) link.crossOrigin = 'anonymous';
+  frame.srcdoc = `<!doctype html>${inner.documentElement.outerHTML}`;
+}
+
+/** The styles of the elements of a page or of a part of it. */
+function stylesOf(window: object, root: ParentNode | undefined): CSSStyleDeclaration[] {
+  const styleOf = readProp(window, 'getComputedStyle');
+  if (typeof styleOf !== 'function' || !root) return [];
+  return [...root.querySelectorAll('*')].map((element) =>
+    (styleOf as typeof getComputedStyle).call(window, element),
+  );
+}
+
+/** The images below a path that they show. */
+function imagesOf(window: object, root: ParentNode | undefined, below: string): string[] {
+  return stylesOf(window, root).flatMap(({ backgroundImage }) => {
+    // Of an image-set() the browser loads one that it does not tell.
+    const image = /^url\((["']?)(.*)\1\)$/.exec(backgroundImage)?.[2];
+    return image?.startsWith(below) ? [image] : [];
+  });
+}
+
+/** The font families that they ask for. */
+function familiesOf(window: object, root: ParentNode | undefined): string[] {
+  return stylesOf(window, root).flatMap(({ fontFamily }) => familyNames(fontFamily ?? ''));
+}
+
+/** The fonts of a document, those of its stylesheets included. */
+function fontsOf(document: unknown): FontFace[] {
+  const fonts: FontFace[] = [];
+  const set = readProp(document, 'fonts') as FontFaceSet | undefined;
+  set?.forEach?.((font) => {
+    fonts.push(font);
+  });
+  return fonts;
+}
+
+/**
+ * Calls `onLoad` with the URL of every load that has ended or ends in a window. An observer sees
+ * them also when the page's Resource Timing buffer is full.
+ */
+function watchLoads(window: object, onLoad: (url: string) => void): () => void {
+  const Observer = readProp(window, 'PerformanceObserver') as
+    | typeof PerformanceObserver
+    | undefined;
+  const take = (entries: readonly PerformanceEntry[]) => {
+    for (const entry of entries) onLoad(entry.name);
+  };
+  if (typeof Observer !== 'function') return () => undefined;
+  try {
+    const observer = new Observer((list) => take(list.getEntries()));
+    observer.observe({ type: 'resource', buffered: true });
+    return () => {
+      take(observer.takeRecords());
+      observer.disconnect();
+    };
+  } catch {
+    return () => undefined;
+  }
+}

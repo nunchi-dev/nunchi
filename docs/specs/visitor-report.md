@@ -22,13 +22,17 @@ returns it from `GET /v1/report` ([demo API](demo-api.md)). Schema:
 - Layers arrive at different times: `network` with the first request, `browser` after the SDK
   payload, then `verdicts`, `uniqueness` and `adapters` together after analysis. A layer is `null`
   until it is produced, and apart from `uniqueness` it never returns to `null` within the session.
-  Clients poll until no layer but `uniqueness` is `null` ([demo API](demo-api.md#get-v1report)).
+  Clients poll until no layer but `uniqueness` is `null` and `analysis` is `current`
+  ([demo API](demo-api.md#get-v1report)).
+- New evidence of the session, such as the payload of a reload, retires its analysis. The report
+  keeps showing that analysis until the next one, and its `analysis` says so: `previous`. A client
+  that shows its layers says that they come from before the newest evidence.
 - `uniqueness` stays `null` after analysis when there is too little to compare: the dataset holds
   fewer than 10 other browser instances of the visitor's OS family, or the session has no browser
   signals. It also stays `null` when the session was analysed while the dataset was still being
-  measured, after the analysis pipeline started without one or lost the capture server for a
-  while: figures over a part of it would be wrong. Once `verdicts` and `adapters` are there, a client therefore shows a `null` as "not enough
-  data yet" instead of waiting for it.
+  measured, after the analysis pipeline started without one or lost the capture server for a while:
+  figures over a part of it would be wrong. Once `analysis` is `current`, a client therefore shows a
+  `null` as "not enough data yet" instead of waiting for it.
 - The API's JSON need not be canonical. Parts of a report sealed into an evidence bundle follow the
   bundle's canonical JSON (RFC 8785: keys sorted by UTF-16 code units, no insignificant
   whitespace, numbers in ECMAScript `Number#toString` form), like every derived file. Parts that
@@ -45,6 +49,7 @@ returns it from `GET /v1/report` ([demo API](demo-api.md)). Schema:
 | `registryVersion`, `consentLevel`                          | As in the [collect payload](collect-payload.md): the registry the collectors followed and the highest consented tier.                                                                                                                                                                      |
 | `source`                                                   | `live` for a report derived from this session. `sample` marks generated demo data: the API never returns it, the demo's offline sample source does, and the page then says so.                                                                                                             |
 | `algorithms`                                               | Versions of the algorithms behind the layers, keyed by output: `verdicts` (`verdicts-v1`), `uniqueness` (`visitor-uniqueness-v1`), `units` (`units-browser-instance-v1`). A key appears with its layer.                                                                                    |
+| `analysis`                                                 | Which analysis `verdicts`, `uniqueness` and `adapters` come from: `none` (there is none yet), `previous` (one of earlier evidence of this visit, and a newer one is due) or `current` ([lifecycle](#lifecycle-and-format)).                                                                |
 | `network`, `browser`, `verdicts`, `uniqueness`, `adapters` | The layers below; `null` while pending ([lifecycle](#lifecycle-and-format)).                                                                                                                                                                                                               |
 | `storage`                                                  | What the server keeps about the visitor: this session beyond the page view, and earlier contributions (see [storage state](#storage-state)).                                                                                                                                               |
 | `evidence`                                                 | `merkleRoot` and number of `files` of the session's evidence bundle; `null` while the bundle is being written.                                                                                                                                                                             |

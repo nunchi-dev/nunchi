@@ -68,6 +68,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - A session holds at most 64 payloads and 16 MiB of payload bodies (`413 session-full`), and byte
   limits count a payload's body at the larger of its decompressed size and its canonical size.
   Together these keep every payload that ingest accepts readable by the analysis.
+- The visitor report has a new required member, `analysis`, which says where its `verdicts`,
+  `uniqueness` and `adapters` come from: `none` (no analysis yet), `previous` (an analysis of
+  earlier evidence of the visit, shown until the next one) or `current`. Clients poll until it is
+  `current`.
+- A page of another origin than the collection API links the CSS probe stylesheet with CORS, so
+  that the browser lists its loads. The probe URLs answer with `Access-Control-Allow-Origin: *`.
 
 ### Added
 

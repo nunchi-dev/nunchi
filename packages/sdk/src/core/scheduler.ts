@@ -171,7 +171,7 @@ export async function runSchedule(
     );
 
   const runPhase = async (phase: Phase, useIdle: boolean): Promise<void> => {
-    if (!wanted.has(phase)) return;
+    if (!wanted.has(phase) || options.stop?.aborted) return;
     const list = byPhase.get(phase) ?? [];
     const runners = phase === 't2' ? (options.contextRunners ?? []) : [];
     if (list.length === 0 && runners.length === 0) return;
@@ -179,6 +179,7 @@ export async function runSchedule(
     const start = options.env.now();
     const tasks: Promise<unknown>[] = list.map(async (collector) => {
       if (useIdle) await whenIdle(idle, budgetMs);
+      if (options.stop?.aborted) return;
       results.push(await runOne(collector));
     });
     // Skips from other contexts are not merged: `skipped` carries no context, so a worker's

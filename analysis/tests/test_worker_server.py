@@ -59,8 +59,12 @@ def arrive(server: CaptureServer, contribute: bool = False, **hardware: Any) -> 
 
 
 def analysed(visitor: Visitor) -> dict[str, Any]:
-    """The visitor's report, once it has the analysis."""
-    return eventually(lambda: (r := visitor.report())["verdicts"] and r, 30, every=0.4)
+    """The visitor's report, once it has the analysis of all there is of the visit."""
+    report = eventually(
+        lambda: (r := visitor.report())["analysis"] == "current" and r, 30, every=0.4
+    )
+    assert report["verdicts"] and report["adapters"]
+    return report
 
 
 def test_the_report_gets_its_verdicts_adapters_and_uniqueness(
@@ -72,7 +76,7 @@ def test_the_report_gets_its_verdicts_adapters_and_uniqueness(
         first = Visitor(server)
         first.open()
         time.sleep(1.5)  # the server has sealed a bundle by now, without a payload
-        assert first.report()["verdicts"] is None
+        assert first.report()["verdicts"] is None and first.report()["analysis"] == "none"
         first.collect()
         assert first.report()["browser"] is not None
         report = analysed(first)
@@ -92,8 +96,7 @@ def test_the_report_gets_its_verdicts_adapters_and_uniqueness(
         assert found["os"] == "linux" and found["rarestSignals"][0]["signal"] == "env.hardware"
         # A contributor is not among those it is compared with.
         contributors[0].collect(hardwareConcurrency=1)
-        own = eventually(lambda: contributors[0].report()["uniqueness"], 30, every=0.4)
-        assert own["sampleSize"] == 10
+        assert analysed(contributors[0])["uniqueness"]["sampleSize"] == 10
 
         contributors[0].contribute(False)
         contributors[1].delete()

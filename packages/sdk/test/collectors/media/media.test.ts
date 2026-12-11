@@ -381,6 +381,17 @@ describe('media.sdp (M5)', () => {
     expect(raw.certificates[0]?.fingerprintAlgorithms).toEqual(['sha-256']);
   });
 
+  it('opens no connection once the run is stopped', async () => {
+    const { FakePeer, instances } = fakePeerClass({ offerDelayMs: 5 });
+    const controller = new AbortController();
+    const { signal } = controller;
+    const pending = sdpCollector.collect(testContext({ RTCPeerConnection: FakePeer }, { signal }));
+    expect(instances).toHaveLength(1);
+    controller.abort();
+    await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+    expect(instances.map(({ closed }) => closed)).toEqual([true]);
+  });
+
   it('keeps a failed offer as an error and still closes the connection', async () => {
     const { FakePeer, instances } = fakePeerClass({ failOffer: true });
     const raw = await sdpCollector.collect(testContext({ RTCPeerConnection: FakePeer }));

@@ -121,15 +121,16 @@ func TestHandlerServesStylesheetAndRecordsHits(t *testing.T) {
 	}
 	css := f.get(t, f.h.StylesheetURL(f.nonce, 3), nil)
 	if css.Code != http.StatusOK || !strings.HasPrefix(css.Header().Get("Content-Type"), "text/css") ||
-		css.Header().Get("Cache-Control") != "no-store" || !strings.Contains(css.Body.String(), "url(h/2)") {
+		css.Header().Get("Cache-Control") != "no-store" || css.Header().Get("Access-Control-Allow-Origin") != "*" ||
+		css.Header().Get("Access-Control-Allow-Credentials") != "" || !strings.Contains(css.Body.String(), "url(h/2)") {
 		t.Fatalf("stylesheet: %d %v", css.Code, css.Header())
 	}
 	for _, bit := range []string{"0", "2", "4", "2"} {
 		rec := f.get(t, "/cp/"+f.h.token(f.nonce)+"/3/h/"+bit, map[string]string{
 			"Accept": "image/avif,image/webp,*/*", "Sec-Fetch-Dest": "image", "Cookie": "sid=secret",
 		})
-		if rec.Code != http.StatusNoContent {
-			t.Fatalf("hit %s: %d", bit, rec.Code)
+		if rec.Code != http.StatusNoContent || rec.Header().Get("Access-Control-Allow-Origin") != "*" {
+			t.Fatalf("hit %s: %d %v", bit, rec.Code, rec.Header())
 		}
 	}
 	obs := f.rec.ByNonce(f.nonce)
