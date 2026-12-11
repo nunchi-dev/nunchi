@@ -1,6 +1,12 @@
 import { readProp, stringArray } from '../../core/read.js';
 import type { SignalError } from '../../core/types.js';
-import { EVENT_LOOP_TIMEOUT_MS, errorOf, type ParamCollector, settleAll } from '../_shared/util.js';
+import {
+  EVENT_LOOP_TIMEOUT_MS,
+  errorOf,
+  type ParamCollector,
+  settleAll,
+  stopIfAborted,
+} from '../_shared/util.js';
 import { type PeerConnectionCtor, PeerTracker, peerConnectionOf } from './peer.js';
 
 const peers = new PeerTracker();
@@ -141,12 +147,15 @@ export const sdpCollector: ParamCollector<SdpRaw> = {
   timeoutMs: EVENT_LOOP_TIMEOUT_MS,
   params: SDP_PARAMS,
   supports: (env) => peerConnectionOf(env.global) !== null,
-  async collect({ env }) {
+  async collect({ env, signal }) {
     const Peer = peerConnectionOf(env.global);
     if (!Peer) throw new Error('RTCPeerConnection is not available');
     const offersDone = (async () => {
       const offers: SdpOfferRaw[] = [];
-      for (const spec of SDP_OFFERS) offers.push(await createOffer(Peer, spec));
+      for (const spec of SDP_OFFERS) {
+        stopIfAborted(signal);
+        offers.push(await createOffer(Peer, spec));
+      }
       return offers;
     })();
     const [offers, certs] = await Promise.all([offersDone, certificates(env.global)]);

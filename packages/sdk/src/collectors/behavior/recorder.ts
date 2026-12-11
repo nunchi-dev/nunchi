@@ -223,6 +223,12 @@ function isSecretField(target: KeyTarget, tag: string): boolean {
 }
 
 /**
+ * Fields seen as secret once. They stay excluded while the page lives, also for a recorder that
+ * starts after another was forgotten.
+ */
+const secretFields = new WeakSet<object>();
+
+/**
  * Whether a keyboard or composition event may be recorded. `event.target` is not enough: for a
  * listener on the window it is retargeted to the outermost shadow host, so a password input inside
  * a web component looks like `<x-field>`. `composedPath()[0]` is the real target inside open
@@ -230,7 +236,7 @@ function isSecretField(target: KeyTarget, tag: string): boolean {
  * closed root from an element without one, so an event whose target could hide a field is not
  * recorded: unknown means no.
  */
-function recordableKeyEvent(event: Event, scope: object, secrets: WeakSet<object>): boolean {
+function recordableKeyEvent(event: Event, scope: object): boolean {
   if (typeof event.composedPath !== 'function') return false;
   const target = event.composedPath()[0] as (KeyTarget & object) | undefined;
   if (target === undefined || target === null) return false;
@@ -243,9 +249,9 @@ function recordableKeyEvent(event: Event, scope: object, secrets: WeakSet<object
     typeof target.localName === 'string' ? target.localName : target.tagName
   ).toLowerCase();
   // A field stays secret after a "show password" toggle changed its type to text.
-  if (secrets.has(target)) return false;
+  if (secretFields.has(target)) return false;
   if (isSecretField(target, tag)) {
-    secrets.add(target);
+    secretFields.add(target);
     return false;
   }
   // input, textarea, select, button, a…: these cannot host a shadow tree, the target is real.
@@ -284,8 +290,6 @@ export class BehaviorRecorder {
   readonly coalescedIntervals = new RowBuffer(512);
   readonly counts: Record<string, ActivityCounts> = {};
   firstInteraction: { t: number; type: string } | null = null;
-  /** Fields seen as secret once; they stay excluded while the page lives. */
-  readonly #secrets = new WeakSet<object>();
   readonly startedAt: number;
   #stop: (() => void) | null = null;
 
@@ -396,12 +400,12 @@ export class BehaviorRecorder {
   }
 
   private onComposition(event: Event, type: 0 | 1): void {
-    if (!recordableKeyEvent(event, this.scope, this.#secrets)) return;
+    if (!recordableKeyEvent(event, this.scope)) return;
     this.composition.push([event.timeStamp, type]);
   }
 
   private onKey(event: KeyboardEvent, type: 0 | 1): void {
-    if (!recordableKeyEvent(event, this.scope, this.#secrets)) return;
+    if (!recordableKeyEvent(event, this.scope)) return;
     this.count(event);
     this.keys.push([
       event.timeStamp,

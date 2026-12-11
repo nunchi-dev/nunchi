@@ -3,6 +3,7 @@ import { behaviorCollectors } from '../../src/collectors/behavior/index.js';
 import { iceCollector } from '../../src/collectors/network/index.js';
 import { collect, collectAfterConsent } from '../../src/core/client.js';
 import { PendingStore } from '../../src/core/pending.js';
+import { fetchUntil } from '../../src/core/stop.js';
 import type { Collector } from '../../src/core/types.js';
 
 // `NunchiOptions.signal`: a visitor who deletes the visit, or takes back their consent, stops the
@@ -433,8 +434,7 @@ describe('a run stopped by its signal', () => {
           isTrusted: true,
           timeStamp: 1,
           // An ordinary field: the recorder leaves secret ones out.
-          composedPath: () => [{ localName: 'textarea', nodeType: 1, getAttribute: () => null }],
-          target: { localName: 'textarea', nodeType: 1, getAttribute: () => null },
+          composedPath: () => [{ tagName: 'TEXTAREA', nodeType: 1, getAttribute: () => null }],
         });
     };
     const start = () => {
@@ -457,6 +457,7 @@ describe('a run stopped by its signal', () => {
     type('ABC');
     const recorder = recorderFor(scope);
     expect(recorder.running).toBe(true);
+    expect(recorder.keys.length).toBe(3);
     first.controller.abort();
     // Consent is withdrawn: nothing is recorded any more, and what was is gone.
     expect(recorder.running).toBe(false);
@@ -516,6 +517,132 @@ describe('a run stopped by its signal', () => {
       expect((await second).status).toBe('sent');
       expect(sent).toEqual(['/api/plan', '/api/plan', '/api/collect']);
     });
+  });
+
+  describe("leaves the page's nonce to the next run when nothing was sent with it", () => {
+    /** An API that answers every payload with the next nonce, and lists the nonces it got. */
+    function ingest(collect: string[]) {
+      const nonces: string[] = [];
+      const fetch = async (url: string, init?: RequestInit) => {
+        if (url.endsWith('/plan')) return json(200, { ...PLAN, collect });
+        const stream = new Response(init?.body as BodyInit).body as ReadableStream;
+        const plain = stream.pipeThrough(new DecompressionStream('gzip'));
+        const { nonce } = (await new Response(plain).json()) as { nonce: string };
+        nonces.push(nonce);
+        return json(200, { status: 'stored', payloadId: 'x', nonce: `n_after_${nonce}` });
+      };
+      return { fetch, nonces };
+    }
+
+    it('in the consent phase', async () => {
+      const { scope } = page();
+      const { fetch, nonces } = ingest(['env.navigator']);
+      const { base } = options();
+      expect((await collect({ ...base, scope, fetch })).status).toBe('sent');
+      // The visitor takes the consent back while the prompt is open.
+      const read = vi.fn((): Promise<unknown> => new Promise(() => {}));
+      const prompt: Collector = { ...collector(() => read()), id: 'hw.geolocation', tier: 'T3' };
+      const controller = new AbortController();
+      const consent = { ...base, scope, fetch, collectors: [prompt], consentTier: 'T3' as const };
+      const stopped = collectAfterConsent({ ...consent, signal: controller.signal });
+      await vi.waitFor(() => expect(read).toHaveBeenCalledOnce());
+      controller.abort();
+      expect(await stopped).toMatchObject({ status: 'stopped', mode: 'delta', error: null });
+      // And gives it again.
+      read.mockImplementation(async () => ({}));
+      const again = await collectAfterConsent({ ...consent, signal: new AbortController().signal });
+      expect(again.status).toBe('sent');
+      expect(nonces).toEqual([base.nonce, `n_after_${base.nonce}`]);
+    });
+
+    it('in the interaction phase', async () => {
+      const { scope } = page();
+      const { fetch, nonces } = ingest(['behavior.keystroke-timing']);
+      const { controller, base } = options();
+      const at = {
+        ...base,
+        scope,
+        fetch,
+        collectors: behaviorCollectors.filter(({ id }) => id === 'behavior.keystroke-timing'),
+        consentTier: 'T2' as const,
+        interaction: { windowMs: 5000 },
+      };
+      expect((await collect(at)).status).toBe('sent');
+      scope.dispatch('pointerdown', { type: 'pointerdown', isTrusted: true });
+      // A snapshot of the phase is kept and armed as the beacon by now.
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      controller.abort();
+      scope.localStorage.map.clear(); // another tab could have collected meanwhile
+      const again = await collect({ ...at, signal: new AbortController().signal });
+      expect(again).toMatchObject({ status: 'sent', error: null });
+      expect(nonces).toEqual([base.nonce, `n_after_${base.nonce}`]);
+    });
+
+    it('in the main run, as late as its payload is made ready', async () => {
+      const { scope } = page();
+      const { fetch, nonces } = ingest(['env.navigator']);
+      const { controller, base } = options();
+      class CompressionStream {
+        constructor() {
+          controller.abort();
+          throw new Error('stopped');
+        }
+      }
+      const native = scope.CompressionStream;
+      scope.CompressionStream = CompressionStream as unknown as typeof native;
+      expect((await collect({ ...base, scope, fetch })).status).toBe('stopped');
+      scope.CompressionStream = native;
+      const again = await collect({ ...base, scope, fetch, signal: new AbortController().signal });
+      expect(again).toMatchObject({ status: 'sent', error: null });
+      expect(nonces).toEqual([base.nonce]);
+    });
+
+    it('but not one that a beacon went out with', async () => {
+      const { scope, beacons } = page();
+      const { fetch, nonces } = ingest(['behavior.keystroke-timing']);
+      const { controller, base } = options();
+      const at = {
+        ...base,
+        scope,
+        fetch,
+        collectors: behaviorCollectors.filter(({ id }) => id === 'behavior.keystroke-timing'),
+        consentTier: 'T2' as const,
+        interaction: { windowMs: 5000 },
+      };
+      await collect(at);
+      scope.dispatch('pointerdown', { type: 'pointerdown', isTrusted: true });
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      scope.dispatch('pagehide');
+      expect(beacons).toHaveLength(1);
+      controller.abort();
+      scope.localStorage.map.clear();
+      const again = await collect({ ...at, signal: new AbortController().signal });
+      expect(again).toMatchObject({ status: 'skipped', error: { name: 'NonceUnavailable' } });
+      expect(again.error?.message).toContain('or may have');
+      expect(nonces).toEqual([base.nonce]);
+    });
+  });
+
+  it('sends as well in an engine that knows no throwIfAborted', async () => {
+    const proto = AbortSignal.prototype as { throwIfAborted?: unknown };
+    const native = proto.throwIfAborted;
+    delete proto.throwIfAborted;
+    try {
+      const { scope } = page();
+      const { fetch, sent } = api(STORED);
+      const { base } = options();
+      const { signal: _signal, ...plain } = base;
+      expect((await collect({ ...plain, scope, fetch })).status).toBe('sent');
+      expect(sent).toEqual(['/api/plan', '/api/collect']);
+      const stopped = options();
+      stopped.controller.abort();
+      const send = fetchUntil(fetch, stopped.controller.signal);
+      await expect(send?.('https://lab.example/api/plan', {})).rejects.toMatchObject({
+        name: 'AbortError',
+      });
+    } finally {
+      Object.defineProperty(proto, 'throwIfAborted', { value: native, configurable: true });
+    }
   });
 
   it('is no different from a run without a signal while nothing stops it', async () => {

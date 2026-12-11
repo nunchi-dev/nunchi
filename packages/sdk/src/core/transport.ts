@@ -239,6 +239,7 @@ export class PayloadSender {
   /** The server asked to wait longer than a page does: the payload is a later page's. */
   #deferred = false;
   #beaconed = false;
+  #tried = false;
   /** `send` was called or a beacon went out: the body under this payload id no longer changes. */
   #fixed = false;
   #beacon: { body: EncodedBody; attempt: number } | null = null;
@@ -263,6 +264,11 @@ export class PayloadSender {
   /** A beacon went out: the payload may have reached the server, and its nonce with it. */
   get beaconed(): boolean {
     return this.#beaconed;
+  }
+
+  /** A request or a beacon with the payload was made: its nonce may be used up. */
+  get tried(): boolean {
+    return this.#tried;
   }
 
   /**
@@ -314,6 +320,7 @@ export class PayloadSender {
       const body = await this.#encode(attempt);
       await this.#prepareBeacon(attempt + 1);
       if (!this.options.fetch || this.options.signal?.aborted) break;
+      this.#tried = true;
       last = await sendWithFetch(
         this.options.fetch,
         endpointUrl(this.options.endpoint, 'collect', this.options.scope),
@@ -356,6 +363,7 @@ export class PayloadSender {
       this.options.pending.nextAttempt();
       this.#beacon = null;
       this.#beaconed = true;
+      this.#tried = true;
       void this.#prepareBeacon(attempt + 1);
     }
     return sent;

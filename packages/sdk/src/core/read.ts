@@ -14,6 +14,14 @@ export function readProp(target: unknown, key: string): unknown {
   }
 }
 
+/**
+ * `Object.hasOwn`, which Safari 15.0 to 15.3, Chrome before 93 and Firefox before 92 lack. Throws
+ * where it does.
+ */
+export function hasOwn(target: object, key: string): boolean {
+  return Object.getOwnPropertyDescriptor(target, key) !== undefined;
+}
+
 export function asString(value: unknown): string | null {
   return typeof value === 'string' ? value : null;
 }

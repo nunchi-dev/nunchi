@@ -22,7 +22,8 @@ export function fetchUntil(
 ): FetchLike | undefined {
   if (!fetchFn || !stop) return fetchFn;
   return async (input, init) => {
-    stop.throwIfAborted();
+    // Not throwIfAborted(): every run comes through here, and Safari 15.0 to 15.3 lack it.
+    if (stop.aborted) throw stop.reason ?? new DOMException('The run was stopped.', 'AbortError');
     return fetchFn(input, { ...init, signal: init?.signal ? either(stop, init.signal) : stop });
   };
 }

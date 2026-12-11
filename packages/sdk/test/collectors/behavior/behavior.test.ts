@@ -1,9 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import {
   BehaviorRecorder,
+  forgetRecorder,
   KEY_CLASSES,
   keyClass,
   RowBuffer,
+  recorderFor,
 } from '../../../src/collectors/behavior/recorder.js';
 import {
   keystrokeTimingCollector,
@@ -180,6 +182,22 @@ describe('behaviour recorder and collectors', () => {
       recorder.stop();
       expect(recorder.keys.rows()).toEqual([]);
       expect(recorder.counts.keydown).toBeUndefined();
+    });
+
+    it('keeps it secret for the next recorder of the page, too', () => {
+      const target = scope();
+      const field = element('INPUT', { type: 'password' }) as Record<string, unknown>;
+      recorderFor(target);
+      key(target, [field]);
+      field.type = 'text';
+      // The visitor takes back their consent, gives it again, and goes on typing the password.
+      forgetRecorder(target);
+      const next = recorderFor(target);
+      key(target, [field]);
+      key(target, [field], 'keyup');
+      forgetRecorder(target);
+      expect(next.keys.rows()).toEqual([]);
+      expect(next.counts.keydown).toBeUndefined();
     });
   });
 

@@ -485,7 +485,7 @@ async function ownerRun(
           ? { arm: () => armInteraction(options, scope, deferred, { plan, digest, base, fetchFn }) }
           : {}),
       },
-      next: sent.ack?.ok ? (sent.ack.nonce ?? null) : null,
+      next: nonceAfter(sent, nonce),
       sid: sent.sid,
     };
   });
@@ -524,6 +524,14 @@ interface Sent {
   readonly sid: string;
   /** No page sends it again: refused for good, or neither this page nor a later one can. */
   readonly lost: boolean;
+  /** A request with it was made, so its nonce may be used up. */
+  readonly tried: boolean;
+}
+
+/** The page's nonce after a payload that had `nonce`: the answer's, or the same when unused. */
+function nonceAfter({ ack, tried }: Sent, nonce: string): string | null {
+  if (ack?.ok) return ack.nonce ?? null;
+  return tried ? null : nonce;
 }
 
 /** The outcome status of a payload that was sent (or tried). */
@@ -577,12 +585,13 @@ async function sendOrMove(
   const { sid } = pending.payload;
   const ack = await sender.send();
   if (!isSessionFull(ack)) {
-    return { payloadId: pending.payloadId, ack, sid, lost: isLost(ack, sender, pending) };
+    const lost = isLost(ack, sender, pending);
+    return { payloadId: pending.payloadId, ack, sid, lost, tried: sender.tried };
   }
   const moved = await moveToNewSession(options, scope, fetchFn, pending);
   // No new session took it: a later page moves it only when this tab still keeps it
   // (review sdk-core-r3-1).
-  return moved ?? { payloadId: pending.payloadId, ack, sid, lost: !pending.kept };
+  return moved ?? { payloadId: pending.payloadId, ack, sid, lost: !pending.kept, tried: true };
 }
 
 /**
@@ -650,7 +659,7 @@ async function moveToNewSession(
   // Refused as full there as well, the copy goes nowhere else, and the original is gone already.
   const lost = isLost(ack, sender, copy);
   if (isSessionFull(ack)) copy.discard();
-  return { payloadId: copy.payloadId, ack, sid: session.sid, lost };
+  return { payloadId: copy.payloadId, ack, sid: session.sid, lost, tried: true };
 }
 
 const INTERACTION_EVENTS = ['pointerdown', 'keydown', 'touchend'] as const;
@@ -775,8 +784,11 @@ function armInteraction(
     const kept = pending as PendingStore | null;
     const snapshot = held as Awaited<ReturnType<typeof collectNow>> | null;
     if (!current || !kept) return { value: { report, sent: null }, next: nonce };
-    // Stopped: the sender dropped its payload, and nothing is sent or moved.
-    if (isStopped(options)) return { value: { report, sent: null }, next: null };
+    // Stopped: the sender dropped its payload, and nothing is sent or moved. A beacon may have gone.
+    if (isStopped(options)) {
+      return { value: { report, sent: null }, next: current.tried ? null : nonce };
+    }
+    let last = nonce;
     let sent = await sendOrMove(options, scope, context.fetchFn, current, kept);
     let sentReport = snapshot ?? report;
     if (sentReport !== report && !sameContent(sentReport, report)) {
@@ -786,6 +798,7 @@ function armInteraction(
       // handed over; without one, only the snapshot was sent, and that is what the outcome reports.
       const next = sent.ack?.ok ? sent.ack.nonce : undefined;
       if (next) {
+        last = next;
         sent = await sendPayload(
           options,
           scope,
@@ -798,7 +811,7 @@ function armInteraction(
     }
     return {
       value: { report: sentReport, sent },
-      next: sent.ack?.ok ? (sent.ack.nonce ?? null) : null,
+      next: nonceAfter(sent, last),
       sid: sent.sid,
     };
   };
@@ -903,6 +916,8 @@ export async function collectAfterConsent(
         phases,
         ...(options.signal ? { stop: options.signal } : {}),
       });
+      // Nothing was sent with the nonce: the page may use it when the visitor consents again.
+      if (isStopped(options)) return { value: null, next: nonce };
       const sent = await sendPayload(options, scope, fetchFn, 'consent', {
         payloadVersion: 1,
         sid,
@@ -921,7 +936,7 @@ export async function collectAfterConsent(
       });
       return {
         value: { report, sent, run },
-        next: sent.ack?.ok ? (sent.ack.nonce ?? null) : null,
+        next: nonceAfter(sent, nonce),
         sid: sent.sid,
       };
     });
@@ -933,6 +948,7 @@ export async function collectAfterConsent(
         error: nonceUnavailable('consent'),
       });
     }
+    if (!step.value) return outcome({ status: 'stopped', mode: 'delta' });
     const { report, sent, run } = step.value;
     return outcome({
       status: statusOf(sent, options),
