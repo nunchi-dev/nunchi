@@ -192,11 +192,11 @@ export function uniquenessSection(
   i18n: I18n,
   uniqueness: Uniqueness | null,
   actions: ShareActions,
-  settled = false,
+  note: string | null = null,
 ): HTMLElement {
   const tu = i18n.t.uniqueness;
   return section(
-    { id: 'uniqueness', title: tu.title, busy: !uniqueness && !settled },
+    { id: 'uniqueness', title: tu.title, busy: !uniqueness && note === null },
     uniqueness
       ? [
           h(
@@ -207,6 +207,6 @@ export function uniquenessSection(
           ),
           cohorts(i18n, uniqueness),
         ]
-      : pending(i18n, settled),
+      : pending(i18n, note),
   );
 }

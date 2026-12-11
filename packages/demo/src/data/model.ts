@@ -445,7 +445,7 @@ export interface VisitorReport {
   readonly source: 'live' | 'sample';
   /** Versions of the algorithms behind the layers, keyed by output (`verdicts`, `uniqueness`). */
   readonly algorithms: Readonly<Record<string, string>>;
-  /** Layers are null while still being collected or analysed. */
+  /** Layers are null while still being collected or analysed; `uniqueness` also without a sample. */
   readonly network: NetworkLayer | null;
   readonly browser: BrowserLayer | null;
   readonly verdicts: Verdicts | null;
@@ -458,8 +458,28 @@ export interface VisitorReport {
 export const REPORT_LAYERS = ['network', 'browser', 'verdicts', 'uniqueness', 'adapters'] as const;
 export type ReportLayer = (typeof REPORT_LAYERS)[number];
 
+/** The layers that the analysis produces, after the server has the visit's evidence. */
+export const ANALYSIS_LAYERS: ReadonlySet<ReportLayer> = new Set([
+  'verdicts',
+  'uniqueness',
+  'adapters',
+]);
+
+/**
+ * The layers that are still to come. `uniqueness` arrives with `verdicts` and `adapters`, and stays
+ * null beside them when there is too little to compare (visitor report, "Lifecycle and format"): it
+ * is not to come then.
+ */
 export function pendingLayers(report: VisitorReport): ReportLayer[] {
-  return REPORT_LAYERS.filter((layer) => report[layer] === null);
+  const analysed = report.verdicts !== null && report.adapters !== null;
+  return REPORT_LAYERS.filter(
+    (layer) => report[layer] === null && !(layer === 'uniqueness' && analysed),
+  );
+}
+
+/** The analysis ran, and found too little to compare the visitor's fingerprint with. */
+export function tooFewToCompare(report: VisitorReport): boolean {
+  return report.uniqueness === null && report.verdicts !== null && report.adapters !== null;
 }
 
 export function isComplete(report: VisitorReport): boolean {

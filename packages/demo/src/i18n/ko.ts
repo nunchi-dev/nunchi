@@ -25,6 +25,9 @@ export const ko: Messages = {
     notAvailable: '확인할 수 없음',
     notReady:
       '아직 없습니다. 서버가 이 부분을 만들지 않았으니 나중에 페이지를 새로 고쳐 확인해 주세요.',
+    notAnalysed:
+      '아직 분석하지 않아 어느 쪽으로도 판단할 수 없습니다. 나중에 페이지를 새로 고쳐 확인해 주세요.',
+    notBeforeEnd: '이 부분이 도착하기 전에 방문이 끝났습니다.',
     ms: (value: string) => `${value}ms`,
   },
   missing: {
@@ -43,8 +46,16 @@ export const ko: Messages = {
     statusCollecting: (done: string, pending: string) =>
       `수집 중입니다. 완료: ${done}. 진행 중: ${pending}.`,
     statusDone: '모든 결과가 도착했습니다.',
+    statusWaiting: (time: string) =>
+      `서버가 바빠 이 페이지에 기다려 달라고 했습니다. ${time}에 다시 시도합니다.`,
     statusPartial: (pending: string) => `일부 결과가 도착하지 않았습니다: ${pending}.`,
+    statusNotAnalysed: (pending: string) =>
+      `아직 분석하지 않았습니다: ${pending}. 나중에 페이지를 새로 고쳐 확인해 주세요.`,
     statusError: '결과를 불러오지 못했습니다. 페이지를 새로 고쳐 다시 시도해 주세요.',
+    statusOffline:
+      '서버에 연결하지 못했습니다. 인터넷 연결을 확인한 뒤 페이지를 새로 고쳐 다시 시도해 주세요.',
+    statusBusy: (seconds: string) =>
+      `서버가 바쁩니다. ${seconds}초 뒤에 페이지를 새로 고쳐 다시 시도해 주세요.`,
   },
   personas: {
     'windows-chrome': 'Windows의 Chrome',
@@ -250,9 +261,44 @@ export const ko: Messages = {
       count: (shown: string, tested: string) => `시스템 색상 ${tested}개 중 ${shown}개`,
       reveals: '테마 색과 강조 색은 운영체제 설정에서 옵니다.',
     },
-    raw: '브라우저가 보고한 원시 값 보기',
-    rawNote: 'SDK가 서버로 보내는 페이로드를 수집한 그대로 보여 줍니다.',
-    rawNone: '원시 페이로드를 확인할 수 없습니다.',
+  },
+  sent: {
+    nav: '보낸 정보',
+    title: '이 페이지가 내 브라우저에 대해 보낸 것',
+    lede: '이 페이지의 스크립트가 서버에 알린 내용을 빠짐없이 그대로 보여 줍니다.',
+    status: {
+      idle: '아직 아무것도 보내지 않았습니다.',
+      collecting: '브라우저를 읽고 있습니다. 값이 모두 모이면 바로 서버로 보냅니다.',
+      waiting: (time: string) =>
+        `서버가 바빠 이 페이지에 기다려 달라고 했습니다. ${time}에 다시 시도합니다.`,
+      sent: '서버가 내 브라우저의 값을 받았다고 확인했습니다.',
+      known:
+        '이번 방문에서 먼저 보낸 값이 서버에 있어, 이 페이지는 값 없이 짧은 기록만 보냈습니다.',
+      declined:
+        '내 네트워크에서 온 방문이 많아 서버가 값을 요청하지 않았고, 이 페이지는 요약만 보냈습니다. 값을 보내려면 나중에 페이지를 새로 고쳐 주세요.',
+      'other-tab':
+        '다른 탭이, 또는 새로 고치기 전의 이 탭이 조금 전에 내 브라우저의 값을 보냈습니다. 이 페이지는 보내지 않았습니다.',
+      unconfirmed:
+        '서버가 내 브라우저의 값을 받았다는 확인을 받지 못했습니다. 페이지를 떠나거나 새로 고칠 때 이 탭이 다시 보낼 수 있습니다. ‘내 결과 삭제’를 누르면 보내지 않습니다.',
+      refused: '서버가 내 브라우저의 값을 받지 않아 결과에 들어 있지 않습니다.',
+      stopped: '이 페이지는 멈췄습니다. 내 브라우저에 대해 더는 아무것도 보내지 않습니다.',
+      failed: '브라우저의 값을 읽거나 보내지 못했습니다. 페이지를 새로 고쳐 다시 시도해 주세요.',
+      sample:
+        '샘플 데이터입니다. 내 브라우저에서 읽거나 보낸 것은 없습니다. 아래는 샘플 브라우저라면 보냈을 내용입니다.',
+    },
+    plan: (size: string) => `어떤 값이 필요한지 묻는 요약 (${size})`,
+    payload: (_count: number, formatted: string, size: string) =>
+      `내 브라우저의 값: 측정 ${formatted}개 (${size})`,
+    record: (size: string) => `측정값이 없는 짧은 기록 (${size})`,
+    probes: '서버가 요청한 시험 연결',
+    answer: {
+      pending: '보내는 중',
+      accepted: '서버가 받음',
+      refused: '서버가 받지 않음',
+      none: '응답 없음',
+    },
+    others:
+      '그 밖의 요청은 방문을 열고, 이 결과를 받아 오고, 버튼으로 요청한 일을 처리합니다. 모든 요청에 드러나는 정보 말고는 브라우저에 대해 아무것도 담지 않으며, 그 정보는 네트워크 항목에 있습니다.',
   },
   verdicts: {
     title: '판정과 근거',
@@ -270,6 +316,7 @@ export const ko: Messages = {
     },
     confidence: (percent: string) => `신뢰도 ${percent}`,
     noEvidence: '작동한 규칙이 없습니다.',
+    notChecked: '확인할 수 있는 규칙이 하나도 없어 어느 쪽으로도 판단할 수 없습니다.',
     evidenceTitle: '근거',
     severity: { info: '참고', low: '낮음', medium: '중간', high: '높음' },
     privacyNote:
@@ -290,6 +337,10 @@ export const ko: Messages = {
   },
   uniqueness: {
     title: '내 브라우저는 얼마나 고유할까?',
+    tooFew:
+      '아직 기여가 부족합니다. 연구 데이터셋에 같은 운영체제의 브라우저가 너무 적어 내 브라우저와 비교할 수 없습니다.',
+    nothingToCompare:
+      '비교할 값이 없습니다. 결과에 네트워크 값만 있고 내 브라우저의 값이 없습니다.',
     oneIn: (n: string) => `${n}명 중 1명`,
     matchesNone: (n: string, os: string) =>
       `표본의 ${os} 브라우저 ${n}개 중 내 지문과 똑같은 것은 없습니다.`,
@@ -548,6 +599,8 @@ export const ko: Messages = {
     'tor-exit': () => '주소가 Tor 출구 노드입니다.',
     'vpn-list': () => '주소가 VPN 서버 목록에 있습니다.',
     'proxy-list': () => '주소가 공개 프록시 목록에 있습니다.',
+    'getters-replaced': (p: P) =>
+      `스크립트가 브라우저에 들어 있는 함수를 바꿨습니다(${p.tampered}). 프라이버시 확장 프로그램도 이렇게 합니다.`,
     'standardized-values': () => '폰트와 그래픽 렌더러가 지문 보호 기능의 표준값과 같습니다.',
   },
   indicators: {

@@ -1,4 +1,4 @@
-import type { CollectPayload } from '@nunchi/sdk';
+import type { Collection } from './collection.js';
 import type { RevisitResult, RevisitTest, StorageState, VisitorReport } from './model.js';
 
 /**
@@ -11,12 +11,19 @@ export interface DemoDataSource {
    * Loads the visitor's report. `onUpdate` receives the latest report every time it changes (a new
    * `generatedAt` alone is no change), and a layer that did not change keeps its objects, so the
    * page can leave its section alone. The promise resolves with the complete report, or with the
-   * last partial one when the producer stops before every layer is ready.
+   * last partial one when the producer stops before every layer is ready. `onCollection` receives
+   * what becomes of the reading of the visitor's browser, and everything sent about it.
    */
   loadReport(
     onUpdate: (report: VisitorReport) => void,
     signal: AbortSignal,
+    onCollection?: (state: Collection) => void,
   ): Promise<VisitorReport>;
+  /**
+   * Ends the reading of the visitor's browser for good: nothing about it is sent from then on.
+   * `deleteResults` does it too, before anything else.
+   */
+  stopCollecting?(): void;
   /**
    * Opts in to, or out of, the research dataset. Default: not contributing, and the visit's data is
    * kept for at most an hour; contributing keeps it 30 days. Opting out withdraws every
@@ -33,8 +40,6 @@ export interface DemoDataSource {
   startRevisitTest(): Promise<RevisitTest>;
   /** Compares the current visit with the fingerprint saved by `startRevisitTest`. */
   checkRevisit(testId: string): Promise<RevisitResult>;
-  /** The raw signals the browser reported, for the evidence view; null when unavailable. */
-  rawPayload(): CollectPayload | null;
 }
 
 export class DataSourceError extends Error {
@@ -49,7 +54,7 @@ export class DataSourceError extends Error {
       | 'rate-limited'
       | 'server'
       | 'aborted',
-    /** For `rate-limited`: the server's Retry-After, in milliseconds. */
+    /** The server's Retry-After, in milliseconds (a 429 or 503). */
     readonly retryAfterMs?: number,
   ) {
     super(message);

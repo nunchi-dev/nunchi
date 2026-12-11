@@ -1,9 +1,11 @@
 import {
+  ANALYSIS_LAYERS,
   type EvidenceSummary,
   REPORT_LAYERS,
   type ReportLayer,
   type StorageState,
 } from '../data/model.js';
+import type { DataSourceError } from '../data/source.js';
 import { type I18n, LOCALE_NAMES, LOCALES, type Locale } from '../i18n/index.js';
 import { PERSONA_IDS, type PersonaId } from '../mock/personas.js';
 import { hashValue } from './components.js';
@@ -63,11 +65,54 @@ export function header(
   );
 }
 
+export interface LoadingState {
+  readonly pending: readonly ReportLayer[];
+  readonly phase: 'loading' | 'done' | 'partial' | 'error';
+  /** For `error`: why, when it is known. */
+  readonly failure: {
+    readonly code: DataSourceError['code'];
+    readonly retryAfterMs: number | null;
+  } | null;
+  /** A report has arrived: what it lacks of the analysis is not analysed yet. */
+  readonly reported: boolean;
+  /** The visit has ended: nothing is to come any more. */
+  readonly ended: boolean;
+  /** The server asked the page to wait until then before it sends the browser's values again. */
+  readonly retryAt: string | null;
+}
+
 export interface IntroState {
   readonly sample: boolean;
   readonly persona: PersonaId;
-  readonly pending: readonly ReportLayer[];
-  readonly phase: 'loading' | 'done' | 'partial' | 'error';
+  /** The status line (loadingStatus). */
+  readonly status: string;
+}
+
+/** How far the loading of the results is, for the status line. */
+export function loadingStatus({ t, f }: I18n, state: LoadingState): string {
+  const ti = t.intro;
+  const names = (layers: readonly ReportLayer[]) => f.list(layers.map((l) => t.layers[l]));
+  const { pending, phase } = state;
+  if (phase === 'error') {
+    const wait = state.failure?.retryAfterMs ?? null;
+    if (wait !== null) return ti.statusBusy(f.number(Math.ceil(wait / 1000)));
+    return state.failure?.code === 'network' ? ti.statusOffline : ti.statusError;
+  }
+  if (phase === 'partial') {
+    const unanalysed =
+      state.reported && !state.ended ? pending.filter((l) => ANALYSIS_LAYERS.has(l)) : [];
+    const missing = pending.filter((l) => !unanalysed.includes(l));
+    return [
+      missing.length > 0 ? ti.statusPartial(names(missing)) : null,
+      unanalysed.length > 0 ? ti.statusNotAnalysed(names(unanalysed)) : null,
+    ]
+      .filter((said) => said !== null)
+      .join(' ');
+  }
+  if (pending.length === 0) return ti.statusDone;
+  if (state.retryAt) return ti.statusWaiting(f.clock(state.retryAt));
+  const done = REPORT_LAYERS.filter((layer) => !pending.includes(layer));
+  return ti.statusCollecting(done.length ? names(done) : t.common.none, names(pending));
 }
 
 export function intro(
@@ -75,19 +120,7 @@ export function intro(
   state: IntroState,
   onPersona: (persona: PersonaId) => void,
 ): HTMLElement {
-  const { t, f } = i18n;
-  const done = REPORT_LAYERS.filter((layer) => !state.pending.includes(layer)).map(
-    (l) => t.layers[l],
-  );
-  const pending = state.pending.map((l) => t.layers[l]);
-  const status =
-    state.phase === 'error'
-      ? t.intro.statusError
-      : state.phase === 'partial'
-        ? t.intro.statusPartial(f.list(pending))
-        : state.pending.length === 0
-          ? t.intro.statusDone
-          : t.intro.statusCollecting(done.length ? f.list(done) : t.common.none, f.list(pending));
+  const { t } = i18n;
   return h(
     'div',
     { class: 'intro' },
@@ -116,7 +149,7 @@ export function intro(
           ),
         )
       : null,
-    h('p', { class: 'status-line', role: 'status' }, status),
+    h('p', { class: 'status-line', role: 'status' }, state.status),
   );
 }
 
@@ -125,6 +158,7 @@ export function sectionNav(i18n: I18n): HTMLElement {
   const items: readonly [string, string][] = [
     ['network', t.layers.network],
     ['browser', t.layers.browser],
+    ['sent', t.sent.nav],
     ['verdicts', t.layers.verdicts],
     ['uniqueness', t.layers.uniqueness],
     ['adapters', t.layers.adapters],

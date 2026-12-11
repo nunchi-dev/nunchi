@@ -3,6 +3,7 @@ import axe from 'axe-core';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { type App, createSource, startApp } from '../src/app.js';
 import { readConfig } from '../src/config.js';
+import type { CollectHook } from '../src/data/collection.js';
 import { LiveDataSource } from '../src/data/live-source.js';
 import type { StorageState } from '../src/data/model.js';
 import { SampleDataSource } from '../src/data/sample-source.js';
@@ -16,7 +17,7 @@ import {
   type VisitEnd,
 } from '../src/ui/layout.js';
 import { networkSection } from '../src/ui/network.js';
-import { agreement, researchSection } from '../src/ui/research.js';
+import { agreement, researchResults } from '../src/ui/research.js';
 import { revisitResultSection, revisitSection } from '../src/ui/revisit.js';
 import { uniquenessSection } from '../src/ui/uniqueness.js';
 
@@ -195,7 +196,6 @@ describe('demo page', () => {
       deleteResults: () => sample.deleteResults(),
       startRevisitTest: () => sample.startRevisitTest(),
       checkRevisit: (testId) => sample.checkRevisit(testId),
-      rawPayload: () => null,
     };
     await mount('?persona=ios-safari&lang=ko', ['en-US'], () => live);
     byId('revisit-start').click();
@@ -534,13 +534,12 @@ describe('a report the server has not finished', () => {
       deleteResults: () => sample.deleteResults(),
       startRevisitTest: () => sample.startRevisitTest(),
       checkRevisit: (testId) => sample.checkRevisit(testId),
-      rawPayload: () => null,
     };
     await mount('', ['en-US'], () => live);
     await settle();
-    expect(text('.intro')).toContain('Some results did not arrive: Verdicts.');
+    expect(text('.intro')).toContain('Not analysed yet: Verdicts.');
     expect(byId('verdicts').getAttribute('aria-busy')).toBeNull();
-    expect(text('#verdicts .not-ready')).toContain('the server has not produced this part');
+    expect(text('#verdicts .not-ready')).toContain('Not analysed yet');
     expect(document.querySelectorAll('#adapters li.adapter')).toHaveLength(8);
     expect(document.querySelector('.loading')).toBeNull();
   });
@@ -558,7 +557,6 @@ describe('a report the server has not finished', () => {
       checkRevisit: async () => {
         throw new DataSourceError('Not ready.', 'not-ready');
       },
-      rawPayload: () => null,
     };
     await mount('?revisit=rt_abcdefgh', ['en-US'], () => live);
     expect(text('#revisit-result [role="alert"]')).toContain(
@@ -583,7 +581,8 @@ describe('live polling', () => {
     const partial = generateReport('windows-chrome', { layers: ['network', 'browser'] });
     let polls = 0;
     const fetch = (async (url: string | URL | Request) => {
-      if (String(url).endsWith('/session')) return new Response(null, { status: 204 });
+      if (String(url).endsWith('/session'))
+        return new Response(JSON.stringify({ sid: 's_0123456789abcdef', nonce: 'n_0123456789' }));
       polls += 1;
       // Like W3's server: the same report, with a new generatedAt on every answer.
       const generatedAt = new Date(NOW.getTime() + polls * 400).toISOString();
@@ -597,18 +596,34 @@ describe('live polling', () => {
         wakeups.push(resolve);
         signal.addEventListener('abort', () => reject(new DataSourceError('aborted', 'aborted')));
       });
-    start('', ['en-US'], () => new LiveDataSource({ apiBase: '/api', fetch, sleep }));
-    await vi.waitFor(() => expect(wakeups).toHaveLength(1));
-    const details = document.querySelector<HTMLDetailsElement>('#browser details');
+    const collect: CollectHook = async (_session, { onChange }) =>
+      onChange({
+        phase: 'sent',
+        retryAt: null,
+        sent: [
+          { id: 'x', kind: 'payload', json: '{}', bytes: 2, measurements: 1, answer: 'accepted' },
+        ],
+      });
+    start('', ['en-US'], () => new LiveDataSource({ apiBase: '/api', fetch, sleep, collect }));
+    // The collection ends at once, and the report is polled once more.
+    await vi.waitFor(() => expect(wakeups).toHaveLength(2));
+    const details = document.querySelector<HTMLDetailsElement>('#sent details');
     if (details) details.open = true;
-    const selectors = ['#network', '#browser', '#trust-delete', '.status-line', '.site-footer'];
+    const selectors = [
+      '#network',
+      '#browser',
+      '#sent',
+      '#trust-delete',
+      '.status-line',
+      '.site-footer',
+    ];
     const before = selectors.map((selector) => document.querySelector(selector));
     expect(before.every((node) => node !== null)).toBe(true);
     for (let i = 0; i < 3; i++) {
-      wakeups.shift()?.();
+      for (const wake of wakeups.splice(0)) wake();
       await vi.waitFor(() => expect(wakeups).toHaveLength(1));
     }
-    expect(polls).toBe(4);
+    expect(polls).toBe(5);
     selectors.forEach((selector, i) => {
       expect(document.querySelector(selector), selector).toBe(before[i]);
     });
@@ -645,7 +660,6 @@ describe('deleting while the report is still loading', () => {
         deleteResults,
         startRevisitTest: () => sample.startRevisitTest(),
         checkRevisit: (testId) => sample.checkRevisit(testId),
-        rawPayload: () => null,
       } satisfies DemoDataSource,
     };
     return control;
@@ -2263,7 +2277,6 @@ describe('the end of a visit, whatever the order of answers', () => {
       deleteResults: async () => NOTHING_STORED,
       startRevisitTest: () => sample.startRevisitTest(),
       checkRevisit: (testId) => sample.checkRevisit(testId),
-      rawPayload: () => null,
     };
     start('?lang=en', ['en-US'], () => stubborn);
     await flush();
@@ -2310,7 +2323,6 @@ describe('the end of a visit, whatever the order of answers', () => {
       deleteResults: () => sample.deleteResults(),
       startRevisitTest: () => sample.startRevisitTest(),
       checkRevisit: (testId) => sample.checkRevisit(testId),
-      rawPayload: () => null,
     };
     const { root } = await mount('?lang=en', ['en-US'], () => expired);
     expect(statusLines().join(' ')).toContain('keeps them for at most one hour');
@@ -2404,7 +2416,6 @@ describe('a visit that has ended', () => {
       deleteResults: () => sample.deleteResults(),
       startRevisitTest: gone,
       checkRevisit: (testId) => sample.checkRevisit(testId),
-      rawPayload: () => null,
     };
     await mount('', ['en-US'], () => live);
     byId<HTMLInputElement>('trust-contribute').click();
@@ -2428,7 +2439,6 @@ describe('a visit that has ended', () => {
         throw new DataSourceError('Not found.', 'not-found');
       },
       checkRevisit: (testId) => sample.checkRevisit(testId),
-      rawPayload: () => null,
     };
     await mount('', ['en-US'], () => live);
     byId('revisit-start').focus();
@@ -2566,13 +2576,8 @@ describe('research summary', () => {
   });
 
   it('shows the summary under the runs', () => {
-    const section = researchSection(
-      i18n('en'),
-      { consent: true, phase: 'done', current: 2, runs: [null, null, null].map(run), error: null },
-      { supported: true, firefox: false },
-      { onConsent() {}, onRun() {} },
-    );
-    expect(section.textContent).toContain('No run produced a value within 1 s');
-    expect(section.textContent).not.toContain('All runs produced the same value.');
+    const { textContent } = researchResults(i18n('en'), [null, null, null].map(run));
+    expect(textContent).toContain('No run produced a value within 1 s');
+    expect(textContent).not.toContain('All runs produced the same value.');
   });
 });

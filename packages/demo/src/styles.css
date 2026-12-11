@@ -522,6 +522,16 @@ main:focus {
   margin-top: 1rem;
 }
 
+.sent-list {
+  list-style: none;
+  padding: 0;
+  margin: 0.5rem 0;
+}
+
+.sent-list .raw {
+  margin-top: 0;
+}
+
 .raw summary {
   cursor: pointer;
   color: var(--link);

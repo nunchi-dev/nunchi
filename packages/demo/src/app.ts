@@ -1,14 +1,17 @@
-import type { CollectPayload } from '@nunchi/sdk';
 import { REGISTRY_VERSION } from '@nunchi/sdk';
 import { isFirefox, replicaSupported, runReplicaSeries } from './audio/silent-replica.js';
+import { forgetVisit, sdkCollect } from './collect/sdk.js';
 import { type DemoConfig, shareOrigin } from './config.js';
+import { type Collection, NOT_COLLECTED } from './data/collection.js';
 import { LiveDataSource } from './data/live-source.js';
 import {
+  ANALYSIS_LAYERS,
   isComplete,
   pendingLayers,
   REPORT_LAYERS,
   type ReportLayer,
   type StorageState,
+  tooFewToCompare,
   type VisitorReport,
 } from './data/model.js';
 import { SampleDataSource } from './data/sample-source.js';
@@ -27,6 +30,7 @@ import {
   footer,
   header,
   intro,
+  loadingStatus,
   type StorageAction,
   sectionNav,
   type TrustState,
@@ -37,6 +41,9 @@ import {
   INITIAL_RESEARCH,
   REPLICA_RUNS,
   type ResearchState,
+  researchAlert,
+  researchControls,
+  researchResults,
   researchSection,
 } from './ui/research.js';
 import {
@@ -46,6 +53,7 @@ import {
   revisitResultSection,
   revisitSection,
 } from './ui/revisit.js';
+import { missingValuesNote, sentSection } from './ui/sent.js';
 import { uniquenessSection } from './ui/uniqueness.js';
 import { verdictsSection } from './ui/verdicts.js';
 
@@ -54,12 +62,28 @@ export interface AppState {
   readonly persona: PersonaId;
   readonly report: VisitorReport | null;
   readonly phase: 'loading' | 'done' | 'partial' | 'error';
-  readonly payload: CollectPayload | null;
+  /** For `error`: why the results could not be loaded, when that is known. */
+  readonly failure: LoadFailure | null;
+  /** What the page read from the browser, and everything it sent about it. */
+  readonly collection: Collection;
   readonly trust: TrustState;
   readonly shareStatus: string;
   readonly revisitStart: RevisitStart;
   readonly revisitCheck: RevisitCheck;
   readonly research: ResearchState;
+}
+
+export interface LoadFailure {
+  readonly code: DataSourceError['code'];
+  /** How long the server asks to wait. */
+  readonly retryAfterMs: number | null;
+}
+
+/** Tells the other tabs of this browser, which share the visit, that it was deleted. */
+export interface VisitChannel {
+  deleted(): void;
+  /** Calls `listener` when another tab deleted the visit, until the returned function is called. */
+  onDeleted(listener: () => void): () => void;
 }
 
 export interface AppEnv {
@@ -71,10 +95,17 @@ export interface AppEnv {
   readonly createSource?: (config: DemoConfig, persona: PersonaId) => DemoDataSource;
   /** The clock the page reads times against; the default is the system clock. */
   readonly now?: () => Date;
+  readonly visits?: VisitChannel;
 }
 
 export function createSource(config: DemoConfig, persona: PersonaId): DemoDataSource {
-  if (config.apiBase) return new LiveDataSource({ apiBase: config.apiBase });
+  const { apiBase } = config;
+  if (apiBase)
+    return new LiveDataSource({
+      apiBase,
+      collect: sdkCollect({ apiBase }),
+      forget: forgetVisit,
+    });
   return new SampleDataSource({ persona, seed: Math.floor(Math.random() * 2 ** 31) });
 }
 
@@ -83,6 +114,37 @@ const settled = (s: AppState): boolean => s.phase === 'partial' || s.phase === '
 
 const pending = (s: AppState): readonly ReportLayer[] =>
   s.report ? pendingLayers(s.report) : REPORT_LAYERS;
+
+/** The status line: how far the loading is. */
+const statusOf = (s: AppState): string =>
+  loadingStatus(s.i18n, {
+    pending: pending(s),
+    phase: s.phase,
+    failure: s.failure,
+    reported: s.report !== null,
+    ended: s.trust.ended !== null,
+    retryAt: s.collection.phase === 'waiting' ? s.collection.retryAt : null,
+  });
+
+/**
+ * What a section says in place of a layer that is missing: null while the layer may still arrive,
+ * afterwards why it did not. It never reads as if the layer had come out empty.
+ */
+function absence(s: AppState, layer: ReportLayer): string | null {
+  const { t } = s.i18n;
+  if (s.report?.[layer]) return null;
+  if (s.trust.ended) return t.common.notBeforeEnd;
+  if (!settled(s)) return null;
+  if (layer === 'browser') return missingValuesNote(s.i18n, s.collection) ?? t.common.notReady;
+  return s.report && ANALYSIS_LAYERS.has(layer) ? t.common.notAnalysed : t.common.notReady;
+}
+
+/** What the uniqueness section says without figures (absence): that the sample is too small, too. */
+function uniquenessNote(s: AppState): string | null {
+  if (!s.report || !tooFewToCompare(s.report)) return absence(s, 'uniqueness');
+  const tu = s.i18n.t.uniqueness;
+  return s.report.browser === null ? tu.nothingToCompare : tu.tooFew;
+}
 
 const sameJson = (a: unknown, b: unknown): boolean => JSON.stringify(a) === JSON.stringify(b);
 
@@ -124,7 +186,8 @@ export function startApp(root: HTMLElement, config: DemoConfig, env: AppEnv): Ap
     persona,
     report: null,
     phase: 'loading',
-    payload: null,
+    failure: null,
+    collection: NOT_COLLECTED,
     trust: {
       storage: null,
       sample: source.kind === 'sample',
@@ -160,13 +223,22 @@ export function startApp(root: HTMLElement, config: DemoConfig, env: AppEnv): Ap
     return value;
   };
   const session = {
-    loadReport: (onUpdate: (report: VisitorReport) => void, signal: AbortSignal) =>
-      source
-        .loadReport((report) => {
-          // Once loading has stopped, what still arrives counts for nothing.
-          if (!signal.aborted) onUpdate(proves(report));
-        }, signal)
-        .then((report) => (signal.aborted ? report : proves(report))),
+    loadReport: (onUpdate: (report: VisitorReport) => void, signal: AbortSignal) => {
+      const loading = source;
+      return loading
+        .loadReport(
+          (report) => {
+            // Once loading has stopped, what still arrives counts for nothing.
+            if (!signal.aborted) onUpdate(proves(report));
+          },
+          signal,
+          (collection) => {
+            // Unlike the report: what was sent, and that nothing more is, still counts.
+            if (loading === source) set({ collection });
+          },
+        )
+        .then((report) => (signal.aborted ? report : proves(report)));
+    },
     setContribution: async (contribute: boolean) => {
       const storage = await source.setContribution(contribute);
       // A state that shows stored data proves the session; "nothing stored" proves nothing.
@@ -198,6 +270,7 @@ export function startApp(root: HTMLElement, config: DemoConfig, env: AppEnv): Ap
    * From then on these hold, in whatever order answers still arrive:
    * - loading has stopped, and no report, test or storage state that arrives later brings the
    *   visit back;
+   * - nothing more about the visitor's browser is sent, by this page or by a later one of the tab;
    * - the page no longer shows this visit's deletion time or test, and it claims nothing about
    *   what the server keeps. An answer proves only what this browser's cookies reach, and cookies
    *   can be cleared or blocked while the server keeps the data;
@@ -236,6 +309,7 @@ export function startApp(root: HTMLElement, config: DemoConfig, env: AppEnv): Ap
     readonly reachesNothing?: boolean;
   } = {}) => {
     controller.abort();
+    source.stopCollecting?.();
     const ended = state.trust.ended ?? (ownDeletion && sessionProven ? 'gone' : 'unreached');
     set({
       phase: state.phase === 'loading' ? settledPhase() : state.phase,
@@ -294,12 +368,11 @@ export function startApp(root: HTMLElement, config: DemoConfig, env: AppEnv): Ap
         set({
           report: partial,
           ...(changed ? { trust: { ...state.trust, storage } } : {}),
-          payload: source.rawPayload(),
         });
       }, signal);
       if (signal.aborted) return;
       learnServerTime(report);
-      set({ report, phase: isComplete(report) ? 'done' : 'partial', payload: source.rawPayload() });
+      set({ report, phase: isComplete(report) ? 'done' : 'partial' });
     } catch (error) {
       // Loading was stopped on purpose; whatever the abort broke on the way is no failure.
       if (signal.aborted || (error instanceof DataSourceError && error.code === 'aborted')) return;
@@ -310,7 +383,11 @@ export function startApp(root: HTMLElement, config: DemoConfig, env: AppEnv): Ap
         closeVisit();
         return;
       }
-      set({ phase: 'error' });
+      const failure =
+        error instanceof DataSourceError
+          ? { code: error.code, retryAfterMs: error.retryAfterMs ?? null }
+          : null;
+      set({ phase: 'error', failure });
     }
   };
 
@@ -344,7 +421,8 @@ export function startApp(root: HTMLElement, config: DemoConfig, env: AppEnv): Ap
       persona,
       report: null,
       phase: 'loading',
-      payload: null,
+      failure: null,
+      collection: NOT_COLLECTED,
       trust: {
         storage: null,
         sample: source.kind === 'sample',
@@ -402,6 +480,7 @@ export function startApp(root: HTMLElement, config: DemoConfig, env: AppEnv): Ap
       const patch = { confirmDelete: false, busy: false, failedAction: null };
       if (kind === 'delete' || !storage.stored || state.trust.ended) {
         closeVisit({ answer: storage, said: done, patch, ownDeletion: kind === 'delete' });
+        if (kind === 'delete') env.visits?.deleted();
       } else {
         set({ trust: { ...state.trust, ...patch, storage, message: done } });
       }
@@ -605,23 +684,38 @@ export function startApp(root: HTMLElement, config: DemoConfig, env: AppEnv): Ap
     last: null,
   });
 
+  // The research section's parts each change on their own: an alert that is rebuilt, or moved, is
+  // read out again even when it says the same, so the consent box must leave a failure alone.
+  const researchParts = {
+    controls: region(
+      (s) => [s.i18n, s.research.consent, s.research.phase, s.research.current],
+      (s) => researchControls(s.i18n, s.research, research.env, research),
+    ),
+    alert: region(
+      (s) => [s.i18n, researchAlert(s.i18n, s.research)],
+      (s) => {
+        const said = researchAlert(s.i18n, s.research);
+        return said === null ? document.createDocumentFragment() : h('p', { role: 'alert' }, said);
+      },
+    ),
+    results: region(
+      (s) => [s.i18n, s.research.runs],
+      (s) => researchResults(s.i18n, s.research.runs),
+    ),
+  };
+
   const regions = {
     header: region(
       (s) => [s.i18n],
       (s) => header(s.i18n, (locale) => urlWith({ lang: locale }), setLocale),
     ),
     intro: region(
-      // The pending layers by name: a new report object with the same layers changes nothing here.
-      (s) => [s.i18n, pending(s).join(), s.phase, s.persona],
+      // The status by its text: rebuilt, it would be read out again although it says the same.
+      (s) => [s.i18n, statusOf(s), s.persona],
       (s) =>
         intro(
           s.i18n,
-          {
-            sample: source.kind === 'sample',
-            persona: s.persona,
-            pending: pending(s),
-            phase: s.phase,
-          },
+          { sample: source.kind === 'sample', persona: s.persona, status: statusOf(s) },
           setPersona,
         ),
     ),
@@ -634,24 +728,29 @@ export function startApp(root: HTMLElement, config: DemoConfig, env: AppEnv): Ap
       (s) => sectionNav(s.i18n),
     ),
     network: region(
-      (s) => [s.i18n, s.report?.network, settled(s)],
-      (s) => networkSection(s.i18n, s.report?.network ?? null, settled(s)),
+      (s) => [s.i18n, s.report?.network, absence(s, 'network')],
+      (s) => networkSection(s.i18n, s.report?.network ?? null, absence(s, 'network')),
     ),
     browser: region(
-      (s) => [s.i18n, s.report?.browser, s.payload, settled(s)],
-      (s) => browserSection(s.i18n, s.report?.browser ?? null, s.payload, settled(s)),
+      (s) => [s.i18n, s.report?.browser, absence(s, 'browser')],
+      (s) => browserSection(s.i18n, s.report?.browser ?? null, absence(s, 'browser')),
+    ),
+    sent: region(
+      (s) => [s.i18n, s.collection],
+      (s) => sentSection(s.i18n, s.collection),
     ),
     verdicts: region(
-      (s) => [s.i18n, s.report?.verdicts, settled(s)],
-      (s) => verdictsSection(s.i18n, s.report?.verdicts ?? null, settled(s)),
+      (s) => [s.i18n, s.report?.verdicts, absence(s, 'verdicts')],
+      (s) => verdictsSection(s.i18n, s.report?.verdicts ?? null, absence(s, 'verdicts')),
     ),
     uniqueness: region(
-      (s) => [s.i18n, s.report?.uniqueness, s.shareStatus, settled(s)],
-      (s) => uniquenessSection(s.i18n, s.report?.uniqueness ?? null, shareActions(), settled(s)),
+      (s) => [s.i18n, s.report?.uniqueness, s.shareStatus, uniquenessNote(s)],
+      (s) =>
+        uniquenessSection(s.i18n, s.report?.uniqueness ?? null, shareActions(), uniquenessNote(s)),
     ),
     adapters: region(
-      (s) => [s.i18n, s.report?.adapters, settled(s)],
-      (s) => adaptersSection(s.i18n, s.report?.adapters ?? null, settled(s)),
+      (s) => [s.i18n, s.report?.adapters, absence(s, 'adapters')],
+      (s) => adaptersSection(s.i18n, s.report?.adapters ?? null, absence(s, 'adapters')),
     ),
     revisitResult: region(
       // The end of the visit counts only where it changes the text: a rebuilt alert is read out
@@ -671,8 +770,13 @@ export function startApp(root: HTMLElement, config: DemoConfig, env: AppEnv): Ap
         revisitSection(s.i18n, s.revisitStart, revisitActions, endedNote(s.i18n, s.trust.ended)),
     ),
     research: region(
-      (s) => [s.i18n, s.research],
-      (s) => researchSection(s.i18n, s.research, research.env, research),
+      (s) => [s.i18n],
+      (s) =>
+        researchSection(
+          s.i18n,
+          research.env,
+          Object.values(researchParts).map(({ element }) => element),
+        ),
     ),
     footer: region(
       (s) => [s.i18n, s.report?.evidence, s.report?.registryVersion],
@@ -694,6 +798,7 @@ export function startApp(root: HTMLElement, config: DemoConfig, env: AppEnv): Ap
     regions.nav.element,
     regions.network.element,
     regions.browser.element,
+    regions.sent.element,
     regions.verdicts.element,
     regions.uniqueness.element,
     regions.adapters.element,
@@ -707,7 +812,7 @@ export function startApp(root: HTMLElement, config: DemoConfig, env: AppEnv): Ap
     if (document.documentElement.lang !== locale) document.documentElement.lang = locale;
     if (document.title !== t.meta.title) document.title = t.meta.title;
     document.querySelector('meta[name="description"]')?.setAttribute('content', t.meta.description);
-    for (const r of Object.values(regions)) {
+    for (const r of [...Object.values(researchParts), ...Object.values(regions)]) {
       const deps = r.deps(state);
       if (r.last && deps.length === r.last.length && deps.every((d, i) => d === r.last?.[i]))
         continue;
@@ -715,6 +820,12 @@ export function startApp(root: HTMLElement, config: DemoConfig, env: AppEnv): Ap
       replaceChildren(r.element, r.view(state));
     }
   }
+
+  // Another tab deleted the visit, which is this page's too: it sends nothing more. The note that
+  // ends the visit says that it may have been deleted.
+  const unlisten = env.visits?.onDeleted(() => {
+    if (source.kind === 'live') closeVisit();
+  });
 
   update();
   const ready = (async () => {
@@ -726,6 +837,10 @@ export function startApp(root: HTMLElement, config: DemoConfig, env: AppEnv): Ap
     state: () => state,
     ready,
     setLocale,
-    destroy: () => controller.abort(),
+    destroy: () => {
+      controller.abort();
+      source.stopCollecting?.();
+      unlisten?.();
+    },
   };
 }

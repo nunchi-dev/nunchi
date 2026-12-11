@@ -1,4 +1,3 @@
-import type { CollectPayload } from '@nunchi/sdk';
 import type { BrowserLayer } from '../data/model.js';
 import type { I18n } from '../i18n/index.js';
 import {
@@ -16,15 +15,14 @@ import { h } from './dom.js';
 export function browserSection(
   i18n: I18n,
   layer: BrowserLayer | null,
-  payload: CollectPayload | null,
-  settled = false,
+  note: string | null = null,
 ): HTMLElement {
   const { t, f } = i18n;
   const b = t.browser;
   if (!layer)
     return section(
-      { id: 'browser', title: b.title, lede: b.lede, busy: !settled },
-      pending(i18n, settled),
+      { id: 'browser', title: b.title, lede: b.lede, busy: note === null },
+      pending(i18n, note),
     );
   return section(
     { id: 'browser', title: b.title, lede: b.lede },
@@ -157,21 +155,6 @@ export function browserSection(
         ],
         b.colors.reveals,
       ),
-    ),
-    h(
-      'details',
-      { class: 'raw' },
-      h('summary', null, b.raw),
-      payload
-        ? [
-            h('p', null, b.rawNote),
-            h(
-              'pre',
-              { class: 'raw-json', tabindex: '0' },
-              h('code', { translate: 'no' }, JSON.stringify(payload.signals, null, 2)),
-            ),
-          ]
-        : h('p', null, b.rawNone),
     ),
   );
 }

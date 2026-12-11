@@ -1,4 +1,3 @@
-import type { CollectPayload } from '@nunchi/sdk';
 import {
   DEFAULT_RETENTION_MS,
   generateCollectPayload,
@@ -8,6 +7,7 @@ import {
   NOTHING_STORED,
 } from '../mock/generate.js';
 import type { PersonaId } from '../mock/personas.js';
+import type { Collection } from './collection.js';
 import {
   type EarlierContributions,
   keepUnchanged,
@@ -65,7 +65,6 @@ const sleep = (ms: number, signal: AbortSignal) =>
 export class SampleDataSource implements DemoDataSource {
   readonly kind = 'sample' as const;
   private storage: StorageState;
-  private payload: CollectPayload | null = null;
   private readonly tests = new Map<string, RevisitTest>();
   private readonly now: () => Date;
   private readonly visitedAt: Date;
@@ -93,7 +92,9 @@ export class SampleDataSource implements DemoDataSource {
   async loadReport(
     onUpdate: (report: VisitorReport) => void,
     signal: AbortSignal,
+    onCollection?: (state: Collection) => void,
   ): Promise<VisitorReport> {
+    onCollection?.(this.collection());
     const delays = { ...DEFAULT_DELAYS, ...this.options.delays };
     const order = (Object.keys(delays) as ReportLayer[]).sort((a, b) => delays[a] - delays[b]);
     const arrived: ReportLayer[] = [];
@@ -179,11 +180,26 @@ export class SampleDataSource implements DemoDataSource {
     return generateRevisitResult(this.options.persona, testId, elapsed);
   }
 
-  rawPayload(): CollectPayload {
-    this.payload ??= generateCollectPayload(this.options.persona, {
+  /** The payload that a page would send for the sample browser; nothing is sent. */
+  private collection(): Collection {
+    const payload = generateCollectPayload(this.options.persona, {
       seed: this.options.seed ?? 0,
       now: this.now(),
     });
-    return this.payload;
+    const json = JSON.stringify(payload);
+    return {
+      phase: 'sample',
+      retryAt: null,
+      sent: [
+        {
+          id: payload.payloadId,
+          kind: 'payload',
+          json,
+          bytes: new TextEncoder().encode(json).byteLength,
+          measurements: payload.signals.length,
+          answer: null,
+        },
+      ],
+    };
   }
 }

@@ -71,12 +71,12 @@ function adapterCard(i18n: I18n, adapter: AdapterResult): HTMLElement {
 export function adaptersSection(
   i18n: I18n,
   adapters: readonly AdapterResult[] | null,
-  settled = false,
+  note: string | null = null,
 ): HTMLElement {
   const ta = i18n.t.adapters;
   const grades = adapters ? [...new Set(adapters.map((a) => a.fidelity))].sort() : [];
   return section(
-    { id: 'adapters', title: ta.title, lede: ta.lede, busy: !adapters && !settled },
+    { id: 'adapters', title: ta.title, lede: ta.lede, busy: !adapters && note === null },
     adapters
       ? [
           h(
@@ -92,6 +92,6 @@ export function adaptersSection(
             ),
           ),
         ]
-      : pending(i18n, settled),
+      : pending(i18n, note),
   );
 }

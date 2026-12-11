@@ -24,6 +24,9 @@ export const en = {
     notAvailable: 'Not available',
     notReady:
       'Not available yet: the server has not produced this part. Reload the page later to see it.',
+    notAnalysed:
+      'Not analysed yet, so this says nothing about your browser either way. Reload the page later to see it.',
+    notBeforeEnd: 'This part had not arrived when the visit ended.',
     ms: (value: string) => `${value} ms`,
   },
   missing: {
@@ -42,8 +45,16 @@ export const en = {
     statusCollecting: (done: string, pending: string) =>
       `Collecting. Ready: ${done}. Still working on: ${pending}.`,
     statusDone: 'All results are in.',
+    statusWaiting: (time: string) =>
+      `The server is busy and asked this page to wait. It tries again at ${time}.`,
     statusPartial: (pending: string) => `Some results did not arrive: ${pending}.`,
+    statusNotAnalysed: (pending: string) =>
+      `Not analysed yet: ${pending}. Reload the page later to see them.`,
     statusError: 'The results could not be loaded. Reload the page to try again.',
+    statusOffline:
+      'The server could not be reached. Check your connection, then reload the page to try again.',
+    statusBusy: (seconds: string) =>
+      `The server is busy. Reload the page in ${seconds} seconds to try again.`,
   },
   personas: {
     'windows-chrome': 'Chrome on Windows',
@@ -252,9 +263,44 @@ export const en = {
       count: (shown: string, tested: string) => `${shown} of ${tested} system colours`,
       reveals: 'Theme and accent colours come from your operating system settings.',
     },
-    raw: 'Show the raw values your browser reported',
-    rawNote: 'This is the payload the SDK sends to the server, exactly as collected.',
-    rawNone: 'The raw payload is not available.',
+  },
+  sent: {
+    nav: 'What was sent',
+    title: 'What this page sent about your browser',
+    lede: 'Everything the script on this page reported to the server, word for word.',
+    status: {
+      idle: 'Nothing has been sent yet.',
+      collecting: 'Your browser is being read. The values go to the server as soon as they are in.',
+      waiting: (time: string) =>
+        `The server is busy and asked this page to wait. It tries again at ${time}.`,
+      sent: 'The server confirmed that it got your browser’s values.',
+      known:
+        'The server already had your browser’s values from earlier in this visit, so this page sent only a short record without them.',
+      declined:
+        'Too many visits came from your network, so the server asked for no values and this page sent only a summary. Reload the page later to send them.',
+      'other-tab':
+        'Your browser’s values were sent a moment ago, by another tab or by this one before you reloaded it. This page sent none.',
+      unconfirmed:
+        'The server did not confirm that it got your browser’s values. This tab may send them again when you leave or reload the page. “Delete my results” stops that.',
+      refused: 'The server did not take your browser’s values, so they are not in the results.',
+      stopped: 'This page has stopped: it sends nothing more about your browser.',
+      failed: 'Your browser’s values could not be read or sent. Reload the page to try again.',
+      sample:
+        'Sample data: nothing was read from your browser and nothing was sent. This is what a page would send for the sample browser.',
+    },
+    plan: (size: string) => `A summary that asks which values are needed (${size})`,
+    payload: (count: number, formatted: string, size: string) =>
+      `The values of your browser: ${formatted} ${count === 1 ? 'measurement' : 'measurements'} (${size})`,
+    record: (size: string) => `A short record without measurements (${size})`,
+    probes: 'Test connections the server asked for',
+    answer: {
+      pending: 'on its way',
+      accepted: 'the server took it',
+      refused: 'the server did not take it',
+      none: 'no answer',
+    },
+    others:
+      'Its other requests open the visit, ask for these results and do what you ask for with the buttons. They say nothing about your browser beyond what every request shows, which is under Network.',
   },
   verdicts: {
     title: 'Verdicts and their evidence',
@@ -272,6 +318,7 @@ export const en = {
     },
     confidence: (percent: string) => `Confidence ${percent}`,
     noEvidence: 'No rule fired.',
+    notChecked: 'None of its rules could be checked, so this says nothing either way.',
     evidenceTitle: 'Evidence',
     severity: { info: 'Note', low: 'Low', medium: 'Medium', high: 'High' },
     privacyNote:
@@ -292,6 +339,10 @@ export const en = {
   },
   uniqueness: {
     title: 'How unique is your browser?',
+    tooFew:
+      'Not enough contributions yet: there are too few browsers with your operating system in the research dataset to compare yours with.',
+    nothingToCompare:
+      'Nothing to compare: the results do not have your browser’s values, only your network’s.',
     oneIn: (n: string) => `1 in ${n}`,
     matchesNone: (n: string, os: string) =>
       `None of the ${n} ${os} browsers in the sample has exactly your fingerprint.`,
@@ -558,6 +609,8 @@ export const en = {
     'tor-exit': () => 'The address is a Tor exit node.',
     'vpn-list': () => 'The address is on a list of VPN servers.',
     'proxy-list': () => 'The address is on a list of open proxies.',
+    'getters-replaced': (p: P) =>
+      `A script replaced functions that come with the browser (${p.tampered}). Privacy extensions do this too.`,
     // Deferred to rules-v2 (W5); kept for when it arrives.
     'standardized-values': () =>
       'Fonts and the graphics renderer match the standard values of a fingerprinting protection.',
