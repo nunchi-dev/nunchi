@@ -245,7 +245,11 @@ func TestFeedReadsOnlyWhatIsNew(t *testing.T) {
 					if err != nil || len(items) != want {
 						t.Fatalf("%d items, want %d: %v", len(items), want, err)
 					}
-					if b.items > atMost || b.calls > atMost {
+					calls := 40 // the first page looks at every day, and gaps have to be searched
+					if writers == 1 && cursor != "" {
+						calls = 8
+					}
+					if b.items > atMost || b.calls > min(calls, atMost) {
 						t.Errorf("a page of %d items reads %d, in %d calls", want, b.items, b.calls)
 					}
 					return next
@@ -294,7 +298,10 @@ func TestFeedWhileOthersAppend(t *testing.T) {
 			}
 		}
 		cursor, last := "", int64(0)
-		for empty := 0; empty < 2; {
+		for empty, pages := 0, 0; empty < 2; pages++ {
+			if pages > 5000 {
+				t.Fatalf("seed %d: the reader is stuck after item %d of %d", seed, last, total)
+			}
 			items, next, err := stores[0].Feed(ctx, cursor, 1+rng.IntN(20))
 			if err != nil {
 				t.Fatal(err)

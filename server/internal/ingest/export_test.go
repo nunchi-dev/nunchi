@@ -171,7 +171,7 @@ func TestExportThatCannotBeFinishedIsNoAnswer(t *testing.T) {
 func TestExportEndsWhenTheClientLeaves(t *testing.T) {
 	b, url, digest, _ := exportHarness(t)
 	ctx, hangUp := context.WithCancel(t.Context())
-	noticed := make(chan bool, 1)
+	noticed := make(chan bool, 100)
 	b.reset(func(ctx context.Context, d string) ([]byte, error, bool) {
 		if d != digest { // the first file of the bundle
 			hangUp()
