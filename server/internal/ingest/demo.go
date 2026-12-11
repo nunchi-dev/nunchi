@@ -768,7 +768,7 @@ type printOf struct {
 // fingerprint reads the comparable parts of a session's analysis; ok is false while it is not
 // computed.
 func (s *Service) fingerprint(ctx context.Context, sid string) (printOf, bool, error) {
-	analysis, err := s.analysisFor(ctx, sid)
+	analysis, _, err := s.analysisFor(ctx, sid)
 	if err != nil || analysis == nil || analysis.layers == nil {
 		return printOf{}, false, err
 	}

@@ -1,4 +1,5 @@
 import { readProp } from '../core/read.js';
+import { whenStopped } from '../core/stop.js';
 import { timeLimit } from '../core/time-limit.js';
 import type { RunReport } from '../core/types.js';
 import type { RunRequest, RunResponse } from '../workers/protocol.js';
@@ -14,13 +15,15 @@ const escapeAttribute = (value: string) =>
 /**
  * Runs collectors in a sandboxed iframe (`sandbox="allow-scripts"`, opaque origin, no storage).
  * The probe module loads in CORS mode from the opaque origin, so the SDK files must be served with
- * `Access-Control-Allow-Origin`. The iframe is removed when the report arrives or on timeout.
+ * `Access-Control-Allow-Origin`. The iframe is removed when the report arrives, on timeout, or when
+ * `stop` aborts.
  */
 export function runInSandboxedIframe(
   scope: object,
   scriptUrl: string,
   request: RunRequest,
   timeoutMs: number,
+  stop?: AbortSignal,
 ): Promise<RunReport> {
   const document = readProp(scope, 'document') as Document | undefined;
   const parent = document?.body ?? document?.documentElement;
@@ -67,6 +70,10 @@ export function runInSandboxedIframe(
         );
       });
       parent.appendChild(iframe);
+      whenStopped(stop, () => {
+        finish();
+        reject(stop?.reason);
+      });
     } catch (error) {
       // The page keeps neither the listener nor the iframe.
       finish();

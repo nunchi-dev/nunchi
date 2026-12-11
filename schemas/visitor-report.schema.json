@@ -12,6 +12,7 @@
     "consentLevel",
     "source",
     "algorithms",
+    "analysis",
     "network",
     "browser",
     "verdicts",
@@ -41,6 +42,10 @@
       "description": "Versions of the algorithms behind the layers, keyed by output (verdicts, uniqueness, units).",
       "propertyNames": { "pattern": "^[a-z][A-Za-z0-9]*$" },
       "additionalProperties": { "$ref": "#/$defs/algorithmId" }
+    },
+    "analysis": {
+      "enum": ["none", "previous", "current"],
+      "description": "Which analysis verdicts, uniqueness and adapters come from. none: there is none yet. previous: one of earlier evidence of this visit, and a newer one is due. current: one of all the evidence there is."
     },
     "network": {
       "description": "null while the layer is pending.",

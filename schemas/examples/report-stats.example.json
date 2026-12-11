@@ -8,7 +8,7 @@
   "window": { "from": "2026-11-01", "to": "2026-11-30", "days": 30 },
   "algorithms": {
     "units": "units-browser-instance-v1",
-    "uniqueness": "uniqueness-v1",
+    "uniqueness": "uniqueness-v2",
     "smr": "smr-v1",
     "fingerprint": "browser-fp-v1"
   },

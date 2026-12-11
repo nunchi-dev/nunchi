@@ -79,6 +79,8 @@ const OPS: ReadonlyArray<readonly [string, () => unknown]> = [
   ],
 ];
 
+const named = (name: string, message: string) => Object.assign(new Error(message), { name });
+
 function benchUrl(): string {
   return new URL('../../workers/bench.js', import.meta.url).href;
 }
@@ -97,30 +99,20 @@ async function workerScaling(
     .sort((a, b) => a - b);
   const pool: Worker[] = [];
   let sequence = 0;
-  const deadline = now() + deadlineMs;
   const run = (worker: Worker, iterations: number) =>
     new Promise<void>((resolve, reject) => {
-      const timer = setTimeout(
-        () => reject(Object.assign(new Error('bench worker timed out'), { name: 'TimeoutError' })),
-        Math.max(0, deadline - now()),
-      );
       sequence += 1;
       const id = `b${sequence}`;
       worker.onmessage = (event: MessageEvent) => {
-        if ((event.data as { id?: string } | null)?.id !== id) return;
-        clearTimeout(timer);
-        resolve();
+        if ((event.data as { id?: string } | null)?.id === id) resolve();
       };
       worker.onerror = (event: ErrorEvent) => {
         event.preventDefault();
-        clearTimeout(timer);
-        reject(
-          Object.assign(new Error(event.message || 'bench worker failed'), { name: 'WorkerError' }),
-        );
+        reject(named('WorkerError', event.message || 'bench worker failed'));
       };
       worker.postMessage({ type: 'nunchi:bench', id, iterations });
     });
-  try {
+  const rounds = async () => {
     const largest = counts[counts.length - 1] ?? 1;
     for (let i = 0; i < largest; i++) {
       pool.push(new WorkerCtor(benchUrl(), { type: 'module', name: 'nunchi-bench' }));
@@ -128,14 +120,30 @@ async function workerScaling(
     await Promise.all(pool.map((worker) => run(worker, 1000))); // load and warm up
     const out: Array<{ workers: number; ms: number }> = [];
     for (const k of counts) {
-      if (signal.aborted) break;
       const started = now();
       await Promise.all(pool.slice(0, k).map((worker) => run(worker, WORKER_ITERATIONS)));
       out.push({ workers: k, ms: now() - started });
     }
     return out;
+  };
+  let onAbort: () => void = () => undefined;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const ended = new Promise<never>((_, reject) => {
+    onAbort = () => reject(named('AbortError', 'the benchmark was aborted'));
+    if (signal.aborted) onAbort();
+    else signal.addEventListener('abort', onAbort, { once: true });
+    timer = setTimeout(
+      () => reject(named('TimeoutError', 'bench worker timed out')),
+      Math.max(0, deadlineMs),
+    );
+  });
+  try {
+    return await Promise.race([ended, rounds()]);
   } finally {
+    // Whatever still runs in them.
     for (const worker of pool) worker.terminate();
+    clearTimeout(timer);
+    signal.removeEventListener('abort', onAbort);
   }
 }
 

@@ -445,7 +445,12 @@ export interface VisitorReport {
   readonly source: 'live' | 'sample';
   /** Versions of the algorithms behind the layers, keyed by output (`verdicts`, `uniqueness`). */
   readonly algorithms: Readonly<Record<string, string>>;
-  /** Layers are null while still being collected or analysed. */
+  /**
+   * Which analysis `verdicts`, `uniqueness` and `adapters` come from: none yet, one of earlier
+   * evidence of this visit (a newer one is due), or one of all the evidence there is.
+   */
+  readonly analysis: 'none' | 'previous' | 'current';
+  /** Layers are null while still being collected or analysed; `uniqueness` also without a sample. */
   readonly network: NetworkLayer | null;
   readonly browser: BrowserLayer | null;
   readonly verdicts: Verdicts | null;
@@ -458,8 +463,39 @@ export interface VisitorReport {
 export const REPORT_LAYERS = ['network', 'browser', 'verdicts', 'uniqueness', 'adapters'] as const;
 export type ReportLayer = (typeof REPORT_LAYERS)[number];
 
+/** The layers that the analysis produces, after the server has the visit's evidence. */
+export const ANALYSIS_LAYERS: ReadonlySet<ReportLayer> = new Set([
+  'verdicts',
+  'uniqueness',
+  'adapters',
+]);
+
+/**
+ * The layers that are still to come: those of the analysis until the report has the current one.
+ * With it, `uniqueness` stays null when there is too little to compare (visitor report, "Lifecycle
+ * and format"): it is not to come then.
+ */
 export function pendingLayers(report: VisitorReport): ReportLayer[] {
-  return REPORT_LAYERS.filter((layer) => report[layer] === null);
+  return REPORT_LAYERS.filter((layer) => {
+    if (report.analysis === 'previous' && ANALYSIS_LAYERS.has(layer)) return true;
+    return report[layer] === null && !(layer === 'uniqueness' && report.analysis === 'current');
+  });
+}
+
+/** The layers that come from an analysis before the newest evidence of the visit. */
+export function outdatedLayers(report: VisitorReport): ReportLayer[] {
+  if (report.analysis !== 'previous') return [];
+  return REPORT_LAYERS.filter((layer) => ANALYSIS_LAYERS.has(layer) && report[layer] !== null);
+}
+
+/** The analysis ran, and found too little to compare the visitor's fingerprint with. */
+export function tooFewToCompare(report: VisitorReport): boolean {
+  return report.analysis === 'current' && report.uniqueness === null;
+}
+
+/** The report as if it had not been analysed. */
+export function withoutAnalysis(report: VisitorReport): VisitorReport {
+  return { ...report, analysis: 'none', verdicts: null, uniqueness: null, adapters: null };
 }
 
 export function isComplete(report: VisitorReport): boolean {

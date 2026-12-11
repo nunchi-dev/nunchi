@@ -1,6 +1,12 @@
 import { asBoolean, asNumber, asString, readProp } from '../../core/read.js';
 import type { SignalError } from '../../core/types.js';
-import { errorOf, finiteOrNull, type ParamCollector, within } from '../_shared/util.js';
+import {
+  errorOf,
+  finiteOrNull,
+  type ParamCollector,
+  stopIfAborted,
+  within,
+} from '../_shared/util.js';
 
 /** Spec limits read in this order; limits an engine adds are appended as found (registry `params`). */
 export const WEBGPU_LIMITS: readonly string[] = [
@@ -246,6 +252,7 @@ export const webgpuCollector: ParamCollector<WebgpuRaw> = {
     const adapters: AdapterRaw[] = [];
     let defaultAdapter: GPUAdapter | null = null;
     for (const request of requests) {
+      stopIfAborted(signal);
       try {
         const adapter = await within(
           gpu.requestAdapter(request.options),
@@ -288,6 +295,7 @@ export const webgpuCollector: ParamCollector<WebgpuRaw> = {
     }
     let computeBits: number[] | null = null;
     let computeError: SignalError | null = null;
+    stopIfAborted(signal);
     if (defaultAdapter) {
       try {
         computeBits = await compute(defaultAdapter, signal);

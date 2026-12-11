@@ -522,10 +522,25 @@ main:focus {
   margin-top: 1rem;
 }
 
+.sent-list {
+  list-style: none;
+  padding: 0;
+  margin: 0.5rem 0;
+}
+
+.sent-list .raw {
+  margin-top: 0;
+}
+
 .raw summary {
   cursor: pointer;
   color: var(--link);
   padding: 0.35rem 0;
+}
+
+.raw-json code {
+  /* Firefox takes seconds to lay out an inline element of many lines. */
+  display: block;
 }
 
 .raw-json {

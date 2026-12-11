@@ -30,6 +30,11 @@ export interface RunOptions {
   readonly only?: readonly SignalId[];
   /** Receives the blobs collectors attach. `runCollectors` creates one when absent. */
   readonly blobs?: BlobSink;
+  /**
+   * Stops the run: once it aborts, no further collector starts, and those under way are told by
+   * the signal of their context, cleaned up and not waited for.
+   */
+  readonly stop?: AbortSignal;
 }
 
 /** Splits collectors into the eligible ones and the skipped ones with their reason. */
@@ -159,12 +164,28 @@ function collectOnce(
     refs.add(ref);
     return ref;
   };
+  const { stop } = options;
   return new Promise<unknown>((resolve, reject) => {
+    if (stop?.aborted) {
+      reject(stop.reason);
+      return;
+    }
     const deadline = setUpAt + collector.timeoutMs;
     const inTime = timeLimit(collector.timeoutMs, () => {
+      stop?.removeEventListener('abort', onStop);
       controller.abort();
       reject(new CollectorTimeoutError(collector.id, collector.timeoutMs));
     });
+    const onStop = () => {
+      done();
+      controller.abort(stop?.reason);
+      reject(stop?.reason);
+    };
+    const done = () => {
+      inTime();
+      stop?.removeEventListener('abort', onStop);
+    };
+    stop?.addEventListener('abort', onStop, { once: true });
     // collect() starts now, with its time limit. A microtask later, every collector started in
     // the same turn would first do its synchronous work (rendering) on this one's time. The
     // executor turns a synchronous throw into a rejection.
@@ -182,11 +203,11 @@ function collectOnce(
       ),
     ).then(
       (value) => {
-        inTime();
+        done();
         resolve(value);
       },
       (error: unknown) => {
-        inTime();
+        done();
         reject(error);
       },
     );

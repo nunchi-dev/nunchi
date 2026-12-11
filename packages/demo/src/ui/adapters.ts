@@ -1,6 +1,6 @@
 import type { AdapterGap, AdapterResult } from '../data/model.js';
 import type { I18n } from '../i18n/index.js';
-import { badge, mono, pending, section, signalName } from './components.js';
+import { badge, mono, outdatedNote, pending, section, signalName } from './components.js';
 import { type Child, h } from './dom.js';
 
 // One card per adapter, in report order: browser libraries, network fingerprints, then the
@@ -71,14 +71,16 @@ function adapterCard(i18n: I18n, adapter: AdapterResult): HTMLElement {
 export function adaptersSection(
   i18n: I18n,
   adapters: readonly AdapterResult[] | null,
-  settled = false,
+  note: string | null = null,
+  outdated = false,
 ): HTMLElement {
   const ta = i18n.t.adapters;
   const grades = adapters ? [...new Set(adapters.map((a) => a.fidelity))].sort() : [];
   return section(
-    { id: 'adapters', title: ta.title, lede: ta.lede, busy: !adapters && !settled },
+    { id: 'adapters', title: ta.title, lede: ta.lede, busy: !adapters && note === null },
     adapters
       ? [
+          outdatedNote(i18n, outdated),
           h(
             'ul',
             { class: 'adapters' },
@@ -92,6 +94,6 @@ export function adaptersSection(
             ),
           ),
         ]
-      : pending(i18n, settled),
+      : pending(i18n, note),
   );
 }

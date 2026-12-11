@@ -63,7 +63,10 @@ visitor opts in.
 
 Answers the session's [visitor report](visitor-report.md). Layers that are still being produced
 are `null`. The demo polls every 2 seconds while the SDK collects, then every 400 ms until no layer
-but `uniqueness` is `null`, for at most 15 seconds after it has sent the browser's values.
+but `uniqueness` is `null` and `analysis` is `current`, for at most 15 seconds after it has sent the
+browser's values. While `analysis` is `previous`, the verdicts and fingerprints in the report are
+those of an analysis before the newest evidence, and the demo never shows them as the result of it.
+A `heartbeat` of its own adds no values, so after one it goes on showing a `current` analysis.
 `uniqueness` arrives with `verdicts` and `adapters`, and is `null` beside them when there is
 [too little to compare](visitor-report.md#uniqueness). Polling has its own limit of about 120
 requests a minute per session; a `429` is waited out with its `Retry-After` within those 15 seconds.

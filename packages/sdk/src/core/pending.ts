@@ -93,6 +93,8 @@ export class PendingStore {
   readonly #key: string;
   readonly #storage: StorageLike | null;
   #memory: PendingPayload;
+  /** Forgotten for good: whatever a sender that still runs records, nothing is kept again. */
+  #gone = false;
 
   private constructor(storage: StorageLike | null, key: string, entry: PendingPayload) {
     this.#storage = storage;
@@ -257,6 +259,7 @@ export class PendingStore {
 
   /** The server stored the payload (or knew it already): forget it. */
   acknowledge(): void {
+    this.#gone = true;
     live.delete(this.payloadId);
     try {
       this.#storage?.removeItem(this.#key);
@@ -280,7 +283,7 @@ export class PendingStore {
 
   #save(value: PendingPayload): void {
     this.#memory = value;
-    if (!this.#storage) return;
+    if (!this.#storage || this.#gone) return;
     try {
       const json = JSON.stringify(value);
       // Too large to keep without crowding the host page's own sessionStorage.

@@ -39,6 +39,23 @@ describe('render.webgpu (R8) adapter requests', () => {
     ]);
   });
 
+  it('asks for no device once the run is stopped', async () => {
+    const requestDevice = vi.fn(async () => {
+      throw new Error('no device in this test');
+    });
+    const adapter = { info: {}, features: new Set(), limits: {}, requestDevice };
+    const controller = new AbortController();
+    const requestAdapter = vi.fn(async () => {
+      // As the page is told of the adapter, the visitor stops the run.
+      queueMicrotask(() => queueMicrotask(() => controller.abort()));
+      return adapter;
+    });
+    const { signal } = controller;
+    const pending = webgpuCollector.collect(testContext(gpuWindow(requestAdapter), { signal }));
+    await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+    expect(requestDevice).not.toHaveBeenCalled();
+  });
+
   it('keeps a genuine null adapter distinct: no adapter and no error', async () => {
     const raw = await webgpuCollector.collect(testContext(gpuWindow(async () => null)));
     expect(raw.adapters).toEqual([

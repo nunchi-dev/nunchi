@@ -913,11 +913,13 @@ func (s *Service) buildReport(ctx context.Context, sid, vid string) (object, boo
 	if err != nil {
 		return nil, false, err
 	}
-	analysis, err := s.analysisFor(ctx, sid)
+	analysis, which, err := s.analysisFor(ctx, sid)
 	if err != nil {
 		return nil, false, err
 	}
+	report["analysis"] = which
 	if v == nil {
+		report["analysis"] = "none" // its layers are not there either
 		return report, true, nil
 	}
 	report["consentLevel"] = cmp.Or(v.consentLevel, "T0")

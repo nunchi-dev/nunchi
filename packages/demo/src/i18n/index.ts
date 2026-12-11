@@ -39,6 +39,8 @@ export interface Formatters {
    */
   day(isoDate: string): string;
   time(iso: string): string;
+  /** A time of day to the second, for a wait of seconds. */
+  clock(iso: string): string;
   list(items: readonly string[]): string;
   /** Country or region name for an ISO 3166-1 alpha-2 code. */
   region(code: string): string;
@@ -62,6 +64,7 @@ export function formatters(locale: Locale): Formatters {
         new Date(`${isoDate.slice(0, 10)}T00:00:00Z`),
       ),
     time: (iso) => new Intl.DateTimeFormat(tag, { timeStyle: 'short' }).format(new Date(iso)),
+    clock: (iso) => new Intl.DateTimeFormat(tag, { timeStyle: 'medium' }).format(new Date(iso)),
     list: (items) => list.format(items),
     region: (code) => {
       try {

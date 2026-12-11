@@ -1,5 +1,5 @@
 import { attempt, ownNames, settle } from '../../core/probe.js';
-import { asBoolean, asString, readProp } from '../../core/read.js';
+import { asBoolean, asString, hasOwn, readProp } from '../../core/read.js';
 import type { Collector } from '../../core/types.js';
 
 /** Global and document property names left by automation drivers. */
@@ -38,9 +38,9 @@ export const automationCollector: Collector<AutomationRaw> = {
     const scope = env.global;
     const navigator = readProp(scope, 'navigator');
     const document = readProp(scope, 'document');
-    const own = attempt(() => (navigator ? Object.hasOwn(navigator, 'webdriver') : false));
+    const own = attempt(() => (navigator ? hasOwn(navigator, 'webdriver') : false));
     const proto = navigator ? Object.getPrototypeOf(navigator) : null;
-    const onProto = attempt(() => (proto ? Object.hasOwn(proto, 'webdriver') : false));
+    const onProto = attempt(() => (proto ? hasOwn(proto, 'webdriver') : false));
     const permissions = readProp(navigator, 'permissions');
     const query = readProp(permissions, 'query');
     const notificationQuery =
