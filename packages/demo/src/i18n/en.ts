@@ -26,6 +26,8 @@ export const en = {
       'Not available yet: the server has not produced this part. Reload the page later to see it.',
     notAnalysed:
       'Not analysed yet, so this says nothing about your browser either way. Reload the page later to see it.',
+    previousAnalysis:
+      'This analysis is from before the newest values of this visit, which were not analysed yet.',
     notArrived: 'This part did not arrive. Reload the page later to see it.',
     notBeforeEnd: 'This part had not arrived when the visit ended.',
     ms: (value: string) => `${value} ms`,
@@ -51,6 +53,8 @@ export const en = {
     statusPartial: (pending: string) => `Some results did not arrive: ${pending}.`,
     statusNotAnalysed: (pending: string) =>
       `Not analysed yet: ${pending}. Reload the page later to see them.`,
+    statusPrevious: (layers: string) =>
+      `From an analysis before the newest values: ${layers}. Reload the page later to see them up to date.`,
     statusError: 'The results could not be loaded. Reload the page to try again.',
     statusFailed: 'The server answered with an error. Reload the page to try again.',
     statusOffline:
@@ -305,7 +309,7 @@ export const en = {
       none: 'no answer',
     },
     tests:
-      'The server can ask for test connections. Once they have ended, the list has those that your browser tells this page of. They show the server the addresses that you connect from and look up names through. Its test stylesheet makes your browser load one file for each answer it gives, such as a font it lacks, the colour scheme you chose or a CSS feature it supports, and each of those loads tells the server that answer. When the server has another address than this page, your browser does not list most of them.',
+      'The server can ask for test connections. Once they have ended, the list has those that your browser tells this page of. They show the server the addresses that you connect from and look up names through. Its test stylesheet makes your browser load one file for each answer it gives, such as a font it lacks, the colour scheme you chose or a CSS feature it supports, and each of those loads tells the server that answer. When the server has another address than this page, some browsers do not list them all.',
     others:
       'The other requests of this page open the visit, ask for these results and do what you ask for with the buttons. They say nothing about your browser beyond what every request shows, which is under Network.',
   },

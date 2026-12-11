@@ -14,6 +14,8 @@ import type {
   PageSession,
   SentMessage,
 } from '../data/collection.js';
+import { SESSION_TURN_MS } from '../data/live-source.js';
+import { inTurn } from '../data/turn.js';
 
 // Runs @nunchi/sdk on the page, for the session the page opened. The page promises its visitor:
 //
@@ -156,6 +158,15 @@ export function sdkCollect({ apiBase, run = collect, ...options }: SdkCollectOpt
     let requests = 0;
     const watched: FetchLike = async (input, init) => {
       const step = new URL(input).pathname.split('/').at(-1);
+      // The SDK asks for a new session when a payload finds its own full: like the page's, one tab
+      // at a time.
+      if (step === 'session') {
+        return inTurn(() => send(input, init), {
+          waitMs: SESSION_TURN_MS,
+          late: () => Promise.reject(new TypeError('another tab did not finish')),
+          signals: [init?.signal],
+        });
+      }
       if (step !== 'plan' && step !== 'collect') return send(input, init);
       requests += 1;
       const id = `${session.sid}/request-${requests}`;

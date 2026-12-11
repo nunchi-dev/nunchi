@@ -36,9 +36,10 @@ shows the report that the server makes of it ([demo API](../../docs/specs/demo-a
   the loads of the CSS probes, as far as the browser lists them). The page says what those loads
   tell: each gives the server one answer about what the browser has, lacks or supports.
 - The page collects only for the session that the last report of the server named, which the visitor
-  can see and delete. So a browser that keeps no cookies sends no values. Tabs that open at the same
-  time open the session one after another, and a tab whose cookie comes to name another session all
-  the same ends what it collects and starts again for that one.
+  can see and delete. So a browser that keeps no cookies sends no values. The tabs of a browser open
+  and delete the session one after another; in a browser without Web Locks a page waits for a second
+  report, two seconds after the first. A tab whose cookie comes to name another session all the same
+  ends what it collects and starts again for that one.
 - Deleting stops the page at once, whatever comes of the deletion: nothing more is sent by this
   page, a retry, a `pagehide` beacon or a later page of the tab, and the other open tabs of the
   visit stop as well.
@@ -98,8 +99,9 @@ NUNCHI_DEMO_API_BASE=https://localhost:8443 pnpm --filter @nunchi/demo build
   measurements runs in a sandboxed frame, whose origin is opaque; without the header only that
   measurement is missing.
 - Verdicts, uniqueness and the fingerprints come from the analysis worker. Until it has run, the
-  page says "not analysed yet". Figures of uniqueness also need at least ten other browsers with the
-  visitor's operating system in the research dataset.
+  page says "not analysed yet", or that what it shows is from before the newest values. Figures of
+  uniqueness also need at least ten other browsers with the visitor's operating system in the
+  research dataset.
 - The resolver probe's URL carries the port that browsers reach the server's TLS on. When that is
   not 443, give it with the zone, for example `NUNCHI_DEMO_PROBE_ZONE=probe.example.net:8443`:
   otherwise the page's content security policy blocks the probe.
@@ -126,6 +128,7 @@ nothing is hard-coded:
 | `src/data/sample-source.ts`   | Generated data that behaves like the API (layers arrive one by one, storage, re-visit tests) |
 | `src/data/live-source.ts`     | Client for the API (`/session`, `/v1/report`, contribution, deletion, re-visit tests)        |
 | `src/collect/sdk.ts`          | Runs the SDK in live mode and keeps the text of what it sends                                |
+| `src/data/turn.ts`            | Has one open tab of a browser at a time open or delete the session                           |
 | `src/visits.ts`               | What the open tabs of a browser tell one another about the visit                             |
 | `src/mock/`                   | Seeded sample personas and generators, shared with the tests                                 |
 | `src/ui/`                     | Views; text goes through text nodes only, never `innerHTML`                                  |

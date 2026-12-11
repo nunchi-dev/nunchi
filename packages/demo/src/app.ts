@@ -7,6 +7,7 @@ import { LiveDataSource } from './data/live-source.js';
 import {
   ANALYSIS_LAYERS,
   isComplete,
+  outdatedLayers,
   pendingLayers,
   REPORT_LAYERS,
   type ReportLayer,
@@ -117,6 +118,7 @@ const statusOf = (s: AppState): string =>
     phase: s.phase,
     failure: s.failure,
     reported: s.report !== null,
+    outdated: s.report ? outdatedLayers(s.report) : [],
     ended: s.trust.ended !== null,
     retryAt: s.collection.phase === 'waiting' ? s.collection.retryAt : null,
   });
@@ -143,6 +145,9 @@ function uniquenessNote(s: AppState): string | null {
   const tu = s.i18n.t.uniqueness;
   return s.report.browser === null ? tu.nothingToCompare : tu.tooFew;
 }
+
+/** What the report has of the analysis is of one before the newest values. */
+const outdated = (s: AppState): boolean => s.report?.analysis === 'previous';
 
 const sameJson = (a: unknown, b: unknown): boolean => JSON.stringify(a) === JSON.stringify(b);
 
@@ -770,17 +775,25 @@ export function startApp(root: HTMLElement, config: DemoConfig, env: AppEnv): Ap
         ),
     ),
     verdicts: region(
-      (s) => [s.i18n, s.report?.verdicts, absence(s, 'verdicts')],
-      (s) => verdictsSection(s.i18n, s.report?.verdicts ?? null, absence(s, 'verdicts')),
+      (s) => [s.i18n, s.report?.verdicts, absence(s, 'verdicts'), outdated(s)],
+      (s) =>
+        verdictsSection(s.i18n, s.report?.verdicts ?? null, absence(s, 'verdicts'), outdated(s)),
     ),
     uniqueness: region(
-      (s) => [s.i18n, s.report?.uniqueness, s.shareStatus, uniquenessNote(s)],
+      (s) => [s.i18n, s.report?.uniqueness, s.shareStatus, uniquenessNote(s), outdated(s)],
       (s) =>
-        uniquenessSection(s.i18n, s.report?.uniqueness ?? null, shareActions(), uniquenessNote(s)),
+        uniquenessSection(
+          s.i18n,
+          s.report?.uniqueness ?? null,
+          shareActions(),
+          uniquenessNote(s),
+          outdated(s),
+        ),
     ),
     adapters: region(
-      (s) => [s.i18n, s.report?.adapters, absence(s, 'adapters')],
-      (s) => adaptersSection(s.i18n, s.report?.adapters ?? null, absence(s, 'adapters')),
+      (s) => [s.i18n, s.report?.adapters, absence(s, 'adapters'), outdated(s)],
+      (s) =>
+        adaptersSection(s.i18n, s.report?.adapters ?? null, absence(s, 'adapters'), outdated(s)),
     ),
     revisitResult: region(
       // The end of the visit counts only where it changes the text: a rebuilt alert is read out

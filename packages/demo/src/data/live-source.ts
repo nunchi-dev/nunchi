@@ -6,17 +6,16 @@ import {
   type PageSession,
 } from './collection.js';
 import {
-  hasAnalysis,
   isComplete,
   keepUnchanged,
   type RevisitResult,
   type RevisitTest,
   type StorageState,
-  sameAnalysis,
   type VisitorReport,
   withoutAnalysis,
 } from './model.js';
 import { DataSourceError, type DemoDataSource } from './source.js';
+import { inTurn } from './turn.js';
 
 // Client for the demo API (docs/specs/demo-api.md). `POST /session` opens the session and sets the
 // server's HttpOnly session cookie; every request sends credentials so the cookie goes along.
@@ -59,10 +58,15 @@ const COLLECTING_LIMIT_MS = 120_000;
 /** Sessions that the page collects for at most: a browser whose cookie never settles gets no more. */
 const MAX_SESSIONS = 3;
 
-/** Held while `POST /session` is under way, by one tab of the browser at a time. */
-const SESSION_LOCK = 'nunchi-demo:session';
-/** How long to wait for the other tabs before the page opens its session all the same. */
-const SESSION_LOCK_WAIT_MS = 10_000;
+/** How long `POST /session` waits for those of the other tabs: another's takes no longer. */
+export const SESSION_TURN_MS = REQUEST_LIMIT_MS + 5000;
+/** How long a deletion waits for them, before it is sent all the same. */
+const DELETE_TURN_MS = 10_000;
+/**
+ * In a browser without locks another tab's session may take the place of this one's a moment
+ * later: the page collects when a report still names it after this long.
+ */
+const SECOND_REPORT_MS = 2000;
 
 /** How often to ask for the report while values are being collected: little of it changes. */
 const COLLECTING_POLL_MS = 2000;
@@ -129,52 +133,20 @@ async function pageSession(response: Response): Promise<PageSession | null> {
   };
 }
 
-/**
- * Runs `work` while no other tab of this browser does, so that the second one's `POST /session`
- * carries the cookie that the first one's answer sets. It runs at once where the browser has no
- * locks, and after a while when another tab keeps the lock.
- */
-async function inTurn<T>(work: () => Promise<T>, signal: AbortSignal): Promise<T> {
-  const waiting = new AbortController();
-  const giveUp = () => waiting.abort();
-  const timer = setTimeout(giveUp, SESSION_LOCK_WAIT_MS);
-  signal.addEventListener('abort', giveUp, { once: true });
-  let started = null as Promise<T> | null;
-  try {
-    await navigator.locks.request(SESSION_LOCK, { signal: waiting.signal }, async () => {
-      started = work();
-      await started;
-    });
-  } catch {
-    // No lock to be had, or `work` failed: what it came to is told below.
-  } finally {
-    clearTimeout(timer);
-    signal.removeEventListener('abort', giveUp);
-  }
-  return started ?? work();
-}
-
-/** Whether values of the browser went out that the server did not refuse. */
-const sentValues = ({ sent }: Collection): boolean =>
-  sent.some(
-    ({ kind, count, answer }) =>
-      kind === 'payload' && count !== null && count > 0 && answer !== 'refused',
-  );
-
 /** The collection of the browser's values for one session. */
 interface Run {
   /** It is over, or not waited for any more: what may still come of it changes nothing. */
   over: boolean;
   /** Resolves once it is over; never rejects. */
   readonly ended: Promise<void>;
-  /** What it did so far. */
-  readonly state: () => Collection;
   stop(): void;
 }
 
 export class LiveDataSource implements DemoDataSource {
   readonly kind = 'live' as const;
   private session: Promise<PageSession | null> | null = null;
+  /** The session was opened while no other tab could open one. */
+  private alone = false;
   private readonly base: string;
   /** Ends every collection for good: nothing about the browser is sent after it aborts. */
   private readonly stop = new AbortController();
@@ -245,13 +217,27 @@ export class LiveDataSource implements DemoDataSource {
     });
   }
 
-  /** Opens the server session once (`POST /session`); its answer sets the session cookie. */
+  /**
+   * Opens the server session once (`POST /session`); its answer sets the session cookie. Never
+   * while another tab opens or deletes one, nor once a deletion was asked for, which would miss
+   * the session: null then.
+   */
   private openSession(signal: AbortSignal): Promise<PageSession | null> {
+    if (this.stop.signal.aborted) return Promise.resolve(null);
     this.session ??= inTurn(
-      () => this.exchange('POST', '/session', pageSession, { signal }),
-      signal,
+      (alone) => {
+        this.alone = alone;
+        return this.exchange('POST', '/session', pageSession, { signal });
+      },
+      {
+        waitMs: SESSION_TURN_MS,
+        late: () => Promise.reject(new DataSourceError('Another tab did not finish.', 'network')),
+        signals: [signal, this.stop.signal],
+      },
     ).catch((error: unknown) => {
       this.session = null;
+      if (signal.aborted) throw new DataSourceError('aborted', 'aborted');
+      if (this.stop.signal.aborted) return null;
       throw error;
     });
     return this.session;
@@ -314,7 +300,6 @@ export class LiveDataSource implements DemoDataSource {
       ended: work().then(() => {
         run.over = true;
       }),
-      state: () => state,
       stop: () => stop.abort(),
     };
     return run;
@@ -333,9 +318,9 @@ export class LiveDataSource implements DemoDataSource {
    *   can see and delete. The cookie may come to name another one, as when two tabs opened one
    *   each at the same time. The collection for the first one then ends for good, and the page
    *   enters the other with `POST /session`.
-   * - The server keeps showing an analysis until the next one, also when the page has sent values
-   *   since. So the analysis counts as not there while the values are being collected, and, when
-   *   the page sent any, until another one replaces it or the time is over.
+   * - The server keeps showing an analysis until the next one, also when there are newer values.
+   *   So the analysis counts as not there while values are being collected, and until it is the
+   *   current one. Once the time is over, the page gets the one before.
    */
   async loadReport(
     onUpdate: (report: VisitorReport) => void,
@@ -350,8 +335,8 @@ export class LiveDataSource implements DemoDataSource {
     let entered = false;
     let run = null as Run | null;
     let report = null as VisitorReport | null;
-    /** The last report that was asked for before the page sent the browser's values. */
-    let unsent = null as VisitorReport | null;
+    /** When the first report that names the session came. */
+    let named = null as number | null;
     /** The analysis of `report` is not shown. */
     let withheld = false;
 
@@ -373,10 +358,11 @@ export class LiveDataSource implements DemoDataSource {
     try {
       for (;;) {
         let next: VisitorReport;
-        const early = run === null || !sentValues(run.state());
+        // A report that was asked for while the page was sending may be from before its values.
+        const early = !run?.over;
+        const asked = Date.now();
         try {
-          // Once a deletion was asked for, `POST /session` would open a visit that it misses.
-          if (!entered && !this.stop.signal.aborted) session = await this.openSession(signal);
+          if (!entered) session = await this.openSession(signal);
           entered = true;
           next = await this.request<VisitorReport>('GET', '/v1/report', undefined, signal);
         } catch (error) {
@@ -395,11 +381,11 @@ export class LiveDataSource implements DemoDataSource {
         // of the layers that did not change.
         const merged = keepUnchanged(report, next);
         report = merged.report;
-        if (early) unsent = report;
 
         if (this.strayed(session, report)) {
           const left = run;
           run = null;
+          named = null;
           if (left) {
             // The page goes on with the other session, so it does not say that it has stopped.
             this.collections.push({ ...NOT_COLLECTED, phase: 'collecting' });
@@ -411,20 +397,28 @@ export class LiveDataSource implements DemoDataSource {
             entered = false;
           }
         } else {
-          run ??= start();
-          if (!this.options.collect) await run.ended;
+          named ??= Date.now();
+          const settled =
+            this.alone || !session || !this.options.collect || asked >= named + SECOND_REPORT_MS;
+          if (settled) run ??= start();
+          if (run && !this.options.collect) await run.ended;
         }
 
         const timeUp = over(Date.now());
-        const current =
-          run !== null &&
-          (sentValues(run.state()) ? !sameAnalysis(unsent ?? report, report) : run.over);
-        const withhold = !current && !timeUp && hasAnalysis(report);
+        // (Without a collection there is nothing that a report could be early for.)
+        const final = run?.over === true && (!early || !this.options.collect);
+        const withhold =
+          report.analysis !== 'none' && !(final && report.analysis === 'current') && !timeUp;
         if (merged.changed || withhold !== withheld)
           onUpdate(withhold ? withoutAnalysis(report) : report);
         withheld = withhold;
-        if (timeUp || (run?.over && current && isComplete(report))) return report;
-        await pause(run && !run.over ? COLLECTING_POLL_MS : interval);
+        if (timeUp || (final && isComplete(report))) return report;
+        if (run) await pause(run.over ? interval : COLLECTING_POLL_MS);
+        // The second report that the page waits for, or one of the session it enters.
+        else
+          await pause(
+            named === null ? interval : Math.max(0, named + SECOND_REPORT_MS - Date.now()),
+          );
       }
     } catch (error) {
       // What there is stays on the page.
@@ -465,8 +459,16 @@ export class LiveDataSource implements DemoDataSource {
   async deleteResults(): Promise<StorageState> {
     // At once, and whatever comes of the deletion: the visitor wants nothing more sent.
     this.stopCollecting();
-    await this.opened();
-    const storage = await this.request<StorageState>('DELETE', '/v1/report');
+    const send = () => this.request<StorageState>('DELETE', '/v1/report');
+    const storage = await inTurn(
+      async (alone) => {
+        // Without locks, at least not while this tab opens its own session.
+        const waited = new Promise((resolve) => setTimeout(resolve, DELETE_TURN_MS));
+        if (!alone) await Promise.race([this.opened(), waited]);
+        return send();
+      },
+      { waitMs: DELETE_TURN_MS, late: send },
+    );
     this.options.forget?.();
     return storage;
   }

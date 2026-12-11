@@ -3,6 +3,7 @@ import { type CollectOutcome, collect, type NunchiOptions } from '@nunchi/sdk';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cssProbeMarkup, forgetVisit, sdkCollect } from '../src/collect/sdk.js';
 import type { Collection, PageSession } from '../src/data/collection.js';
+import { stubLocks } from './locks.js';
 
 // How the page runs the SDK: what it lets the SDK do, and what it shows of what was sent. The SDK
 // itself is replaced by a function that sends as it does; test/browser runs the real one.
@@ -134,6 +135,63 @@ describe('what the page lets the SDK do', () => {
     expect(markup).toContain(url);
     expect(markup).not.toContain('{{stylesheet}}');
     expect(await cssProbeMarkup(url.replace('/1/', '/2/'))).toBeNull();
+  });
+});
+
+describe('the new session that the SDK asks for when its own is full', () => {
+  it('is asked for while no other tab opens or deletes one', async () => {
+    stubLocks();
+    let release: () => void = () => {};
+    const other = navigator.locks.request(
+      'nunchi-demo:session',
+      { signal: new AbortController().signal },
+      () => new Promise<void>((resolve) => (release = resolve)),
+    );
+    const asked: string[] = [];
+    const { done } = start(
+      async (options) => {
+        await options.fetch?.('https://api.example/base/session', { method: 'POST' });
+        return outcome({});
+      },
+      async (url) => {
+        asked.push(url);
+        return json({});
+      },
+    );
+    await settle();
+    expect(asked).toEqual([]);
+    release();
+    await other;
+    await done;
+    expect(asked).toEqual(['https://api.example/base/session']);
+  });
+
+  it('is not asked for any more once the SDK has given up', async () => {
+    stubLocks();
+    void navigator.locks.request(
+      'nunchi-demo:session',
+      { signal: new AbortController().signal },
+      () => new Promise<void>(() => {}),
+    );
+    const asked: string[] = [];
+    const gaveUp = new AbortController();
+    const { done } = start(
+      async (options) => {
+        const answer = options.fetch?.('https://api.example/base/session', {
+          method: 'POST',
+          signal: gaveUp.signal,
+        });
+        gaveUp.abort();
+        await expect(answer).rejects.toMatchObject({ name: 'AbortError' });
+        return outcome({});
+      },
+      async (url) => {
+        asked.push(url);
+        return json({});
+      },
+    );
+    await done;
+    expect(asked).toEqual([]);
   });
 });
 

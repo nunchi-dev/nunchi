@@ -50,8 +50,9 @@ const report = await runCollectors(collectors, {
   when the page passes `networkCollectors`. The CSS probes need their markup on the page: one that
   does not render them on the server passes `cssProbeMarkup`, which gives the markup for a
   stylesheet URL (`embedMarkup` of `@nunchi/css-probes`); the SDK keeps it out of sight, out of
-  reach and out of the layout. A page with a Content Security Policy has
-  to allow the probes.
+  reach and out of the layout. On another origin than the API's it asks for the stylesheet with
+  CORS, so that the browser lists its loads and the SDK knows when they are over. A page with a
+  Content Security Policy has to allow the probes.
 
 ## Registering collectors
 

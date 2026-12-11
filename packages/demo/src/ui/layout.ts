@@ -75,6 +75,8 @@ export interface LoadingState {
   } | null;
   /** A report has arrived: what it lacks of the analysis is not analysed yet. */
   readonly reported: boolean;
+  /** The layers that come from an analysis before the newest values. */
+  readonly outdated: readonly ReportLayer[];
   /** The visit has ended: nothing is to come any more. */
   readonly ended: boolean;
   /** The server asked the page to wait until then before it sends the browser's values again. */
@@ -92,32 +94,33 @@ export interface IntroState {
 export function loadingStatus({ t, f }: I18n, state: LoadingState): string {
   const ti = t.intro;
   const names = (layers: readonly ReportLayer[]) => f.list(layers.map((l) => t.layers[l]));
-  const { pending, phase } = state;
+  const { pending, outdated, phase, ended } = state;
+  const previous = ended ? t.common.previousAnalysis : ti.statusPrevious(names(outdated));
+  const said = (...parts: (string | null)[]) => parts.filter((part) => part !== null).join(' ');
   if (phase === 'error') {
     const wait = state.failure?.retryAfterMs ?? null;
     const failed = state.reported ? ti.statusFailed : ti.statusError;
-    const offline = state.failure?.code === 'network';
-    return [
-      state.reported && pending.length > 0 ? ti.statusPartial(names(pending)) : null,
+    const missing = pending.filter((layer) => !outdated.includes(layer));
+    return said(
+      state.reported && missing.length > 0 ? ti.statusPartial(names(missing)) : null,
+      outdated.length > 0 ? previous : null,
       wait !== null
         ? ti.statusBusy(f.number(Math.ceil(wait / 1000)))
-        : offline
+        : state.failure?.code === 'network'
           ? ti.statusOffline
           : failed,
-    ]
-      .filter((said) => said !== null)
-      .join(' ');
+    );
   }
   if (phase === 'partial') {
+    const lacking = pending.filter((layer) => !outdated.includes(layer));
     const unanalysed =
-      state.reported && !state.ended ? pending.filter((l) => ANALYSIS_LAYERS.has(l)) : [];
-    const missing = pending.filter((l) => !unanalysed.includes(l));
-    return [
+      state.reported && !ended ? lacking.filter((layer) => ANALYSIS_LAYERS.has(layer)) : [];
+    const missing = lacking.filter((layer) => !unanalysed.includes(layer));
+    return said(
       missing.length > 0 ? ti.statusPartial(names(missing)) : null,
       unanalysed.length > 0 ? ti.statusNotAnalysed(names(unanalysed)) : null,
-    ]
-      .filter((said) => said !== null)
-      .join(' ');
+      outdated.length > 0 ? previous : null,
+    );
   }
   if (pending.length === 0) return ti.statusDone;
   if (state.retryAt) return ti.statusWaiting(f.clock(state.retryAt));

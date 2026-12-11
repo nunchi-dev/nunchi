@@ -199,9 +199,17 @@ test('visitors see their own browser, network and fingerprints', async ({ page, 
     await expect(page.locator(`#${id} .not-ready`)).toContainText('Not analysed yet');
 
   // With one, the same visit shows the fingerprints, and no figures from too small a sample.
-  await analyse(payload.sid);
   await page.reload();
-  await expect(status(page)).toHaveText('All results are in.', { timeout: 60_000 });
+  await expect
+    .poll(
+      async () => {
+        // Each time the visit has newer evidence, such as a connection of its own for the reload.
+        await analyse(payload.sid);
+        return status(page).textContent();
+      },
+      { timeout: 60_000 },
+    )
+    .toBe('All results are in.');
   await expect(page.locator('#adapters')).toContainText(ja4 as string);
   expect(await page.locator('#adapters li.adapter').count()).toBeGreaterThan(2);
   await expect(page.locator('#verdicts .verdict-not-detected')).toHaveCount(3);
@@ -231,10 +239,18 @@ test('an analysis from before this page sent its values is not taken for theirs'
   });
   await page.reload();
   await read(page);
-  // The server still has the analysis of the values from before, and the page knows better.
-  await expect(status(page)).toContainText('Still working on: Verdicts');
-  await expect(page.locator('#verdicts .verdict-not-detected')).toHaveCount(0);
-  await analyse((await payloadOf(page)).sid, 'suspected');
+  // The server still has the analysis of the values from before, and says so.
+  const waits = async () => {
+    await expect(status(page)).toContainText('Still working on: Verdicts');
+    await expect(page.locator('#verdicts .verdict-not-detected')).toHaveCount(0);
+  };
+  await waits();
+  const { sid } = await payloadOf(page);
+  // Nor by a page that was loaded right afterwards, and sends nothing itself.
+  await page.reload();
+  await expect(sent(page)).toHaveText(/^Your browser’s values were sent a moment ago/);
+  await waits();
+  await analyse(sid, 'suspected');
   await expect(page.locator('#verdicts .verdict-suspected')).toHaveCount(3);
   await expect(status(page)).toHaveText('All results are in.');
 });
@@ -424,11 +440,6 @@ test.describe('two tabs opened at the same time', () => {
       await both;
       await route.continue();
     });
-    // Sending takes a while: a page learns from its next report that it has the wrong session.
-    await context.route('**/collect', async (route) => {
-      await new Promise((resolve) => setTimeout(resolve, 4000));
-      await route.continue().catch(() => undefined); // the page aborted it
-    });
     const other = await context.newPage();
     const seen = [sessionsOf(page), sessionsOf(other)];
     await Promise.all([page.goto('/'), other.goto('/')]);
@@ -538,13 +549,14 @@ test.describe('the probes of a plan', () => {
     await page.route('**/cp/**', async (route) => {
       const { pathname } = new URL(route.request().url());
       answered.push(pathname);
+      const headers = { 'access-control-allow-origin': '*' }; // like the capture server
       if (!pathname.endsWith('/s.css'))
-        return route.fulfill({ contentType: 'image/gif', body: GIF });
+        return route.fulfill({ headers, contentType: 'image/gif', body: GIF });
       // The page and the frame ask for it at the same time here. Over the network, Chromium has the
       // frame wait for the page's answer.
       copies += 1;
       await new Promise((resolve) => setTimeout(resolve, copies * stylesheetMs));
-      return route.fulfill({ contentType: 'text/css', body: stylesheet });
+      return route.fulfill({ headers, contentType: 'text/css', body: stylesheet });
     });
     await page.route(/^https:\/\/[^/]+\.r\.[a-z.]+\.localhost(:\d+)?\//, async (route) => {
       answered.push(route.request().url());
@@ -561,7 +573,10 @@ test.describe('the probes of a plan', () => {
   /** Loaded in every browser: an image, a font, and one from the probe frame. */
   const CONTROLS = [0, 1, 206].map((bit) => `/${CSS}/h/${bit}`);
 
-  test('run before the payload goes out, as the policy allows them', async ({ page }) => {
+  test('run before the payload goes out, as the policy allows them', async ({
+    page,
+    browserName,
+  }) => {
     const problems = watch(page);
     const answered = await withProbes(page, {
       iceServers: [{ urls: ['stun:127.0.0.1:34781'] }],
@@ -580,8 +595,8 @@ test.describe('the probes of a plan', () => {
     // Nothing of them stays in the page.
     await expect(page.locator('.ncp')).toHaveCount(0);
 
-    // The visitor sees that they ran, and what media.ice gathered. (The browser lists only some of
-    // the loads here, where the stylesheet has another origin than the page.)
+    // The visitor sees that they ran, and what media.ice gathered. (Firefox lists only some of the
+    // loads here, where the stylesheet has another origin than the page.)
     const webrtc = await page.evaluate(() => typeof RTCPeerConnection === 'function');
     await expect(page.locator('#sent summary').nth(1)).toHaveText(
       /^Test connections the server asked for \(your browser lists \d+\)$/,
@@ -593,7 +608,8 @@ test.describe('the probes of a plan', () => {
     const urls = (shown?.cssProbeUrls ?? []) as string[];
     const paths = urls.map((url) => new URL(url).pathname);
     expect(paths[0]).toBe(`/${CSS}/s.css`);
-    expect(hits).toEqual(expect.arrayContaining(paths.slice(1)));
+    if (browserName === 'firefox') expect(hits).toEqual(expect.arrayContaining(paths.slice(1)));
+    else expect(new Set(paths.slice(1))).toEqual(new Set(hits));
     expect(shown?.resolverProbeUrl).toBe(RESOLVER);
     expect(shown?.iceServers).toEqual(webrtc ? ['stun:127.0.0.1:34781'] : undefined);
     const ice = (await payloadOf(page)).signals.find(({ id }) => id === 'media.ice');

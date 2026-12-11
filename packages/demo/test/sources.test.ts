@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Collection } from '../src/data/collection.js';
 import { LiveDataSource } from '../src/data/live-source.js';
 import { REPORT_LAYERS, type VisitorReport } from '../src/data/model.js';
@@ -10,6 +10,7 @@ import {
   keptBriefly,
   NOTHING_STORED,
 } from '../src/mock/generate.js';
+import { stubLocks } from './locks.js';
 
 const NOW = new Date('2026-12-02T10:00:00.000Z');
 const ZERO_DELAYS = { network: 0, browser: 0, verdicts: 0, uniqueness: 0, adapters: 0 };
@@ -171,6 +172,10 @@ const SESSION = { sid: 's_8f2c41d0a7e94b1c', nonce: 'n_3b7e19c25d4f8a60', replac
 const ofSession = (report: VisitorReport): VisitorReport => ({ ...report, sessionId: SESSION.sid });
 
 describe('LiveDataSource', () => {
+  beforeEach(() => {
+    stubLocks();
+  });
+
   const noSleep = async () => {};
 
   it('polls the report until every layer has arrived and reports only changes', async () => {

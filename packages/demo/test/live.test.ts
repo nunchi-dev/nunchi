@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import axe from 'axe-core';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { type App, startApp } from '../src/app.js';
 import { readConfig } from '../src/config.js';
 import type {
@@ -14,6 +14,7 @@ import type { VisitorReport } from '../src/data/model.js';
 import { i18n, type Locale } from '../src/i18n/index.js';
 import { generateReport, NOTHING_STORED } from '../src/mock/generate.js';
 import type { VisitChannel, VisitNews } from '../src/visits.js';
+import { removeLocks, stubLocks } from './locks.js';
 
 // The page in live mode: it opens a session, reads the visitor's browser with the SDK (here a
 // hook that the test drives) and polls the report. test/browser runs all of it for real.
@@ -101,6 +102,10 @@ const SENT = {
 } satisfies Partial<Collection>;
 
 let app: App | undefined;
+
+beforeEach(() => {
+  stubLocks();
+});
 
 afterEach(() => {
   app?.destroy();
@@ -507,16 +512,15 @@ describe('results that are not there', () => {
 
   it('take the figures off the page when a later report has none', async () => {
     const control = collection();
-    let report = NETWORK;
+    // The analysis is there before the browser layer is.
+    let report: VisitorReport = { ...COMPLETE, browser: null };
     const { fetch } = server({ 'GET /v1/report': () => json(report) });
-    const { ready } = open(live(fetch, { collect: control.hook, pollIntervalMs: 2 }));
+    const options = { collect: control.hook, pollIntervalMs: 2, maxWaitMs: 5000 };
+    const { ready } = open(live(fetch, options));
     await until(() => expect(control.sessions).toHaveLength(1));
-    control.tell({ ...SENT, phase: 'collecting' });
-    // The analysis of what was sent is there already, and the run has not ended yet.
-    report = COMPLETE;
+    control.end();
     await until(() => expect(byId('share-copy')).not.toBeNull());
     report = TOO_FEW;
-    control.end();
     await ready;
     expect(byId('share-copy')).toBeNull();
     expect(text('#uniqueness .not-ready')).toContain('Not enough contributions yet');
@@ -712,90 +716,178 @@ describe('the session that the page collects for', () => {
     expect(text('.sent-status')).toContain('This page has stopped');
   });
 
-  describe('is opened by one tab at a time', () => {
-    /** The Web Locks of a browser, as its tabs share them. */
-    function locks() {
-      let last: Promise<unknown> = Promise.resolve();
-      const request = (
-        _name: string,
-        { signal }: { signal: AbortSignal },
-        work: () => Promise<void>,
-      ) => {
-        const turn = last;
-        const granted = Promise.race([
-          turn,
-          new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason))),
-        ]).then(work);
-        last = Promise.allSettled([turn, granted]);
-        return granted;
-      };
-      Object.defineProperty(navigator, 'locks', { value: { request }, configurable: true });
-    }
-    afterEach(() => {
-      Reflect.deleteProperty(navigator, 'locks');
-    });
+  describe('is opened and deleted by one tab at a time', () => {
+    type Tab = { source: LiveDataSource; load: Promise<unknown> };
 
-    const twoTabs = (answers: ((response: Response) => void)[]) => {
+    /** Tabs of one browser, whose `POST /session` the test answers. */
+    function tabs(count = 2) {
+      const answers: ((response: Response) => void)[] = [];
       const { fetch, requests } = server({
         'POST /session': () => new Promise((resolve) => answers.push(resolve)),
       });
-      const tabs = [live(fetch), live(fetch)];
-      const loads = tabs.map((tab) =>
-        tab.loadReport(() => {}, new AbortController().signal).catch(() => undefined),
-      );
-      return { requests, loads };
-    };
-    const asked = (requests: string[]) => requests.filter((r) => r === 'POST /session').length;
+      const opened = Array.from({ length: count }, (): Tab => {
+        const source = live(fetch);
+        const load = source.loadReport(() => {}, new AbortController().signal);
+        return { source, load: load.catch((error: unknown) => error) };
+      });
+      const made = (what: string) => requests.filter((request) => request === what).length;
+      return { opened, answers, requests, made };
+    }
+    const [POST, GET, DELETE] = ['POST /session', 'GET /v1/report', 'DELETE /v1/report'] as const;
 
     it('so that the second finds the cookie of the first', async () => {
-      locks();
-      const answers: ((response: Response) => void)[] = [];
-      const { requests, loads } = twoTabs(answers);
+      const { opened, answers, made } = tabs();
       await turn();
-      expect(asked(requests)).toBe(1);
+      expect(made(POST)).toBe(1);
       answers[0]?.(json(SESSION));
-      await until(() => expect(asked(requests)).toBe(2));
+      await until(() => expect(made(POST)).toBe(2));
       answers[1]?.(json(SESSION));
-      await Promise.all(loads);
-      expect(asked(requests)).toBe(2);
+      await Promise.all(opened.map(({ load }) => load));
+      expect(made(POST)).toBe(2);
     });
 
     it('also after the first failed', async () => {
-      locks();
-      const answers: ((response: Response) => void)[] = [];
-      const { requests, loads } = twoTabs(answers);
+      const { opened, answers, made } = tabs();
       await turn();
       answers[0]?.(json({}, 500));
-      await until(() => expect(asked(requests)).toBe(2));
+      await until(() => expect(made(POST)).toBe(2));
       answers[1]?.(json(SESSION));
-      await Promise.all(loads);
-      expect(asked(requests)).toBe(2);
+      await Promise.all(opened.map(({ load }) => load));
+      expect(made(POST)).toBe(2);
     });
 
-    it('but not for ever, when one hangs', async () => {
+    it('never by two, however long one takes: the other says that it got no answer', async () => {
       vi.useFakeTimers();
-      locks();
-      const { requests } = twoTabs([]);
-      await vi.advanceTimersByTimeAsync(9000);
-      expect(asked(requests)).toBe(1);
+      const { opened, made } = tabs();
+      let ended: unknown = 'not yet';
+      void opened[1]?.load.then((how) => {
+        ended = how;
+      });
+      // A request may take 30 seconds.
+      await vi.advanceTimersByTimeAsync(34_000);
+      expect([made(POST), ended]).toEqual([1, 'not yet']);
       await vi.advanceTimersByTimeAsync(2000);
-      expect(asked(requests)).toBe(2);
+      expect(made(POST)).toBe(1);
+      expect(ended).toMatchObject({ code: 'network' });
     });
 
-    it('where the browser has locks', async () => {
-      const { requests } = twoTabs([]);
+    it('not at all by a tab that is told to stop while it waits', async () => {
+      const { opened, answers, made } = tabs();
       await turn();
-      expect(asked(requests)).toBe(2);
+      // The visitor confirms a deletion in the first one.
+      opened[1]?.source.stopCollecting();
+      const deleted = opened[0]?.source.deleteResults();
+      answers[0]?.(json(SESSION));
+      expect(await deleted).toMatchObject({ stored: false });
+      await Promise.all(opened.map(({ load }) => load));
+      expect(made(POST)).toBe(1);
+    });
+
+    it('not even when it is told as its turn comes', async () => {
+      let granted: () => void = () => {};
+      const request = (_name: string, _options: object, work: () => Promise<void>) =>
+        new Promise<void>((resolve, reject) => {
+          granted = () => void work().then(resolve, reject);
+        });
+      removeLocks({ request });
+      const { opened, made } = tabs(1);
+      opened[0]?.source.stopCollecting();
+      granted();
+      await opened[0]?.load;
+      expect(made(POST)).toBe(0);
+      expect(made(GET)).toBeGreaterThan(0);
+    });
+
+    it('so that a deletion does not overtake the session of another', async () => {
+      const { opened, answers, requests, made } = tabs();
+      await turn();
+      const deleted = opened[1]?.source.deleteResults();
+      await turn();
+      expect(made(DELETE)).toBe(0);
+      answers[0]?.(json(SESSION));
+      await deleted;
+      expect(made(DELETE)).toBe(1);
+      expect(requests.indexOf(DELETE)).toBeGreaterThan(requests.indexOf(POST));
+    });
+
+    it('but a deletion waits no longer than ten seconds', async () => {
+      vi.useFakeTimers();
+      const { opened, made } = tabs();
+      await vi.advanceTimersByTimeAsync(10);
+      const deleted = opened[1]?.source.deleteResults();
+      await vi.advanceTimersByTimeAsync(9900);
+      expect(made(DELETE)).toBe(0);
+      await vi.advanceTimersByTimeAsync(200);
+      expect(await deleted).toMatchObject({ stored: false });
+      expect(made(DELETE)).toBe(1);
+    });
+
+    it.each([
+      ['has none', undefined],
+      ['refuses them', { request: () => Promise.reject(new DOMException('', 'SecurityError')) }],
+    ])('where the browser has locks, and not where it %s', async (_name, locks) => {
+      removeLocks(locks);
+      const { made } = tabs();
+      await turn();
+      expect(made(POST)).toBe(2);
+    });
+  });
+
+  describe('in a browser without locks', () => {
+    beforeEach(() => {
+      removeLocks();
+      vi.useFakeTimers();
+    });
+
+    it('is the one that a second report names, two seconds after the first', async () => {
+      const control = collection();
+      const { fetch, requests } = server();
+      open(live(fetch, { collect: control.hook, maxWaitMs: 15_000 }));
+      await vi.advanceTimersByTimeAsync(1900);
+      expect(requests).toEqual(['POST /session', 'GET /v1/report']);
+      expect(control.sessions).toEqual([]);
+      expect(text('.sent-status')).toBe('Nothing has been sent yet.');
+      await vi.advanceTimersByTimeAsync(200);
+      expect(control.sessions).toEqual([SESSION]);
+    });
+
+    it('is not the one that another tab takes the place of meanwhile', async () => {
+      const cookie = { sid: SESSION.sid };
+      const { control, fetch } = strayed([SESSION, OTHER], cookie);
+      open(live(fetch, { collect: control.hook, maxWaitMs: 15_000 }));
+      await vi.advanceTimersByTimeAsync(1000);
+      cookie.sid = OTHER.sid;
+      // The second report names the other one, which the page enters and reads a report of; and
+      // the same holds for that one.
+      await vi.advanceTimersByTimeAsync(2900);
+      expect(control.sessions).toEqual([]);
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(control.sessions).toEqual([OTHER]);
+    });
+
+    it('is deleted after it was opened, by the same tab at least', async () => {
+      const answers: ((response: Response) => void)[] = [];
+      const { fetch, requests } = server({
+        'POST /session': () => new Promise((resolve) => answers.push(resolve)),
+      });
+      open(live(fetch));
+      deleteResults();
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(requests).toEqual(['POST /session']);
+      answers[0]?.(json(SESSION));
+      await vi.advanceTimersByTimeAsync(10);
+      expect(requests).toContain('DELETE /v1/report');
     });
   });
 });
 
-describe('an analysis from before this page sent its values', () => {
+describe('an analysis from before the newest values', () => {
   const verdictsOf = (outcome: 'not-detected' | 'suspected') => {
     const verdict = { outcome, confidence: null, labels: [], evidence: [] } as const;
     return { bot: verdict, spoofing: verdict, privacy: verdict };
   };
-  const OLD: VisitorReport = { ...TOO_FEW, verdicts: verdictsOf('not-detected') };
+  const BEFORE: VisitorReport = { ...TOO_FEW, verdicts: verdictsOf('not-detected') };
+  const OLD: VisitorReport = { ...BEFORE, analysis: 'previous' };
   const NEW: VisitorReport = { ...COMPLETE, verdicts: verdictsOf('suspected') };
 
   function page(report: VisitorReport) {
@@ -815,89 +907,83 @@ describe('an analysis from before this page sent its values', () => {
     expect(text('#uniqueness')).not.toContain('Not enough contributions');
     expect(text('#uniqueness')).not.toContain('Nothing to compare');
   };
+  /** Shown, and said to be what it is. */
+  const told = (status: string) => {
+    expect(text('.status-line')).toBe(status);
+    expect(text('#verdicts')).toContain('Not detected');
+    for (const id of ['verdicts', 'adapters'])
+      expect(text(`#${id} .outdated`), id).toBe(
+        'This analysis is from before the newest values of this visit, which were not analysed yet.',
+      );
+    expect(text('#uniqueness')).not.toContain('Not enough contributions');
+  };
+  const PREVIOUS =
+    'From an analysis before the newest values: Verdicts and Fingerprints. Reload the page later to see them up to date.';
 
-  it('is neither shown nor taken for the last word', async () => {
-    const { control, at, state } = page({ ...OLD, browser: null });
+  // The page sent them itself; or another tab did, or this one before a reload; or it sent a
+  // record that is evidence as well.
+  it.each([
+    ['sent', SENT],
+    ['other-tab', { phase: 'other-tab' }],
+    ['known', { phase: 'known', sent: [{ ...SENT.sent[0], count: 0 }] }],
+    ['unconfirmed', { phase: 'unconfirmed', sent: [{ ...SENT.sent[0], answer: 'none' }] }],
+  ] as [string, Partial<Collection>][])(
+    'is neither shown nor taken for the last word: %s',
+    async (_name, sent) => {
+      const { control, at, state } = page({ ...BEFORE, browser: null });
+      await vi.advanceTimersByTimeAsync(3000);
+      waits();
+      control.tell(sent);
+      control.end();
+      at.report = OLD;
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(state().phase).toBe('loading');
+      waits();
+      at.report = NEW;
+      await vi.advanceTimersByTimeAsync(500);
+      expect(state().phase).toBe('done');
+      expect(text('.status-line')).toBe('All results are in.');
+      expect(text('#verdicts')).toContain('Suspected');
+      expect(document.querySelector('.outdated')).toBeNull();
+      expect(text('.hero-figure')).not.toBe('');
+    },
+  );
+
+  it('is shown as what it is when no other comes in time', async () => {
+    const { control, at, state, polls } = page(BEFORE);
     await vi.advanceTimersByTimeAsync(3000);
-    waits();
     control.tell(SENT);
     control.end();
-    // The browser's values are in the results, and the analysis is the one from before.
     at.report = OLD;
-    await vi.advanceTimersByTimeAsync(2000);
-    expect(state().phase).toBe('loading');
-    waits();
-    at.report = NEW;
-    await vi.advanceTimersByTimeAsync(500);
-    expect(state().phase).toBe('done');
-    expect(text('#verdicts')).toContain('Suspected');
-    expect(text('.hero-figure')).not.toBe('');
-  });
-
-  it('is shown without a word of doubt when no other comes in time', async () => {
-    const { control, state, polls } = page(OLD);
-    await vi.advanceTimersByTimeAsync(3000);
-    control.tell(SENT);
-    control.end();
     await vi.advanceTimersByTimeAsync(14_000);
     expect(state().phase).toBe('loading');
     waits();
     await vi.advanceTimersByTimeAsync(2000);
-    expect(state().phase).toBe('done');
-    expect(text('.status-line')).toBe('All results are in.');
-    expect(text('#verdicts')).toContain('Not detected');
-    expect(text('#uniqueness')).toContain('Not enough contributions yet');
+    expect(state().phase).toBe('partial');
+    told(`Not analysed yet: Uniqueness. Reload the page later to see them. ${PREVIOUS}`);
     const before = polls();
     await vi.advanceTimersByTimeAsync(60_000);
     expect(polls()).toBe(before);
+    app?.setLocale('ko');
+    expect(text('.status-line')).toContain('최신 값이 들어오기 전의 분석입니다');
+    expect(text('#verdicts .outdated')).toContain('최신 값은 아직 분석하지 않았습니다');
   });
 
-  it('is the one of a poll that was under way when the values went out', async () => {
-    vi.useFakeTimers();
-    const control = collection();
-    const answers: ((response: Response) => void)[] = [];
-    const { fetch } = server({
-      'GET /v1/report': () => new Promise((resolve) => answers.push(resolve)),
-    });
-    const options = { collect: control.hook, pollIntervalMs: 400, maxWaitMs: 15_000 };
-    const { state } = open(live(fetch, options));
-    await vi.advanceTimersByTimeAsync(10);
-    answers[0]?.(json(NETWORK));
-    await vi.advanceTimersByTimeAsync(2100);
-    expect(answers).toHaveLength(2);
+  it('is shown with its figures, as what it is', async () => {
+    const { control, at } = page(BEFORE);
+    await vi.advanceTimersByTimeAsync(3000);
     control.tell(SENT);
     control.end();
-    // It answers with what there was before: an analysis of the connection alone.
-    answers[1]?.(json(OLD));
-    await vi.advanceTimersByTimeAsync(500);
-    expect(state().phase).toBe('loading');
-    waits();
-    answers[2]?.(json(OLD));
-    await vi.advanceTimersByTimeAsync(500);
-    expect(state().phase).toBe('loading');
-    answers[3]?.(json(NEW));
-    await vi.advanceTimersByTimeAsync(10);
-    expect(state().phase).toBe('done');
+    at.report = { ...COMPLETE, analysis: 'previous' };
+    await vi.advanceTimersByTimeAsync(16_000);
+    expect(text('.status-line')).toBe(
+      'From an analysis before the newest values: Verdicts, Uniqueness, and Fingerprints. Reload the page later to see them up to date.',
+    );
+    expect(text('.hero-figure')).not.toBe('');
+    expect(text('#uniqueness .outdated')).not.toBe('');
   });
 
-  it.each([
-    ['a short record', { phase: 'known', sent: [{ ...SENT.sent[0], count: 0 }] }],
-    ['nothing', { phase: 'declined' }],
-    [
-      'what the server refused',
-      { phase: 'refused', sent: [{ ...SENT.sent[0], answer: 'refused' }] },
-    ],
-  ] as [string, Partial<Collection>][])('stands when the page sent %s', async (_name, sent) => {
-    const { control, state } = page(OLD);
-    await vi.advanceTimersByTimeAsync(3000);
-    control.tell(sent);
-    control.end();
-    await vi.advanceTimersByTimeAsync(500);
-    expect(state().phase).toBe('done');
-    expect(text('#verdicts')).toContain('Not detected');
-  });
-
-  it('is shown when the server cannot be reached any more', async () => {
+  it('is shown as what it is when the server cannot be reached any more', async () => {
     vi.useFakeTimers();
     const control = collection();
     let reachable = true;
@@ -912,11 +998,76 @@ describe('an analysis from before this page sent its values', () => {
     control.end();
     await vi.advanceTimersByTimeAsync(20_000);
     expect(state().phase).toBe('error');
-    expect(text('#verdicts')).toContain('Not detected');
-    expect(text('.status-line')).toBe(
-      'The server could not be reached. Check your connection, then reload the page to try again.',
+    told(
+      `Some results did not arrive: Uniqueness. ${PREVIOUS} The server could not be reached. Check your connection, then reload the page to try again.`,
     );
   });
+
+  it('is said to be one also after the visit has ended', async () => {
+    const { control, at } = page(BEFORE);
+    await vi.advanceTimersByTimeAsync(3000);
+    control.tell(SENT);
+    control.end();
+    at.report = { ...COMPLETE, analysis: 'previous' };
+    await vi.advanceTimersByTimeAsync(16_000);
+    vi.useRealTimers();
+    deleteResults();
+    await until(() => expect(app?.state().trust.ended).toBe('gone'));
+    expect(text('.status-line')).toBe(
+      'This analysis is from before the newest values of this visit, which were not analysed yet.',
+    );
+  });
+
+  it('may be what a poll brings that was under way when the values went out', async () => {
+    vi.useFakeTimers();
+    const control = collection();
+    const answers: ((response: Response) => void)[] = [];
+    const { fetch } = server({
+      'GET /v1/report': () => new Promise((resolve) => answers.push(resolve)),
+    });
+    const options = { collect: control.hook, pollIntervalMs: 400, maxWaitMs: 15_000 };
+    const { state } = open(live(fetch, options));
+    await vi.advanceTimersByTimeAsync(10);
+    answers[0]?.(json(NETWORK));
+    await vi.advanceTimersByTimeAsync(2100);
+    expect(answers).toHaveLength(2);
+    control.tell(SENT);
+    control.end();
+    // It answers with what there was before, which the report still calls the current one.
+    answers[1]?.(json(BEFORE));
+    await vi.advanceTimersByTimeAsync(500);
+    expect(state().phase).toBe('loading');
+    waits();
+    answers[2]?.(json(OLD));
+    await vi.advanceTimersByTimeAsync(500);
+    expect(state().phase).toBe('loading');
+    answers[3]?.(json(NEW));
+    await vi.advanceTimersByTimeAsync(10);
+    expect(state().phase).toBe('done');
+  });
+
+  it.each([
+    ['a short record', { phase: 'known', sent: [{ ...SENT.sent[0], count: 0 }] }],
+    ['nothing', { phase: 'declined' }],
+    ['nothing, as another tab did', { phase: 'other-tab' }],
+    [
+      'what the server refused',
+      { phase: 'refused', sent: [{ ...SENT.sent[0], answer: 'refused' }] },
+    ],
+  ] as [string, Partial<Collection>][])(
+    'is none when the page sent %s, and nothing is new',
+    async (_name, sent) => {
+      const { control, state } = page(BEFORE);
+      await vi.advanceTimersByTimeAsync(3000);
+      waits();
+      control.tell(sent);
+      control.end();
+      await vi.advanceTimersByTimeAsync(500);
+      expect(state().phase).toBe('done');
+      expect(text('#verdicts')).toContain('Not detected');
+      expect(text('#uniqueness')).toContain('Not enough contributions yet');
+    },
+  );
 });
 
 describe('polls that fail while the browser is being read', () => {

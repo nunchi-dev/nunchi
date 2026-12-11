@@ -1,6 +1,6 @@
 import type { Uniqueness } from '../data/model.js';
 import type { I18n } from '../i18n/index.js';
-import { pending, section, signalName, withStyle } from './components.js';
+import { outdatedNote, pending, section, signalName, withStyle } from './components.js';
 import { h } from './dom.js';
 
 export interface ShareActions {
@@ -193,12 +193,14 @@ export function uniquenessSection(
   uniqueness: Uniqueness | null,
   actions: ShareActions,
   note: string | null = null,
+  outdated = false,
 ): HTMLElement {
   const tu = i18n.t.uniqueness;
   return section(
     { id: 'uniqueness', title: tu.title, busy: !uniqueness && note === null },
     uniqueness
       ? [
+          outdatedNote(i18n, outdated),
           h(
             'div',
             { class: 'uniqueness-grid' },

@@ -20,6 +20,7 @@ import { networkSection } from '../src/ui/network.js';
 import { agreement, researchResults } from '../src/ui/research.js';
 import { revisitResultSection, revisitSection } from '../src/ui/revisit.js';
 import { uniquenessSection } from '../src/ui/uniqueness.js';
+import { stubLocks } from './locks.js';
 
 const NOW = new Date('2026-12-02T10:00:00.000Z');
 const ZERO = { network: 0, browser: 0, verdicts: 0, uniqueness: 0, adapters: 0 };
@@ -604,6 +605,7 @@ describe('live polling', () => {
         retryAt: null,
         sent: [{ id: 'x', kind: 'payload', json: '{}', bytes: 2, count: 1, answer: 'accepted' }],
       });
+    stubLocks();
     start('', ['en-US'], () => new LiveDataSource({ apiBase: '/api', fetch, sleep, collect }));
     // The collection ends at once, and the report is polled once more.
     await vi.waitFor(() => expect(wakeups).toHaveLength(2));
