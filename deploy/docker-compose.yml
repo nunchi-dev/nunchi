@@ -85,7 +85,7 @@ services:
     volumes:
       - worker-state:/var/lib/nunchi-analysis
     tmpfs:
-      # The bundles that it works on, which thus never reach a disk.
+      # The bundles that it works on. No disk gets them: this is memory, which is not swapped out.
       - /work:size=512m,mode=0700,uid=65532,gid=65532
     depends_on:
       server:
@@ -94,9 +94,9 @@ services:
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
     read_only: true
-    # Of three bundles at once, two may take 1 GiB of address space and one 2 GiB, which is more
-    # than they use. When it is too much all the same, one of those three processes ends, not the
-    # worker. None of it is swapped out: /work is a part of it.
+    # With /work. It analyses three bundles at once, in processes of their own: two may take 1 GiB of
+    # address space, and one 2 GiB, and they use only a part of that. When the memory runs out, one
+    # of them ends, and the worker goes on.
     mem_limit: 3g
     memswap_limit: 3g
     pids_limit: 64
