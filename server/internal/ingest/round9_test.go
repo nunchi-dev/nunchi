@@ -262,14 +262,13 @@ func TestOneNetworkDoesNotHoldUpAnother(t *testing.T) {
 	wg.Wait()
 	holding.Wait()
 	t.Logf("another network sent %d bodies, %d of them refused by a rate; a plan took at most %v and a payload %v; %d MiB of heap", sent.Load(), limited.Load(), plan, collect, heap>>20)
+	if raceDetector {
+		return // It looks for races alone: what it adds to each step says nothing about time or memory.
+	}
 	if parsed.Load() < 5 {
 		t.Errorf("the attack is none: %d bodies were parsed", parsed.Load())
 	}
-	slack := time.Duration(1)
-	if raceDetector {
-		slack = 8
-	}
-	if plan > slack*200*time.Millisecond || collect > slack*2*time.Second {
+	if plan > 200*time.Millisecond || collect > 2*time.Second {
 		t.Errorf("a plan took %v and a payload %v", plan, collect)
 	}
 	if heap > 1536*mib {
