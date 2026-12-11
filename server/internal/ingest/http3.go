@@ -32,8 +32,8 @@ func withAnswer(w http.ResponseWriter, r *http.Request) *http.Request {
 // that the client's next request makes a connection of its own: one whose captures can be bound
 // to a session.
 //
-// The header ends a connection over HTTP/1.1 and, as a GOAWAY, one over HTTP/2 (net/http) and
-// HTTP/3 (quiccap).
+// The header ends a connection over HTTP/1.1 (net/http), one over HTTP/2 (front) and one over HTTP/3
+// (quiccap).
 func endConn(ctx context.Context) {
 	if a, ok := ctx.Value(answerKey{}).(answering); ok {
 		a.header.Set("Connection", "close")

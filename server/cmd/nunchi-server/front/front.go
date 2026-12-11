@@ -363,7 +363,7 @@ func (s *Server) ServeConn(ctx context.Context, c net.Conn, useTLS bool) {
 			s.storeCapture(ctx, c, rid, store.CaptureHTTP2Preface, raw, captureMeta(string(status), report, dropped))
 		})
 		handedOff = true
-		s.h2.ServeConn(wrapped, &http2.ServeConnOpts{Context: connCtx, BaseConfig: h2BaseConfig(s.h1), Handler: s.cfg.Handler})
+		s.h2.ServeConn(wrapped, &http2.ServeConnOpts{Context: connCtx, BaseConfig: h2BaseConfig(s.h1), Handler: &h2Conn{next: s.cfg.Handler, close: wrapped.Close}})
 		wrapped.Close()
 		if s.cfg.OnClose != nil {
 			s.cfg.OnClose(id)

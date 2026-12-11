@@ -56,6 +56,10 @@ func (b *browser) enter(proto string) ingest.SessionResponse {
 	return b.session(b.tcp)
 }
 
+// pause is the time that a page leaves between two requests, at which a connection that is to end
+// is closed.
+func pause() { time.Sleep(time.Second) }
+
 // network returns the network layer of the report of b's session, nil while there is none.
 func (b *browser) network() map[string]any {
 	b.t.Helper()
@@ -117,6 +121,7 @@ func TestDeletionEndsItsConnection(t *testing.T) {
 			if v := a.header.Get("Connection"); v != "" && proto != "HTTP/1.1" {
 				t.Errorf("a %s answer has the header Connection: %s", proto, v)
 			}
+			pause()
 			second := b.enter(proto)
 			if second.SID == first.SID {
 				t.Fatal("the deleted session goes on")
@@ -175,6 +180,7 @@ func TestConnectionWhoseRecordIsGone(t *testing.T) {
 				if ids := bound(t, &s, sess.SID); len(ids) != 0 {
 					t.Errorf("a connection without a record was bound: %v", ids)
 				}
+				pause()
 				bob.plan(bob.tcp, sess)
 				ids := bound(t, &s, sess.SID)
 				if len(ids) != 1 || ids[0] == old {
