@@ -110,8 +110,8 @@ cookies and answers the storage state with nothing stored (`stored` and `contrib
 
 - It needs no live session: a request that carries only a visitor cookie deletes the earlier
   contributions that cookie reaches.
-- Blobs are content-addressed: those no other bundle references are garbage-collected, and those
-  other bundles share stay.
+- Blobs, the raw files of the evidence, are content-addressed: those no other bundle references are
+  garbage-collected, within about 70 minutes, and those other bundles share stay.
 - Deleting twice gives the same answer.
 
 ### `POST /v1/revisit-tests`
@@ -120,7 +120,7 @@ Body `{}`. Saves the session's current fingerprint for 15 minutes, in memory or 
 and never past the session's `retainUntil`; answers `201` with `{testId, createdAt, expiresAt}`
 (`$defs/revisitTest`), and the storage state shows the test. `testId` is random, carries at least
 128 bits and uses the URL-safe base64 alphabet. A new test replaces the session's previous one.
-`409`: the session's fingerprint is not computed yet.
+`409`: the session's fingerprint is not computed yet. `429`: the session has saved 16 tests.
 
 ### `GET /v1/revisit-tests/{testId}/result`
 

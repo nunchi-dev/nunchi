@@ -151,9 +151,10 @@ bound sockets for tests and for hosts that bind them early.
   that shows it, from the first query only, shows it as such. Names with extra leading labels share
   their nonce's `seq`, so a record of one leaves a gap in the probe's numbering and the analysis
   draws no conclusion. One of a service (`_8443._https.<probe name>`), which browsers themselves ask
-  for when the URL names a port (RFC 9460), is recorded with the type `service-query`. Its `seq`
-  numbers a series of its own, which takes queries from 8 networks too, and the analysis reads no
-  such record.
+  for when the URL names a port (RFC 9460), or of `_https.<probe name>` on the way to it, is recorded
+  with the type `service-query`. Its `seq` numbers a series of its own, which takes queries from 8
+  networks too. The analysis reads no such record, and `network/dropped.json` counts none that is
+  refused.
 
   What an observer can do to the DNS records, and what comes of it (review round 5):
   - **A. Add.** Its queries are recorded, usually after the visitor's, with the observer's resolver

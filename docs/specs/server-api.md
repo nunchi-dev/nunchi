@@ -118,14 +118,17 @@ error is a problem document ([Errors](#errors)).
   30 days, of the sessions that one prefix started and whose visitors opted in. All that a session
   has there counts, at its first opt-in and after that as it comes: its probe observations, the
   records of its payloads, its connections with the first flights of those over HTTP/3, and 32 KiB
-  for itself. Past the bound:
+  for itself. Past the bound, as long as the visitor does not opt out again:
   - an opt-in gets `429`, with a `Retry-After` to the end of the 30 days, and changes nothing;
-  - a payload of a session that is contributed gets the same `429`;
+  - a payload gets the same `429`;
   - an observation is refused;
   - a connection is bound without its captures, which its `dropped` counts, or not at all when the
     session has four or when another session uses it.
 
-  Opting out gives no room back.
+  Opting out gives no room back. An opt-in that fails does.
+
+  A session opts in under at most 16 visitor ids, saves at most 16 re-visit tests and has at most 16
+  cookies. Past that the request gets `429`.
 - **Storage budget.** One prefix makes the server store at most 1 GiB per clock hour (UTC) by
   default: payloads at their stored size and 16 times the record of each that the server keeps in
   memory (at least 2 KiB), charged before their nonce is claimed, uploads at the length they
@@ -629,14 +632,16 @@ that a budget refused) retires the analysis:
   session that cannot be deleted does not hold up the sweep of the others, and is tried again.
 
   Redis's append-only file, where it has one, still holds what was deleted until Redis writes the
-  file anew. The server has it do so every ten minutes when something was deleted or has expired, so
-  what is deleted is gone from there within about a quarter of an hour.
+  file anew. The server has it do so every ten minutes, so what is deleted is gone from there within
+  about a quarter of an hour. The raw files of the evidence go with the next blob collection (below),
+  within about 70 minutes.
 
   Evidence that no bundle holds yet, such as the observations of a nonce still in its probe
   window, goes with the session.
 
-  Each deletion appends a `deleted` item to the bundle feed. When that fails, the visit is deleted
-  all the same, and the sweep appends the item later.
+  Each deletion appends one `deleted` item to the bundle feed. When that fails, the visit is deleted
+  all the same, and the sweep appends the item later. A deletion that cannot remove the index entry
+  fails (`5xx`), and the sweep tries again: the raw files stay for as long as it is there.
 
   The answer to `DELETE /v1/report` ends the connection that it came on (`Connection: close` over
   HTTP/1.1, `GOAWAY` over HTTP/2 and HTTP/3), and takes back the offer of HTTP/3. The answer to any
