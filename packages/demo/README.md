@@ -35,10 +35,10 @@ shows the report that the server makes of it ([demo API](../../docs/specs/demo-a
   test connections that the server's plan asked for (STUN and TURN servers, the resolver probe, and
   the loads of the CSS probes, as far as the browser lists them). The page says what those loads
   tell: each gives the server one answer about what the browser has, lacks or supports.
-- The page collects only for the session that the last report of the server named, so nothing is
-  sent that the visitor could neither see nor delete: a browser that keeps no cookies sends no
-  values, and tabs that open at the same time open the session one after another. A tab whose
-  cookie comes to name another session ends what it collects and starts again for that one.
+- The page collects only for the session that the last report of the server named, which the visitor
+  can see and delete. So a browser that keeps no cookies sends no values. Tabs that open at the same
+  time open the session one after another, and a tab whose cookie comes to name another session all
+  the same ends what it collects and starts again for that one.
 - Deleting stops the page at once, whatever comes of the deletion: nothing more is sent by this
   page, a retry, a `pagehide` beacon or a later page of the tab, and the other open tabs of the
   visit stop as well.
