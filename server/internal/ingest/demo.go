@@ -652,6 +652,9 @@ func (s *Service) handleDeleteReport(w http.ResponseWriter, r *http.Request, sid
 		if t == sid && !begun {
 			break
 		}
+		if left, err := s.anythingLeft(ctx, t); err == nil && !left {
+			continue // deleted before: the feed is told already
+		}
 		if err := s.DeleteSession(ctx, t); err != nil {
 			failed = append(failed, err)
 			marked, err := s.st.Deleting(ctx, t)
@@ -674,6 +677,14 @@ func (s *Service) handleDeleteReport(w http.ResponseWriter, r *http.Request, sid
 	http.SetCookie(w, s.visitorCookie(r))
 	state, _, _ := s.storageState(ctx, "", "")
 	writeDemoJSON(w, http.StatusOK, state)
+}
+
+// anythingLeft reports whether a session is kept, or its deletion has not ended.
+func (s *Service) anythingLeft(ctx context.Context, sid string) (bool, error) {
+	if kept, err := s.sessionExists(ctx, sid); err != nil || kept {
+		return kept, err
+	}
+	return s.st.Deleting(ctx, sid)
 }
 
 // visitorSessions lists the sessions a request reaches, without repeats: the full sessions that the

@@ -127,18 +127,16 @@ func (s *Service) handleSession(w http.ResponseWriter, r *http.Request) {
 		s.respondErr(w, r, err)
 		return
 	}
+	left := "" // a session that is gone: through the next one the cookie reaches what may be left
 	if sid != "" {
 		if _, ok, err := s.st.Session(ctx, sid); err != nil {
 			s.respondErr(w, r, err)
 			return
-		} else if !ok {
-			// Expired, or its deletion failed half-way: then the cookie reaches what is left, and
-			// is not replaced before that is gone.
+		} else if !ok { // expired, or its deletion failed half-way
 			if err := s.finishDeletion(context.WithoutCancel(ctx), sid); err != nil {
-				s.respondErr(w, r, err)
-				return
+				s.log.Error("end a deletion; its visitor goes on in another session", "sid", sid, "err", err)
 			}
-			sid = ""
+			left, sid = sid, ""
 		} else if !s.allow(ctx, "session-resume", sid, s.cfg.Rates.SessionPerSession) {
 			s.respondErr(w, r, fail(http.StatusTooManyRequests, "rate-limited", "this session was resumed too often"))
 			return
@@ -169,6 +167,13 @@ func (s *Service) handleSession(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if entered {
+			if resume {
+				break
+			}
+			if err := s.noteLeft(ctx, sid, left); err != nil {
+				s.respondErr(w, r, err)
+				return
+			}
 			break
 		}
 		next := "" // a session deleted meanwhile is not replaced: nothing moves from it
@@ -177,6 +182,9 @@ func (s *Service) handleSession(w http.ResponseWriter, r *http.Request) {
 				s.respondErr(w, r, err)
 				return
 			}
+		}
+		if next == "" {
+			left = sid
 		}
 		sid = next
 	}
@@ -428,6 +436,18 @@ func (s *Service) noteReplaced(ctx context.Context, sid, old string) error {
 		return err
 	}
 	return s.st.SetSessionNotes(ctx, sid, map[string]string{noteReplaced: string(data)})
+}
+
+// noteLeft has a new session reach what is left of one that is gone, when its deletion has not
+// ended, and of those that this one replaced.
+func (s *Service) noteLeft(ctx context.Context, sid, gone string) error {
+	if gone == "" {
+		return nil
+	}
+	if begun, err := s.st.Deleting(ctx, gone); err != nil || !begun {
+		return err
+	}
+	return s.noteReplaced(ctx, sid, gone)
 }
 
 // replacedSessions returns the full sessions that a session replaced, oldest first.

@@ -208,24 +208,28 @@ func (s *Service) finishDeletion(ctx context.Context, sid string) error {
 // deleteSessionLocked is DeleteSession for a caller that holds the session lock; deletion is the
 // store's part of it. It returns errUnended when only the end of the deletion failed.
 //
-// The session's data goes first, which gives a full store the memory for the rest, then the index
-// entry: while that is there, so are the files of the bundle. Then the feed is told, once. What the
-// visitor's cookies reach the session by goes last, with the mark that the sweep comes back for: the
-// sessions that it replaced are reached through it alone, so a deletion of one of these ends first.
+// The session's data goes first, which gives a full store the memory for the rest. Then the feed is
+// told, once, and the index entry goes: while that is there, so are the files of the bundle. What
+// the visitor's cookies reach the session by goes last, with the mark that the sweep comes back for:
+// the sessions that it replaced are reached through it alone, so a deletion of one of these ends
+// first.
 func (s *Service) deleteSessionLocked(ctx context.Context, sid string, deletion func(context.Context, string) error) error {
 	defer s.views.drop(sid) // what is left of a deletion that fails is not shown either
 	if err := deletion(ctx, sid); err != nil {
 		return err
 	}
+	untold := s.st.TellDeletion(ctx, sid)
+	if untold == nil {
+		s.changes.broadcast()
+	}
 	if s.cfg.IndexDir != "" {
 		if err := os.Remove(filepath.Join(s.cfg.IndexDir, store.SafeName(sid))); err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return fmt.Errorf("ingest: the index entry of session %s: %w", sid, err)
+			return errors.Join(fmt.Errorf("ingest: the index entry of session %s: %w", sid, err), untold)
 		}
 	}
-	if err := s.st.TellDeletion(ctx, sid); err != nil {
-		return fmt.Errorf("%w: tell the feed: %w", errUnended, err)
+	if untold != nil {
+		return fmt.Errorf("%w: tell the feed: %w", errUnended, untold)
 	}
-	s.changes.broadcast()
 	replaced, err := s.replacedSessions(ctx, sid)
 	if err != nil {
 		return err
@@ -344,7 +348,8 @@ func (s *Service) collectBlobs(ctx context.Context, cutoff time.Time) (int, erro
 			return 0, err
 		}
 	}
-	if err := s.markIndexed(ctx, marked); err != nil {
+	stuck, err := s.markIndexed(ctx, marked)
+	if err != nil {
 		return 0, err
 	}
 	// A kept concatenation keeps its parts. Parts are never concatenations themselves. A key that
@@ -376,7 +381,7 @@ func (s *Service) collectBlobs(ctx context.Context, cutoff time.Time) (int, erro
 		}
 		return err
 	})
-	return deleted, err
+	return deleted, errors.Join(stuck, err)
 }
 
 // markSessionInputs marks the blobs a rebuild of a live session reads besides the files its
@@ -410,17 +415,18 @@ func (s *Service) markSessionInputs(ctx context.Context, sid string, marked map[
 
 // markIndexed marks every bundle that the on-disk index names and whose retention has not ended,
 // with all its files. An entry whose retention ended is removed, and its blobs go with the next
-// collection: the sweeper would have deleted the session, had the backend still known it.
-func (s *Service) markIndexed(ctx context.Context, marked map[string]bool) error {
+// collection: the sweeper would have deleted the session, had the backend still known it. One that
+// cannot be removed keeps its blobs, and those alone: stuck tells of it.
+func (s *Service) markIndexed(ctx context.Context, marked map[string]bool) (stuck, err error) {
 	if s.cfg.IndexDir == "" {
-		return nil
+		return nil, nil
 	}
 	entries, err := os.ReadDir(s.cfg.IndexDir)
 	if errors.Is(err, fs.ErrNotExist) {
-		return nil
+		return nil, nil
 	}
 	if err != nil {
-		return err
+		return nil, err
 	}
 	for _, e := range entries {
 		if e.IsDir() || strings.HasPrefix(e.Name(), ".tmp-") {
@@ -429,7 +435,7 @@ func (s *Service) markIndexed(ctx context.Context, marked map[string]bool) error
 		path := filepath.Join(s.cfg.IndexDir, e.Name())
 		data, err := os.ReadFile(path)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		digest := strings.TrimSpace(string(data))
 		if !store.ValidDigest(digest) || marked[digest] {
@@ -440,20 +446,21 @@ func (s *Service) markIndexed(ctx context.Context, marked map[string]bool) error
 			continue
 		}
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if until, err := time.Parse(time.RFC3339Nano, m.RetainUntil); err == nil && !until.After(s.now()) {
-			if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
-				return err
+			err := os.Remove(path)
+			if err == nil || errors.Is(err, fs.ErrNotExist) {
+				continue
 			}
-			continue
+			stuck = errors.Join(stuck, err)
 		}
 		marked[digest] = true
 		for _, f := range m.Files {
 			marked[f.SHA256] = true
 		}
 	}
-	return nil
+	return stuck, nil
 }
 
 // RunMaintenance sweeps expired sessions and seals late probe evidence every sweepEvery, and

@@ -349,6 +349,16 @@ func (s *Server) Serve(ctx context.Context, pc net.PacketConn) error {
 			s.expire(time.Now())
 		}
 	}
+	// No connection is made any more. Those that wait to be accepted are closed, so that their
+	// clients know that nobody serves them.
+	closed := ln.Close()
+	for {
+		conn, err := ln.Accept(context.Background())
+		if err != nil {
+			break
+		}
+		_ = conn.CloseWithError(quic.ApplicationErrorCode(http3.ErrCodeNoError), "")
+	}
 	s.endConnections()
 	served := make(chan struct{})
 	go func() { serving.Wait(); close(served) }()
@@ -356,7 +366,7 @@ func (s *Server) Serve(ctx context.Context, pc net.PacketConn) error {
 	case <-served:
 	case <-time.After(shutdownGrace):
 	}
-	closed := errors.Join(ln.Close(), tr.Close(), pc.Close())
+	closed = errors.Join(closed, tr.Close(), pc.Close())
 	switch {
 	case ctx.Err() == nil:
 		return fmt.Errorf("quiccap: %w", err)

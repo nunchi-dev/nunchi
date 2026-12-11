@@ -532,8 +532,8 @@ func TestDeletionsAreToldToTheFeed(t *testing.T) {
 						t.Fatalf("the session is filed %+v, %v", buckets, err)
 					}
 				}
-				if told() != 0 {
-					t.Errorf("the feed is told %d times of a deletion that has not ended", told())
+				if want := map[string]int{"feed": 0, "index": 1}[what]; told() != want {
+					t.Errorf("the feed is told %d times of a deletion that has not ended, want %d", told(), want)
 				}
 				backend.refuses = false
 				if what == "index" {

@@ -104,17 +104,22 @@ func TestHalfDeletedSession(t *testing.T) {
 	})
 	t.Run("the page loads again", func(t *testing.T) {
 		h, faulty, sid := start(t)
-		r := h.do(http.MethodPost, "/session", nil, h.cookie(sid))
-		if r.status != http.StatusInternalServerError || r.header.Get("Set-Cookie") != "" {
-			t.Errorf("POST /session while the backend fails = %d %q", r.status, r.header.Get("Set-Cookie"))
+		// Its new session reaches what is left of this one.
+		next := h.sessionAfter(sid, "")
+		if next.SID == sid || len(next.Replaced) > 0 {
+			t.Errorf("POST /session while the backend fails = %+v", next)
 		}
 		faulty.broken.Store(false)
-		var sess SessionResponse
-		if r = h.do(http.MethodPost, "/session", nil, h.cookie(sid)); r.status != http.StatusOK {
-			t.Fatalf("POST /session = %d %s", r.status, r.body)
+		if rec := h.demoCall(http.MethodDelete, "/v1/report", next.SID, ""); rec.Code != http.StatusOK {
+			t.Errorf("DELETE with its cookie = %d %s", rec.Code, rec.Body)
 		}
-		if r.decode(t, &sess); sess.SID == sid || len(sess.Replaced) > 0 {
-			t.Errorf("POST /session = %+v", sess)
+		gone(t, h, sid)
+	})
+	t.Run("the page loads once it can be deleted", func(t *testing.T) {
+		h, faulty, sid := start(t)
+		faulty.broken.Store(false)
+		if next := h.sessionAfter(sid, ""); next.SID == sid || len(next.Replaced) > 0 {
+			t.Errorf("POST /session = %+v", next)
 		}
 		gone(t, h, sid)
 	})

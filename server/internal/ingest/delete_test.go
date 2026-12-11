@@ -8,8 +8,10 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -70,8 +72,9 @@ func refused(t *testing.T, what string, rec *httptest.ResponseRecorder) {
 }
 
 // A deletion that cannot remove the index entry fails every time that the visitor asks for it, as
-// the files of the bundle stay, and whatever the cookie that asks. Once the entry can be removed,
-// the next one ends it.
+// the files of the bundle stay, and whatever the cookie that asks: also that of the sessions that
+// the visitor's pages go on in meanwhile. The feed is told of it once. When the entry can be
+// removed, the next deletion ends it.
 func TestFailedDeletionFailsAgain(t *testing.T) {
 	ctx := context.Background()
 	h := demoHarness(t)
@@ -79,14 +82,18 @@ func TestFailedDeletionFailsAgain(t *testing.T) {
 	sid := h.visitBrowser(1)
 	vid := optIn(h, sid, "")
 	remove := h.keepIndex(sid)
+	sids, last := []string{sid}, sid // of which the visitor has the cookie
 	for range 3 {
-		refused(t, "the deletion", h.demoCallVisitor(http.MethodDelete, "/v1/report", sid, vid, ""))
-		refused(t, "the deletion without the visitor cookie", h.demoCall(http.MethodDelete, "/v1/report", sid, ""))
+		refused(t, "the deletion", h.demoCallVisitor(http.MethodDelete, "/v1/report", last, vid, ""))
+		refused(t, "the deletion without the visitor cookie", h.demoCall(http.MethodDelete, "/v1/report", last, ""))
 		refused(t, "the deletion without the session cookie", h.demoCallVisitor(http.MethodDelete, "/v1/report", "", vid, ""))
-		refused(t, "the opt-out", h.demoCallVisitor(http.MethodPut, "/v1/report/contribution", sid, vid, `{"contribute":false}`))
-		if r := h.do(http.MethodPost, "/session", nil, h.cookie(sid)); r.status != http.StatusInternalServerError || r.header.Get("Set-Cookie") != "" {
-			t.Errorf("the page loads again = %d %s", r.status, r.body)
+		refused(t, "the opt-out", h.demoCallVisitor(http.MethodPut, "/v1/report/contribution", last, vid, `{"contribute":false}`))
+		fresh := h.sessionAfter(last, "")
+		if slices.Contains(sids, fresh.SID) || len(fresh.Replaced) != 0 {
+			t.Errorf("the page loads again in %+v", fresh)
 		}
+		last = fresh.SID
+		sids = append(sids, last)
 		if segs, _ := h.st.Segments(ctx, sid); len(segs) != 0 {
 			t.Error("its payloads are there")
 		}
@@ -97,30 +104,186 @@ func TestFailedDeletionFailsAgain(t *testing.T) {
 		if n, err := h.svc.SweepRetention(ctx); n != 0 || err == nil {
 			t.Errorf("the sweep deleted %d, %v", n, err)
 		}
-		if n := h.tombstones(sid); n != 0 {
+		if n := h.tombstones(sid); n != 1 {
 			t.Errorf("the feed is told %d times of a deletion that failed", n)
 		}
 	}
 	remove()
 	for i := range 2 {
-		rec := h.demoCallVisitor(http.MethodDelete, "/v1/report", sid, vid, "")
+		rec := h.demoCallVisitor(http.MethodDelete, "/v1/report", last, vid, "")
 		cookies := rec.Result().Cookies()
 		if rec.Code != http.StatusOK || len(cookies) != 2 || cookies[0].MaxAge >= 0 || cookies[1].MaxAge >= 0 {
 			t.Errorf("the deletion then = %d %s, cookies %v", rec.Code, rec.Body, cookies)
 		}
-		if n := h.tombstones(sid); n != 1 || h.data(sid) {
-			t.Errorf("after deletion %d: the feed is told %d times, data %v", i, n, h.data(sid))
+		for _, sid := range sids {
+			if n := h.tombstones(sid); n != 1 || h.data(sid) {
+				t.Errorf("after deletion %d: the feed is told %d times, data %v", i, n, h.data(sid))
+			}
 		}
 	}
-	if got, ok, _ := h.st.TokenSession(ctx, h.tokens[sid]); ok {
-		t.Errorf("the cookie reaches %s", got)
+	for _, sid := range sids {
+		if got, ok, _ := h.st.TokenSession(ctx, h.tokens[sid]); ok {
+			t.Errorf("the cookie reaches %s", got)
+		}
+		if begun, _ := h.st.Deleting(ctx, sid); begun {
+			t.Error("the session is marked")
+		}
 	}
 	if sids, _ := h.st.VisitorSessions(ctx, visitorID(vid)); len(sids) != 0 {
 		t.Errorf("the visitor cookie reaches %v", sids)
 	}
-	if begun, _ := h.st.Deleting(ctx, sid); begun {
-		t.Error("the session is marked")
+}
+
+// A visitor whose visit is over gets a new one, whatever became of the deletion of the last.
+func TestVisitAfterAnUnfinishedDeletion(t *testing.T) {
+	ctx := context.Background()
+	h := demoHarness(t)
+	h.svc.cfg.IndexDir = t.TempDir()
+	sid := h.visitBrowser(1)
+	remove := h.keepIndex(sid)
+	h.now = h.now.Add(2 * time.Hour)
+	if n, err := h.svc.SweepRetention(ctx); n != 0 || err == nil {
+		t.Fatalf("the sweep deleted %d, %v", n, err)
 	}
+	next := h.sessionAfter(sid, "")
+	if next.SID == sid {
+		t.Error("the visit goes on")
+	}
+	if again := h.sessionAfter(next.SID, ""); again.SID != next.SID {
+		t.Errorf("the new visit goes on in %s", again.SID)
+	}
+	refused(t, "the deletion", h.demoCall(http.MethodDelete, "/v1/report", next.SID, ""))
+	remove()
+	if rec := h.demoCall(http.MethodDelete, "/v1/report", next.SID, ""); rec.Code != http.StatusOK || h.data(sid) || h.data(next.SID) {
+		t.Errorf("the deletion then = %d %s; there is data: %v, %v", rec.Code, rec.Body, h.data(sid), h.data(next.SID))
+	}
+}
+
+// A page that loads while the visitor's deletion is under way, and fails, goes on in a session whose
+// cookie reaches what is left.
+func TestSessionThatWaitsForADeletion(t *testing.T) {
+	h := demoHarness(t)
+	h.svc.cfg.IndexDir = t.TempDir()
+	sid := h.visitBrowser(1)
+	remove := h.keepIndex(sid)
+	ns, network := h.svc.networks, prefixOf("192.0.2.1:1")
+	turn, err := ns.enter(context.Background(), network, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	waiting := func(n int) {
+		t.Helper()
+		for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(time.Millisecond) {
+			ns.mu.Lock()
+			got := len(ns.get(network).waiting)
+			ns.mu.Unlock()
+			if got == n {
+				return
+			} else if time.Now().After(deadline) {
+				t.Fatalf("%d requests wait for a turn, want %d", got, n)
+			}
+		}
+	}
+	var wg sync.WaitGroup
+	var deletion *httptest.ResponseRecorder
+	var next reply
+	wg.Go(func() { deletion = h.demoCall(http.MethodDelete, "/v1/report", sid, "") })
+	waiting(1)
+	wg.Go(func() { next = h.do(http.MethodPost, "/session", nil, h.cookie(sid)) })
+	waiting(2)
+	turn.leave()
+	wg.Wait()
+	refused(t, "the deletion", deletion)
+	var sess SessionResponse
+	if next.decode(t, &sess); next.status != http.StatusOK || sess.SID == sid {
+		t.Fatalf("POST /session = %d %s", next.status, next.body)
+	}
+	h.tokens[sess.SID] = (&http.Response{Header: next.header}).Cookies()[0].Value
+	refused(t, "the deletion with the new cookie", h.demoCall(http.MethodDelete, "/v1/report", sess.SID, ""))
+	remove()
+	if rec := h.demoCall(http.MethodDelete, "/v1/report", sess.SID, ""); rec.Code != http.StatusOK || h.data(sid) {
+		t.Errorf("the deletion then = %d %s", rec.Code, rec.Body)
+	}
+}
+
+// A session that was deleted before is not deleted, and told of, again while another one fails.
+func TestDeletedSessionsAreToldOfOnce(t *testing.T) {
+	h, old, next, vid := replacedVisit(t)
+	remove := h.keepIndex(next)
+	for range 4 {
+		refused(t, "the deletion", h.demoCallVisitor(http.MethodDelete, "/v1/report", next, vid, ""))
+		if a, b := h.tombstones(old), h.tombstones(next); a != 1 || b != 1 || h.data(old) {
+			t.Errorf("the feed is told %d times of the one, %d times of the one that fails; data %v", a, b, h.data(old))
+		}
+	}
+	remove()
+	if rec := h.demoCallVisitor(http.MethodDelete, "/v1/report", next, vid, ""); rec.Code != http.StatusOK || h.data(next) || h.tombstones(old) != 1 {
+		t.Errorf("the deletion then = %d %s", rec.Code, rec.Body)
+	}
+}
+
+// An index entry that cannot be removed keeps the blobs of its bundle, and no others.
+func TestCollectionGoesOnPastAnIndexEntry(t *testing.T) {
+	ctx := context.Background()
+	h := demoHarness(t)
+	h.svc.cfg.IndexDir = t.TempDir()
+	held, other := h.visitBrowser(1), h.visitBrowser(2)
+	manifests := map[string]string{}
+	for _, sid := range []string{held, other} {
+		digest, _, err := h.st.BundleOf(ctx, sid)
+		if err != nil || digest == "" {
+			t.Fatalf("the bundle of %s: %q, %v", sid, digest, err)
+		}
+		manifests[sid] = digest
+	}
+	if rec := h.demoCall(http.MethodDelete, "/v1/report", other, ""); rec.Code != http.StatusOK {
+		t.Fatalf("the deletion = %d %s", rec.Code, rec.Body)
+	}
+	release := holdFile(t, filepath.Join(h.svc.cfg.IndexDir, store.SafeName(held)))
+	defer release()
+	h.now = h.now.Add(3 * time.Hour)
+	if n, err := h.svc.SweepRetention(ctx); n != 0 || err == nil {
+		t.Fatalf("the sweep deleted %d, %v: the entry is not held", n, err)
+	}
+	has := func(sid string) bool {
+		ok, err := h.st.Blobs().Has(ctx, manifests[sid])
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ok
+	}
+	if n, err := h.svc.CollectBlobs(ctx); n == 0 || err == nil || has(other) || !has(held) {
+		t.Errorf("the collection = %d, %v; the manifests are there: %v, and of the one that is held %v", n, err, has(other), has(held))
+	}
+	release()
+	for range 2 { // the first removes the entry
+		if _, err := h.svc.CollectBlobs(ctx); err != nil {
+			t.Error(err)
+		}
+	}
+	if has(held) {
+		t.Error("the manifest is there once the entry can be removed")
+	}
+}
+
+// holdFile keeps a file from being removed, but not from being read, until release is called.
+func holdFile(t *testing.T, path string) (release func()) {
+	t.Helper()
+	if runtime.GOOS == "windows" { // which removes no file that is open
+		f, err := os.Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return func() { _ = f.Close() }
+	}
+	if os.Geteuid() == 0 {
+		t.Skip("nothing holds a file from root")
+	}
+	dir := filepath.Dir(path)
+	if err := os.Chmod(dir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	return func() { _ = os.Chmod(dir, 0o700) }
 }
 
 // replacedVisit is a visit that filled one session and went on in another, which its visitor
@@ -164,7 +327,7 @@ func TestDeletionGoesOnPastAFailure(t *testing.T) {
 				if h.data(next) {
 					t.Fatal("the live session is there")
 				}
-				if a, b := h.tombstones(old), h.tombstones(next); a != 0 || b != 1 {
+				if a, b := h.tombstones(old), h.tombstones(next); a != 1 || b != 1 {
 					t.Errorf("the feed is told %d times of the one that failed, %d times of the other", a, b)
 				}
 				notes, err := h.st.SessionNotes(ctx, next)
@@ -207,21 +370,23 @@ func TestDeletionGoesOnPastAFailure(t *testing.T) {
 }
 
 // The page that loads again ends the deletions that failed, of the cookie's session and of those
-// that it replaced.
+// that it replaced, or goes on in a session whose cookie reaches them.
 func TestSessionEndsTheDeletions(t *testing.T) {
 	ctx := context.Background()
 	h, old, next, _ := replacedVisit(t)
 	remove := h.keepIndex(old)
 	refused(t, "the deletion", h.demoCall(http.MethodDelete, "/v1/report", next, ""))
-	if r := h.do(http.MethodPost, "/session", nil, h.cookie(next)); r.status != http.StatusInternalServerError || r.header.Get("Set-Cookie") != "" {
-		t.Errorf("POST /session = %d %s", r.status, r.body)
-	}
+	first := h.sessionAfter(next, "").SID
+	refused(t, "the deletion with the new cookie", h.demoCall(http.MethodDelete, "/v1/report", first, ""))
 	remove()
-	fresh := h.sessionAfter(next, "")
-	if fresh.SID == next || fresh.SID == old || len(fresh.Replaced) != 0 {
+	fresh := h.sessionAfter(first, "")
+	if sids := []string{old, next, first}; slices.Contains(sids, fresh.SID) || len(fresh.Replaced) != 0 {
 		t.Errorf("POST /session then answers %+v", fresh)
 	}
-	for _, sid := range []string{old, next} {
+	if notes, err := h.st.SessionNotes(ctx, fresh.SID); err != nil || notes[noteReplaced] != "" {
+		t.Errorf("the new session replaced %v, %v", notes[noteReplaced], err)
+	}
+	for _, sid := range []string{old, next, first} {
 		if begun, _ := h.st.Deleting(ctx, sid); begun || h.data(sid) || h.tombstones(sid) != 1 {
 			t.Errorf("session %s is marked: %v, has data: %v", sid, begun, h.data(sid))
 		}

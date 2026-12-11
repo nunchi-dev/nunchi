@@ -523,6 +523,69 @@ func TestShutdownOfIdleConnectionsIsQuick(t *testing.T) {
 	}
 }
 
+// A server that ends makes no more connections, though its clients are told to send what follows on
+// another one: nobody would serve it.
+func TestNoConnectionIsMadeAtTheEnd(t *testing.T) {
+	entered, leave := make(chan struct{}), make(chan struct{})
+	r := run(t, Config{}, func(http.ResponseWriter, *http.Request) {
+		close(entered)
+		<-leave
+	})
+	slow := r.client(t)
+	go func() {
+		if resp, err := slow.Get("https://" + r.addr + "/"); err == nil {
+			resp.Body.Close()
+		}
+	}()
+	<-entered
+	done := make(chan error, 1)
+	go func() { done <- r.stop() }()
+	eventually(t, "the server ends", func() bool {
+		r.s.mu.Lock()
+		defer r.s.mu.Unlock()
+		return r.s.ending
+	})
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	if conn, err := quic.DialAddr(ctx, r.addr, r.tls(), nil); err == nil {
+		t.Error("a connection is made")
+		conn.CloseWithError(0, "")
+	}
+	close(leave)
+	if err := <-done; err != nil {
+		t.Error(err)
+	}
+}
+
+// A connection that is made just as the server ends is closed: its client does not wait for answers.
+func TestConnectionsAreClosedAtTheEnd(t *testing.T) {
+	for i := range 8 {
+		r := run(t, Config{}, ok)
+		var wg sync.WaitGroup
+		for range 8 {
+			wg.Go(func() {
+				ctx, cancel := context.WithTimeout(t.Context(), 300*time.Millisecond)
+				defer cancel()
+				conn, err := quic.DialAddr(ctx, r.addr, r.tls(), nil)
+				if err != nil {
+					return
+				}
+				select {
+				case <-conn.Context().Done():
+				case <-time.After(3 * time.Second):
+					t.Error("a connection is open when the server has ended")
+					conn.CloseWithError(0, "")
+				}
+			})
+		}
+		time.Sleep(time.Duration(i) * time.Millisecond)
+		if err := r.stop(); err != nil {
+			t.Error(err)
+		}
+		wg.Wait()
+	}
+}
+
 // Nothing is recorded of a connection whose server name says so, and it is served as any other.
 func TestUnrecordedConnections(t *testing.T) {
 	rec := probe.NewMemoryRecorder()
