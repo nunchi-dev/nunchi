@@ -1,0 +1,16 @@
+# The Go module, the TypeScript packages and what installs and builds them.
+*
+!server/
+!packages/
+!package.json
+!pnpm-lock.yaml
+!pnpm-workspace.yaml
+!tsconfig.base.json
+# The page of the probe lab.
+!deploy/probes/lab-site/
+server/bin/
+**/node_modules/
+**/dist/
+**/.turbo/
+**/.env
+**/.env.*
