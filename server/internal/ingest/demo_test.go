@@ -314,6 +314,27 @@ func TestVisitorReport(t *testing.T) {
 	}
 }
 
+// An analysis that is handed in while the visit has evidence that no bundle holds yet, such as the
+// connection of a reload, which the sweep seals: it is one of earlier evidence at once, and the
+// worker's next one is the current one.
+func TestAnalysisBeforeUnsealedEvidence(t *testing.T) {
+	h := demoHarness(t)
+	sid := h.visitBrowser(1)
+	for _, grease := range []uint16{0x1a1a, 0x2a2a} {
+		h.openConn(grease)
+		if r := h.do(http.MethodPost, "/session", nil, h.cookie(sid)); r.status != http.StatusOK {
+			t.Fatalf("POST /session = %d %s", r.status, r.body)
+		}
+		layers := map[string]string{"browserFP": "b1", "deviceFP": "d1", "networkFP": "n1"}
+		for _, want := range []string{"previous", "current"} {
+			h.analyse(sid, layers, map[string]string{"env.navigator": "h1"})
+			if got := h.report(sid)["analysis"]; got != want {
+				t.Errorf("connection %x: analysis = %v, want %s", grease, got, want)
+			}
+		}
+	}
+}
+
 func TestNetworkLayerBeforeAnyPayload(t *testing.T) {
 	h := demoHarness(t)
 	h.openConn(0x0a0a)

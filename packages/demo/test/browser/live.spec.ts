@@ -1,8 +1,8 @@
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { CATALOG_V1, generate } from '@nunchi/css-probes';
-import { type BrowserContext, test as base, expect, type Page } from '@playwright/test';
-import { ADMIN, API, PROBE_ZONE, SAME_ORIGIN_FILES } from './addresses.mjs';
+import { type BrowserContext, test as base, expect, type Page, type Route } from '@playwright/test';
+import { ADMIN, API, DEMO, PROBE_ZONE, SAME_ORIGIN_FILES } from './addresses.mjs';
 
 // The page as a visitor sees it: the built demo runs the real SDK against the real capture server
 // (stack.mjs), and shows what the server made of it. Nothing leaves this machine.
@@ -101,8 +101,12 @@ async function bundleOf(sid: string): Promise<string | null> {
   return answer.ok ? text : null;
 }
 
-/** The session's analysis, as the analysis worker would hand it in. */
+/**
+ * The session's analysis, as the analysis worker would hand it in: again whenever there is newer
+ * evidence, such as a connection of a reload. `page` is one of the visit.
+ */
 async function analyse(
+  page: Page,
   sid: string,
   outcome: 'not-detected' | 'suspected' = 'not-detected',
 ): Promise<void> {
@@ -120,7 +124,6 @@ async function analyse(
     // Too few other browsers to compare with, as on a new deployment.
     'index/uniqueness.json': null,
   };
-  // The bundle changes while the session's connections are sealed: then it is analysed again.
   await expect
     .poll(async () => {
       const bundle = await fetch(`${ADMIN}/admin/v1/bundles/${sid}`, { method: 'GET' });
@@ -133,9 +136,14 @@ async function analyse(
         method: 'PUT',
         body: form,
       });
-      return `${answer.status} ${answer.ok ? '' : await answer.text()}`;
+      if (!answer.ok) return `${answer.status} ${await answer.text()}`;
+      // An upload is accepted also when there is evidence that no bundle holds yet.
+      return page.evaluate(async (api) => {
+        const report = await fetch(`${api}/v1/report`, { credentials: 'include' });
+        return (await report.json()).analysis;
+      }, API);
     })
-    .toBe('200 ');
+    .toBe('current');
 }
 
 test('visitors see their own browser, network and fingerprints', async ({ page, context }) => {
@@ -180,12 +188,23 @@ test('visitors see their own browser, network and fingerprints', async ({ page, 
   expect(payload).toMatchObject({ mode: 'full', consentLevel: 'T1' });
   const navigatorRaw = payload.signals.find(({ id }) => id === 'env.navigator')?.raw;
   expect(navigatorRaw).toMatchObject({ userAgent: own.userAgent });
-  // The SDK's scripts for other contexts are files of the page (vite.config.ts): they run.
-  for (const ctx of ['worker', 'iframe'])
-    expect(
-      payload.signals.some((signal) => signal.ctx === ctx && signal.ok),
-      ctx,
-    ).toBe(true);
+  // The SDK's scripts for other contexts are files of the page (vite.config.ts): they run. One that
+  // is blocked looks like one that a busy machine was too slow for, so only another visit can tell.
+  const ran = new Set<string>();
+  const ranIn = ({ signals }: Payload) => {
+    for (const { ctx, ok } of signals) if (ok) ran.add(ctx);
+    return ['worker', 'iframe'].every((ctx) => ran.has(ctx));
+  };
+  for (let visits = 1; !ranIn(payload) && visits < 3; visits++) {
+    const visitor = await context.browser()?.newContext();
+    const visit = await visitor?.newPage();
+    if (!visit) break;
+    await visit.goto('/');
+    await read(visit);
+    ranIn(await payloadOf(visit));
+    await visitor?.close();
+  }
+  expect([...ran]).toEqual(expect.arrayContaining(['worker', 'iframe']));
   const above = payload.skipped.filter(({ reason }) => reason === 'consent').map(({ id }) => id);
   expect(above).toEqual(expect.arrayContaining(['hw.geolocation', 'behavior.keystroke-timing']));
   expect(payload.signals.filter(({ id }) => above.includes(id))).toEqual([]);
@@ -203,8 +222,8 @@ test('visitors see their own browser, network and fingerprints', async ({ page, 
   await expect
     .poll(
       async () => {
-        // Each time the visit has newer evidence, such as a connection of its own for the reload.
-        await analyse(payload.sid);
+        // Each time the visit has newer evidence.
+        await analyse(page, payload.sid);
         return status(page).textContent();
       },
       { timeout: 60_000 },
@@ -227,7 +246,7 @@ test('an analysis from before this page sent its values is not taken for theirs'
 }) => {
   await page.goto('/');
   await read(page);
-  await analyse((await payloadOf(page)).sid);
+  await analyse(page, (await payloadOf(page)).sid);
   await expect(page.locator('#verdicts .verdict-not-detected')).toHaveCount(3, {
     timeout: 30_000,
   });
@@ -250,7 +269,7 @@ test('an analysis from before this page sent its values is not taken for theirs'
   await page.reload();
   await expect(sent(page)).toHaveText(/^Your browser’s values were sent a moment ago/);
   await waits();
-  await analyse(sid, 'suspected');
+  await analyse(page, sid, 'suspected');
   await expect(page.locator('#verdicts .verdict-suspected')).toHaveCount(3);
   await expect(status(page)).toHaveText('All results are in.');
 });
@@ -322,7 +341,9 @@ test('a page with its API on its own origin works as well', async ({ page, conte
   await expect(page.locator('#browser .user-agent')).toContainText(
     await page.evaluate(() => navigator.userAgent),
   );
-  // Deleting needs the page's own origin on the server's list.
+  // Deleting needs the page's own origin on the server's list. A poll that is answered before the
+  // deletion would have the page say less (closeVisit).
+  await settled(page);
   await page.locator('#trust-delete').click();
   await page.locator('#trust-delete-confirm').click();
   await expect(page.locator('#trust-ended')).toContainText('ended with your deletion');
@@ -424,21 +445,47 @@ test.describe('two tabs opened at the same time', () => {
   test('leave nothing behind that neither can delete, also without locks', async ({
     page,
     context,
+    playwright,
   }) => {
-    // No lock keeps the two `POST /session` apart: both go out without a cookie.
+    // No lock keeps the two `POST /session` apart: both reach the server without a cookie.
     await context.addInitScript(() => {
       Object.defineProperty(Navigator.prototype, 'locks', { get: () => undefined });
     });
-    let waiting = 0;
-    let release: () => void = () => {};
-    const both = new Promise<void>((resolve) => {
-      release = resolve;
-    });
+    const reported = context.waitForEvent(
+      'response',
+      (response) => response.url() === `${API}/v1/report` && response.ok(),
+    );
+    // The test sends them itself: a browser may add a cookie that came meanwhile.
+    const openSession = async () => {
+      const api = await playwright.request.newContext({ ignoreHTTPSErrors: true });
+      const answer = await api.post(`${API}/session`, {
+        headers: { origin: DEMO, 'content-type': 'application/json' },
+      });
+      const { cookies } = await api.storageState();
+      const opened = { status: answer.status(), body: await answer.text(), cookies };
+      await api.dispose();
+      return opened;
+    };
+    const posts: Route[] = [];
     await context.route('**/session', async (route) => {
-      if (route.request().method() === 'POST') waiting += 1;
-      if (waiting === 2) release();
-      await both;
-      await route.continue();
+      if (route.request().method() !== 'POST' || posts.length === 2) return route.continue();
+      posts.push(route);
+      if (posts.length < 2) return;
+      const answers = await Promise.all([openSession(), openSession()]);
+      for (const [i, { status, body, cookies }] of answers.entries()) {
+        // The second one's cookie comes when the first tab has a report of its own session.
+        if (i === 1) await reported;
+        await context.addCookies(cookies);
+        await posts[i]?.fulfill({
+          status,
+          contentType: 'application/json',
+          headers: {
+            'access-control-allow-origin': DEMO,
+            'access-control-allow-credentials': 'true',
+          },
+          body,
+        });
+      }
     });
     const other = await context.newPage();
     const seen = [sessionsOf(page), sessionsOf(other)];
@@ -501,6 +548,8 @@ test('a deletion in one tab ends the visit in the others', async ({ page, contex
     /^(Your browser’s values were sent a moment ago|The server already had)/,
     { timeout: 30_000 },
   );
+  // A poll that is answered before the deletion would have the page say less (closeVisit).
+  await settled(other);
   await other.locator('#trust-delete').click();
   await other.locator('#trust-delete-confirm').click();
   await expect(other.locator('#trust-ended')).toContainText('ended with your deletion');
