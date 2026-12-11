@@ -104,14 +104,21 @@ error is a problem document ([Errors](#errors)).
   - With HTTP/3 and the resolver probe on, a visit has up to four: two over TCP, one over HTTP/3 and
     one to its [probe host](#probes). The 600 visits of a minute then still open no more than 2,400,
     but at one moment the connections bind first, at 384 visits of one prefix.
-  - The captures of a prefix's connections take at most 256 MiB per clock hour by default. Past
-    it a connection is served as any other, but its captures are not stored: its `dropped` count in
-    `network/connections.jsonl` says so.
+  - The captures of a prefix's connections take at most 256 MiB per clock hour by default. The
+    first flight of an HTTP/3 connection counts eight times its size, since the server keeps it in
+    memory: about 60 KB for one of a browser, so some 4,300 of them alone use up the hour's share.
+    Past it a connection, over HTTP/3 or TCP, is served as any other, but its captures are not
+    stored: its `dropped` count in `network/connections.jsonl` says so.
 - **Probe evidence.** The sessions that one prefix started add at most 30,000 probe observations a
   minute and 128 MiB of them per clock hour by default, whatever address a probe says that they come
   from; one counts at least 512 bytes. The budgets of a nonce and of a session ([Nonces](#nonces))
   bound each of them, and this what they add up to. An observation past it is refused and counted
   like one past those budgets, in `network/dropped.json`.
+  - What stays for 30 days has a bound of its own, since the server keeps it in memory: 128 MiB of
+    probe observations, of the sessions that one prefix started and whose visitors opted in, in 30
+    days. A session's observations count at its first opt-in, and after that as they come. An
+    opt-in without room for them gets `429`, with a `Retry-After` to the end of the 30 days, and
+    changes nothing; an observation without room is refused. Opting out gives no room back.
 - **Storage budget.** One prefix makes the server store at most 1 GiB per clock hour (UTC) by
   default: payloads at their stored size and 16 times the record of each that the server keeps in
   memory (at least 2 KiB), charged before their nonce is claimed, uploads at the length they
@@ -428,8 +435,24 @@ of browsers that did not answer it. Starting the server again is up to what runs
 ### HTTP/3
 
 With an HTTP/3 listener, every public endpoint is served over HTTP/3 as well. A request goes through
-what one over TCP goes through: sessions, origins, rates, turns and limits. Answers over TLS offer it
-(`Alt-Svc`), for an hour.
+what one over TCP goes through: sessions, origins, rates, turns and limits.
+
+Most of what tells clients apart by their network, the TLS handshake, HTTP/2 and TCP, only a
+connection over TCP shows. So the server has every session get one first, whatever its browser
+remembers of the server:
+
+- The page, its assets and everything else outside the API say nothing of HTTP/3.
+- The answer to an API request of a session that has a connection over TCP bound to it offers
+  HTTP/3 for ten minutes (`Alt-Svc: h3=":<port>"; ma=600`). An API request that comes over TCP for a
+  session that has none binds its own, whichever request it is, unless the session takes no more
+  connections.
+- The answer to an API request of a session that has none takes the offer back (`Alt-Svc: clear`).
+  When the request came over HTTP/3, its connection ends as well, once it is answered like any
+  other. So the browser's next request comes over TCP, and is bound.
+- So does the answer to `DELETE /v1/report`: the visitor's next session starts over TCP.
+
+The report of a visit that came over HTTP/3 alone all the same, from a client that knows nothing
+else, says so in place of these values.
 
 - A client proves its address with a QUIC Retry before the server does anything else for it. So a
   connection that counts for a prefix came from there, and the server sends a forged source less
@@ -444,25 +467,31 @@ The server runs the active probes that its operator turns on, and its plans carr
 ([deduplication](dedup.md#probe-parameters)). What they record is evidence of the session whose page
 nonce came with it ([Nonces](#nonces)).
 
-| Probe          | Service                             | What one prefix may ask of it by default                                                                                              |
-| -------------- | ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
-| STUN/TURN      | UDP. TURN refuses every allocation. | 12,000 datagrams a minute; others are dropped.                                                                                        |
-| Resolver probe | Authoritative DNS, UDP and TCP      | 6,000 whole answers over UDP a minute; then truncated ones, up to 24,000, which send a resolver to TCP: 16 connections at once there. |
-| CSS probes     | `/cp/`                              | The rate of probe resources ([Collection API](#collection-api)).                                                                      |
+| Probe          | Service                             | What one prefix may ask of it by default                                                                                                                                                   |
+| -------------- | ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| STUN/TURN      | UDP. TURN refuses every allocation. | 12,000 datagrams a minute; others are dropped.                                                                                                                                             |
+| Resolver probe | Authoritative DNS, UDP and TCP      | 6,000 whole answers over UDP a minute; then truncated ones, up to 24,000, which send a resolver to TCP: 16 connections at once and 24,000 queries a minute there, whatever comes over UDP. |
+| CSS probes     | `/cp/`                              | The rate of probe resources ([Collection API](#collection-api)).                                                                                                                           |
 
-- The DNS server answers for its zone alone and asks no other.
+- The DNS server answers for its zone alone and asks no other. Over UDP no answer is longer than
+  its query, except the one for a probe name, which is less than twice as long. What does not fit is
+  truncated, so a resolver asks for it over TCP.
 - A UDP source is not proven. A flood with the forged addresses of a prefix uses up the prefix's
-  share of a probe for the minute, which costs the prefix evidence and no access.
+  share of a probe for the minute. That costs evidence: that of its own visitors or, for the prefix
+  of a resolver, of whoever uses it, unless it goes on over TCP. It costs no access, as long as the
+  page's own host is no name of the probe zone.
 - **Probe hosts.** The names `*.r.<zone>` serve the one resource of the resolver probe; every other
   path there is `404`. A request for another host that comes on a connection to a probe host gets
   `421`, and the browser sends it again on another connection. The TLS server name of such a
-  connection holds a page nonce, which captures keep, so the connection is never bound to a session.
+  connection holds a page nonce, so nothing of the connection is recorded: no deletion of the
+  visit would reach it. What the probe saw of the request is evidence of the visit.
 
 ### Pages
 
 The server can serve a static site, such as the demo page, on the API's origin. The API's paths come
 first. The allowlist of origins ([Cross-origin requests](#cross-origin-requests)) has to list that
-origin, since the demo API's state-changing requests and late payloads need it.
+origin, since the demo API's state-changing requests and late payloads need it. The server does not
+start with an entry that no browser sends as an `Origin`, such as one with a path or a final slash.
 
 ## Admin API
 
@@ -586,13 +615,16 @@ that a budget refused) retires the analysis:
   - the bundle pointer and the index entry;
   - connections that no other session uses.
 
+  A server whose memory is full refuses new visits, but still deletes: that is what gives it room. One
+  session that cannot be deleted does not hold up the sweep of the others, and is tried again.
+
   Evidence that no bundle holds yet, such as the observations of a nonce still in its probe
   window, goes with the session.
 
   Each deletion appends a `deleted` item to the bundle feed.
 
   The answer to `DELETE /v1/report` ends the connection that it came on (`Connection: close` over
-  HTTP/1.1, `GOAWAY` over HTTP/2 and HTTP/3). So does the answer to any request whose connection
+  HTTP/1.1, `GOAWAY` over HTTP/2 and HTTP/3) and takes back the offer of HTTP/3. So does the answer to any request whose connection
   cannot be bound to its session because the connection's record is gone, with a deletion or with
   the ten minutes that a record waits for a session. What was deleted never comes back, so the
   evidence of the visitor's next session comes from a new connection. A connection that another

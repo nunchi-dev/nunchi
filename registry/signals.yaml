@@ -4312,7 +4312,7 @@ signals:
         }
     sideEffects: [network_probe]
     refs: ["plan §4.6 M6"]
-    notes: The client collector is createIceCollector (packages/sdk/src/collectors/network). It gathers with the ICE servers of the collection plan, which asks for the signal only when the capture server runs its STUN/TURN probe; without iceServers only host candidates (mDNS names) are gathered. The probe's observations, in network/stun.jsonl, are linked to the srflx candidates.
+    notes: The client collector is createIceCollector (packages/sdk/src/collectors/network). The SDK gives it the ICE servers of the collection plan, which asks for the signal only when the capture server runs its STUN/TURN probe; without iceServers only host candidates (mDNS names) are gathered. The probe's observations, in network/stun.jsonl, are linked to the srflx candidates.
 
   # ── JavaScript engine and runtime ────────────────────────────────────────────────────────────
   - id: engine.math

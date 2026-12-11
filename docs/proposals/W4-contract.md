@@ -150,7 +150,9 @@ bound sockets for tests and for hosts that bind them early.
   `detail` sentence. An ECS subnet is unauthenticated evidence: R11 does not read it, and a report
   that shows it, from the first query only, shows it as such. Names with extra leading labels share
   their nonce's `seq`, so a record of one leaves a gap in the probe's numbering and the analysis
-  draws no conclusion.
+  draws no conclusion. One of a service (`_8443._https.<probe name>`), which browsers themselves ask
+  for when the URL names a port (RFC 9460), is recorded with the type `service-query` and without a
+  `seq`, and the analysis reads no such record.
 
   What an observer can do to the DNS records, and what comes of it (review round 5):
   - **A. Add.** Its queries are recorded, usually after the visitor's, with the observer's resolver

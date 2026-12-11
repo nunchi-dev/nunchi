@@ -78,7 +78,9 @@ Body `{"contribute": true}` or `{"contribute": false}`, nothing else. Answers th
 
 - **Opting in** adds the session to the research dataset (`dataset.origin` `opt-in`), sets
   `retainUntil` 30 days later and sets or renews the visitor cookie. Earlier contributions stay as
-  they are. `404`: the session cookie names no session. An opt-in that fails is taken back. When
+  they are. `404`: the session cookie names no session. `429`: the visitor's network has stored or
+  contributed as much as it may ([capture server API](server-api.md#collection-api)), and nothing
+  changes. An opt-in that fails is taken back. When
   it took effect before the failure, the answer is an error that sets the visitor cookie: the
   contribution stands, and the visitor can withdraw it.
 - **Opting out** withdraws every contribution of the visitor at once: the current session's, and

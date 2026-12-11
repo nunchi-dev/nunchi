@@ -58,11 +58,14 @@ with its query, and resolves `cssProbeStylesheetUrl` against the URL of the plan
 | Plan                | `probes`                                                                                            |
 | ------------------- | --------------------------------------------------------------------------------------------------- |
 | `full`              | `resolverProbeUrl` and `cssProbeStylesheetUrl`, and `iceServers` when the plan collects `media.ice` |
-| `delta`             | `iceServers` when the plan collects `media.ice`; otherwise the plan has no `probes`                 |
+| `delta`             | `iceServers` when the plan collects `media.ice`, and what the visitor has only now consented to     |
 | `heartbeat`, `none` | none: the plan has no `probes`                                                                      |
 
 - Each member is there only when the server runs its probe, and a plan that would carry none of them
   has no `probes` member at all. A deployment that runs no probe therefore never sends one.
+- Each is there only when the request's `consentLevel` includes the tier of its signal: T0 for
+  `resolverProbeUrl`, T1 for the others. When a visitor consents to T1 after the session's full
+  run, the first `delta` plan that asks for T1 signals carries `cssProbeStylesheetUrl` too.
 - `collect` lists `media.ice` exactly when the plan carries `iceServers`. The resolver and the CSS
   probes are server-side signals, which `collect` never lists: a page that gets their URLs fires
   them.
