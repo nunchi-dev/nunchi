@@ -33,6 +33,7 @@ from synthetic import chrome_windows_session, server_records
 
 from nunchi_analysis.canonical import canonical_bytes
 from nunchi_analysis.worker import dataset as dataset_module
+from nunchi_analysis.worker import service as service_module
 from nunchi_analysis.worker.bundletar import manifest_root
 from nunchi_analysis.worker.client import Server
 from nunchi_analysis.worker.result import RECORDED_SIGNALS, Record
@@ -260,8 +261,9 @@ class FakeAdmin:
     ``answers`` are answers that come before those of the API: a list, per ``"METHOD path"``, of
     ``(status, headers, body)``, each given once; with the header ``Cut``, the body ends in the
     middle. ``holds`` are events, per ``"METHOD path"``: the
-    answer to a GET is ready, and a PUT is not looked at, until its event is set. ``pause`` are the
-    seconds an export takes."""
+    answer to a GET is ready, and a PUT is not looked at, until its event is set. ``trouble`` are
+    statuses, per ``"METHOD path"``: what every such request gets while it is there. ``pause`` are
+    the seconds an export takes."""
 
     def __init__(self) -> None:
         self.lock = threading.Condition()
@@ -275,6 +277,7 @@ class FakeAdmin:
         self.answers: dict[str, list[tuple[int, dict[str, str], bytes]]] = {}
         self.times: dict[str, list[float]] = {}
         self.holds: dict[str, threading.Event] = {}
+        self.trouble: dict[str, int] = {}
         self.seals = 0
         self.exported: dict[str, int] = {}
         self.pause = 0.0
@@ -377,6 +380,9 @@ class FakeAdmin:
             self.times.setdefault(f"{method} {url.path}", []).append(time.monotonic())
             planned = self.answers.get(f"{method} {url.path}")
             answer = planned.pop(0) if planned else None
+            trouble = self.trouble.get(f"{method} {url.path}")
+            if answer is None and trouble is not None:
+                answer = problem(trouble, "internal")
             hold = self.holds.get(f"{method} {url.path}")
         if hold is not None and method == "PUT":
             hold.wait(30)
@@ -498,23 +504,27 @@ def multipart(content_type: str, body: bytes) -> dict[str, bytes]:
 
 @contextlib.contextmanager
 def working(url: str, scratch: Path, **settings: Any) -> Iterator[Worker]:
-    """A worker at work on the admin API at ``url``, which counts the dataset anew for every
-    visitor: how long it may keep a count depends on how long that took, and on the clock."""
+    """A worker at work on the admin API at ``url``, which is never idle for long, and counts the
+    dataset anew for every visitor: how long it may keep a count depends on how long that took, and
+    on the clock."""
     token = settings.pop("token", None)
     defaults = {"jobs": 1, "wait": 1.0, "again": 1.0, "work_dir": scratch / "work"}
     settings = {**defaults, "poll_pause": 0.02, "feed_pause": 0.02, **settings}
     worker = Worker(Settings(server=Server.at(url, token=token), **settings))
     thread = threading.Thread(target=worker.run)
-    thread.start()
-    try:
-        with mock.patch.object(dataset_module, "_STALE_MAX", 0.0):
+    with (
+        mock.patch.object(dataset_module, "_STALE_MAX", 0.0),
+        mock.patch.object(service_module, "_TICK", 0.05),
+    ):
+        thread.start()
+        try:
             yield worker
-    finally:
-        worker.stop()
-        thread.join(30)
-        assert not thread.is_alive(), "the worker did not stop"
-        left = [path for path in (scratch / "work").rglob("*") if path.name != "lock"]
-        assert not left, "the worker left files behind"
+        finally:
+            worker.stop()
+            thread.join(30)
+            assert not thread.is_alive(), "the worker did not stop"
+            left = [path for path in (scratch / "work").rglob("*") if path.name != "lock"]
+            assert not left, "the worker left files behind"
 
 
 # ── The real capture server ─────────────────────────────────────────────────────────────────────

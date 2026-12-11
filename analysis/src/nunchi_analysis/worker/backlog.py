@@ -46,6 +46,8 @@ _WAITING_MAX: Final = 20_000
 """Sessions that wait in one lane."""
 _REMEMBERED_MAX: Final = 50_000
 """Sessions that are left alone, and those that were slow or interrupted."""
+_INTERRUPTED: Final = 1.0
+"""Seconds before a session is tried again with which the server went away."""
 _STRIKES: Final = 3
 
 _RETRY, _NEW, _EVIDENCE = range(3)
@@ -230,7 +232,7 @@ class Backlog:
             if strikes:
                 self._strikes[item.sid] = strikes
                 _trim(self._strikes)
-            self.later(item, 1.0)
+            self.later(item, _INTERRUPTED)
             return False
 
     def no_room(self, item: Pending, delay: float) -> bool:

@@ -63,6 +63,8 @@ _CONFLICTS: Final = 3
 """How often a bundle that changes under the worker's hands is exported again at once."""
 _FEED_WAIT: Final = 3.0
 """Seconds an analysis waits for the feed, after a start, before it goes without uniqueness."""
+_TICK: Final = 1.0
+"""Seconds after which a thread that has nothing to do looks again."""
 _BACKOFF_MAX: Final = 10.0
 _REFUSED_WAIT: Final = 30.0
 _LASTING: Final = (400, 413, 422)
@@ -396,7 +398,7 @@ class Worker:
                     if sid is not None:
                         self._measure(sid, lane, client, sandbox)
                         continue
-                    item = self._backlog.take(lane, 1.0)
+                    item = self._backlog.take(lane, _TICK)
                 if item is not None:
                     served += 1
                     self._analyse(item, lane, client, sandbox)
@@ -604,7 +606,7 @@ class Worker:
         wanted: set[str] = set()  # the documents that the server does not have yet
         counted: set[str] = set()  # the sessions in those that it may have
         late = False  # whether they lack a session that was measured since
-        while not self._stop.wait(1.0):
+        while not self._stop.wait(_TICK):
             now = time.monotonic()
             if now - expired >= _EXPIRY:
                 expired = now

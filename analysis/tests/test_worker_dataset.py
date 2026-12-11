@@ -81,7 +81,7 @@ def sessions(dataset: Dataset) -> set[str]:
 @pytest.fixture
 def clock(monkeypatch: pytest.MonkeyPatch) -> list[float]:
     """The clock of ``time.monotonic`` in the dataset."""
-    now = [time.monotonic()]
+    now = [1000.0]
 
     class Time:
         time = staticmethod(time.time)
