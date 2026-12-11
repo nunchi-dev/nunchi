@@ -95,7 +95,8 @@ Body `{"contribute": true}` or `{"contribute": false}`, nothing else. Answers th
     `DELETE /v1/report` wins in the same way; the opt-in may then get `404`. Every answered opt-out
     clears the visitor cookie, also one whose request had none.
   - The server withdraws the sessions first and clears the visitor cookie last, so no
-    contribution is left without a handle.
+    contribution is left without a handle. When one of them fails, the others are withdrawn all the
+    same, the answer is a `5xx`, and the cookie stays: send the request again.
   - It needs no live session: a request that carries only a visitor cookie withdraws what that
     cookie reaches, and answers the storage state with nothing stored. `404`: neither cookie names
     anything.
@@ -113,6 +114,8 @@ cookies and answers the storage state with nothing stored (`stored` and `contrib
 - Blobs, the raw files of the evidence, are content-addressed: those no other bundle references are
   garbage-collected, within about 70 minutes, and those other bundles share stay.
 - Deleting twice gives the same answer.
+- When one of the sessions cannot be deleted, the others are all the same, the answer is a `5xx`, and
+  both cookies stay: they reach what is left, so the request can be sent again.
 
 ### `POST /v1/revisit-tests`
 
@@ -129,8 +132,9 @@ judges without calling the analysis worker) and answers the re-visit result (`$d
 `same-visitor` when the browser fingerprint matches, `probable-link` when only the device
 fingerprint does, else `new-visitor`. The demo opens the second visit with a link that carries only
 `testId`; the comparison uses the fingerprints alone, and the server keeps no link between the two
-sessions. `404`: unknown `testId`. `410`: the test expired and its fingerprint is deleted. `409`:
-the calling session's fingerprint is not computed yet.
+sessions. `410`: the test expired and its fingerprint is deleted. `404`: unknown `testId`, as a
+test's is once it expired 24 hours ago, or its visitor deleted the visit. `409`: the calling
+session's fingerprint is not computed yet.
 
 ## Operator endpoints
 

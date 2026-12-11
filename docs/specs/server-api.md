@@ -471,7 +471,10 @@ else, says so in place of these values.
 - The capture of a connection is its first flight, `quic-initial` in the
   [evidence bundle](evidence-bundle.md#records). One whose ClientHello is not the one that the
   handshake was made with, as far as the server can tell, is kept as one that is not complete, and
-  has no `ja4Quic`. Request heads over HTTP/3 are not captured.
+  has no `ja4Quic`. The server compares what its TLS library tells of the handshake's ClientHello,
+  which has all that `ja4Quic` is made of. The values of the transport parameters and of the key
+  shares are not in it: a client with a QUIC stack of its own can have others recorded than it
+  used, as it can use any. Request heads over HTTP/3 are not captured.
 
 ### Probes
 
@@ -624,7 +627,8 @@ that a budget refused) retires the analysis:
   the session:
   - the session, its token and its nonces;
   - payload claims, probe observations and what the session collected (the state of its plans);
-  - the analysis and any re-visit test;
+  - the analysis and any re-visit test. The sweep leaves the test's id for its 24 hours
+    ([410](demo-api.md#get-v1revisit-teststestidresult));
   - the bundle pointer and the index entry;
   - connections that no other session uses.
 
@@ -639,9 +643,15 @@ that a budget refused) retires the analysis:
   Evidence that no bundle holds yet, such as the observations of a nonce still in its probe
   window, goes with the session.
 
-  Each deletion appends one `deleted` item to the bundle feed. When that fails, the visit is deleted
-  all the same, and the sweep appends the item later. A deletion that cannot remove the index entry
-  fails (`5xx`), and the sweep tries again: the raw files stay for as long as it is there.
+  Each deletion appends one `deleted` item to the bundle feed, once the index entry is gone. Then the
+  session's tokens go, and its place in the list of the visitor cookie: until then the visitor's
+  cookies reach what is left. A deletion that cannot remove the index entry fails (`5xx`), however
+  often the visitor asks for it, and the sweep tries again: the raw files stay for as long as the
+  entry is there. When only the item cannot be appended, as in a server whose memory is full, the
+  visit is deleted all the same, and the sweep appends the item later.
+
+  A session that cannot be deleted keeps none of the others that `DELETE /v1/report` or an opt-out
+  reaches. The answer is then a `5xx`, which leaves the cookies as they are.
 
   The answer to `DELETE /v1/report` ends the connection that it came on (`Connection: close` over
   HTTP/1.1, `GOAWAY` over HTTP/2 and HTTP/3), and takes back the offer of HTTP/3. The answer to any
@@ -657,7 +667,8 @@ that a budget refused) retires the analysis:
   - every bundle that the server's on-disk index names whose retention has not ended.
 
   It deletes the other blobs once they were last stored more than a grace period ago (one hour by
-  default). Storing existing content again refreshes its time, so a blob a new bundle reuses
+  default), and what a server that died left of a blob that it was storing, once that is as old.
+  Storing existing content again refreshes its time, so a blob a new bundle reuses
   survives. Nothing is collected until the server's correlation state is older than the grace
   period, so a restart with in-memory state loses no kept bundle.
 - **Ordering.** A deletion wins against writes that were in flight. A payload whose session was
