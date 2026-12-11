@@ -228,14 +228,15 @@ func (s *Service) handleContribution(w http.ResponseWriter, r *http.Request, sid
 	}
 	defer turn.leave()
 	ctx = context.WithoutCancel(tctx)
-	// The probe observations of a session that is contributed stay in the store's memory for a
-	// month, so a network keeps only so much of them.
-	if room, err := s.keepObserved(ctx, sid); err != nil {
+	// What a session that is contributed has in the store stays in its memory for a month, so a
+	// network keeps only so much there.
+	if room, err := s.keepSession(ctx, sid); err != nil {
 		s.adminErr(w, r, err)
 		return
 	} else if !room {
-		w.Header().Set("Retry-After", retryAfter(s.windowLeft(s.cfg.RetentionContributed)))
-		writeProblem(w, http.StatusTooManyRequests, "rate-limited", "this network contributes as much as it may")
+		err := s.errKept()
+		w.Header().Set("Retry-After", retryAfter(err.retryAfter))
+		writeProblem(w, err.status, err.code, err.detail)
 		return
 	}
 	if !hasVisitor {

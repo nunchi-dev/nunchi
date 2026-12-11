@@ -65,6 +65,7 @@ type evidenceView struct {
 	skipped   map[string]string        // signal → skip reason of the latest segment that skipped it
 	dropped   map[string]int64         // network/dropped.json: kind → observations refused past a budget
 	onlyHTTP3 bool                     // whether every connection of network/connections.jsonl is one over HTTP/3
+	refused   bool                     // whether one over TCP lacks captures that its budgets refused
 }
 
 func (s *Service) readFile(ctx context.Context, m *contract.BundleManifest, path string) ([]byte, bool, error) {
@@ -118,7 +119,7 @@ func (s *Service) evidence(ctx context.Context, m *contract.BundleManifest) (*ev
 	if data, ok, err := s.readFile(ctx, m, "network/connections.jsonl"); err != nil {
 		return nil, err
 	} else if ok {
-		ev.onlyHTTP3 = onlyHTTP3(data)
+		ev.onlyHTTP3, ev.refused = readConnections(data)
 	}
 	if data, ok, err := s.readFile(ctx, m, "client/signals.jsonl"); err != nil {
 		return nil, err
@@ -153,21 +154,29 @@ func (s *Service) evidence(ctx context.Context, m *contract.BundleManifest) (*ev
 	return ev, nil
 }
 
-// onlyHTTP3 reports whether a list of connections (network/connections.jsonl) has some, and none
-// over TCP.
-func onlyHTTP3(data []byte) bool {
-	some := false
+// readConnections reads a list of connections (network/connections.jsonl): whether it has some and
+// none over TCP, and whether one over TCP lacks captures, which the budgets refused.
+func readConnections(data []byte) (onlyHTTP3, refused bool) {
+	some, tcp := false, false
 	for line := range bytes.Lines(data) {
 		var c struct {
 			Transport string `json:"transport"`
+			Dropped   int64  `json:"dropped"`
 		}
-		if json.Unmarshal(line, &c) != nil || c.Transport != "quic" {
-			return false
+		if json.Unmarshal(line, &c) != nil {
+			return false, false
 		}
 		some = true
+		if c.Transport != "quic" {
+			tcp = true
+			refused = refused || c.Dropped > 0
+		}
 	}
-	return some
+	return some && !tcp, refused
 }
+
+// captureRefused is why a value is missing whose capture the budgets refused.
+const captureRefused = "the connection's captures were not stored: its network's capture budget was spent"
 
 // clientRaw returns what is shown of a signal's raw value, and whether a record exists; a failed
 // record gives its error.
@@ -330,6 +339,8 @@ func tlsValue(ev *evidenceView) object {
 			return missingValue("unavailable", "the TLS ClientHello is too large to show; its bytes are kept in the bundle", signal)
 		case ev.onlyHTTP3:
 			return missingValue("unavailable", "the visit came over HTTP/3, whose TLS handshake is not shown here", signal)
+		case ev.refused:
+			return missingValue("unavailable", captureRefused, signal)
 		}
 		return missingValue("unavailable", "no TLS ClientHello was recorded", signal)
 	}
@@ -370,6 +381,9 @@ func http2Value(ev *evidenceView) object {
 	if ev.onlyHTTP3 {
 		return missingValue("unavailable", "the visit came over HTTP/3, not over HTTP/2", signal)
 	}
+	if ev.refused {
+		return missingValue("unavailable", captureRefused, signal)
+	}
 	return missingValue("unavailable", "no HTTP/2 connection", signal)
 }
 
@@ -380,6 +394,9 @@ func tcpValue(ev *evidenceView) object {
 	if raw == nil || !hasTTL {
 		if ev.onlyHTTP3 {
 			return missingValue("unavailable", "the visit came over HTTP/3, which does not use TCP", signal)
+		}
+		if ev.refused {
+			return missingValue("unavailable", captureRefused, signal)
 		}
 		return missingValue("unavailable", "no TCP SYN observed (behind a load balancer, or SYN capture off)", signal)
 	}

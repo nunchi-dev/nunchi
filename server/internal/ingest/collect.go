@@ -142,6 +142,9 @@ func (s *Service) handleCollect(w http.ResponseWriter, r *http.Request) {
 			claim, err = claimIt()
 		}
 	}
+	if errors.Is(err, store.ErrSessionClosed) { // deleted meanwhile
+		err = errNoSession
+	}
 	if err != nil {
 		s.respondErr(w, r, err)
 		return
@@ -264,6 +267,10 @@ func (s *Service) acceptClaimed(ctx context.Context, p *contract.CollectPayload,
 	}
 	unlock := s.lockSession(p.SID)
 	defer unlock()
+	if !s.keepMore(ctx, p.SID, segmentBytes(seg)) {
+		unreserve()
+		return release(s.errKept())
+	}
 	err = s.commitReserved(ctx, p.SID, seg, unreserve)
 	if err != nil {
 		return release(err)
@@ -493,11 +500,7 @@ func (s *Service) preparePayload(ctx context.Context, p *contract.CollectPayload
 	pp.size += int64(len(pp.doc) + len(pp.lines))
 	seg.Bytes = pp.bodySize
 	pp.seg = seg
-	record, err := json.Marshal(seg)
-	if err != nil {
-		return nil, err
-	}
-	pp.size += recordCost * int64(len(record)+recordBytes)
+	pp.size += recordCost * segmentBytes(seg)
 	return pp, nil
 }
 
@@ -508,6 +511,9 @@ const (
 	recordCost  = 16
 	recordBytes = 2 << 10
 )
+
+// segmentBytes is about what the record of a payload takes in memory, with what goes with it.
+func segmentBytes(seg store.Segment) int64 { return store.SegmentSize(seg) + recordBytes }
 
 // storePrepared writes a prepared payload's blobs and returns its segment.
 func (s *Service) storePrepared(ctx context.Context, pp *preparedPayload) (store.Segment, error) {

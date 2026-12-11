@@ -194,13 +194,29 @@ func listJSON[T any](ctx context.Context, b Backend, key string) ([]T, error) {
 	return out, nil
 }
 
+// encode returns v in JSON as the store keeps it. Without the escapes that json.Marshal makes for
+// HTML it is as long as what the bundle writes of it: a client could else have a record take up six
+// times what it counts.
+func encode(v any) ([]byte, error) {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(v); err != nil {
+		return nil, err
+	}
+	return bytes.TrimSuffix(buf.Bytes(), []byte("\n")), nil
+}
+
 func mustJSON(v any) []byte {
-	data, err := json.Marshal(v)
+	data, err := encode(v)
 	if err != nil {
 		panic(fmt.Sprintf("store: encode %T: %v", v, err))
 	}
 	return data
 }
+
+// SegmentSize returns the bytes that the record of a payload takes.
+func SegmentSize(seg Segment) int64 { return int64(len(mustJSON(seg))) }
 
 // StartSession creates the session record when sid is new and refreshes its lifetime otherwise.
 // It reports whether the session was created.
@@ -451,6 +467,8 @@ func (c Claim) String() string {
 // once, and a nonce may be reused only by retries of the same payload. Every step is a single
 // atomic backend operation, so concurrent duplicates (fetch and sendBeacon) are safe.
 //
+// A session that is gone takes no payload: ErrSessionClosed.
+//
 // A Claimed payload is pending for ClaimLease: store it, then CommitSegment, or ReleasePayload
 // when storing fails. A pending claim answers other requests InFlight, not Duplicate, and one
 // whose holder vanished expires, so a payload is never acknowledged before it is stored.
@@ -508,12 +526,42 @@ func (s *Store) claimPayload(ctx context.Context, sid, payloadID, nonce string, 
 		}
 		return claimState(v), nil
 	}
-	if err := s.b.AddMembers(ctx, sessKey(sid, ":nonces"), ttl, nonce); err != nil {
+	err = s.b.AddMembers(ctx, sessKey(sid, ":nonces"), ttl, nonce)
+	if err == nil {
+		// The session may have been deleted since its nonce was read, and nothing of one may stay.
+		var live bool
+		if _, live, err = s.Session(ctx, sid); err == nil && !live {
+			return 0, errors.Join(ErrSessionClosed, s.dropClaim(context.WithoutCancel(ctx), sid, payloadID, nonce))
+		}
+	}
+	if err != nil {
 		// Claimed comes only with a nil error: drop the claim so that a retry can take it.
 		_, rerr := s.b.CompareAndDelete(ctx, pkey, claimPending)
 		return 0, errors.Join(err, rerr)
 	}
 	return Claimed, nil
+}
+
+// dropClaim takes back what a claim wrote for a session that is gone. Its nonce goes whole: the
+// deletion may still have to read the session's nonces, and does not find this one any more.
+func (s *Store) dropClaim(ctx context.Context, sid, payloadID, nonce string) error {
+	series, err := s.seriesKeys(ctx, nonce)
+	if err != nil {
+		return err
+	}
+	keys := append(nonceKeys(nonce), sessKey(sid, ":payload:"+part(payloadID)))
+	if len(series) > 1 { // more than the key of their names
+		keys = append(keys, series...)
+	}
+	if err := s.b.Del(ctx, keys...); err != nil {
+		return err
+	}
+	return s.b.RemoveMembers(ctx, sessKey(sid, ":nonces"), nonce)
+}
+
+// nonceKeys returns the keys of a nonce, but those of its series.
+func nonceKeys(nonce string) []string {
+	return []string{nonceKey(nonce, ""), nonceKey(nonce, ":obs"), nonceKey(nonce, ":use"), nonceKey(nonce, ":late"), nonceKey(nonce, ":obscount"), nonceKey(nonce, ":obsbytes")}
 }
 
 // useNonce binds a nonce to a payload, once: Claimed when this payload holds the nonce (now, or
@@ -781,14 +829,11 @@ func (s *Store) AddCapture(ctx context.Context, connID, kind, mediaType string, 
 	c := Capture{Kind: kind, SHA256: Digest(content), MediaType: mediaType, Bytes: int64(len(content)), At: s.now()}
 	if meta != nil {
 		var err error
-		if c.Meta, err = json.Marshal(meta); err != nil {
+		if c.Meta, err = canonjson.Marshal(meta); err != nil {
 			return Capture{}, fmt.Errorf("store: encode capture meta: %w", err)
 		}
 	}
-	line, err := canonjson.Line(c) // the record as network/connections.jsonl writes it
-	if err != nil {
-		return Capture{}, fmt.Errorf("store: capture record: %w", err)
-	}
+	record := mustJSON(c)
 	ttl, err := s.connTTL(ctx, connID)
 	if err != nil {
 		return Capture{}, err
@@ -798,7 +843,7 @@ func (s *Store) AddCapture(ctx context.Context, connID, kind, mediaType string, 
 	}
 	switch over, err := s.charge(ctx, ttl,
 		budget{connKey(connID, ":capcount"), 1, MaxConnCaptures},
-		budget{connKey(connID, ":capbytes"), int64(len(line)), MaxConnCaptureBytes}); {
+		budget{connKey(connID, ":capbytes"), int64(len(record)), MaxConnCaptureBytes}); {
 	case err != nil:
 		return Capture{}, err
 	case over >= 0:
@@ -807,7 +852,28 @@ func (s *Store) AddCapture(ctx context.Context, connID, kind, mediaType string, 
 	if _, err := s.blobs.Put(ctx, content); err != nil {
 		return Capture{}, err
 	}
-	return c, s.b.Append(ctx, connKey(connID, ":captures"), ttl, mustJSON(c))
+	return c, s.b.Append(ctx, connKey(connID, ":captures"), ttl, record)
+}
+
+// DropCaptures takes away the captures of a connection that no session uses, and counts them among
+// those that it dropped (ConnRecord.Dropped). It reports false for one that a session does use:
+// what its bundle holds stays.
+func (s *Store) DropCaptures(ctx context.Context, connID string) (bool, error) {
+	if n, err := s.b.CountMembers(ctx, connKey(connID, ":refs")); err != nil || n > 0 {
+		return false, err
+	}
+	captures, err := s.b.List(ctx, connKey(connID, ":captures"))
+	if err != nil || len(captures) == 0 {
+		return err == nil, err
+	}
+	ttl, err := s.connTTL(ctx, connID)
+	if err != nil {
+		return false, err
+	}
+	if _, err := s.b.IncrBy(ctx, connKey(connID, ":dropped"), int64(len(captures)), ttl); err != nil {
+		return false, err
+	}
+	return true, s.b.Del(ctx, connKey(connID, ":captures"))
 }
 
 // RefuseCapture counts a capture of a connection that is not stored (ConnRecord.Dropped).
@@ -837,7 +903,7 @@ func (s *Store) dropConn(ctx context.Context, connID, kind string, ttl time.Dura
 
 var kindRE = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,31}$`)
 
-// prepare validates an observation and normalises it to one compact JSON line.
+// prepare validates an observation and writes its data in canonical JSON, as the bundle does.
 func (s *Store) prepare(obs Observation) (Observation, error) {
 	if !kindRE.MatchString(obs.Kind) || obs.Kind == "connections" { // network/connections.jsonl is the index
 		return obs, fmt.Errorf("store: invalid observation kind %q", obs.Kind)
@@ -846,15 +912,15 @@ func (s *Store) prepare(obs Observation) (Observation, error) {
 	if len(trimmed) == 0 || trimmed[0] != '{' {
 		return obs, errors.New("store: observation data must be a JSON object")
 	}
-	var compact bytes.Buffer
-	if err := json.Compact(&compact, obs.Data); err != nil {
-		return obs, fmt.Errorf("store: observation data: %w", err)
-	}
-	// The bundle writes it in canonical JSON, inside records a few levels deep.
+	// The bundle writes it inside records a few levels deep.
 	if err := canonjson.CheckDepth(obs.Data, MaxObservationDepth); err != nil {
 		return obs, fmt.Errorf("store: observation data: %w", err)
 	}
-	obs.Data = compact.Bytes()
+	data, err := canonjson.Canonicalize(obs.Data)
+	if err != nil {
+		return obs, fmt.Errorf("store: observation data: %w", err)
+	}
+	obs.Data = data
 	if obs.At.IsZero() {
 		obs.At = s.now()
 	}
@@ -871,10 +937,8 @@ func (s *Store) ObserveConn(ctx context.Context, connID string, obs Observation)
 		return err
 	}
 	obs.ConnID = connID
-	size, err := recordSize(obs)
-	if err != nil {
-		return err
-	}
+	record := mustJSON(obs)
+	size := int64(len(record))
 	ttl, err := s.connTTL(ctx, connID)
 	if err != nil {
 		return err
@@ -890,22 +954,13 @@ func (s *Store) ObserveConn(ctx context.Context, connID string, obs Observation)
 	case over >= 0:
 		return s.dropConn(ctx, connID, obs.Kind, ttl)
 	}
-	if err := s.b.Append(ctx, connKey(connID, ":obs"), ttl, mustJSON(obs)); err != nil {
+	if err := s.b.Append(ctx, connKey(connID, ":obs"), ttl, record); err != nil {
 		return errors.Join(err, s.refund(ctx, ttl, []budget{
 			{connKey(connID, ":obscount"), 1, MaxConnObservations},
 			{connKey(connID, ":obsbytes"), size, MaxConnObservationBytes},
 		}))
 	}
 	return nil
-}
-
-// recordSize is the size of an observation as the bundle writes it: one canonical JSON line.
-func recordSize(obs Observation) (int64, error) {
-	line, err := canonjson.Line(obs)
-	if err != nil {
-		return 0, fmt.Errorf("store: observation: %w", err)
-	}
-	return int64(len(line)), nil
 }
 
 // ErrConnGone reports a connection whose record expired (it stayed unbound for longer than
@@ -1134,6 +1189,11 @@ func (s *Store) ConnRecord(ctx context.Context, connID string) (ConnRecord, bool
 // SessionConnCount returns how many connections are bound to a session.
 func (s *Store) SessionConnCount(ctx context.Context, sid string) (int, error) {
 	return s.b.CountMembers(ctx, sessKey(sid, ":conns"))
+}
+
+// ConnBound reports whether a connection is bound to a session.
+func (s *Store) ConnBound(ctx context.Context, connID, sid string) (bool, error) {
+	return s.b.HasMember(ctx, sessKey(sid, ":conns"), connID)
 }
 
 // SessionNotes returns the small named values that the ingest service keeps about a session
@@ -1478,10 +1538,8 @@ func (s *Store) observeNonce(ctx context.Context, nonce string, obs Observation,
 		return ErrNonceClosed // issued after the visit
 	}
 	obs.Nonce = nonce
-	size, err := recordSize(obs)
-	if err != nil {
-		return err
-	}
+	record := mustJSON(obs)
+	size := int64(len(record))
 	if sr != nil {
 		size += seqBytes
 	}
@@ -1530,7 +1588,7 @@ func (s *Store) observeNonce(ctx context.Context, nonce string, obs Observation,
 	if sr != nil {
 		err = s.appendNumbered(ctx, nonce, obs, sr, ttl)
 	} else {
-		err = s.b.Append(ctx, nonceKey(nonce, ":obs"), ttl, mustJSON(obs))
+		err = s.b.Append(ctx, nonceKey(nonce, ":obs"), ttl, record)
 	}
 	if err != nil {
 		return refused(err)
@@ -1579,10 +1637,8 @@ func (s *Store) ObserveSession(ctx context.Context, sid string, obs Observation)
 	} else if !visit {
 		return ErrSessionClosed
 	}
-	size, err := recordSize(obs)
-	if err != nil {
-		return err
-	}
+	record := mustJSON(obs)
+	size := int64(len(record))
 	ttl, err := s.sessionTTL(ctx, sid)
 	if err != nil {
 		return err
@@ -1598,7 +1654,7 @@ func (s *Store) ObserveSession(ctx context.Context, sid string, obs Observation)
 	} else if over >= 0 {
 		return s.dropObservation(ctx, "", sid, obs.Kind, ttl, ErrSessionFull)
 	}
-	if err := s.b.Append(ctx, sessKey(sid, ":obs"), ttl, mustJSON(obs)); err != nil {
+	if err := s.b.Append(ctx, sessKey(sid, ":obs"), ttl, record); err != nil {
 		return errors.Join(err, s.refund(ctx, ttl, sessionBudgets(sid, size)))
 	}
 	return nil

@@ -3,6 +3,7 @@ package ingest
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"slices"
@@ -46,9 +47,9 @@ const (
 	// noteRoomUsed holds what the session's payloads take of its room (sessionRoom, JSON), for
 	// POST /plan, which reads no segment: a client decides how large their records are.
 	noteRoomUsed = "room"
-	// noteKept marks a session whose probe observations count in Rates.KeptPerPrefix: those that
-	// it had when its visitor opted in, and each one since. It stays when the visitor opts out, so
-	// that none counts twice.
+	// noteKept marks a session whose records in the store count in Rates.KeptPerPrefix: those that
+	// it had when its visitor opted in, and each one since (kept.go). It stays when the visitor
+	// opts out, so that none counts twice.
 	noteKept = "kept"
 )
 
@@ -264,6 +265,7 @@ func (s *Service) enterSession(ctx context.Context, sid, vid, prefix string, res
 	if nonce, err = s.st.IssueNonce(ctx, sid); err != nil {
 		return "", false, false, err
 	}
+	s.keepMore(ctx, sid, nonceBytes) // counted, and never refused: a visit takes none past its hour
 	if s.bindConn(ctx, sid) {
 		changed = true
 	}
@@ -298,7 +300,8 @@ func (s *Service) replacement(ctx context.Context, full, prefix string) (string,
 	next := store.NewID("s")
 	winner, err := s.startReplacement(ctx, full, next, prefix)
 	if err != nil || winner != next { // another process replaced it first
-		if derr := s.st.DeleteSession(context.WithoutCancel(ctx), next); derr != nil {
+		ctx := context.WithoutCancel(ctx)
+		if derr := errors.Join(s.st.DeleteSession(ctx, next), s.st.FinishDeletion(ctx, next)); derr != nil {
 			s.log.Error("drop a session that replaced nothing", "sid", next, "err", derr)
 		}
 	}

@@ -100,9 +100,9 @@ type Rates struct {
 	ProbeRequestsPerPrefix int
 	ObservationsPerPrefix  int
 	ObservedPerPrefix      int64
-	// KeptPerPrefix bounds the bytes of the probe observations that the sessions of a client
-	// prefix keep once their visitors opt in, per RetentionContributed: the store holds these in
-	// memory for all of that time.
+	// KeptPerPrefix bounds the bytes that the sessions of a client prefix keep in the store once
+	// their visitors opt in (kept.go), per RetentionContributed: the store holds these in memory
+	// for all of that time.
 	KeptPerPrefix int64
 	// The connections of a client prefix: that are open at once in this process, that it opens in
 	// a minute (AdmitConn), and the bytes of their captures per StoredWindow (AdmitCapture). A
@@ -576,6 +576,10 @@ func (s *Service) bindConn(ctx context.Context, sid string) bool {
 		if err == nil {
 			s.log.Warn("the session has its maximum of connections; this one is not bound", "sid", sid, "conn", connID)
 		}
+		return false
+	}
+	if ok, err := s.keepConn(ctx, sid, connID); err != nil || !ok {
+		s.log.Debug("the session's network keeps as much as it may; its connection is not bound", "sid", sid, "conn", connID, "err", err)
 		return false
 	}
 	if err := s.st.BindConn(ctx, connID, sid); err != nil {

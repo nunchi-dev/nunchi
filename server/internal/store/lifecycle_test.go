@@ -211,6 +211,7 @@ func TestPendingClaimLease(t *testing.T) {
 	ctx := context.Background()
 	eachBackend(t, func(t *testing.T, s *Store, advance func(time.Duration)) {
 		sid := NewID("s")
+		startSessions(t, s, sid)
 		nonce, _ := s.IssueNonce(ctx, sid)
 		pid := "0192f4a1-7b3c-7e2d-9a10-000000000004"
 		if c, err := s.ClaimPayload(ctx, sid, pid, nonce, true); err != nil || c != Claimed {
@@ -314,6 +315,7 @@ func TestFailedClaimLeavesNothingPending(t *testing.T) {
 	ctx := context.Background()
 	eachFaultyBackend(t, func(t *testing.T, s *Store, fb *faultyBackend) {
 		sid := NewID("s")
+		startSessions(t, s, sid)
 		nonce, _ := s.IssueNonce(ctx, sid)
 		pid := "0192f4a1-7b3c-7e2d-9a10-000000000005"
 		fb.failAddMembers = ":nonces"
@@ -332,6 +334,7 @@ func TestCommitThatFailedLateStoresOneSegment(t *testing.T) {
 	ctx := context.Background()
 	eachFaultyBackend(t, func(t *testing.T, s *Store, fb *faultyBackend) {
 		sid := NewID("s")
+		startSessions(t, s, sid)
 		nonce, _ := s.IssueNonce(ctx, sid)
 		pid := "0192f4a1-7b3c-7e2d-9a10-000000000006"
 		if c, err := s.ClaimPayload(ctx, sid, pid, nonce, true); err != nil || c != Claimed {
@@ -481,6 +484,7 @@ func TestProbeNonceWindow(t *testing.T) {
 	ctx := context.Background()
 	eachBackend(t, func(t *testing.T, s *Store, advance func(time.Duration)) {
 		sid := NewID("s")
+		startSessions(t, s, sid)
 		fresh, _ := s.IssueNonce(ctx, sid)
 		if got, ok, err := s.ProbeNonce(ctx, fresh); !ok || got != sid || err != nil {
 			t.Fatalf("fresh nonce: %q %v %v", got, ok, err)

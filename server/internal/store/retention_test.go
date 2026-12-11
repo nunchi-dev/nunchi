@@ -55,7 +55,7 @@ func TestDeleteSession(t *testing.T) {
 			}
 		}
 
-		if err := s.DeleteSession(ctx, sid); err != nil {
+		if err := s.deleteWhole(ctx, sid); err != nil {
 			t.Fatal(err)
 		}
 		gone := map[string]func() bool{

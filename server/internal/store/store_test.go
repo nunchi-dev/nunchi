@@ -154,6 +154,7 @@ func TestClaimPayloadDedup(t *testing.T) {
 	ctx := context.Background()
 	eachBackend(t, func(t *testing.T, s *Store, _ func(time.Duration)) {
 		sid := NewID("s")
+		startSessions(t, s, sid)
 		nonce, err := s.IssueNonce(ctx, sid)
 		if err != nil {
 			t.Fatal(err)
@@ -216,6 +217,7 @@ func TestClaimPayloadConcurrent(t *testing.T) {
 	ctx := context.Background()
 	eachBackend(t, func(t *testing.T, s *Store, _ func(time.Duration)) {
 		sid := NewID("s")
+		startSessions(t, s, sid)
 		nonce, _ := s.IssueNonce(ctx, sid)
 		var wg sync.WaitGroup
 		results := make(chan Claim, 16)
@@ -300,6 +302,7 @@ func TestProbeObservationsJoinSessions(t *testing.T) {
 	ctx := context.Background()
 	eachBackend(t, func(t *testing.T, s *Store, advance func(time.Duration)) {
 		sid := NewID("s")
+		startSessions(t, s, sid)
 		nonce, _ := s.IssueNonce(ctx, sid)
 		// The DNS query for <nonce>.r.example arrives before anything else is known.
 		if err := s.ObserveNonce(ctx, nonce, Observation{Kind: ObservationDNS, Signal: "net.dns.resolver", Data: json.RawMessage(`{"resolver":"192.0.2.53"}`)}); err != nil {

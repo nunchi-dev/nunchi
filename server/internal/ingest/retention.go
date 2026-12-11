@@ -173,8 +173,17 @@ func (s *Service) SweepReseals(ctx context.Context) (int, error) {
 func (s *Service) DeleteSession(ctx context.Context, sid string) error {
 	unlock := s.lockSession(sid)
 	defer unlock()
-	return s.deleteSessionLocked(ctx, sid)
+	err := s.deleteSessionLocked(ctx, sid)
+	if errors.Is(err, errUnended) {
+		s.log.Error("end a deletion; the retention sweep tries again", "sid", sid, "err", err)
+		return nil // what was to be deleted is gone
+	}
+	return err
 }
+
+// errUnended reports a session of which nothing is left, but whose deletion is not told to the
+// bundle feed and the index yet. The session stays marked and filed for the sweep.
+var errUnended = errors.New("ingest: the session's data is deleted, its deletion is not noted")
 
 // finishDeletion completes a deletion of a session that failed half-way, if there was one.
 func (s *Service) finishDeletion(ctx context.Context, sid string) error {
@@ -184,21 +193,30 @@ func (s *Service) finishDeletion(ctx context.Context, sid string) error {
 	return s.DeleteSession(ctx, sid)
 }
 
-// deleteSessionLocked is DeleteSession for a caller that holds the session lock.
+// deleteSessionLocked is DeleteSession for a caller that holds the session lock. It returns
+// errUnended when only the end of the deletion failed.
+//
+// The session's data goes first, which gives a full store the memory for the rest. Its mark goes
+// last: while it is there, the sweep comes back.
 func (s *Service) deleteSessionLocked(ctx context.Context, sid string) error {
 	defer s.views.drop(sid) // what is left of a deletion that fails is not shown either
 	if err := s.st.DeleteSession(ctx, sid); err != nil {
 		return err
 	}
+	var unindexed error
 	if s.cfg.IndexDir != "" {
 		if err := os.Remove(filepath.Join(s.cfg.IndexDir, store.SafeName(sid))); err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return err
+			unindexed = err
 		}
 	}
-	if err := s.st.AppendFeed(ctx, store.FeedItem{SID: sid, Type: store.FeedDeleted}); err != nil {
-		s.log.Error("append a tombstone to the bundle feed", "sid", sid, "err", err)
+	err := errors.Join(unindexed, s.st.AppendFeed(ctx, store.FeedItem{SID: sid, Type: store.FeedDeleted}))
+	if err == nil {
+		err = s.st.FinishDeletion(ctx, sid)
 	}
 	s.changes.broadcast()
+	if err != nil {
+		return fmt.Errorf("%w: %w", errUnended, err)
+	}
 	return nil
 }
 
@@ -409,6 +427,7 @@ func (s *Service) markIndexed(ctx context.Context, marked map[string]bool) error
 // collects blobs every collectEvery, until ctx is done.
 func (s *Service) RunMaintenance(ctx context.Context, sweepEvery, collectEvery time.Duration) {
 	go s.runCollections(ctx, collectEvery) // it takes long when there is much: the sweeps go on
+	go s.runRewrites(ctx, rewriteEvery)
 	sweep := time.NewTicker(sweepEvery)
 	defer sweep.Stop()
 	for {
@@ -425,6 +444,29 @@ func (s *Service) RunMaintenance(ctx context.Context, sweepEvery, collectEvery t
 			}
 			if _, err := s.SweepReseals(ctx); err != nil {
 				s.log.Error("reseal sweep", "err", err)
+			}
+		}
+	}
+}
+
+// rewriteEvery is how often the store's file is written anew, without what was deleted. With the
+// interval of the sweep and the time that it takes, what was deleted is gone from there within
+// about a quarter of an hour.
+const rewriteEvery = 10 * time.Minute
+
+func (s *Service) runRewrites(ctx context.Context, every time.Duration) {
+	rewrite := time.NewTicker(every)
+	defer rewrite.Stop()
+	refused := false
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-rewrite.C:
+			_, err := s.st.RewriteLog(ctx)
+			if err != nil && !refused && ctx.Err() == nil {
+				refused = true // a Redis of somebody else's may not take the command, ever
+				s.log.Error("Redis's append-only file is not written anew: it may hold what was deleted until Redis does so by itself", "err", err)
 			}
 		}
 	}

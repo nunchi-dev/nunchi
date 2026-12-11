@@ -204,7 +204,7 @@ func TestBindConnWhileSessionsGo(t *testing.T) {
 	ctx := context.Background()
 	const conn, old, joining = "c_1", "s_old", "s_new"
 	remove := func(sid string) func(*Store) error {
-		return func(s *Store) error { return s.DeleteSession(ctx, sid) }
+		return func(s *Store) error { return s.deleteWhole(ctx, sid) }
 	}
 	bind := func(s *Store) error { return s.BindConn(ctx, conn, joining) }
 	for _, tc := range []struct {
@@ -274,7 +274,7 @@ func TestBindConnWhileSessionsGo(t *testing.T) {
 					t.Errorf("step %d: the deleted session left %v", at, keys)
 				}
 				for _, sid := range []string{old, joining} {
-					if err := plain.DeleteSession(ctx, sid); err != nil {
+					if err := plain.deleteWhole(ctx, sid); err != nil {
 						t.Fatal(err)
 					}
 				}
@@ -322,13 +322,13 @@ func TestFailedBindConnIsCleanedUp(t *testing.T) {
 			}
 			return
 		}
-		if err := plain.DeleteSession(ctx, joining); err != nil {
+		if err := plain.deleteWhole(ctx, joining); err != nil {
 			t.Fatal(err)
 		}
 		if conns, err := plain.SessionConns(ctx, other); err != nil || len(conns) != 1 || slices.Contains(conns[0].Sessions, joining) {
 			t.Errorf("step %d: the other session has %+v, %v", at, conns, err)
 		}
-		if err := plain.DeleteSession(ctx, other); err != nil {
+		if err := plain.deleteWhole(ctx, other); err != nil {
 			t.Fatal(err)
 		}
 		if keys := keysOf(mem, conn, joining); len(keys) > 0 {
@@ -378,7 +378,7 @@ func TestFailedDeletionIsRepeated(t *testing.T) {
 			t.Fatal(err)
 		}
 		steps.n = 0
-		err = s.DeleteSession(ctx, sid)
+		err = s.deleteWhole(ctx, sid)
 		if !failed {
 			if err != nil || at < 10 {
 				t.Errorf("a deletion without a failure, of %d steps: %v", at, err)
@@ -391,13 +391,14 @@ func TestFailedDeletionIsRepeated(t *testing.T) {
 		// An operation may have taken effect and still report a failure: the last one too, after
 		// which nothing is left.
 		left := keysOf(mem, sid, nonce, conn)
-		if got, ok, _ := plain.TokenSession(ctx, token); ok != (len(left) > 0) || ok && got != sid {
+		whole := len(left) > 0 && !slices.Equal(left, []string{sessKey(sid, deletingSuffix)}) // more than its end is left to do
+		if got, ok, _ := plain.TokenSession(ctx, token); ok != whole || ok && got != sid {
 			t.Errorf("step %d: the visitor's cookie finds %q, %v, and %v are left", at, got, ok, left)
 		}
 		if due, err := plain.DueRetentions(ctx); err != nil || len(due) != 1 || !slices.Contains(due[0].SIDs, sid) {
 			t.Errorf("step %d: the next sweep reads %v, %v", at, due, err)
 		}
-		if _, ok, _ := plain.RetainUntil(ctx, sid); ok != (len(left) > 0) {
+		if _, ok, _ := plain.RetainUntil(ctx, sid); ok != whole {
 			t.Errorf("step %d: the session has a retention record: %v", at, ok)
 		}
 		// Nothing more is stored for it: no reseal can keep it for longer, and no connection, page
@@ -418,7 +419,7 @@ func TestFailedDeletionIsRepeated(t *testing.T) {
 				t.Errorf("step %d: bind a connection: %v", at, err)
 			}
 		}
-		if err := plain.DeleteSession(ctx, sid); err != nil {
+		if err := plain.deleteWhole(ctx, sid); err != nil {
 			t.Errorf("step %d: again: %v", at, err)
 		}
 		if keys := keysOf(mem, sid, nonce, conn); len(keys) > 0 {
@@ -448,7 +449,7 @@ func TestStoppedDeletionIsSwept(t *testing.T) {
 		}
 		steps.n = 0
 		steps.down = func() bool { return steps.n >= after }
-		err = s.DeleteSession(ctx, sid)
+		err = s.deleteWhole(ctx, sid)
 		if err == nil {
 			if after < 10 {
 				t.Errorf("the deletion took %d steps", after)
@@ -460,10 +461,10 @@ func TestStoppedDeletionIsSwept(t *testing.T) {
 		}
 		marked, _ := plain.Deleting(ctx, sid)
 		end, kept, _ := plain.RetainUntil(ctx, sid)
-		if !kept {
-			t.Fatalf("after %d steps: no retention record beside %v", after, keysOf(mem, sid, nonce))
+		if left := keysOf(mem, sid, nonce); !kept && !slices.Equal(left, []string{sessKey(sid, deletingSuffix)}) {
+			t.Fatalf("after %d steps: no retention record beside %v", after, left)
 		}
-		if marked != (after >= 2) || !end.Equal(until) {
+		if marked != (after >= 2) || kept && !end.Equal(until) {
 			t.Errorf("after %d steps: kept until %v, marked %v", after, end, marked)
 		} else if !marked { // not begun
 			if _, ok, _ := plain.Session(ctx, sid); !ok {
@@ -475,7 +476,7 @@ func TestStoppedDeletionIsSwept(t *testing.T) {
 		if err != nil || len(buckets) != 1 || !slices.Contains(buckets[0].SIDs, sid) {
 			t.Fatalf("after %d steps: the next sweep reads %v, %v", after, buckets, err)
 		}
-		if err := plain.DeleteSession(ctx, sid); err != nil {
+		if err := plain.deleteWhole(ctx, sid); err != nil {
 			t.Error(err)
 		}
 		if keys := keysOf(mem, sid, nonce); len(keys) > 0 {
@@ -506,7 +507,7 @@ func TestSeriesObservationWhileItsSessionGoes(t *testing.T) {
 					if err := observe(plain, "198.51.100.0/24"); err != nil && !errors.Is(err, ErrNonceClosed) {
 						t.Errorf("step %d: %v", at, err)
 					}
-				} else if err := plain.DeleteSession(ctx, sid); err != nil {
+				} else if err := plain.deleteWhole(ctx, sid); err != nil {
 					t.Errorf("step %d: %v", at, err)
 				}
 				return nil
@@ -523,7 +524,7 @@ func TestSeriesObservationWhileItsSessionGoes(t *testing.T) {
 			}
 			steps.n = 0
 			if deletionFirst {
-				if err := s.DeleteSession(ctx, sid); err != nil {
+				if err := s.deleteWhole(ctx, sid); err != nil {
 					t.Errorf("step %d: %v", at, err)
 				}
 			} else if err := observe(s, "198.51.100.0/24"); err != nil && !errors.Is(err, ErrNonceClosed) {
@@ -617,7 +618,7 @@ func TestWhatDroppedCountsHold(t *testing.T) {
 		if err := s.BindConn(ctx, "c_full", sid); err != nil {
 			t.Fatal(err)
 		}
-		if err := s.DeleteSession(ctx, sid); err != nil {
+		if err := s.deleteWhole(ctx, sid); err != nil {
 			t.Fatal(err)
 		}
 		if _, ok, _ := s.b.Get(ctx, connKey("c_full", ":dropped:"+ObservationDNS)); ok {

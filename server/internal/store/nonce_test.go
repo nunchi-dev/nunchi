@@ -27,17 +27,17 @@ func sizedObservation(n int) Observation {
 	return Observation{Kind: ObservationDNS, Data: json.RawMessage(`{"x":"` + strings.Repeat("a", n-len(`{"x":""}`)) + `"}`)}
 }
 
-// sizedRecord returns an observation whose record, as the bundle writes it for nonce ("" for a
+// sizedRecord returns an observation whose record, as the store keeps it for nonce ("" for a
 // session observation), has n bytes: the unit of the observation budgets.
 func sizedRecord(t *testing.T, s *Store, nonce string, n int) Observation {
 	t.Helper()
 	obs := Observation{Kind: ObservationDNS, At: s.now().UTC(), Nonce: nonce, Data: json.RawMessage(`{"x":""}`)}
-	size, err := recordSize(obs)
-	if err != nil || int(size) > n {
-		t.Fatalf("a record of %d bytes: the smallest has %d (%v)", n, size, err)
+	size := len(mustJSON(obs))
+	if size > n {
+		t.Fatalf("a record of %d bytes: the smallest has %d", n, size)
 	}
 	obs.Nonce = "" // ObserveNonce sets it
-	obs.Data = json.RawMessage(`{"x":"` + strings.Repeat("a", n-int(size)) + `"}`)
+	obs.Data = json.RawMessage(`{"x":"` + strings.Repeat("a", n-size) + `"}`)
 	return obs
 }
 
@@ -381,7 +381,7 @@ func TestObservationWrittenDuringDeletionRemovesItself(t *testing.T) {
 			t.Fatal(err)
 		}
 		fb.beforeAppend(nonceKey(nonce, ":obs"), func() {
-			if err := s.DeleteSession(ctx, sid); err != nil {
+			if err := s.deleteWhole(ctx, sid); err != nil {
 				t.Error(err)
 			}
 		})
@@ -415,7 +415,7 @@ func TestSessionNotes(t *testing.T) {
 		if notes, err := s.SessionNotes(ctx, sid); err != nil || len(notes) != 2 || notes["a"] != "1" || notes["b"] != "3" {
 			t.Errorf("notes = %v, %v", notes, err)
 		}
-		if err := s.DeleteSession(ctx, sid); err != nil {
+		if err := s.deleteWhole(ctx, sid); err != nil {
 			t.Fatal(err)
 		}
 		if notes, _ := s.SessionNotes(ctx, sid); len(notes) != 0 {

@@ -170,7 +170,7 @@ func TestSeriesGoesWithItsSession(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		if err := s.DeleteSession(ctx, sid); err != nil {
+		if err := s.deleteWhole(ctx, sid); err != nil {
 			t.Fatal(err)
 		}
 		if keys := left(nonce); len(keys) != 0 {

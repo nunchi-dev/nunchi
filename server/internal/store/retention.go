@@ -209,7 +209,8 @@ func (s *Store) ForgetLiveBundle(ctx context.Context, sid string) error {
 // The deletion files the session for the next retention sweep and then marks it (Deleting): from
 // the mark on, the session is gone for everything that stores. So a deletion that stops at any
 // step, or whose process does, is finished by the sweep, or by the visitor before it: the
-// session's tokens still name it.
+// session's tokens still name it. The mark, which holds the session's id and start, and the filing
+// stay until FinishDeletion: what else goes with a session, the caller does in between.
 //
 // A store that has no memory left refuses whatever takes some, and the deletion is what gives it
 // back. So the mark is the session's record under another name, which takes none, and the deletion
@@ -219,34 +220,51 @@ func (s *Store) DeleteSession(ctx context.Context, sid string) error {
 	if _, err := s.b.Rename(ctx, sessKey(sid, ""), sessKey(sid, deletingSuffix)); err != nil {
 		return errors.Join(err, filed)
 	}
-	err := s.deleteMarked(ctx, sid)
-	if err != nil && filed != nil { // there is memory again, as far as it went
-		err = errors.Join(err, s.fileDeletion(ctx, sid))
+	if filed != nil {
+		filed = s.moveFiling(ctx, sid)
 	}
-	return err
+	err := s.deleteMarked(ctx, sid)
+	if filed != nil { // there is memory again, as far as it went
+		filed = s.fileDeletion(ctx, sid)
+	}
+	if err != nil {
+		return errors.Join(err, filed)
+	}
+	return nil
+}
+
+// FinishDeletion ends the deletion of a session: its mark goes. Until then the sweep comes back to
+// it.
+func (s *Store) FinishDeletion(ctx context.Context, sid string) error {
+	return s.b.Del(ctx, sessKey(sid, deletingSuffix))
 }
 
 // fileDeletion has the next retention sweep read a session whose deletion begins.
 func (s *Store) fileDeletion(ctx context.Context, sid string) error {
-	bucket := retainBucket(s.now().Truncate(time.Hour))
-	err := s.b.AddMembers(ctx, bucket, retainSlack, sid)
-	if err == nil {
-		return nil
-	}
-	// It is filed for the end of its retention, and that place can be moved when a new one cannot
-	// be had.
-	if until, ok, rerr := s.RetainUntil(ctx, sid); rerr == nil && ok {
-		if moved, merr := s.b.MoveMember(ctx, retainBucket(until.Truncate(time.Hour)), bucket, sid, retainSlack); merr == nil && moved {
-			return nil
-		}
-	}
-	return err
+	return s.b.AddMembers(ctx, retainBucket(s.now().Truncate(time.Hour)), retainSlack, sid)
 }
+
+// moveFiling does what fileDeletion does, in a store without memory: the session is filed for the
+// end of its retention, and that place can be moved when a new one cannot be had. The session is
+// marked by then: where it is moved to, it would not be due otherwise, and it is filed nowhere else.
+func (s *Store) moveFiling(ctx context.Context, sid string) error {
+	until, ok, err := s.RetainUntil(ctx, sid)
+	if err != nil || !ok {
+		return errors.Join(errNotFiled, err)
+	}
+	moved, err := s.b.MoveMember(ctx, retainBucket(until.Truncate(time.Hour)), retainBucket(s.now().Truncate(time.Hour)), sid, retainSlack)
+	if err != nil || !moved {
+		return errors.Join(errNotFiled, err)
+	}
+	return nil
+}
+
+var errNotFiled = errors.New("store: the session is not filed for the sweep")
 
 const deletingSuffix = ":deleting"
 
 // Deleting reports whether a session's deletion has begun and is not complete. Only DeleteSession,
-// called again, completes it.
+// called again, and FinishDeletion complete it.
 func (s *Store) Deleting(ctx context.Context, sid string) (bool, error) {
 	_, ok, err := s.b.Get(ctx, sessKey(sid, deletingSuffix))
 	return ok, err
@@ -267,7 +285,7 @@ func (s *Store) deleteMarked(ctx context.Context, sid string) error {
 		return err
 	}
 	keys = append(keys, revisit...)
-	for _, suffix := range []string{"", deletingSuffix, ":analysis", ":analysis:previous", ":binding", ":blobs-received", ":blobs-rejected", ":bundle", ":collected", ":collected-signals", ":conns", ":contributes", ":dropped-kinds", ":nonces", ":notes", ":obs", ":obsbytes", ":obscount", ":replaced-by", ":retain", ":revisit", ":segments", ":tcp", ":tokens"} {
+	for _, suffix := range []string{"", ":analysis", ":analysis:previous", ":binding", ":blobs-received", ":blobs-rejected", ":bundle", ":collected", ":collected-signals", ":conns", ":contributes", ":dropped-kinds", ":nonces", ":notes", ":obs", ":obsbytes", ":obscount", ":replaced-by", ":retain", ":revisit", ":segments", ":tcp", ":tokens"} {
 		keys = append(keys, sessKey(sid, suffix))
 	}
 	dropped, err := s.b.Members(ctx, sessKey(sid, ":dropped-kinds"))
@@ -282,17 +300,16 @@ func (s *Store) deleteMarked(ctx context.Context, sid string) error {
 	}
 	var records []string // of its nonces
 	for _, n := range nonces {
-		records = append(records, nonceKey(n, ""), nonceKey(n, ":obs"), nonceKey(n, ":use"), nonceKey(n, ":late"), nonceKey(n, ":obscount"), nonceKey(n, ":obsbytes"))
+		records = append(records, nonceKeys(n)...)
 	}
 	tokens, err := s.b.Members(ctx, sessKey(sid, ":tokens"))
 	if err != nil {
 		return err
 	}
 	keys = append(keys, tokens...)
-	// What a retry finds the rest by goes last, with the session's record and the mark: the lists
-	// of the nonces and connections, the tokens and the retention record. So a step that fails
-	// leaves a session that can be deleted again, by the sweep or the visitor, until everything is
-	// gone.
+	// What a retry finds the rest by goes last: the lists of the nonces and connections, the tokens
+	// and the retention record. So a step that fails leaves a session that can be deleted again, by
+	// the sweep or the visitor, until everything is gone.
 	var errs []error
 	step := func(err error) {
 		if err != nil {
@@ -345,10 +362,13 @@ const stateEpochKey = "state:epoch"
 // fresh in-memory backend (a restart) or a flushed Redis starts a new epoch. Blob collection waits
 // a grace period after it, so that it never sweeps while the live bundles are not all known yet.
 func (s *Store) StateEpoch(ctx context.Context) (time.Time, error) {
-	if _, err := s.b.SetNX(ctx, stateEpochKey, []byte(s.now().Format(time.RFC3339Nano)), 0); err != nil {
-		return time.Time{}, err
-	}
+	// It is read first: a Redis without memory refuses every SETNX, also of a key that is there.
 	v, ok, err := s.b.Get(ctx, stateEpochKey)
+	if err == nil && !ok {
+		if _, err = s.b.SetNX(ctx, stateEpochKey, []byte(s.now().Format(time.RFC3339Nano)), 0); err == nil {
+			v, ok, err = s.b.Get(ctx, stateEpochKey)
+		}
+	}
 	if err != nil {
 		return time.Time{}, err
 	}

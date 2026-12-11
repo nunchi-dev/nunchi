@@ -3,7 +3,6 @@ package ingest
 import (
 	"cmp"
 	"context"
-	"errors"
 	"net/http"
 	"slices"
 	"time"
@@ -124,44 +123,6 @@ func (s *Service) admitObservation(ctx context.Context, sid string, size int64) 
 		return s.reserveKept(ctx, network, max(size, observationBytes))
 	}
 	return ok
-}
-
-// reserveKept reports whether a network may keep so many bytes more of probe observations in
-// sessions whose visitors opted in (Rates.KeptPerPrefix).
-func (s *Service) reserveKept(ctx context.Context, network string, size int64) bool {
-	ok, err := s.st.Reserve(ctx, "kept-prefix", network, size, s.cfg.Rates.KeptPerPrefix, s.cfg.RetentionContributed)
-	if err != nil {
-		s.log.Warn("rate limit check failed", "name", "kept-prefix", "err", err)
-		return true
-	}
-	return ok
-}
-
-// keepObserved has the probe observations of a session count among those that its network keeps,
-// for an opt-in, and reports whether there is room for them. Without room nothing changes.
-func (s *Service) keepObserved(ctx context.Context, sid string) (bool, error) {
-	unlock := s.lockSession(sid)
-	defer unlock()
-	if exists, err := s.sessionExists(ctx, sid); err != nil || !exists {
-		return !exists, err // the opt-in finds that it is gone
-	}
-	notes, err := s.st.SessionNotes(ctx, sid)
-	if err != nil {
-		return false, err
-	}
-	network := notes[notePrefix]
-	if network == "" || notes[noteKept] != "" {
-		return true, nil
-	}
-	// The mark first: what is observed from here on counts by itself (admitObservation).
-	if err := s.st.SetSessionNotes(ctx, sid, map[string]string{noteKept: "1"}); err != nil {
-		return false, err
-	}
-	count, size, err := s.st.ObservedSize(ctx, sid)
-	if err == nil && s.reserveKept(ctx, network, max(size, count*observationBytes)) {
-		return true, nil
-	}
-	return false, errors.Join(err, s.st.SetSessionNotes(context.WithoutCancel(ctx), sid, map[string]string{noteKept: ""}))
 }
 
 // Counted returns a handler for a route that another package serves on the API's listeners: its

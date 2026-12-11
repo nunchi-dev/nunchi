@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/redis/go-redis/v9"
@@ -14,6 +15,9 @@ import (
 type RedisBackend struct {
 	c      redis.UniversalClient
 	prefix string
+
+	rewriteMu sync.Mutex
+	rewritten string // what was gone when the append-only file was last written anew (RewriteLog)
 }
 
 var _ Backend = (*RedisBackend)(nil)

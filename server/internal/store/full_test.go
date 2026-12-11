@@ -1,13 +1,18 @@
 package store
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/nunchi-dev/nunchi/server/internal/canonjson"
 )
 
 var errFull = errors.New("OOM command not allowed when used memory > 'maxmemory'.")
@@ -18,6 +23,15 @@ type fullBackend struct {
 	Backend
 	full   bool
 	broken func(key string) bool // keys that cannot be deleted
+	// unmarked has it refuse a deletion's mark.
+	unmarked bool
+}
+
+func (b *fullBackend) Rename(ctx context.Context, from, to string) (bool, error) {
+	if b.unmarked {
+		return false, errStep
+	}
+	return b.Backend.Rename(ctx, from, to)
 }
 
 func (b *fullBackend) refuse() error {
@@ -123,7 +137,7 @@ func fullStore(t *testing.T) (s *Store, b *fullBackend, mem *MemoryBackend, sid,
 func TestDeletionInAFullStore(t *testing.T) {
 	ctx := context.Background()
 	s, _, mem, sid, nonce, conn := fullStore(t)
-	if err := s.DeleteSession(ctx, sid); err != nil {
+	if err := s.deleteWhole(ctx, sid); err != nil {
 		t.Fatal(err)
 	}
 	if left := keysOf(mem, sid, nonce, conn); len(left) != 0 {
@@ -137,7 +151,7 @@ func TestFailedDeletionInAFullStore(t *testing.T) {
 	ctx := context.Background()
 	s, b, mem, sid, nonce, conn := fullStore(t)
 	b.broken = func(key string) bool { return strings.Contains(key, nonce) }
-	if err := s.DeleteSession(ctx, sid); !errors.Is(err, errStep) {
+	if err := s.deleteWhole(ctx, sid); !errors.Is(err, errStep) {
 		t.Fatalf("the deletion answers %v", err)
 	}
 	if marked, err := s.Deleting(ctx, sid); !marked || err != nil {
@@ -151,12 +165,234 @@ func TestFailedDeletionInAFullStore(t *testing.T) {
 		t.Errorf("the next sweep reads %v, %v", due, err)
 	}
 	b.broken = nil
-	if err := s.DeleteSession(ctx, sid); err != nil {
+	if err := s.deleteWhole(ctx, sid); err != nil {
 		t.Error(err)
 	}
 	if left := keysOf(mem, sid, nonce, conn); len(left) != 0 {
 		t.Errorf("left %v", left)
 	}
+}
+
+// One whose mark fails there has not begun: the session stays filed for the end of its retention.
+func TestDeletionThatCannotBeMarked(t *testing.T) {
+	ctx := context.Background()
+	s, b, _, sid, _, _ := fullStore(t)
+	b.unmarked = true
+	if err := s.DeleteSession(ctx, sid); !errors.Is(err, errStep) {
+		t.Fatalf("the deletion answers %v", err)
+	}
+	until, _, err := s.RetainUntil(ctx, sid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, at := range []time.Time{s.now(), until} {
+		filed, err := b.HasMember(ctx, retainBucket(at.Truncate(time.Hour)), sid)
+		if err != nil || filed != at.Equal(until) {
+			t.Errorf("filed for %v: %v, %v", at, filed, err)
+		}
+	}
+	if _, ok, err := s.Session(ctx, sid); !ok || err != nil {
+		t.Errorf("the session is gone, %v", err)
+	}
+}
+
+// What tells when the state began is read in a store without memory, also the first time.
+func TestStateEpochInAFullStore(t *testing.T) {
+	ctx := context.Background()
+	s, b, _, _, _, _ := fullStore(t)
+	if _, err := s.StateEpoch(ctx); !errors.Is(err, errFull) {
+		t.Errorf("a store that has none: %v", err)
+	}
+	b.full = false
+	epoch, err := s.StateEpoch(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.full = true
+	if again, err := s.StateEpoch(ctx); err != nil || !again.Equal(epoch) {
+		t.Errorf("%v, %v; it was %v", again, err, epoch)
+	}
+}
+
+// A payload's claim beside the deletion of its session leaves nothing, whatever step of one the
+// other falls into.
+func TestClaimWhileItsSessionGoes(t *testing.T) {
+	ctx := context.Background()
+	const payload = "0192f4a1-7b3c-7e2d-9a10-5c6d7e8f9a0b"
+	for _, late := range []bool{false, true} { // the server closed the nonce before
+		for _, deletionFirst := range []bool{false, true} {
+			for at := 1; ; at++ {
+				hooked := false
+				var sid, nonce string
+				var plain *Store
+				claim := func(s *Store) {
+					c, err := s.ClaimPayloadFromHolder(ctx, sid, payload, nonce)
+					if err != nil && !errors.Is(err, ErrSessionClosed) || err == nil && c != Claimed && c != NonceUnknown {
+						t.Errorf("step %d: %v, %v", at, c, err)
+					}
+					if c == Claimed { // the payload then finds no session to be stored in
+						if err := plain.ReleasePayload(ctx, sid, payload); err != nil {
+							t.Error(err)
+						}
+					}
+				}
+				s, p, steps, mem := steppedStore(func(n int) error {
+					if n != at {
+						return nil
+					}
+					hooked = true
+					if deletionFirst {
+						claim(plain)
+					} else if err := plain.deleteWhole(ctx, sid); err != nil {
+						t.Errorf("step %d: %v", at, err)
+					}
+					return nil
+				})
+				plain = p
+				sid = NewID("s")
+				startSessions(t, plain, sid)
+				var err error
+				if nonce, err = plain.IssueNonce(ctx, sid); err != nil {
+					t.Fatal(err)
+				}
+				if late {
+					if err := mem.Set(ctx, nonceKey(nonce, ":use"), useRecord(sid, "", plain.now()), time.Hour); err != nil {
+						t.Fatal(err)
+					}
+				}
+				steps.n = 0
+				if deletionFirst {
+					if err := s.deleteWhole(ctx, sid); err != nil {
+						t.Errorf("step %d: %v", at, err)
+					}
+				} else {
+					claim(s)
+				}
+				if !hooked {
+					if at < 5 {
+						t.Errorf("late %v, deletion first %v: %d steps", late, deletionFirst, at)
+					}
+					break
+				}
+				if keys := keysOf(mem, nonce, sid); len(keys) > 0 {
+					t.Errorf("late %v, deletion first %v, step %d: left %v", late, deletionFirst, at, keys)
+				}
+			}
+		}
+	}
+}
+
+// What a record counts among the budgets is what the store keeps of it, whatever is in it.
+func TestRecordsCountWhatTheyTake(t *testing.T) {
+	ctx := context.Background()
+	eachBackend(t, func(t *testing.T, s *Store, _ func(time.Duration)) {
+		startSessions(t, s, "s_1")
+		var admitted int64
+		s.LimitObservations(func(_ context.Context, _ string, n int64) bool { admitted += n; return true })
+		nonce, err := s.IssueNonce(ctx, "s_1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		const text = "<<&>>\u2028\u00e9\u0001\U0001f600"
+		data, err := json.Marshal(map[string]any{"z": strings.Repeat(text, 50), text: 1.50})
+		if err != nil {
+			t.Fatal(err)
+		}
+		conn := Conn{ID: "c_1", Transport: "tcp"}
+		_, cerr := s.AddCapture(ctx, conn.ID, CaptureSYN, "x", nil, json.RawMessage(data))
+		for _, err := range []error{
+			s.OpenConn(ctx, conn), cerr,
+			s.ObserveConn(ctx, conn.ID, Observation{Kind: "tls", Data: data}),
+			s.ObserveSession(ctx, "s_1", Observation{Kind: "stun", Data: data}),
+			s.ObserveNonce(ctx, nonce, Observation{Kind: "dns", Data: data}),
+		} {
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		stored := func(key string) (n int64) {
+			items, err := s.b.List(ctx, key)
+			if err != nil || len(items) == 0 {
+				t.Fatalf("%s: %v", key, err)
+			}
+			for _, item := range items {
+				n += int64(len(item))
+				var v any
+				if err := json.Unmarshal(item, &v); err != nil {
+					t.Error(err)
+				}
+				if bytes.Contains(item, []byte(`\u003c`)) {
+					t.Errorf("%s: the record has escapes for HTML: %.100s", key, item)
+				}
+				line, err := canonjson.Line(v)
+				if err != nil || len(line) > len(item)+1 {
+					t.Errorf("%s: a record of %d bytes, %d in the bundle, %v", key, len(item), len(line), err)
+				}
+			}
+			return n
+		}
+		counted := func(key string) int64 {
+			v, _, err := s.b.Get(ctx, key)
+			if err != nil {
+				t.Fatal(err)
+			}
+			n, _ := strconv.ParseInt(string(v), 10, 64)
+			return n
+		}
+		ofNonce, ofSession := stored(nonceKey(nonce, ":obs")), stored(sessKey("s_1", ":obs"))
+		for what, pair := range map[string][2]int64{
+			"the nonce's":       {counted(nonceKey(nonce, ":obsbytes")), ofNonce},
+			"the session's":     {counted(sessKey("s_1", ":obsbytes")), ofNonce + ofSession},
+			"the admitted ones": {admitted, ofNonce + ofSession},
+			"the connection's":  {counted(connKey("c_1", ":obsbytes")), stored(connKey("c_1", ":obs"))},
+			"the captures":      {counted(connKey("c_1", ":capbytes")), stored(connKey("c_1", ":captures"))},
+		} {
+			if pair[0] != pair[1] {
+				t.Errorf("%s count %d bytes and take %d", what, pair[0], pair[1])
+			}
+		}
+	})
+}
+
+// A connection gives up its captures while no session uses it.
+func TestDropCaptures(t *testing.T) {
+	ctx := context.Background()
+	eachBackend(t, func(t *testing.T, s *Store, _ func(time.Duration)) {
+		startSessions(t, s, "s_1")
+		if err := s.OpenConn(ctx, Conn{ID: "c_1", Transport: "tcp"}); err != nil {
+			t.Fatal(err)
+		}
+		for _, kind := range []string{CaptureSYN, CaptureHTTP2Preface} {
+			if _, err := s.AddCapture(ctx, "c_1", kind, "x", []byte(kind), nil); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := s.RefuseCapture(ctx, "c_1"); err != nil {
+			t.Fatal(err)
+		}
+		check := func(want bool, captures int, dropped int64) {
+			t.Helper()
+			ok, err := s.DropCaptures(ctx, "c_1")
+			rec, _, rerr := s.ConnRecord(ctx, "c_1")
+			if ok != want || err != nil || rerr != nil || len(rec.Captures) != captures || rec.Dropped != dropped {
+				t.Errorf("DropCaptures = %v, %v; the connection has %d and dropped %d, %v", ok, err, len(rec.Captures), rec.Dropped, rerr)
+			}
+		}
+		check(true, 0, 3)
+		check(true, 0, 3)
+		if _, err := s.AddCapture(ctx, "c_1", CaptureSYN, "x", []byte("syn"), nil); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.BindConn(ctx, "c_1", "s_1"); err != nil {
+			t.Fatal(err)
+		}
+		check(false, 1, 3)
+		for sid, want := range map[string]bool{"s_1": true, "s_2": false} {
+			if bound, err := s.ConnBound(ctx, "c_1", sid); bound != want || err != nil {
+				t.Errorf("%s: bound %v, %v", sid, bound, err)
+			}
+		}
+	})
 }
 
 // Redis does the steps of a deletion as the memory backend does.
@@ -234,7 +470,7 @@ func TestRefusedObservationWhileItsSessionGoes(t *testing.T) {
 						if err := observe(plain); !ended(err) {
 							t.Errorf("step %d: %v", at, err)
 						}
-					} else if err := plain.DeleteSession(ctx, sid); err != nil {
+					} else if err := plain.deleteWhole(ctx, sid); err != nil {
 						t.Errorf("step %d: %v", at, err)
 					}
 					return nil
@@ -267,7 +503,7 @@ func TestRefusedObservationWhileItsSessionGoes(t *testing.T) {
 				}
 				steps.n = 0
 				if deletionFirst {
-					if err := s.DeleteSession(ctx, sid); err != nil {
+					if err := s.deleteWhole(ctx, sid); err != nil {
 						t.Errorf("step %d: %v", at, err)
 					}
 				} else if err := observe(s); !ended(err) {
@@ -318,9 +554,17 @@ func TestHasTCPConn(t *testing.T) {
 		}
 		has("s_1", true)
 		has("s_2", false)
-		if err := s.DeleteSession(ctx, "s_1"); err != nil {
+		if err := s.deleteWhole(ctx, "s_1"); err != nil {
 			t.Fatal(err)
 		}
 		has("s_1", false)
 	})
+}
+
+// deleteWhole deletes a session and its mark.
+func (s *Store) deleteWhole(ctx context.Context, sid string) error {
+	if err := s.DeleteSession(ctx, sid); err != nil {
+		return err
+	}
+	return s.FinishDeletion(ctx, sid)
 }
