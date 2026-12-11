@@ -342,6 +342,55 @@ func (p *packets) ReadFrom(b []byte) (int, net.Addr, error) {
 	return copy(b, d.b), net.UDPAddrFromAddrPort(d.from), nil
 }
 
+// endedByClient reports whether a request failed because the client itself closed its connection.
+// http3's does, when the server has told it to send no more requests (GOAWAY), also under a request
+// that it has just begun. A browser sends that one again, on another connection.
+func endedByClient(err error) bool {
+	e, ok := errors.AsType[*http3.Error](err)
+	return ok && !e.Remote && e.ErrorCode == http3.ErrCodeNoError
+}
+
+// The answer that ends a connection arrives, whole, and so does one whose handler has returned just
+// when the server ends.
+func TestTheLastAnswerArrives(t *testing.T) {
+	body := strings.Repeat("x", 100<<10)
+	get := func(c *http.Client, url string) {
+		t.Helper()
+		resp, err := c.Get(url)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer resp.Body.Close()
+		if b, err := io.ReadAll(resp.Body); err != nil || string(b) != body {
+			t.Errorf("%d bytes of %d came, %v", len(b), len(body), err)
+		}
+	}
+	t.Run("of a connection", func(t *testing.T) {
+		r := run(t, Config{}, func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Connection", "close")
+			io.WriteString(w, body)
+		})
+		for range 100 {
+			get(r.client(t), "https://"+r.addr+"/")
+		}
+	})
+	t.Run("of a server", func(t *testing.T) {
+		for range 20 {
+			returned := make(chan struct{})
+			r := run(t, Config{}, func(w http.ResponseWriter, _ *http.Request) {
+				defer close(returned)
+				io.WriteString(w, body)
+			})
+			go func() { <-returned; _ = r.stop() }()
+			get(r.client(t), "https://"+r.addr+"/")
+			if err := r.stop(); err != nil {
+				t.Error(err)
+			}
+		}
+	})
+}
+
 // A handler ends the connection of its request with the header that does so over HTTP/1.1 and
 // HTTP/2. The answer has no such header, the requests under way are answered, and the client's
 // next one makes a connection of its own.
@@ -365,6 +414,9 @@ func TestAnswerThatEndsItsConnection(t *testing.T) {
 	get := func(path string) string {
 		t.Helper()
 		resp, err := c.Get("https://" + r.addr + path)
+		if endedByClient(err) {
+			resp, err = c.Get("https://" + r.addr + path)
+		}
 		if err != nil {
 			t.Fatal(err)
 		}

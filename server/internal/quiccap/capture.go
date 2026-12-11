@@ -49,6 +49,9 @@ const (
 	readHeaderTimeout = 10 * time.Second
 	// shutdownGrace is how long Serve waits for the requests under way when it ends.
 	shutdownGrace = 5 * time.Second
+	// lastAnswer is how long the last answer on a connection may be on its way once its handler has
+	// returned: what has not arrived when the connection is closed never does.
+	lastAnswer = time.Second
 )
 
 // DefaultMaxPerNetwork is how many handshake datagrams (long-header packets) of one client

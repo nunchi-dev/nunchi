@@ -24,7 +24,8 @@ type connection struct {
 	idle, retireIn time.Duration
 
 	mu     sync.Mutex
-	active int // requests under way
+	active int       // requests under way
+	ended  time.Time // when the last one did
 	timer  *time.Timer
 
 	retireOnce sync.Once
@@ -78,6 +79,7 @@ func (c *connection) end() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.active--; c.active == 0 {
+		c.ended = time.Now()
 		c.timer.Reset(c.idle)
 	}
 }
@@ -91,9 +93,19 @@ func (c *connection) closeIdle() {
 	}
 }
 
+// closeSoon closes the connection once it has had no request under way for lastAnswer.
+func (c *connection) closeSoon() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.idle = lastAnswer
+	if c.active == 0 {
+		c.timer.Reset(max(0, lastAnswer-time.Since(c.ended)))
+	}
+}
+
 // retire ends the connection once the requests under way are answered: its client sends the
-// others on another one. A client that keeps it open loses it when it is idle, or when no request
-// can be under way any more.
+// others on another one. It is the client that closes it then, when it has the answers. One that
+// keeps it open loses it when it is idle, or when no request can be under way any more.
 func (c *connection) retire() {
 	c.retireOnce.Do(func() {
 		go func() {
@@ -104,7 +116,7 @@ func (c *connection) retire() {
 	})
 }
 
-// endConnections closes the connections that have no request under way, and retires the others.
+// endConnections retires the connections, and closes those that have no request under way soon.
 func (s *Server) endConnections() {
 	s.mu.Lock()
 	s.ending = true
@@ -114,8 +126,8 @@ func (s *Server) endConnections() {
 	}
 	s.mu.Unlock()
 	for _, c := range open {
-		c.closeIdle()
 		c.retire()
+		c.closeSoon()
 	}
 }
 

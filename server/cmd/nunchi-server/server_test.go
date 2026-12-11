@@ -193,7 +193,20 @@ func (b *browser) call(client *http.Client, method, path string, body []byte, hd
 	return a
 }
 
-func (b *browser) try(client *http.Client, method, path string, body []byte, hdr ...string) (answer, error) {
+// try sends a request. http3's client closes its connection once the server has told it to send no
+// more requests (GOAWAY), also under one that it has just begun: that is sent again on another
+// connection, as browsers do. When the server closes it, that counts as a failure.
+func (b *browser) try(client *http.Client, method, path string, body []byte, hdr ...string) (a answer, err error) {
+	for range 5 {
+		a, err = b.once(client, method, path, body, hdr...)
+		if ended, ok := errors.AsType[*http3.Error](err); !ok || ended.Remote || ended.ErrorCode != http3.ErrCodeNoError {
+			break
+		}
+	}
+	return a, err
+}
+
+func (b *browser) once(client *http.Client, method, path string, body []byte, hdr ...string) (answer, error) {
 	req, err := http.NewRequest(method, b.url(client, path), bytes.NewReader(body))
 	if err != nil {
 		return answer{}, err
