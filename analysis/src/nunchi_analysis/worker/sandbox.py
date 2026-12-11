@@ -3,8 +3,8 @@
 A bundle that takes too long, or too much memory, costs its own process and nothing else. The
 child reads the tar of one bundle after another, writes the documents into files and answers
 over a pipe. It is warm: the package is imported before the first bundle arrives. The parent
-kills it when a bundle passes its time, and starts another after a failure, or after
-``BUNDLES_PER_CHILD`` bundles.
+kills it when a bundle takes too much time or memory, or after ``BUNDLES_PER_CHILD`` bundles, and
+starts another.
 
 The memory limit is ``RLIMIT_AS``, where the system has one that counts (Linux). Elsewhere only
 the time is limited.
@@ -133,7 +133,7 @@ class Sandbox:
         if answer.get("early"):
             raise Early
         failure = answer.get("failed")
-        if failure is not None or self._bundles >= BUNDLES_PER_CHILD:
+        if failure == "memory" or self._bundles >= BUNDLES_PER_CHILD:
             self.close()
         if failure is not None:
             raise Failed(failure, transient=failure in ("memory", "error OSError"))

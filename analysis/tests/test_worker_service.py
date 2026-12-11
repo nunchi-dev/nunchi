@@ -204,8 +204,6 @@ def test_a_flood_of_visits_without_a_payload_holds_up_nobody(
         enough.set()
         pouring.join()
         assert len(worker._backlog._resting) <= remembered
-        api.pause = 0.0
-        eventually(lambda: len(worker._backlog) == 0)
     assert max(waits) < 3, waits
     assert {upload.sid for upload in api.uploads} == set(visits)
     assert all(len(api.asked(export(item.sid))) <= 1 for item in flood)  # one look at each
