@@ -1,10 +1,19 @@
 #!/bin/sh
-# Reads the bundle of the last visit from the server's admin listener, as the analysis worker does
+# Reads the bundles of the last visits from the server's admin listener, as the analysis worker does
 # (it runs in the server's network namespace), prints what the probes recorded and exits 0 when
-# every probe is in it. Argument: a session id (default: that of the last visit).
+# every probe is in each. Arguments: session ids (default: those of the last visits).
 set -eu
 
-sid="${1:-$(cat /lab/server/sid.txt)}"
+if [ $# -eq 0 ]; then
+  # shellcheck disable=SC2046 # one id a line
+  set -- $(cat /lab/server/sid.txt)
+fi
+if [ $# -gt 1 ]; then
+  failed=0
+  for sid in "$@"; do sh "$0" "$sid" || failed=1; done
+  exit "$failed"
+fi
+sid="$1"
 dir="$(mktemp -d)"
 cd "$dir"
 wget -qO bundle.tar "http://127.0.0.1:9443/admin/v1/bundles/$sid"

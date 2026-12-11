@@ -19,12 +19,16 @@ async function sha256(text) {
   return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, '0')).join('');
 }
 
+/** What the last answer of each path said of HTTP/3. */
+const altSvc = {};
+
 async function call(method, path, body) {
   const response = await fetch(path, {
     method,
     headers: { 'content-type': 'application/json' },
     ...(body ? { body: JSON.stringify(body) } : {}),
   });
+  altSvc[path] = response.headers.get('alt-svc');
   if (!response.ok)
     throw new Error(`${method} ${path}: ${response.status} ${await response.text()}`);
   return response.json();
@@ -126,14 +130,8 @@ async function style(path) {
   return result;
 }
 
-/** The first page of the visit: it starts the session, and no more. */
-async function arrive() {
-  const { sid } = await call('POST', '/session');
-  const { headers } = await fetch('/healthz');
-  return { sid, protocol: protocolOf('/session'), altSvc: headers.get('alt-svc') };
-}
-
 async function visit() {
+  altSvc['/'] = (await fetch('/')).headers.get('alt-svc');
   const session = await call('POST', '/session');
   const env = environment();
   const envDigest = await sha256(canonical(env));
@@ -184,6 +182,7 @@ async function visit() {
     protocols: Object.fromEntries(
       ['/session', '/plan', '/collect', '/v1/report'].map((path) => [path, protocolOf(path)]),
     ),
+    altSvc,
     plan: {
       mode: plan.mode,
       mediaIce: plan.collect.includes('media.ice'),
@@ -202,7 +201,7 @@ async function visit() {
   };
 }
 
-window.visit = location.search === '?arrive' ? arrive() : visit();
+window.visit = visit();
 window.visit.then(
   (result) => {
     document.getElementById('result').textContent = JSON.stringify(result, null, 2);

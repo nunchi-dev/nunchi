@@ -48,26 +48,41 @@ yet. It will join the network namespace of the service `server` and read the bun
 - **One machine, one visitor.** On Docker Desktop, and on Linux for connections to loopback, the
   server sees the address, the TCP SYN and the path of Docker's own proxy instead of the visitor's.
   All visitors are then one network to it, and share that network's limits. For anything public,
-  run the server where it sees its clients' packets: `network_mode: host` on Linux, or published
-  ports that Docker forwards with iptables.
+  run it on Linux and publish the ports (`NUNCHI_BIND`): Docker forwards the packets of other
+  machines to the server as they are. It does so over IPv6 only into a network that has IPv6
+  (`enable_ipv6`); without one, all IPv6 visitors are one network too, so leave the host's `AAAA`
+  record out. Do not give the server the host's network (`network_mode: host`): it would not find
+  Redis there, and its admin listener, which asks for no password, would be open to every process
+  of the host.
 - **No proxy in front.** The server ends TLS itself, since it records TCP, TLS, HTTP/2 and QUIC
   fingerprints. Behind a proxy that ends TLS, every visitor has the proxy's.
-- **A certificate.** The generated one is for trying things out. Browsers use HTTP/3 only with one
-  that they trust; `-tls-cert` and `-tls-key` take it.
+- **A certificate.** The generated one is for trying things out. Browsers use HTTP/3, and load the
+  resolver probe, only with one that they trust. `NUNCHI_TLS_CERT` and `NUNCHI_TLS_KEY` name its
+  files inside the container, which an override file has to mount; the user 65532 must be able to
+  read them.
 - **Privileges.** The container runs as a user without privileges, on a read-only file system, with
   the one capability that TCP SYN capture takes (`NET_RAW`).
 - **Settings.** These variables change the service without a copy of the file:
 
-  | Variable              | Purpose                                                       | Default                         |
-  | --------------------- | ------------------------------------------------------------- | ------------------------------- |
-  | `NUNCHI_ORIGIN`       | Origin that the page is reached at                            | `https://localhost:8443`        |
-  | `NUNCHI_STUN_PUBLIC`  | Addresses at which browsers reach the two STUN ports          | `127.0.0.1:3478,127.0.0.1:3479` |
-  | `NUNCHI_PROBE_SECRET` | Secret of the probes' credentials, at least 32 characters     | drawn at each start             |
-  | `NUNCHI_DNS_LISTEN`   | Address of the DNS server inside the container, such as `:53` | empty: no resolver probe        |
-  | `NUNCHI_DNS_ZONE`     | Zone that is delegated to it                                  | empty                           |
-  | `NUNCHI_DNS_A`        | Address at which browsers reach the server                    | empty                           |
+  | Variable                            | Purpose                                                       | Default                         |
+  | ----------------------------------- | ------------------------------------------------------------- | ------------------------------- |
+  | `NUNCHI_ORIGIN`                     | Origin that the page is reached at, without a final slash     | `https://localhost:8443`        |
+  | `NUNCHI_BIND`                       | Address of this machine that the ports are published on       | `127.0.0.1`                     |
+  | `NUNCHI_PORT`                       | Port that the server is published on (TCP and UDP)            | `8443`                          |
+  | `NUNCHI_TLS_CERT`, `NUNCHI_TLS_KEY` | Certificate and key, as files inside the container            | empty: one is made              |
+  | `NUNCHI_REDIS_MEMORY`               | Memory that Redis may take                                    | `1gb`                           |
+  | `NUNCHI_STUN_PUBLIC`                | Addresses at which browsers reach the two STUN ports          | `127.0.0.1:3478,127.0.0.1:3479` |
+  | `NUNCHI_PROBE_SECRET`               | Secret of the probes' credentials, at least 32 characters     | drawn at each start             |
+  | `NUNCHI_DNS_LISTEN`                 | Address of the DNS server inside the container, such as `:53` | empty: no resolver probe        |
+  | `NUNCHI_DNS_ZONE`                   | Zone that is delegated to it                                  | empty                           |
+  | `NUNCHI_DNS_A`                      | Address at which browsers reach the server                    | empty                           |
 
   `nunchi-server -h` lists every flag.
+- **Redis's memory.** A visit with every probe takes about 100 KB of it for an hour, and one that its
+  visitor contributes for 30 days. Give it what the busiest hour and the contributions of a month
+  take together, and as much again. Each network (an IPv4 /24, an IPv6 /48) can contribute 128 MiB
+  of what the probes recorded, so a public server needs room for several that do. When Redis is full,
+  new visits fail until older ones end or are deleted, which goes on working.
 
 ## The probes
 
@@ -84,12 +99,35 @@ their flags and limits). Compose turns on three of them:
 It shows which DNS resolver a visitor uses. It needs what one machine does not have, so it is off:
 
 - a zone, such as `probe.example.net`, whose parent delegates it to the server (an `NS` record that
-  points to a name with the server's address), and port 53 (UDP and TCP) open to the internet;
-- a certificate for `*.r.<zone>`, besides the page's own host, in `-tls-cert`;
-- the TLS listener at port 443, or `-dns-fetch-port` with the port that browsers reach it at.
+  points to a name with the server's address), and port 53 (UDP and TCP) open to the internet. Keep
+  the page's own host out of it;
+- a certificate that browsers trust for `*.r.<zone>`, besides the page's own host.
 
-Set `NUNCHI_DNS_LISTEN`, `NUNCHI_DNS_ZONE` and `NUNCHI_DNS_A` then, and publish the port in an
-override file. The demo is built with the zone, which its content security policy names.
+Publish the DNS port and mount the certificate in an override file, for example `public.yml`:
+
+```yaml
+services:
+  server:
+    ports:
+      - "203.0.113.5:53:53/tcp"
+      - "203.0.113.5:53:53/udp"
+    volumes:
+      - /etc/nunchi/tls:/etc/nunchi/tls:ro
+```
+
+Then start the server with it. `--build` is needed whenever the zone or the port changes: the page's
+content security policy names both, as `NUNCHI_DEMO_PROBE_ZONE=<zone>:<port>`.
+
+```sh
+export NUNCHI_ORIGIN=https://demo.example.net NUNCHI_BIND=203.0.113.5 NUNCHI_PORT=443
+export NUNCHI_TLS_CERT=/etc/nunchi/tls/cert.pem NUNCHI_TLS_KEY=/etc/nunchi/tls/key.pem
+export NUNCHI_STUN_PUBLIC=203.0.113.5:3478,203.0.113.5:3479
+export NUNCHI_DNS_LISTEN=:53 NUNCHI_DNS_ZONE=probe.example.net NUNCHI_DNS_A=203.0.113.5
+docker compose -f deploy/docker-compose.yml -f public.yml up -d --build --wait
+```
+
+With a port other than 443, such as `NUNCHI_PORT=8443` and the origin `https://demo.example.net:8443`,
+it works the same way: the probe's URLs name the port.
 
 ## The probe lab
 

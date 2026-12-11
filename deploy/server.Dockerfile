@@ -10,8 +10,8 @@ COPY package.json pnpm-lock.yaml pnpm-workspace.yaml tsconfig.base.json ./
 RUN npm install --global "$(node -p "require('./package.json').packageManager")"
 COPY packages ./packages
 RUN pnpm install --frozen-lockfile --filter "@nunchi/demo..."
-# Absolute URLs of share links, and the zone of the resolver probe, which the page's content
-# security policy names (packages/demo/README.md).
+# Absolute URLs of share links, and the zone of the resolver probe, with its port unless that is 443
+# (probe.example.net:8443), which the page's content security policy names (packages/demo/README.md).
 ARG NUNCHI_DEMO_PUBLIC_ORIGIN=
 ARG NUNCHI_DEMO_PROBE_ZONE=
 ENV NUNCHI_DEMO_API_BASE=/ \

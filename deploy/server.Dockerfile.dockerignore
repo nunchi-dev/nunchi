@@ -1,6 +1,10 @@
-# The Go module, the TypeScript packages and what installs and builds them.
+# The Go module, the TypeScript packages and what installs and builds them. Of server/ no more than
+# its code: a server that ran there leaves evidence of visits, which a build cache would keep.
 *
-!server/
+!server/go.mod
+!server/go.sum
+!server/cmd/
+!server/internal/
 !packages/
 !package.json
 !pnpm-lock.yaml
@@ -8,9 +12,11 @@
 !tsconfig.base.json
 # The page of the probe lab.
 !deploy/probes/lab-site/
-server/bin/
 **/node_modules/
 **/dist/
 **/.turbo/
+**/nunchi-data/
+**/*.pem
+**/*.key
 **/.env
 **/.env.*

@@ -12,11 +12,15 @@ services:
       context: ..
       dockerfile: deploy/server.Dockerfile
       args:
-        NUNCHI_DEMO_PROBE_ZONE: ${NUNCHI_DNS_ZONE:-}
+        # With the port, which the page's content security policy has to name.
+        NUNCHI_DEMO_PROBE_ZONE: ${NUNCHI_DNS_ZONE:+${NUNCHI_DNS_ZONE}:${NUNCHI_PORT:-8443}}
     image: nunchi-server:local
     command:
       - -listen=:8443
+      # Without a certificate the server makes one for these names.
       - -tls-hosts=localhost,127.0.0.1,::1
+      - -tls-cert=${NUNCHI_TLS_CERT:-}
+      - -tls-key=${NUNCHI_TLS_KEY:-}
       - -data=/var/lib/nunchi
       - -redis=redis://redis:6379/0
       # The admin listener never leaves this network namespace: it has no password.
@@ -28,18 +32,20 @@ services:
       # at. The resolver probe is off without a zone (deploy/README.md, "The resolver probe").
       - -css-catalog=/usr/share/nunchi/css/nunchi-css.v1.json
       - -h3-listen=:8443
+      - -h3-public-port=${NUNCHI_PORT:-8443}
       - -stun-listen=:3478,:3479
       - -stun-public=${NUNCHI_STUN_PUBLIC:-127.0.0.1:3478,127.0.0.1:3479}
       - -dns-listen=${NUNCHI_DNS_LISTEN:-}
       - -dns-zone=${NUNCHI_DNS_ZONE:-}
       - -dns-a=${NUNCHI_DNS_A:-}
+      - -dns-fetch-port=${NUNCHI_PORT:-8443}
     environment:
       # Optional: without it the server draws one at start, which is enough for one server.
       NUNCHI_PROBE_SECRET: ${NUNCHI_PROBE_SECRET:-}
     ports:
-      - "127.0.0.1:8443:8443/tcp"
-      - "127.0.0.1:8443:8443/udp"
-      - "127.0.0.1:3478-3479:3478-3479/udp"
+      - "${NUNCHI_BIND:-127.0.0.1}:${NUNCHI_PORT:-8443}:8443/tcp"
+      - "${NUNCHI_BIND:-127.0.0.1}:${NUNCHI_PORT:-8443}:8443/udp"
+      - "${NUNCHI_BIND:-127.0.0.1}:3478-3479:3478-3479/udp"
     volumes:
       - server-data:/var/lib/nunchi
     depends_on:
@@ -59,12 +65,27 @@ services:
       start_period: 10s
       start_interval: 1s
 
-  # What the server remembers of its sessions. It is reached by the server alone, and keeps a
-  # snapshot of at most a minute ago: without it, a visitor who opted in could not opt out any
-  # more, and an append-only file would keep what was deleted.
+  # What the server remembers of its sessions, and what its probes recorded. It is reached by the
+  # server alone. It notes every change in a file within a second: without that, a visitor who opted
+  # in could not opt out any more after a crash, and with an older snapshot, what visitors deleted
+  # would come back. The file is written anew, without what was deleted, whenever it has doubled.
+  # The memory is what README.md ("Settings") says of NUNCHI_REDIS_MEMORY.
   redis:
     image: redis:7.4-alpine
-    command: redis-server --save "60 1" --appendonly no --maxmemory 1gb --maxmemory-policy noeviction
+    command:
+      - redis-server
+      - --save
+      - ""
+      - --appendonly
+      - "yes"
+      - --appendfsync
+      - everysec
+      - --auto-aof-rewrite-min-size
+      - 1mb
+      - --maxmemory
+      - ${NUNCHI_REDIS_MEMORY:-1gb}
+      - --maxmemory-policy
+      - noeviction
     volumes:
       - redis-data:/data
     restart: unless-stopped

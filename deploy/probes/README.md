@@ -74,7 +74,7 @@ browser that visits it as a visitor does:
 | `server-redis` | 10.77.0.14              | Its sessions                                                                  |
 | `server-certs` |                         | Makes its certificate, once                                                   |
 | `visitor`      | 10.78.1.21              | Headless Chromium behind `nat-eim`: visits it and checks the report           |
-| `check-bundle` |                         | Reads the visit's bundle from the admin listener, prints it and checks it     |
+| `check-bundle` |                         | Reads the visits' bundles from the admin listener, prints and checks them     |
 
 ```sh
 docker compose -f deploy/probes/compose.yaml --profile server build
@@ -83,14 +83,15 @@ docker compose -f deploy/probes/compose.yaml --profile server run --rm check-bun
 docker compose -f deploy/probes/compose.yaml --profile server down -v
 ```
 
-The visit is two pages. The first comes over TCP and TLS and is offered HTTP/3 (`Alt-Svc`), the
-second comes over HTTP/3. It asks for a plan, resolves and loads the resolver probe, gathers ICE
-candidates with the plan's credentials, loads the CSS probe stylesheet, sends a payload and reads
-the report. `lab-site/` holds its page, which the server serves with `-site`; `visitor/visit.mjs`
-drives the browser.
+There are two visits. The first comes over TCP and TLS, is offered HTTP/3 (`Alt-Svc`) and goes on
+over it. The second follows without the cookies of the first: the browser starts it over HTTP/3, and
+the server has it come back to TCP. A visit asks for a plan, resolves and loads the resolver probe,
+gathers ICE candidates with the plan's credentials, loads the CSS probe stylesheet, sends a payload
+and reads the report. `lab-site/` holds its page, which the server serves with `-site`;
+`visitor/visit.mjs` drives the browser.
 
 `check-bundle` runs in the network namespace of `server`, as the analysis worker does, and exits
-non-zero unless the sealed bundle holds
+non-zero unless the sealed bundle of each visit holds
 
 - the resolver's queries and the page's fetch (`network/dns.jsonl`);
 - STUN requests at three addresses, with the credentials of the page (`network/stun.jsonl`);
