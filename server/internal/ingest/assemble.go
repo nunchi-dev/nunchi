@@ -4,6 +4,9 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -272,12 +275,37 @@ func (s *Service) announce(ctx context.Context, sid, digest string, res *assembl
 	if res.analysed {
 		err = s.st.ClearPending(ctx, sid)
 	} else {
-		err = s.st.MarkPending(ctx, store.PendingAnalysis{SID: sid, Manifest: digest, Inputs: res.inputs})
+		err = s.st.MarkPending(ctx, store.PendingAnalysis{SID: sid, Manifest: digest, Inputs: res.inputs, Network: s.networkTag(ctx, sid)})
 	}
 	if err != nil {
 		s.log.Error("update the pending analysis list", "sid", sid, "err", err)
 	}
 	s.changes.broadcast()
+}
+
+// networkTag is what the pending list calls the network that started a session (notePrefix): the
+// same 16 hex digits for every session of the network, and "" for a session without one. The
+// worker takes the tags in turn, so that a network which opens many sessions holds up its own and
+// not the visitors of the others.
+//
+// The tag is a keyed digest of the prefix, and the key is drawn with the Service and kept
+// nowhere. So a tag says nothing of the network to whoever reads the list or the store, and
+// another process, or this one after a restart, gives the network another: its sessions that are
+// listed by both then take two turns for a while, which costs the others little. The tag goes
+// into no bundle, document or log.
+func (s *Service) networkTag(ctx context.Context, sid string) string {
+	notes, err := s.st.SessionNotes(ctx, sid)
+	if err != nil {
+		s.log.Warn("read the network of a session for the pending list", "sid", sid, "err", err)
+		return ""
+	}
+	prefix := notes[notePrefix]
+	if prefix == "" {
+		return ""
+	}
+	m := hmac.New(sha256.New, s.tagKey[:])
+	m.Write([]byte(prefix))
+	return hex.EncodeToString(m.Sum(nil)[:8])
 }
 
 // writeIndex records the latest manifest digest of a session in dir, atomically.

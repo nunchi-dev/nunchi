@@ -63,11 +63,16 @@ with the same `--state-dir` does not start.
   the values of the payload that comes seconds later, and the page would take it for its own. So the
   worker looks at it and leaves it alone for 15 minutes; new evidence ends that at once.
 - **The order.** New evidence of a session that the worker has seen before goes first, then new
-  sessions, then those that were left alone and whose time is over; among each other, the one sealed
+  sessions, then those that were left alone and whose time is over. Among each other, the networks
+  take turns: the pending list tags each session with the network that started it, the network
+  whose last turn in the lane is longest ago goes first, and of one network the session sealed
   last. A visitor waits 15 seconds at most, so in an overload the visits that nobody waits for any
-  more are late instead of all of them, and a flood of visits that never send a payload holds up
-  none that does. Contributed sessions that [the index](#the-dataset-index) does not know are
-  measured when no visitor waits, and one for every eight visits when there is no end to those.
+  more are late instead of all of them, a flood of visits that never send a payload holds up none
+  that does, and a network that opens all the sessions it may holds up its own. The worker keeps a
+  tag in memory only: no document and no log has it. With a server that sends no tags, the session
+  sealed last goes first, whatever its network. Contributed sessions that
+  [the index](#the-dataset-index) does not know are measured when no visitor waits, and one for
+  every eight visits when there is no end to those.
 - **Two lanes.** The fast lane (`--jobs`) gives a bundle up after 6 seconds or 8 MiB and hands it to
   the slow lane, which takes one at a time, for up to `--timeout` and `--max-bundle-mib`. A session
   that was slow once stays there, whatever it adds.
@@ -238,11 +243,15 @@ days is measured that they lack, such as one from just before midnight, that tak
 - It does not check the signature of a bundle (see above).
 - It cannot tell a visitor from somebody who sends a flood: they share the `--jobs`, and ordinary
   payloads suffice. One takes a job about 0.2 seconds, and one network may open 600 sessions a minute,
-  which is all that two jobs can do. From there on, the session sealed last goes first, so some of the
-  other visitors, a tenth to a third of them in experiments, get no analysis while their page waits
-  for it. They get it later, and nothing is lost. More `--jobs` help, if there are processors for
-  them: with four, hardly anyone was passed over. The server's limit of 1 GiB an hour for a network
-  ends such a flood after some minutes.
+  which is all that two jobs can do. The networks take turns ([the order](#how-it-works)), so such a
+  network holds up its own sessions, and the visitors who share its /24 or /48 with them. A flood
+  from many networks has a turn for each of them: the more there are, the more of the other
+  visitors get no analysis while their page waits for it. They get it later, and nothing is lost.
+  More `--jobs` help, if there are processors for them. The server's limit of 1 GiB an hour for a
+  network ends the flood of one after some minutes.
+- The turns are as good as the tags. A server that starts again gives every network a new tag, and
+  so do two server processes on one backend: the sessions of a network that both list take two
+  turns until the older ones are analysed.
 - Statistics of earlier windows, which the server goes on keeping, still count a session that left
   after they were computed. They hold aggregates of at least ten browsers only, and the sessions they
   were computed from are gone, so they cannot be computed again.

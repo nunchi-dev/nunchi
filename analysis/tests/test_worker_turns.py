@@ -1,0 +1,406 @@
+"""The networks take turns (issue #82): whoever opens many sessions from one network holds up its
+own, and not the visitors of the others."""
+
+from __future__ import annotations
+
+import logging
+import threading
+from pathlib import Path
+from random import Random
+from typing import Any
+
+import pytest
+from worker_support import (
+    CaptureServer,
+    FakeAdmin,
+    Visitor,
+    build_server,
+    bundle,
+    eventually,
+    working,
+)
+
+from nunchi_analysis.worker import backlog as backlog_module
+from nunchi_analysis.worker import client as client_module
+from nunchi_analysis.worker.backlog import Backlog, Lane
+from nunchi_analysis.worker.client import AdminClient, Pending, Server, Unavailable
+
+FLOOD = "5f0e1d2c3b4a5968"
+"""The tag of the network that floods, as the capture server gives it: 16 hex digits."""
+
+
+def tag(number: int) -> str:
+    return f"{number:016x}"
+
+
+def listed(sid: str, network: str = "", inputs: str = "i1", second: float = 0.0) -> Pending:
+    """An item as the pending list has it, sealed so many seconds after nine."""
+    item = {
+        "sid": sid,
+        "manifest": "m",
+        "inputs": inputs,
+        "sealedAt": f"2026-12-10T09:{int(second // 60):02}:{second % 60:06.3f}Z",
+    }
+    if network:
+        item["network"] = network
+    return client_module._pending(item)
+
+
+def taken(backlog: Backlog, count: int = 1000) -> list[str]:
+    """The sessions in the order in which the fast lane gives them, each analysed at once."""
+    order = []
+    while len(order) < count and (item := backlog.take(Lane.FAST, 0)) is not None:
+        order.append(item.sid)
+        backlog.done(item, item.inputs)
+    return order
+
+
+# ── What the issue is about ─────────────────────────────────────────────────────────────────────
+
+
+def visits(random: Random) -> list[tuple[float, str, str, str]]:
+    """A minute of visits: when each bundle is sealed, its session, the tag of its network and its
+    inputs. Every visit seals an early bundle, and one with its payload a second later. One network
+    opens the 600 sessions that ``POST /session`` allows it; one visitor a second comes from
+    another network each, and every fifth of them from the same office."""
+    sealed = []
+    for number in range(600):
+        at = 0.1 * number + random.uniform(0.0, 0.1)
+        sealed += [(at + wait, f"s_flood{number:04}", FLOOD, what) for wait, what in PARTS]
+    for number in range(60):
+        at = number + random.uniform(0.0, 1.0)
+        network = tag(1000) if number % 5 == 0 else tag(number)
+        sealed += [(at + wait, f"s_visit{number:04}", network, what) for wait, what in PARTS]
+    return sorted(sealed)
+
+
+PARTS = ((0.0, "early"), (1.0, "payload"))
+LOOK, ANALYSIS, JOBS = 0.005, 0.2, 2
+"""The seconds that a job takes to look at an early bundle and to analyse a payload, and the
+default ``--jobs``."""
+
+
+def at_work(
+    monkeypatch: pytest.MonkeyPatch, sealed: list[tuple[float, str, str, str]]
+) -> dict[str, float]:
+    """Lets the jobs work on what is sealed, on a clock of its own. Returns how long each session's
+    payload waited for its analysis, from its seal to the upload."""
+    now = [0.0]
+    monkeypatch.setattr(backlog_module.time, "monotonic", lambda: 1000.0 + now[0])
+    backlog = Backlog()
+    arrived = {sid: at for at, sid, _, what in sealed if what == "payload"}
+    waited: dict[str, float] = {}
+    free = [0.0] * JOBS
+    busy: list[tuple[Pending, bool] | None] = [None] * JOBS
+    coming = list(reversed(sealed))
+    while len(waited) < len(arrived):
+        assert now[0] < 600, "the worker lost a session"
+        while coming and coming[-1][0] <= now[0]:
+            at, sid, network, what = coming.pop()
+            backlog.offer(listed(sid, network, what, at))
+        for job in range(JOBS):
+            if free[job] > now[0]:
+                continue
+            if (ended := busy[job]) is not None:
+                item, early = ended
+                if early:
+                    backlog.wait_for_payload(item, 900.0)
+                else:
+                    backlog.done(item, item.inputs)
+                    waited[item.sid] = now[0] - arrived[item.sid]
+                busy[job] = None
+            item = backlog.take(Lane.FAST, 0)
+            if item is not None:
+                early = item.inputs == "early"
+                busy[job], free[job] = (item, early), now[0] + (LOOK if early else ANALYSIS)
+        now[0] = round(now[0] + 0.005, 3)
+    return waited
+
+
+def test_a_flood_of_one_network_leaves_the_others_their_15_seconds(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A page waits 15 seconds for its analysis. One network that opens all the sessions it may,
+    each with an ordinary payload, takes all that two jobs do: the visitors of the other networks
+    get theirs all the same, and its own sessions get theirs later."""
+    waited = at_work(monkeypatch, visits(Random(82)))
+    others = {sid: time for sid, time in waited.items() if sid.startswith("s_visit")}
+    late = sorted(sid for sid, time in others.items() if time > 15.0)
+    assert len(waited) == 660 and len(others) == 60  # nothing is lost
+    assert not late, f"{len(late)} of 60 visitors of other networks waited more than 15 seconds"
+    assert max(others.values()) < 2.0
+
+
+def test_a_flood_is_no_worse_for_the_others_than_no_flood(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Without the flood, a visitor waits for the analysis itself and little more."""
+    quiet = [visit for visit in visits(Random(82)) if visit[2] != FLOOD]
+    calm = at_work(monkeypatch, quiet)
+    flooded = at_work(monkeypatch, visits(Random(82)))
+    assert max(calm.values()) < 0.5
+    assert max(flooded[sid] - calm[sid] for sid in calm) < 0.5
+
+
+def test_the_worker_takes_a_session_from_each_network_in_turn(
+    api: FakeAdmin,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """From the pending list to the uploads: three visitors who came before the flood are not the
+    last to get their analysis, as the sessions sealed first were."""
+    caplog.set_level(logging.DEBUG)
+    for number in range(3):
+        api.seal(bundle(f"s_visit{number:05}"), network=tag(number + 1))
+    for number in range(30):
+        api.seal(bundle(f"s_flood{number:05}"), network=FLOOD)
+    take, all_there = Backlog.take, threading.Event()
+
+    def once_all_are_there(backlog: Backlog, lane: Lane, wait: float) -> Pending | None:
+        if len(backlog) == 33:
+            all_there.set()
+        return take(backlog, lane, wait) if all_there.wait(0.05) else None
+
+    monkeypatch.setattr(Backlog, "take", once_all_are_there)
+    with working(api.url, tmp_path):
+        eventually(lambda: len(api.uploads) >= 6)
+    first = [upload.sid for upload in api.uploads[:6]]
+    assert first == [
+        "s_flood00029",  # the session sealed last, as ever
+        "s_visit00002",
+        "s_visit00001",
+        "s_visit00000",
+        "s_flood00028",
+        "s_flood00027",
+    ]
+    assert FLOOD not in caplog.text and tag(1) not in caplog.text  # a tag is in no log
+
+
+# ── The order ───────────────────────────────────────────────────────────────────────────────────
+
+
+def test_networks_take_turns() -> None:
+    """The network whose last turn is longest ago goes first, and one that had none before those
+    that had; of one network, the session sealed last."""
+    backlog = Backlog()
+    for second, sid, network in (
+        (1, "s_b1", "b"),
+        (2, "s_a2", "a"),
+        (3, "s_a3", "a"),
+        (4, "s_c4", "c"),
+        (5, "s_a5", "a"),
+    ):
+        backlog.offer(listed(sid, network, second=second))
+    assert taken(backlog, 3) == ["s_a5", "s_c4", "s_b1"]
+    backlog.offer(listed("s_d0", "d", second=0))  # of a network that had no turn yet
+    backlog.offer(listed("s_c6", "c", second=6))
+    backlog.offer(listed("s_b7", "b", second=7))
+    assert taken(backlog) == ["s_d0", "s_a3", "s_c6", "s_b7", "s_a2"]
+
+
+def test_new_evidence_goes_before_another_networks_turn() -> None:
+    """The ranks are what they were: new evidence of a session that was seen, then new sessions,
+    then those whose time is over. The networks take turns within each."""
+    backlog = Backlog()
+    for second, sid, network in ((1, "s_a1", "a"), (2, "s_a2", "a")):
+        backlog.offer(listed(sid, network, "early", second))
+        item = backlog.take(Lane.FAST, 0)
+        assert item is not None
+        backlog.wait_for_payload(item, 900.0)
+    backlog.offer(listed("s_b3", "b", second=3))
+    backlog.offer(listed("s_a1", "a", "payload", 4))
+    backlog.offer(listed("s_a2", "a", "payload", 5))
+    assert taken(backlog) == ["s_a2", "s_a1", "s_b3"]
+
+
+def test_sessions_without_a_tag_are_one_network() -> None:
+    """A server that gives no tags gets the order that it got before: the session sealed last."""
+    backlog = Backlog()
+    for second in range(5):
+        backlog.offer(listed(f"s_{second}", second=second))
+    backlog.offer(listed("s_a", "a", second=2.5))
+    assert taken(backlog) == ["s_4", "s_a", "s_3", "s_2", "s_1", "s_0"]
+
+
+def test_a_session_is_of_the_network_that_the_list_names_last() -> None:
+    """A server that starts again draws a new key, and names the sessions that wait with new
+    tags."""
+    backlog = Backlog()
+    for second in range(3):
+        backlog.offer(listed(f"s_{second}", "before", second=second))
+    assert not backlog.offer(listed("s_1", "after", second=1))  # nothing new to analyse
+    assert taken(backlog) == ["s_2", "s_1", "s_0"]
+    assert len(backlog) == 0
+    line = backlog._lines[Lane.FAST]
+    assert not line._groups and not line._order and not line._items
+
+
+def test_a_session_that_is_being_analysed_keeps_no_turn_of_its_network() -> None:
+    """What cannot be taken now is passed over, in its network and with it."""
+    backlog = Backlog()
+    backlog.offer(listed("s_a1", "a", second=1))
+    backlog.offer(listed("s_b2", "b", second=2))
+    first = backlog.take(Lane.FAST, 0)
+    assert first is not None and first.sid == "s_b2"
+    backlog.offer(listed("s_b2", "b", "more", 3))  # new evidence, while it is analysed
+    backlog.offer(listed("s_b0", "b", second=0))
+    second = backlog.take(Lane.FAST, 0)
+    assert second is not None and second.sid == "s_a1"
+    third = backlog.take(Lane.FAST, 0)
+    assert third is not None and third.sid == "s_b0"
+    assert backlog.take(Lane.FAST, 0) is None
+    backlog.done(first, "i1")
+    assert taken(backlog) == ["s_b2"]
+
+
+def test_each_lane_has_its_own_turns() -> None:
+    backlog = Backlog()
+    for second, sid, network in ((1, "s_a1", "a"), (2, "s_a2", "a"), (3, "s_b3", "b")):
+        backlog.offer(listed(sid, network, second=second))
+    for _ in range(2):
+        item = backlog.take(Lane.FAST, 0)
+        assert item is not None
+        backlog.slow(item)  # too slow for the fast lane
+    assert [item.sid for item in backlog._lines[Lane.SLOW]] == ["s_b3", "s_a2"]
+    slow = backlog.take(Lane.SLOW, 0)
+    assert slow is not None and slow.sid == "s_b3"
+    assert taken(backlog) == ["s_a1"]
+
+
+# ── Bounds ──────────────────────────────────────────────────────────────────────────────────────
+
+
+def test_a_full_lane_drops_what_the_network_in_turn_last_sealed_first(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A network that fills a lane loses its own oldest sessions, which the pending list names
+    again, and not the session of a visitor."""
+    monkeypatch.setattr(backlog_module, "_WAITING_MAX", 4)
+    backlog = Backlog()
+    backlog.offer(listed("s_visit", "v", second=0))
+    for second in range(1, 4):
+        backlog.offer(listed(f"s_flood{second}", FLOOD, second=second))
+    assert taken(backlog, 1) == ["s_flood3"]
+    for second in range(4, 8):
+        backlog.offer(listed(f"s_flood{second}", FLOOD, second=second))
+    assert len(backlog) == 4
+    assert taken(backlog) == ["s_visit", "s_flood7", "s_flood6", "s_flood5"]
+
+
+def test_the_turns_that_are_remembered_are_bounded(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every network that ever had a turn is not kept: one that is forgotten is as one that had
+    none."""
+    monkeypatch.setattr(backlog_module, "_REMEMBERED_MAX", 3)
+    backlog = Backlog()
+    for number in range(10):
+        backlog.offer(listed(f"s_{number}a", tag(number), second=number))
+        backlog.offer(listed(f"s_{number}b", tag(number), second=number + 0.5))
+        assert taken(backlog, 1) == [f"s_{number}b"]
+    line = backlog._lines[Lane.FAST]
+    assert len(line._served) == 3
+    assert len(backlog) == 10
+    # The last three are remembered, and go after one that is not. Each turn makes the worker
+    # forget the one before those, which is then as the others: the session sealed last.
+    assert taken(backlog) == [f"s_{number}a" for number in (6, 7, 8, 9, 5, 4, 3, 2, 1, 0)]
+    assert not line._groups and not line._order
+
+
+def test_a_lane_stays_in_order_whatever_happens(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Many offers, takes and ways back, at random: the line's books agree with each other, and
+    every session that waits is given once."""
+    monkeypatch.setattr(backlog_module, "_WAITING_MAX", 40)
+    monkeypatch.setattr(backlog_module, "_REMEMBERED_MAX", 5)
+    now = [1000.0]
+    monkeypatch.setattr(backlog_module.time, "monotonic", lambda: now[0])
+    random, backlog = Random(82), Backlog()
+    held: list[Pending] = []
+    for step in range(4000):
+        now[0] += 0.01
+        sid = f"s_{random.randrange(60)}"
+        network = random.choice(["", "a", "b", "c", "d", "e", "f", "g", "h"])
+        backlog.offer(listed(sid, network, random.choice(["i1", "i2", "i3"]), step / 100))
+        if random.random() < 0.6 and (item := backlog.take(random.choice(list(Lane)), 0)):
+            held.append(item)
+        if held and random.random() < 0.6:
+            item = held.pop(random.randrange(len(held)))
+            end: Any = random.choice(["done", "later", "slow", "early", "park", "gone"])
+            if end == "done":
+                backlog.done(item, item.inputs)
+            elif end == "later":
+                backlog.later(item, random.choice([0.0, 0.05]))
+            elif end == "slow":
+                backlog.slow(item)
+            elif end == "early":
+                backlog.wait_for_payload(item, 0.2)
+            elif end == "park":
+                backlog.park(item, 0.2)
+            else:
+                backlog.interrupted(item, up=True, exported=0.0)
+        for line in backlog._lines.values():
+            in_groups = sorted(sid for group in line._groups.values() for _, sid in group)
+            assert in_groups == sorted(line._items)
+            assert len(line._order) == len(line._groups) and line._order == sorted(line._order)
+            assert all(group for group in line._groups.values())
+            assert len(line._served) <= 5 + len(line._groups)
+            assert [item.sid for item in line] != [] or not line._items
+            assert sorted(item.sid for item in line) == in_groups
+    now[0] += 3600
+    for item in held:
+        backlog.done(item, item.inputs)
+    rest = []
+    for lane in Lane:
+        while (item := backlog.take(lane, 0)) is not None:
+            rest.append(item.sid)
+    assert len(rest) == len(set(rest)) and len(backlog) == 0
+
+
+# ── The pending list ────────────────────────────────────────────────────────────────────────────
+
+
+def test_the_pending_list_may_name_a_network() -> None:
+    assert listed("s_1").network == ""
+    assert listed("s_1", FLOOD).network == FLOOD
+    assert listed("s_1", FLOOD) != listed("s_1")
+
+
+@pytest.mark.parametrize("network", [7, None, ["a"], "", "x" * 65, "a b", "a\nb", "ä"])
+def test_a_tag_that_is_none_is_a_malformed_answer(network: Any) -> None:
+    """The tag is a key of the worker's books, and a server that sends anything else as one is not
+    the capture server."""
+    item = {"sid": "s_1", "manifest": "m", "inputs": "i", "sealedAt": "t", "network": network}
+    with pytest.raises(Unavailable):
+        client_module._pending(item)
+
+
+def test_the_capture_server_names_the_network_of_its_sessions(
+    tmp_path_factory: pytest.TempPathFactory, tmp_path: Path
+) -> None:
+    """The real server and the worker's reader of its list: two visits from one address have one
+    tag, and another server has another tag for them. Skipped where no Go can build the server."""
+    program = build_server(tmp_path_factory.mktemp("server"))
+    if program is None:
+        pytest.skip("no Go of the server's version")
+    tags = []
+    for number in range(2):
+        with CaptureServer(program, tmp_path / f"data{number}") as server:
+            for _ in range(2):
+                Visitor(server).open()  # the server seals a bundle without a payload
+            client = AdminClient(Server.at(server.admin_url))
+            try:
+                items = eventually(
+                    lambda client=client: (
+                        len(page := client.pending("", limit=100, wait=0.0).items) == 2 and page
+                    )
+                )
+            finally:
+                client.close()
+            assert len({item.sid for item in items}) == 2
+            assert items[0].network == items[1].network and len(items[0].network) == 16
+            assert not [text for text in server.log if items[0].network in text]
+            tags.append(items[0].network)
+    assert tags[0] != tags[1]
+
+
+@pytest.fixture
+def api() -> Any:
+    with FakeAdmin() as fake:
+        yield fake

@@ -269,6 +269,7 @@ class FakeAdmin:
         self.lock = threading.Condition()
         self.bundles: dict[str, Bundle] = {}
         self.pending: dict[str, tuple[int, Bundle]] = {}
+        self.networks: dict[str, str] = {}  # sid: the tag of its network, if the server gives one
         self.feed: list[dict[str, Any]] = []
         self.epoch = 1
         self.uploads: list[Upload] = []
@@ -323,10 +324,14 @@ class FakeAdmin:
 
     # What the capture server does.
 
-    def seal(self, item: Bundle, *, contributes: bool = False, pending: bool = True) -> None:
+    def seal(
+        self, item: Bundle, *, contributes: bool = False, pending: bool = True, network: str = ""
+    ) -> None:
         with self.lock:
             self.seals += 1
             self.bundles[item.sid] = item
+            if network:
+                self.networks[item.sid] = network
             if pending:
                 self.pending[item.sid] = (self.seals, item)
             self._append(item.sid, "sealed", item.manifest, contributes)
@@ -480,6 +485,7 @@ class FakeAdmin:
                 "manifest": item.manifest,
                 "inputs": item.inputs,
                 "sealedAt": f"2026-12-10T09:00:00.{number:06}Z",
+                **({"network": self.networks[item.sid]} if item.sid in self.networks else {}),
             }
             for number, item in waits
         ]

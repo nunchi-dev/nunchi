@@ -17,10 +17,18 @@ That new evidence goes before everything else. It is how a visitor's payload get
 of sessions that never send one: the worker has seen the visitor's early bundle before, and
 looking at an early bundle takes milliseconds. Sessions whose time is over come last.
 
+Among these, the networks take turns (issue #82). The pending list tags each session with the
+network that started it, and one network may open as many sessions as the jobs can analyse, each
+with an ordinary payload. Were the session sealed last the first of them all, the visitors of
+the other networks would be passed over while their pages wait. So the network whose last turn
+is longest ago goes first, and the session sealed last is the first of its network only. A
+server that gives no tags has one network, and the order of the seals.
+
 All that is remembered is bounded. What does not fit in a lane is dropped and comes back with the
-pending list. When more sessions are left alone than fit, the ones forgotten must not come back
-at once, or each visit of the list would cost as many exports: no session that was sealed before
-them, and that the worker does not know, is taken until their time is over.
+pending list: of the network whose turn is furthest away, which is the one that fills the lane.
+When more sessions are left alone than fit, the ones forgotten must not come back at once, or
+each visit of the list would cost as many exports: no session that was sealed before them, and
+that the worker does not know, is taken until their time is over.
 """
 
 from __future__ import annotations
@@ -50,7 +58,8 @@ _INTERRUPTED: Final = 1.0
 """Seconds before a session is tried again with which the server went away."""
 _STRIKES: Final = 3
 
-_RETRY, _NEW, _EVIDENCE = range(3)
+_RANKS: Final = range(3)
+_RETRY, _NEW, _EVIDENCE = _RANKS
 """The ranks of what waits: a session whose time is over, one that is seen for the first time,
 and new evidence of one that was seen before."""
 
@@ -79,18 +88,30 @@ class _Rest:
 
 
 class _Line:
-    """The sessions that wait in one lane, by rank and by when they were sealed."""
+    """The sessions that wait in one lane: by rank, within a rank the networks in turn, and of
+    one network the session sealed last first.
+
+    A network has had its turn when a session of it is taken (``served``). The one whose last
+    turn is longest ago goes first, and before it those that had none, or none that is
+    remembered: among them, the one with the session sealed last."""
 
     def __init__(self) -> None:
-        self._order: list[tuple[int, str, str]] = []
         self._items: dict[str, tuple[int, Pending]] = {}
+        # The sessions of one network that wait with one rank, by when they were sealed.
+        self._groups: dict[tuple[int, str], list[tuple[str, str]]] = {}
+        # One key for each of these groups (``_key``). The last one is the first to go.
+        self._order: list[tuple[int, int, str, str]] = []
+        self._served: OrderedDict[str, int] = OrderedDict()  # network: the number of its last turn
+        self._turns = 0
 
     def __len__(self) -> int:
         return len(self._items)
 
     def __iter__(self) -> Iterator[Pending]:
-        """The first to go, then the next."""
-        return (self._items[sid][1] for _, _, sid in reversed(self._order))
+        """The first to go, then what goes when that one cannot."""
+        for rank, _, _, network in reversed(self._order):
+            for _, sid in reversed(self._groups[rank, network]):
+                yield self._items[sid][1]
 
     def get(self, sid: str) -> Pending | None:
         found = self._items.get(sid)
@@ -99,21 +120,65 @@ class _Line:
     def rank(self, sid: str) -> int:
         return self._items[sid][0]
 
+    def _key(self, rank: int, network: str) -> tuple[int, int, str, str]:
+        """Where a group stands: by its rank, then by the last turn of its network, then by its
+        session that was sealed last."""
+        return (rank, -self._served.get(network, 0), self._groups[rank, network][-1][0], network)
+
+    def _stand(self, rank: int, network: str) -> None:
+        bisect.insort(self._order, self._key(rank, network))
+
+    def _leave(self, rank: int, network: str) -> None:
+        """Before anything changes of which the group's key is made."""
+        del self._order[bisect.bisect_left(self._order, self._key(rank, network))]
+
     def put(self, item: Pending, rank: int) -> None:
         self.pop(item.sid)
         self._items[item.sid] = (rank, item)
-        bisect.insort(self._order, (rank, item.sealed_at, item.sid))
+        group = self._groups.get((rank, item.network))
+        if group is None:
+            group = self._groups[rank, item.network] = []
+        else:
+            self._leave(rank, item.network)
+        bisect.insort(group, (item.sealed_at, item.sid))
+        self._stand(rank, item.network)
 
     def pop(self, sid: str) -> Pending | None:
         found = self._items.pop(sid, None)
         if found is None:
             return None
         rank, item = found
-        del self._order[bisect.bisect_left(self._order, (rank, item.sealed_at, sid))]
+        group = self._groups[rank, item.network]
+        self._leave(rank, item.network)
+        del group[bisect.bisect_left(group, (item.sealed_at, sid))]
+        if group:
+            self._stand(rank, item.network)
+        else:
+            del self._groups[rank, item.network]
         return item
 
     def pop_last(self) -> Pending | None:
-        return self.pop(self._order[0][2])
+        """Lets go of the session that would be the last to go: of the lowest rank, and there of
+        the network whose turn is furthest away, the one sealed first."""
+        rank, _, _, network = self._order[0]
+        return self.pop(self._groups[rank, network][0][1])
+
+    def served(self, network: str) -> None:
+        """The network has had its turn: a session of it was taken."""
+        self._turns += 1
+        self._renumber(network, self._turns)
+        while len(self._served) > _REMEMBERED_MAX:  # then it is as one that had no turn
+            self._renumber(next(iter(self._served)), None)
+
+    def _renumber(self, network: str, turn: int | None) -> None:
+        waiting = [rank for rank in _RANKS if (rank, network) in self._groups]
+        for rank in waiting:
+            self._leave(rank, network)
+        self._served.pop(network, None)
+        if turn is not None:
+            self._served[network] = turn
+        for rank in waiting:
+            self._stand(rank, network)
 
 
 def _trim(remembered: OrderedDict[str, Any]) -> None:
@@ -200,6 +265,7 @@ class Backlog:
                         continue
                     self._ranks[item.sid] = line.rank(item.sid)
                     line.pop(item.sid)
+                    line.served(item.network)
                     self._not_before.pop(item.sid, None)
                     self._running[item.sid] = item.inputs
                     return item

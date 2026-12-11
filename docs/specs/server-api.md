@@ -523,14 +523,14 @@ The analysis worker and the operator use a separate listener, which is off by de
   the environment, never from the repository.
 - The public listener never serves these routes.
 
-| Method and path                                                 | Answer                                                                                                                                                                                                                |
-| --------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `GET /admin/v1/analysis/pending?after=&limit=&wait=`            | `200 {items: [{sid, manifest, inputs, sealedAt}], next}`, oldest seal first; `400` for a malformed cursor. `limit` is 1 to 1000 (default 100). `wait` (0 to 30 s) long-polls while there is no item after the cursor. |
-| `GET /admin/v1/bundles/{sid}?maxBytes=`                         | `200`: the bundle as a deterministic tar, with headers `Nunchi-Manifest` (manifest digest) and `Nunchi-Analysis-Inputs`; `404`; `413 bundle-too-large` ([below](#exporting-a-bundle)); `400` for a bad `maxBytes`.    |
-| `PUT /admin/v1/bundles/{sid}/derived?basedOn=<manifest digest>` | `multipart/form-data`, one part per file named by its path (below). `200 {manifest}`, `400`, `404`, `409` (the bundle changed: export again), `413`, `422`.                                                           |
-| `GET /admin/v1/bundles?after=&limit=&wait=`                     | The bundle feed: `200 {items: [{seq, sid, type, manifest, contributes, at}], next}`; `400` for a malformed cursor, `410` for an expired one.                                                                          |
-| `PUT /admin/v1/stats`                                           | A report-statistics document (`schemas/report-stats.schema.json`): `204`; `400`.                                                                                                                                      |
-| `GET /v1/stats`, `GET /v1/anomalies`                            | The operator endpoints of [demo-api.md](demo-api.md), served here only.                                                                                                                                               |
+| Method and path                                                 | Answer                                                                                                                                                                                                                         |
+| --------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `GET /admin/v1/analysis/pending?after=&limit=&wait=`            | `200 {items: [{sid, manifest, inputs, sealedAt, network}], next}`, oldest seal first; `400` for a malformed cursor. `limit` is 1 to 1000 (default 100). `wait` (0 to 30 s) long-polls while there is no item after the cursor. |
+| `GET /admin/v1/bundles/{sid}?maxBytes=`                         | `200`: the bundle as a deterministic tar, with headers `Nunchi-Manifest` (manifest digest) and `Nunchi-Analysis-Inputs`; `404`; `413 bundle-too-large` ([below](#exporting-a-bundle)); `400` for a bad `maxBytes`.             |
+| `PUT /admin/v1/bundles/{sid}/derived?basedOn=<manifest digest>` | `multipart/form-data`, one part per file named by its path (below). `200 {manifest}`, `400`, `404`, `409` (the bundle changed: export again), `413`, `422`.                                                                    |
+| `GET /admin/v1/bundles?after=&limit=&wait=`                     | The bundle feed: `200 {items: [{seq, sid, type, manifest, contributes, at}], next}`; `400` for a malformed cursor, `410` for an expired one.                                                                                   |
+| `PUT /admin/v1/stats`                                           | A report-statistics document (`schemas/report-stats.schema.json`): `204`; `400`.                                                                                                                                               |
+| `GET /v1/stats`, `GET /v1/anomalies`                            | The operator endpoints of [demo-api.md](demo-api.md), served here only.                                                                                                                                                        |
 
 ### Pending analysis
 
@@ -551,6 +551,13 @@ The analysis worker and the operator use a separate listener, which is off by de
   sends many of them hides newer bundles. A session that is sealed again comes after the cursor
   again. A worker that gets an empty page starts over without `after` about once a minute, to try
   again what it passed.
+- `network` tags the network that started the session: the same 16 hex digits for every session
+  of one client prefix (a /24 or /48, as the limits count it), so that a worker can take the
+  networks in turn and one that opens many sessions holds up its own. It is a keyed digest of the
+  prefix, and the server draws the key when it starts and keeps it nowhere. So the tag tells nobody
+  the address, another server process gives the network another tag, and so does this one after a
+  restart. A session that has no prefix on record has no `network`. The tag is in no bundle,
+  document or log.
 - Within one server process, no bundle ever appears behind a cursor that was given. With several
   processes on one backend whose clocks differ, one that the slower clock dated may. A worker finds
   it when it starts over.
