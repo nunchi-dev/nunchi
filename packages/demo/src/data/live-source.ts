@@ -356,6 +356,8 @@ export class LiveDataSource implements DemoDataSource {
     let before: VisitorReport['analysis'] = 'none';
     /** When the first report that names the session came. */
     let named = null as number | null;
+    /** How often the page waited for a second report. */
+    let waits = 0;
     /** The analysis of `report` is not shown. */
     let withheld = false;
 
@@ -427,11 +429,14 @@ export class LiveDataSource implements DemoDataSource {
             entered = false;
           }
         } else {
+          const first = named === null;
           named ??= Date.now();
           if (!run || (!run.over && !hasSent(run.state()))) before = report.analysis;
           const settled =
             this.alone || !session || !this.options.collect || asked >= named + SECOND_REPORT_MS;
           if (settled) run ??= start();
+          // The second report has its time, however long it took to get the first one.
+          else if (first && waits++ < MAX_SESSIONS) deadline = Date.now() + maxWait;
           if (run && !this.options.collect) await run.ended;
         }
 

@@ -882,6 +882,45 @@ describe('the session that the page collects for', () => {
       expect(control.sessions).toEqual([SESSION]);
     });
 
+    it('is so however long it took to open', async () => {
+      const control = collection();
+      const { fetch } = server({
+        'POST /session': () =>
+          new Promise((resolve) => setTimeout(() => resolve(json(SESSION)), 16_000)),
+      });
+      open(live(fetch, { collect: control.hook, maxWaitMs: 15_000 }));
+      await vi.advanceTimersByTimeAsync(17_000);
+      expect(text('.sent-status')).toBe('Nothing has been sent yet.');
+      await vi.advanceTimersByTimeAsync(1100);
+      expect(control.sessions).toEqual([SESSION]);
+    });
+
+    it('is none when no second report ever names the same', async () => {
+      const cookie = { sid: '' };
+      let opened = 0;
+      const control = collection();
+      const { fetch, requests } = server({
+        'POST /session': () => {
+          opened += 1;
+          cookie.sid = `s_${opened}`;
+          return json({ ...SESSION, sid: cookie.sid });
+        },
+        'GET /v1/report': () => {
+          const report = json(named(cookie.sid));
+          cookie.sid = 's_another';
+          return report;
+        },
+      });
+      const { state } = open(live(fetch, { collect: control.hook, maxWaitMs: 15_000 }));
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(control.sessions).toEqual([]);
+      expect(state().phase).toBe('partial');
+      expect(text('.sent-status')).toContain('could not be read or sent');
+      const before = requests.length;
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(requests).toHaveLength(before);
+    });
+
     it('is not the one that another tab takes the place of meanwhile', async () => {
       const cookie = { sid: SESSION.sid };
       const { control, fetch } = strayed([SESSION, OTHER], cookie);
