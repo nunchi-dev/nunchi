@@ -266,12 +266,18 @@ func TestVisitorReport(t *testing.T) {
 			t.Errorf("%s before analysis = %v", layer, doc[layer])
 		}
 	}
+	if doc["analysis"] != "none" {
+		t.Errorf("analysis before there is one = %v", doc["analysis"])
+	}
 
 	// After analysis: the W5 layers, the canvas noise derivation, and adapters in report order.
 	h.analyse(sid, map[string]string{"browserFP": "b1", "deviceFP": "d1", "networkFP": "n1"}, map[string]string{"env.navigator": "h1"})
 	doc = h.report(sid)
 	if doc["verdicts"] == nil || doc["uniqueness"] == nil || at(doc, "algorithms", "verdicts") != "verdicts-v1" || at(doc, "browser", "canvas", "value", "noise") != "per-site" {
 		t.Fatalf("analysis layers = %v %v %v", doc["verdicts"] != nil, doc["uniqueness"] != nil, doc["algorithms"])
+	}
+	if doc["analysis"] != "current" {
+		t.Errorf("analysis of all there is = %v", doc["analysis"])
 	}
 	adapters := doc["adapters"].([]any)
 	var layers []string
@@ -291,12 +297,20 @@ func TestVisitorReport(t *testing.T) {
 		t.Errorf("adapter order = %v", layers)
 	}
 
-	// New evidence retires the analysis; its layers stay until the next one (never back to null).
+	// New evidence retires the analysis; its layers stay until the next one (never back to null),
+	// and the report says that they are of the one before.
 	if status, _, raw := h.collect(payloadWith(sid, h.nonce(sid), uuid(2), browserRecords()), nil); status != http.StatusOK {
 		t.Fatalf("second collect = %d %s", status, raw)
 	}
 	if doc = h.report(sid); doc["verdicts"] == nil || doc["adapters"] == nil {
 		t.Error("a layer returned to null after new evidence")
+	}
+	if doc["analysis"] != "previous" {
+		t.Errorf("analysis after new evidence = %v", doc["analysis"])
+	}
+	h.analyse(sid, map[string]string{"browserFP": "b2", "deviceFP": "d1", "networkFP": "n1"}, map[string]string{"env.navigator": "h2"})
+	if doc = h.report(sid); doc["analysis"] != "current" {
+		t.Errorf("analysis after the next one = %v", doc["analysis"])
 	}
 }
 

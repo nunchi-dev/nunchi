@@ -310,21 +310,25 @@ func (v *analysisView) size() int64 {
 	return int64(n)
 }
 
-// analysisFor returns the view of a session's analysis, nil without one.
-func (s *Service) analysisFor(ctx context.Context, sid string) (*analysisView, error) {
+// analysisFor returns the view of a session's analysis, nil without one, and which one it is, as
+// the report's analysis member says: "current", "previous" for one that new evidence retired, or
+// "none".
+func (s *Service) analysisFor(ctx context.Context, sid string) (*analysisView, string, error) {
+	which := "current"
 	a, ok, err := s.st.Analysis(ctx, sid)
 	if err == nil && !ok {
+		which = "previous"
 		a, ok, err = s.st.PreviousAnalysis(ctx, sid)
 	}
 	if err != nil || !ok {
-		return nil, err
+		return nil, "none", err
 	}
 	key, total := a.Uniqueness, int64(0)
 	for _, f := range a.Files {
 		key += " " + f.SHA256
 		total += f.Bytes
 	}
-	return cachedView(ctx, s, "analysis", sid, key, func(ctx context.Context) (*analysisView, error) {
+	view, err := cachedView(ctx, s, "analysis", sid, key, func(ctx context.Context) (*analysisView, error) {
 		leave, err := s.parse(ctx, s.cfg.Limits.parseWeight(0, total))
 		if err != nil {
 			return nil, err
@@ -332,6 +336,7 @@ func (s *Service) analysisFor(ctx context.Context, sid string) (*analysisView, e
 		defer leave()
 		return s.readAnalysis(ctx, a)
 	})
+	return view, which, err
 }
 
 func (s *Service) readAnalysis(ctx context.Context, a store.Analysis) (*analysisView, error) {
