@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/nunchi-dev/nunchi/server/internal/canonjson"
@@ -81,6 +82,9 @@ type Store struct {
 	b     Backend
 	blobs Blobs
 	opt   Options
+	// marked is the seal time that MarkPending gave last.
+	markedMu sync.Mutex
+	marked   time.Time
 }
 
 var _ Recorder = (*Store)(nil)

@@ -127,6 +127,30 @@ func (b *RedisBackend) List(ctx context.Context, key string) ([][]byte, error) {
 	return out, nil
 }
 
+// ListRange implements Backend.
+func (b *RedisBackend) ListRange(ctx context.Context, key string, start, count int) ([][]byte, int, error) {
+	start, count = max(start, 0), max(count, 0)
+	var length *redis.IntCmd
+	var vals *redis.StringSliceCmd
+	_, err := b.c.Pipelined(ctx, func(p redis.Pipeliner) error {
+		length = p.LLen(ctx, b.k(key))
+		if count > 0 { // LRANGE takes -1, the end of no items from the start, for the last item
+			vals = p.LRange(ctx, b.k(key), int64(start), int64(start)+int64(count)-1)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, 0, wrongType(err)
+	}
+	var out [][]byte
+	if vals != nil {
+		for _, v := range vals.Val() {
+			out = append(out, []byte(v))
+		}
+	}
+	return out, int(length.Val()), nil
+}
+
 // AddMembers implements Backend.
 func (b *RedisBackend) AddMembers(ctx context.Context, key string, ttl time.Duration, members ...string) error {
 	if len(members) == 0 {

@@ -272,7 +272,7 @@ func (s *Service) announce(ctx context.Context, sid, digest string, res *assembl
 	if res.analysed {
 		err = s.st.ClearPending(ctx, sid)
 	} else {
-		err = s.st.MarkPending(ctx, store.PendingAnalysis{SID: sid, Manifest: digest, Inputs: res.inputs, SealedAt: s.now()})
+		err = s.st.MarkPending(ctx, store.PendingAnalysis{SID: sid, Manifest: digest, Inputs: res.inputs})
 	}
 	if err != nil {
 		s.log.Error("update the pending analysis list", "sid", sid, "err", err)
