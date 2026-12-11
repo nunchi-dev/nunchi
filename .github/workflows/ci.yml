@@ -80,9 +80,15 @@ jobs:
             # GitHub is often out of macOS runners, so a change to this file alone needs none.
             cssprobesmac:
               - 'packages/css-probes/**'
+            # What the server's image is built from.
             deploy:
               - 'deploy/**'
               - 'server/**'
+              - 'packages/**'
+              - 'package.json'
+              - 'pnpm-lock.yaml'
+              - 'pnpm-workspace.yaml'
+              - 'tsconfig.base.json'
               - '.github/workflows/ci.yml'
 
   # The capture server as deploy/README.md starts it, and in the probe lab, where headless Chromium
