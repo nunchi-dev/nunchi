@@ -262,13 +262,12 @@ func TestOneNetworkDoesNotHoldUpAnother(t *testing.T) {
 	wg.Wait()
 	holding.Wait()
 	t.Logf("another network sent %d bodies, %d of them refused by a rate; a plan took at most %v and a payload %v; %d MiB of heap", sent.Load(), limited.Load(), plan, collect, heap>>20)
+	if parsed.Load() < 5 {
+		t.Errorf("the attack is none: %d bodies were parsed", parsed.Load())
+	}
 	slack := time.Duration(1)
 	if raceDetector {
-		// What made the bodies may have taken the network's time for the minute then, so that the
-		// attack is refused. This is also run without the detector.
 		slack = 8
-	} else if parsed.Load() < 5 {
-		t.Errorf("the attack is none: %d bodies were parsed", parsed.Load())
 	}
 	if plan > slack*200*time.Millisecond || collect > slack*2*time.Second {
 		t.Errorf("a plan took %v and a payload %v", plan, collect)
