@@ -394,9 +394,9 @@ func (s *Server) serveUDP(pc net.PacketConn) error {
 				if s.isClosed() {
 					continue // shutting down: drop what is queued
 				}
-				out, record := s.respond(j.q, j.raw, j.src, pc.LocalAddr(), "udp", j.at)
+				out, mark := s.respond(j.q, j.raw, j.src, pc.LocalAddr(), "udp", j.at)
 				s.writeUDP(pc, j.src, out)
-				record() // after the answer is on its way
+				mark() // after the answer is on its way
 			}
 		}()
 	}
@@ -595,13 +595,13 @@ func (s *Server) serveConn(c net.Conn) {
 		if !ok {
 			return
 		}
-		resp, record := s.respond(q, msg, c.RemoteAddr(), c.LocalAddr(), "tcp", at)
+		resp, mark := s.respond(q, msg, c.RemoteAddr(), c.LocalAddr(), "tcp", at)
 		if resp == nil {
 			return
 		}
 		out := binary.BigEndian.AppendUint16(make([]byte, 0, 2+len(resp)), uint16(len(resp)))
 		_, err := c.Write(append(out, resp...))
-		record() // after the answer is on its way
+		mark() // after the answer is on its way
 		if err != nil {
 			return
 		}
@@ -670,11 +670,14 @@ func (s *Server) queryNonce(q *dns.Msg) (string, bool) {
 	return s.nonceOf(strings.ToLower(q.Question[0].Name))
 }
 
-// respond answers a parsed query that arrived at at. For a resolver probe it also returns the
-// recording of the query, which callers run once the answer is sent, so a slow store never delays
-// an answer; otherwise record does nothing.
-func (s *Server) respond(qp *dns.Msg, raw []byte, src, dst net.Addr, transport string, at time.Time) (out []byte, record func()) {
-	record = func() {}
+// respond returns the answer to a parsed query that arrived at at, and records the query of a
+// resolver probe. The record comes first, since the answer brings the page's fetch: the store has
+// numbered the query when the fetch reaches it, through whatever instance (Query.Seq). A store that
+// is slow or fails holds the answer up for no longer than the gate lets a store call take. Callers
+// run mark once the answer is sent: it marks a probe whose query went unrecorded, and otherwise
+// does nothing.
+func (s *Server) respond(qp *dns.Msg, raw []byte, src, dst net.Addr, transport string, at time.Time) (out []byte, mark func()) {
+	mark = func() {}
 	q := *qp
 	resp := new(dns.Msg)
 	resp.SetReply(&q)
@@ -705,22 +708,19 @@ func (s *Server) respond(qp *dns.Msg, raw []byte, src, dst net.Addr, transport s
 	out, err := resp.Pack()
 	if err != nil {
 		s.log.Error("dnsauth: pack response", "err", err)
-		return nil, record
+		return nil, mark
 	}
 	switch {
 	case nonce != "":
 		query := newQuery(s.cfg.Instance, transport, src, dst, &q, raw, resp.Rcode)
-		series := querySeries(src)
-		record = func() {
-			switch s.record(context.Background(), s.gate, nonce, at, "", query, series) {
-			case probe.Refused, probe.Failed:
-				s.markRefused(nonce, at)
-			}
+		switch s.record(context.Background(), s.gate, nonce, at, "", query, querySeries(src)) {
+		case probe.Refused, probe.Failed:
+			mark = func() { s.markRefused(nonce, at) }
 		}
 	case unsure != "":
-		record = func() { s.markRefused(unsure, at) }
+		mark = func() { s.markRefused(unsure, at) }
 	}
-	return out, record
+	return out, mark
 }
 
 // answer fills resp for the single question. It returns the page nonce when the name is a

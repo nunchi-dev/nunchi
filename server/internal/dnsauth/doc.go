@@ -27,7 +27,9 @@
 // resolution. The store numbers a nonce's DNS observations in the order it takes them
 // (Query.Seq) and records its queries from at most 8 resolver networks (/24, /48), for all
 // instances together; no probe process keeps either, so neither a restart nor queries for other
-// names can reset them, and only queries the gate admits count. The analysis draws no conclusion
+// names can reset them, and only queries the gate admits count. A query is answered once the store
+// has taken it, or has not within a second, so the fetch that an answer brings is numbered after
+// its query. The analysis draws no conclusion
 // about the resolver when the queries came from several operators. An observer that sees the name
 // first could still use up the budgets or the networks, so that the resolver's queries go
 // unrecorded; a query that goes unrecorded leaves a refusal mark (Refused), which is tried for
