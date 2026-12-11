@@ -146,7 +146,7 @@ function uniquenessNote(s: AppState): string | null {
   return s.report.browser === null ? tu.nothingToCompare : tu.tooFew;
 }
 
-/** What the report has of the analysis is of one before the newest values. */
+/** What the report has of the analysis is of an earlier one: the next one is due. */
 const outdated = (s: AppState): boolean => s.report?.analysis === 'previous';
 
 const sameJson = (a: unknown, b: unknown): boolean => JSON.stringify(a) === JSON.stringify(b);

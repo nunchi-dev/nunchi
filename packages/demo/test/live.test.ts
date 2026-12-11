@@ -987,12 +987,12 @@ describe('an analysis from before the newest values', () => {
     expect(text('#verdicts')).toContain('Not detected');
     for (const id of ['verdicts', 'adapters'])
       expect(text(`#${id} .outdated`), id).toBe(
-        'This analysis is from before the newest values of this visit, which were not analysed yet.',
+        'These results come from an earlier analysis of this visit. The next one has not arrived.',
       );
     expect(text('#uniqueness')).not.toContain('Not enough contributions');
   };
   const PREVIOUS =
-    'From an analysis before the newest values: Verdicts and Fingerprints. Reload the page later to see them up to date.';
+    'From an earlier analysis of this visit: Verdicts and Fingerprints. The next one has not arrived yet. Reload the page later to see it.';
 
   // The page sent them itself; or another tab did, or this one before a reload.
   it.each([
@@ -1037,8 +1037,8 @@ describe('an analysis from before the newest values', () => {
     await vi.advanceTimersByTimeAsync(60_000);
     expect(polls()).toBe(before);
     app?.setLocale('ko');
-    expect(text('.status-line')).toContain('최신 값이 들어오기 전의 분석입니다');
-    expect(text('#verdicts .outdated')).toContain('최신 값은 아직 분석하지 않았습니다');
+    expect(text('.status-line')).toContain('다음 분석 결과는 아직 도착하지 않았습니다');
+    expect(text('#verdicts .outdated')).toContain('다음 분석 결과는 도착하지 않았습니다');
   });
 
   it('is shown with its figures, as what it is', async () => {
@@ -1049,7 +1049,7 @@ describe('an analysis from before the newest values', () => {
     at.report = { ...COMPLETE, analysis: 'previous' };
     await vi.advanceTimersByTimeAsync(16_000);
     expect(text('.status-line')).toBe(
-      'From an analysis before the newest values: Verdicts, Uniqueness, and Fingerprints. Reload the page later to see them up to date.',
+      'From an earlier analysis of this visit: Verdicts, Uniqueness, and Fingerprints. The next one has not arrived yet. Reload the page later to see it.',
     );
     expect(text('.hero-figure')).not.toBe('');
     expect(text('#uniqueness .outdated')).not.toBe('');
@@ -1087,7 +1087,7 @@ describe('an analysis from before the newest values', () => {
       expect(state().trust.ended).toBe('unreached');
       expect(state().phase).toBe('partial');
       told(
-        'Some results did not arrive: Uniqueness. This analysis is from before the newest values of this visit, which were not analysed yet.',
+        'Some results did not arrive: Uniqueness. These results come from an earlier analysis of this visit. The next one has not arrived.',
       );
     });
 
@@ -1214,7 +1214,7 @@ describe('an analysis from before the newest values', () => {
     deleteResults();
     await until(() => expect(app?.state().trust.ended).toBe('gone'));
     expect(text('.status-line')).toBe(
-      'This analysis is from before the newest values of this visit, which were not analysed yet.',
+      'These results come from an earlier analysis of this visit. The next one has not arrived.',
     );
   });
 

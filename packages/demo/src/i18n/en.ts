@@ -27,7 +27,7 @@ export const en = {
     notAnalysed:
       'Not analysed yet, so this says nothing about your browser either way. Reload the page later to see it.',
     previousAnalysis:
-      'This analysis is from before the newest values of this visit, which were not analysed yet.',
+      'These results come from an earlier analysis of this visit. The next one has not arrived.',
     notArrived: 'This part did not arrive. Reload the page later to see it.',
     notBeforeEnd: 'This part had not arrived when the visit ended.',
     ms: (value: string) => `${value} ms`,
@@ -54,7 +54,7 @@ export const en = {
     statusNotAnalysed: (pending: string) =>
       `Not analysed yet: ${pending}. Reload the page later to see them.`,
     statusPrevious: (layers: string) =>
-      `From an analysis before the newest values: ${layers}. Reload the page later to see them up to date.`,
+      `From an earlier analysis of this visit: ${layers}. The next one has not arrived yet. Reload the page later to see it.`,
     statusError: 'The results could not be loaded. Reload the page to try again.',
     statusFailed: 'The server answered with an error. Reload the page to try again.',
     statusOffline:

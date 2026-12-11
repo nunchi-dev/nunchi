@@ -27,8 +27,7 @@ export const ko: Messages = {
       '아직 없습니다. 서버가 이 부분을 만들지 않았으니 나중에 페이지를 새로 고쳐 확인해 주세요.',
     notAnalysed:
       '아직 분석하지 않아 어느 쪽으로도 판단할 수 없습니다. 나중에 페이지를 새로 고쳐 확인해 주세요.',
-    previousAnalysis:
-      '이번 방문의 최신 값이 들어오기 전에 한 분석입니다. 최신 값은 아직 분석하지 않았습니다.',
+    previousAnalysis: '이번 방문을 앞서 분석한 결과입니다. 다음 분석 결과는 도착하지 않았습니다.',
     notArrived: '이 부분은 도착하지 않았습니다. 나중에 페이지를 새로 고쳐 확인해 주세요.',
     notBeforeEnd: '이 부분이 도착하기 전에 방문이 끝났습니다.',
     ms: (value: string) => `${value}ms`,
@@ -55,7 +54,7 @@ export const ko: Messages = {
     statusNotAnalysed: (pending: string) =>
       `아직 분석하지 않았습니다: ${pending}. 나중에 페이지를 새로 고쳐 확인해 주세요.`,
     statusPrevious: (layers: string) =>
-      `최신 값이 들어오기 전의 분석입니다: ${layers}. 나중에 페이지를 새로 고쳐 최신 결과를 확인해 주세요.`,
+      `이번 방문을 앞서 분석한 결과입니다: ${layers}. 다음 분석 결과는 아직 도착하지 않았습니다. 나중에 페이지를 새로 고쳐 확인해 주세요.`,
     statusError: '결과를 불러오지 못했습니다. 페이지를 새로 고쳐 다시 시도해 주세요.',
     statusFailed: '서버가 오류로 응답했습니다. 페이지를 새로 고쳐 다시 시도해 주세요.',
     statusOffline:

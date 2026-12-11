@@ -100,7 +100,7 @@ NUNCHI_DEMO_API_BASE=https://localhost:8443 pnpm --filter @nunchi/demo build
   measurements runs in a sandboxed frame, whose origin is opaque; without the header only that
   measurement is missing.
 - Verdicts, uniqueness and the fingerprints come from the analysis worker. Until it has run, the
-  page says "not analysed yet", or that what it shows is from before the newest values. Figures of
+  page says "not analysed yet", or that what it shows comes from an earlier analysis. Figures of
   uniqueness also need at least ten other browsers with the visitor's operating system in the
   research dataset.
 - The resolver probe's URL carries the port that browsers reach the server's TLS on. When that is

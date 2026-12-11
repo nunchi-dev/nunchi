@@ -156,7 +156,7 @@ export function pending(i18n: I18n, note: string | null): HTMLElement {
   return note === null ? loading(i18n) : h('p', { class: 'missing not-ready' }, note);
 }
 
-/** What a layer is told with when it comes from an analysis before the newest values; null else. */
+/** What a layer is told with when it comes from an earlier analysis; null else. */
 export function outdatedNote({ t }: I18n, outdated: boolean): HTMLElement | null {
   return outdated ? h('p', { class: 'note outdated' }, t.common.previousAnalysis) : null;
 }

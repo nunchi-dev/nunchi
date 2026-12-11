@@ -75,7 +75,7 @@ export interface LoadingState {
   } | null;
   /** A report has arrived: what it lacks of the analysis is not analysed yet. */
   readonly reported: boolean;
-  /** The layers that come from an analysis before the newest values. */
+  /** The layers that come from an earlier analysis: the next one is due. */
   readonly outdated: readonly ReportLayer[];
   /** The visit has ended: nothing is to come any more. */
   readonly ended: boolean;
