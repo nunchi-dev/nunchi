@@ -39,7 +39,7 @@ bundle reaches a disk.
 | -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
 | `--admin-url URL`                | The admin listener (or the environment variable `NUNCHI_ADMIN_URL`). Plain HTTP goes to `localhost` and loopback addresses only.           |
 | `--token-file FILE`              | Holds the bearer token. It may come from the environment variable `NUNCHI_ADMIN_TOKEN` instead, and never from the command line.           |
-| `--ca-file FILE`                 | The PEM CA certificates to trust instead of the system's.                                                                                  |
+| `--ca-file FILE`                 | The PEM CA certificates to trust instead of the system's. Certificates must be as RFC 5280 says: Python checks that since 3.13.          |
 | `--client-cert`, `--client-key`  | PEM client certificate and key, for mutual TLS.                                                                                            |
 | `--state-dir DIR`                | Keeps the dataset index across restarts. Without it the index is in memory, and a restart analyses every contributed bundle again.         |
 | `--work-dir DIR`                 | Holds each bundle while it is analysed. Default: a private directory below the system's temporary directory.                               |

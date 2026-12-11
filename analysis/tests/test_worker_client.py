@@ -262,9 +262,14 @@ class Certificates:
         self.folder = folder
         for ca in ("ca", "other"):
             subject = ["-subj", f"/CN=Test {ca}", "-addext", "basicConstraints=critical,CA:TRUE"]
+            subject += ["-addext", "keyUsage=critical,keyCertSign"]
             self._openssl(["req", "-x509", *self._new_key(ca), *subject, "-out", f"{ca}.pem"])
         for name in ("server", "client"):
-            (folder / "extensions").write_text("subjectAltName=IP:127.0.0.1\n")
+            (folder / "extensions").write_text(
+                "subjectAltName=IP:127.0.0.1\n"
+                "subjectKeyIdentifier=hash\n"
+                "authorityKeyIdentifier=keyid\n"  # Python 3.13 wants what RFC 5280 says
+            )
             subject = ["-subj", f"/CN={name}", "-out", "request"]
             self._openssl(["req", "-new", *self._new_key(name), *subject])
             sign = ["-CA", "ca.pem", "-CAkey", "ca.key", "-CAcreateserial"]

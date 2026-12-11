@@ -17,8 +17,10 @@ That new evidence goes before everything else. It is how a visitor's payload get
 of sessions that never send one: the worker has seen the visitor's early bundle before, and
 looking at an early bundle takes milliseconds. Sessions whose time is over come last.
 
-All that is remembered is bounded. What does not fit is forgotten, the oldest first, and comes
-back with the pending list.
+All that is remembered is bounded. What does not fit in a lane is dropped and comes back with the
+pending list. When more sessions are left alone than fit, the ones forgotten must not come back
+at once, or each visit of the list would cost as many exports: no session that was sealed before
+them, and that the worker does not know, is taken until their time is over.
 """
 
 from __future__ import annotations
@@ -61,6 +63,7 @@ class _Rest:
     """A session that is left alone until a time, for the evidence it had."""
 
     inputs: str
+    sealed_at: str
     until: float
     strikes: int = 0
     early: bool = False
@@ -120,6 +123,7 @@ class Backlog:
         self._resting: OrderedDict[str, _Rest] = OrderedDict()
         self._slow: OrderedDict[str, None] = OrderedDict()
         self._strikes: OrderedDict[str, int] = OrderedDict()
+        self._forgotten = ("", 0.0)  # when the last of those left alone was sealed, and until when
         self._closed = False
 
     def __len__(self) -> int:
@@ -152,6 +156,9 @@ class Backlog:
                     line.put(item, line.rank(sid))
                     return False
                 rank = _EVIDENCE
+            sealed_at, until = self._forgotten
+            if rank == _NEW and item.sealed_at <= sealed_at and time.monotonic() < until:
+                return False
             self._not_before.pop(sid, None)
             self._put(item, rank)
             return True
@@ -245,13 +252,17 @@ class Backlog:
         self._running.pop(item.sid, None)
         self._resting.pop(item.sid, None)
         self._resting[item.sid] = rest
-        _trim(self._resting)
+        while len(self._resting) > _REMEMBERED_MAX:
+            _, gone = self._resting.popitem(last=False)
+            sealed_at, until = self._forgotten
+            self._forgotten = (max(sealed_at, gone.sealed_at), max(until, gone.until))
         self._changed.notify_all()
 
     def wait_for_payload(self, item: Pending, seconds: float) -> None:
         """The session's bundle is early: leaves it alone for ``seconds``."""
         with self._changed:
-            self._rest(item, _Rest(item.inputs, time.monotonic() + seconds, early=True))
+            until = time.monotonic() + seconds
+            self._rest(item, _Rest(item.inputs, item.sealed_at, until, early=True))
 
     def has_waited(self, item: Pending) -> bool:
         """Whether the session's bundle is early, and its time is over."""
@@ -269,7 +280,8 @@ class Backlog:
             strikes = before.strikes + 1 if before else 1
             delay = min(seconds * 2 ** min(strikes - 1, 10), PARK_LONG)
             self._to_slow(item.sid)
-            self._rest(item, _Rest(item.inputs, time.monotonic() + delay, strikes=strikes))
+            until = time.monotonic() + delay
+            self._rest(item, _Rest(item.inputs, item.sealed_at, until, strikes=strikes))
             return delay
 
     def close(self) -> None:

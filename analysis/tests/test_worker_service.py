@@ -164,7 +164,7 @@ def test_a_payload_that_comes_meanwhile_is_analysed_at_once(
         assert len(api.asked(put(old.sid))) == 2
 
 
-@pytest.mark.parametrize("remembered", [50_000, 100])
+@pytest.mark.parametrize("remembered", [50_000, 300])
 def test_a_flood_of_visits_without_a_payload_holds_up_nobody(
     api: FakeAdmin, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, remembered: int
 ) -> None:
@@ -200,6 +200,7 @@ def test_a_flood_of_visits_without_a_payload_holds_up_nobody(
         assert pouring.is_alive(), "the flood was over too soon"
         if remembered > len(flood):
             assert len(worker._backlog) > 50  # it came faster than it was looked at
+        eventually(lambda: api.seals > 500, 60)
         enough.set()
         pouring.join()
         assert len(worker._backlog._resting) <= remembered
@@ -207,8 +208,7 @@ def test_a_flood_of_visits_without_a_payload_holds_up_nobody(
         eventually(lambda: len(worker._backlog) == 0)
     assert max(waits) < 3, waits
     assert {upload.sid for upload in api.uploads} == set(visits)
-    if remembered > len(flood):  # one look at each of them
-        assert all(len(api.asked(export(item.sid))) <= 1 for item in flood)
+    assert all(len(api.asked(export(item.sid))) <= 1 for item in flood)  # one look at each
 
 
 def test_a_bundle_that_changes_is_exported_again(api: FakeAdmin, tmp_path: Path) -> None:
@@ -734,18 +734,38 @@ def test_what_is_remembered_is_bounded(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(backlog_module, "_REMEMBERED_MAX", 3)
     backlog = Backlog()
     for number in range(10):
-        for item, leave in (
-            (waits(f"s_early{number}"), lambda i: backlog.wait_for_payload(i, 900)),
-            (waits(f"s_bad{number}"), lambda i: backlog.park(i, 900)),
-            (waits(f"s_gone{number}"), lambda i: backlog.interrupted(i, strike=True)),
+        for what, leave in (
+            ("1early", lambda i: backlog.wait_for_payload(i, 900)),
+            ("2bad", lambda i: backlog.park(i, 900)),
+            ("3gone", lambda i: backlog.interrupted(i, strike=True)),
         ):
-            backlog.offer(item)
-            while (taken := backlog.take(Lane.FAST, 0)) != item:
-                backlog.done(taken)
+            item = waits(f"s_{number}{what}", sealed_at=f"2026-12-10T09:00:0{number}.{what}Z")
+            assert backlog.offer(item) and backlog.take(Lane.FAST, 0) == item
             leave(item)
     assert max(len(x) for x in (backlog._resting, backlog._slow, backlog._strikes)) == 3
-    assert backlog.offer(waits("s_early0"))  # it was forgotten
     assert not backlog._running
+
+
+def test_who_is_forgotten_does_not_come_back_at_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Or a list of more sessions than are remembered would cost an export for each, over and
+    over again."""
+    monkeypatch.setattr(backlog_module, "_REMEMBERED_MAX", 3)
+    now = [1000.0]
+    monkeypatch.setattr(backlog_module.time, "monotonic", lambda: now[0])
+    backlog = Backlog()
+    listed = [waits(f"s_{n}", sealed_at=f"2026-12-10T09:00:0{n}.000Z") for n in range(6)]
+    for item in listed:
+        assert backlog.offer(item) and backlog.take(Lane.FAST, 0)
+        backlog.wait_for_payload(item, 900)
+    assert not any(backlog.offer(item) for item in listed)
+    newer = waits("s_7", sealed_at="2026-12-10T09:00:07.000Z")
+    payload = waits("s_5", "i2", "2026-12-10T09:00:08.000Z")
+    late = waits("s_0", "i2", "2026-12-10T09:00:09.000Z")  # of one that was forgotten
+    for item in (newer, payload, late):
+        assert backlog.offer(item) and backlog.take(Lane.FAST, 0)
+        backlog.done(item)
+    now[0] += 901
+    assert all(backlog.offer(item) for item in listed)
 
 
 def test_the_backlog_is_bounded(monkeypatch: pytest.MonkeyPatch) -> None:
