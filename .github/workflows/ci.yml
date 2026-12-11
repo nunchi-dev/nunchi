@@ -167,6 +167,10 @@ jobs:
           fi
       - run: go vet ./...
       - run: go test ./...
+      # Once, with the stable release: the race detector makes the tests several times slower.
+      - name: go test -race
+        if: matrix.go == 'stable'
+        run: go test -race ./...
 
   python:
     name: python (${{ matrix.python }})
