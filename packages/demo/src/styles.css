@@ -538,6 +538,11 @@ main:focus {
   padding: 0.35rem 0;
 }
 
+.raw-json code {
+  /* Firefox takes seconds to lay out an inline element of many lines. */
+  display: block;
+}
+
 .raw-json {
   max-height: 24rem;
   overflow: auto;

@@ -53,9 +53,10 @@ import {
   revisitResultSection,
   revisitSection,
 } from './ui/revisit.js';
-import { missingValuesNote, sentSection } from './ui/sent.js';
+import { missingValuesNote, sentList, sentNotes, sentSection, sentStatus } from './ui/sent.js';
 import { uniquenessSection } from './ui/uniqueness.js';
 import { verdictsSection } from './ui/verdicts.js';
+import type { VisitChannel } from './visits.js';
 
 export interface AppState {
   readonly i18n: I18n;
@@ -79,13 +80,6 @@ export interface LoadFailure {
   readonly retryAfterMs: number | null;
 }
 
-/** Tells the other tabs of this browser, which share the visit, that it was deleted. */
-export interface VisitChannel {
-  deleted(): void;
-  /** Calls `listener` when another tab deleted the visit, until the returned function is called. */
-  onDeleted(listener: () => void): () => void;
-}
-
 export interface AppEnv {
   readonly location: Pick<Location, 'origin' | 'pathname' | 'search' | 'host'>;
   readonly languages: readonly string[];
@@ -95,6 +89,7 @@ export interface AppEnv {
   readonly createSource?: (config: DemoConfig, persona: PersonaId) => DemoDataSource;
   /** The clock the page reads times against; the default is the system clock. */
   readonly now?: () => Date;
+  /** The other tabs of this browser. */
   readonly visits?: VisitChannel;
 }
 
@@ -135,8 +130,11 @@ function absence(s: AppState, layer: ReportLayer): string | null {
   if (s.report?.[layer]) return null;
   if (s.trust.ended) return t.common.notBeforeEnd;
   if (!settled(s)) return null;
-  if (layer === 'browser') return missingValuesNote(s.i18n, s.collection) ?? t.common.notReady;
-  return s.report && ANALYSIS_LAYERS.has(layer) ? t.common.notAnalysed : t.common.notReady;
+  const note = layer === 'browser' ? missingValuesNote(s.i18n, s.collection) : null;
+  // The server did not answer any more: what it has of this part is not known.
+  if (s.phase === 'error') return note ?? t.common.notArrived;
+  if (note !== null) return note;
+  return ANALYSIS_LAYERS.has(layer) ? t.common.notAnalysed : t.common.notReady;
 }
 
 /** What the uniqueness section says without figures (absence): that the sample is too small, too. */
@@ -151,7 +149,8 @@ const sameJson = (a: unknown, b: unknown): boolean => JSON.stringify(a) === JSON
 interface Region {
   readonly element: HTMLElement;
   readonly deps: (state: AppState) => readonly unknown[];
-  readonly view: (state: AppState) => Node;
+  /** The new content of the element; null when the view changed it in place. */
+  readonly view: (state: AppState) => Node | null;
   last: readonly unknown[] | null;
 }
 
@@ -179,6 +178,8 @@ export function startApp(root: HTMLElement, config: DemoConfig, env: AppEnv): Ap
   };
   let persona: PersonaId = isPersonaId(requestedPersona) ? requestedPersona : config.samplePersona;
   let source = makeSource(config, persona);
+  // Sample data is each tab's own.
+  const otherTabs = source.kind === 'live' ? env.visits : undefined;
   let controller = new AbortController();
 
   let state: AppState = {
@@ -480,7 +481,7 @@ export function startApp(root: HTMLElement, config: DemoConfig, env: AppEnv): Ap
       const patch = { confirmDelete: false, busy: false, failedAction: null };
       if (kind === 'delete' || !storage.stored || state.trust.ended) {
         closeVisit({ answer: storage, said: done, patch, ownDeletion: kind === 'delete' });
-        if (kind === 'delete') env.visits?.deleted();
+        if (kind === 'delete') otherTabs?.tell('deleted');
       } else {
         set({ trust: { ...state.trust, ...patch, storage, message: done } });
       }
@@ -542,13 +543,17 @@ export function startApp(root: HTMLElement, config: DemoConfig, env: AppEnv): Ap
     // The report keeps loading while the deletion runs, so a deletion that fails loses nothing.
     // One that the server answers ends the visit (closeVisit); a poll that learns of it first
     // ends the visit itself (load).
-    onConfirmDelete: () =>
+    onConfirmDelete: () => {
+      // Before this page stops: a tab that waits for its turn to collect would take over then. And
+      // whatever comes of the deletion: the visitor wants nothing more sent.
+      otherTabs?.tell('stop');
       void withTrust({
         action: () => session.deleteResults(),
         done: state.i18n.t.trust.deleted,
         focus: 'trust-delete',
         kind: 'delete',
-      }),
+      });
+    },
   };
 
   const currentCard = () =>
@@ -704,6 +709,27 @@ export function startApp(root: HTMLElement, config: DemoConfig, env: AppEnv): Ap
     ),
   };
 
+  const sent = sentList();
+  const sentParts = {
+    status: region(
+      (s) => [s.i18n, sentStatus(s.i18n, s.collection)],
+      (s) => h('p', { class: 'sent-status' }, sentStatus(s.i18n, s.collection)),
+    ),
+    list: {
+      element: sent.element,
+      deps: (s: AppState) => [s.i18n, s.collection.sent],
+      view: (s: AppState) => {
+        sent.show(s.i18n, s.collection.sent);
+        return null;
+      },
+      last: null,
+    } as Region,
+    notes: region(
+      (s) => [s.i18n, s.collection.phase === 'sample'],
+      (s) => sentNotes(s.i18n, s.collection.phase === 'sample'),
+    ),
+  };
+
   const regions = {
     header: region(
       (s) => [s.i18n],
@@ -736,8 +762,12 @@ export function startApp(root: HTMLElement, config: DemoConfig, env: AppEnv): Ap
       (s) => browserSection(s.i18n, s.report?.browser ?? null, absence(s, 'browser')),
     ),
     sent: region(
-      (s) => [s.i18n, s.collection],
-      (s) => sentSection(s.i18n, s.collection),
+      (s) => [s.i18n],
+      (s) =>
+        sentSection(
+          s.i18n,
+          Object.values(sentParts).map(({ element }) => element),
+        ),
     ),
     verdicts: region(
       (s) => [s.i18n, s.report?.verdicts, absence(s, 'verdicts')],
@@ -812,19 +842,27 @@ export function startApp(root: HTMLElement, config: DemoConfig, env: AppEnv): Ap
     if (document.documentElement.lang !== locale) document.documentElement.lang = locale;
     if (document.title !== t.meta.title) document.title = t.meta.title;
     document.querySelector('meta[name="description"]')?.setAttribute('content', t.meta.description);
-    for (const r of [...Object.values(researchParts), ...Object.values(regions)]) {
+    const parts = [...Object.values(researchParts), ...Object.values(sentParts)];
+    for (const r of [...parts, ...Object.values(regions)]) {
       const deps = r.deps(state);
       if (r.last && deps.length === r.last.length && deps.every((d, i) => d === r.last?.[i]))
         continue;
       r.last = deps;
-      replaceChildren(r.element, r.view(state));
+      const view = r.view(state);
+      if (view) replaceChildren(r.element, view);
     }
   }
 
-  // Another tab deleted the visit, which is this page's too: it sends nothing more. The note that
-  // ends the visit says that it may have been deleted.
-  const unlisten = env.visits?.onDeleted(() => {
-    if (source.kind === 'live') closeVisit();
+  // The visit is this page's too. Once another tab asked to delete it, this one sends nothing more,
+  // whatever comes of the deletion. Once it is deleted, the note that ends the visit says that it
+  // may have been.
+  const unlisten = otherTabs?.listen((news) => {
+    if (news === 'deleted') {
+      closeVisit();
+    } else if (!state.trust.ended) {
+      source.stopCollecting?.();
+      set({ trust: { ...state.trust, message: state.i18n.t.trust.stoppedElsewhere } });
+    }
   });
 
   update();

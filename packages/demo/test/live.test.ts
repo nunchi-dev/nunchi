@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import axe from 'axe-core';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { type App, startApp, type VisitChannel } from '../src/app.js';
+import { type App, startApp } from '../src/app.js';
 import { readConfig } from '../src/config.js';
 import type {
   CollectHook,
@@ -13,6 +13,7 @@ import { LiveDataSource } from '../src/data/live-source.js';
 import type { VisitorReport } from '../src/data/model.js';
 import { i18n, type Locale } from '../src/i18n/index.js';
 import { generateReport, NOTHING_STORED } from '../src/mock/generate.js';
+import type { VisitChannel, VisitNews } from '../src/visits.js';
 
 // The page in live mode: it opens a session, reads the visitor's browser with the SDK (here a
 // hook that the test drives) and polls the report. test/browser runs all of it for real.
@@ -22,9 +23,13 @@ const SESSION: PageSession = {
   nonce: 'n_3b7e19c25d4f8a60',
   replaced: [],
 };
-const NETWORK = generateReport('windows-chrome', { layers: ['network'] });
-const BROWSER = generateReport('windows-chrome', { layers: ['network', 'browser'] });
-const COMPLETE = generateReport('windows-chrome');
+const reportOf = (options: Parameters<typeof generateReport>[1] = {}): VisitorReport => ({
+  ...generateReport('windows-chrome', options),
+  sessionId: SESSION.sid,
+});
+const NETWORK = reportOf({ layers: ['network'] });
+const BROWSER = reportOf({ layers: ['network', 'browser'] });
+const COMPLETE = reportOf();
 const TOO_FEW: VisitorReport = { ...COMPLETE, uniqueness: null };
 
 const json = (body: unknown, status = 200, headers: Record<string, string> = {}) =>
@@ -58,11 +63,14 @@ function server(answers: Readonly<Record<string, Response | Answer>> = {}) {
 function collection() {
   const control = {
     signal: null as AbortSignal | null,
+    /** Of every run, the last one's included. */
+    signals: [] as AbortSignal[],
     sessions: [] as PageSession[],
     tell: (_state: Partial<Collection>) => {},
     end: () => {},
     hook: ((session, { signal, onChange }) => {
       control.signal = signal;
+      control.signals.push(signal);
       control.sessions.push(session);
       let state: Collection = { phase: 'collecting', retryAt: null, sent: [] };
       control.tell = (patch) => {
@@ -86,7 +94,7 @@ const SENT = {
       kind: 'payload',
       json: '{"payloadId":"x","signals":[{"id":"env.navigator","raw":{"userAgent":"mine"}}]}',
       bytes: 78,
-      measurements: 1,
+      count: 1,
       answer: 'accepted',
     },
   ],
@@ -131,6 +139,13 @@ const until = (check: () => void) => vi.waitFor(check, { timeout: 4000, interval
 const turn = (ms = 20) => new Promise((resolve) => setTimeout(resolve, ms));
 const text = (selector: string) => document.querySelector(selector)?.textContent ?? '';
 const byId = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
+/** Opens a text of what was sent, which is built then. */
+const readSent = async (index = 0) => {
+  const details = document.querySelectorAll<HTMLDetailsElement>('#sent details')[index];
+  if (details) details.open = true;
+  await until(() => expect(details?.querySelector('pre')?.textContent).not.toBe(''));
+  return details as HTMLDetailsElement;
+};
 const deleteResults = () => {
   byId('trust-delete').click();
   byId('trust-delete-confirm').click();
@@ -280,6 +295,7 @@ describe('what the page shows of it', () => {
     expect(text('#sent summary')).toBe(
       'The values of your browser: 1 measurement (0.1 KB) · the server took it',
     );
+    await readSent();
     expect(JSON.parse(text('#sent pre'))).toEqual(JSON.parse(SENT.sent[0]?.json ?? ''));
     expect(text('.status-line')).toBe('All results are in.');
   });
@@ -294,10 +310,77 @@ describe('what the page shows of it', () => {
     expect(document.querySelector('.status-line')).toBe(line);
   });
 
+  it('builds a text only when it is opened', async () => {
+    await shown(SENT, COMPLETE);
+    expect(text('#sent pre')).toBe('');
+    const details = await readSent();
+    // Not in an element inside the `pre`, which takes Firefox seconds to lay out.
+    expect(details.querySelector('pre')?.firstElementChild).toBeNull();
+    expect(details.querySelector('pre')?.getAttribute('translate')).toBe('no');
+  });
+
+  it('leaves a text alone that is being read, whatever is sent and answered', async () => {
+    const control = collection();
+    const { fetch } = server();
+    open(live(fetch, { collect: control.hook }));
+    await until(() => expect(control.sessions).toHaveLength(1));
+    const [message] = SENT.sent;
+    if (!message) throw new Error('no message');
+    control.tell({ sent: [{ ...message, answer: 'pending' }] });
+    const details = await readSent();
+    const pre = details.querySelector('pre') as HTMLElement;
+    const node = pre.firstChild;
+    pre.focus();
+    control.tell({ phase: 'waiting', retryAt: '2026-12-02T10:00:30.000Z' });
+    control.tell({ sent: [message, { ...message, id: 'y', kind: 'plan' }] });
+    control.tell({ phase: 'sent', retryAt: null });
+    expect(text('.sent-status')).toContain('The server confirmed');
+    expect(document.querySelectorAll('#sent li')).toHaveLength(2);
+    expect(text('#sent summary')).toContain('the server took it');
+    expect(details.isConnected && details.open).toBe(true);
+    expect(document.activeElement).toBe(pre);
+    expect(pre.firstChild).toBe(node);
+    // A retry sends another text under the same id.
+    control.tell({ sent: [{ ...message, json: '{"attempt":2}' }] });
+    expect(JSON.parse(pre.textContent ?? '')).toEqual({ attempt: 2 });
+    expect(document.querySelectorAll('#sent li')).toHaveLength(1);
+    app?.setLocale('ko');
+    expect(text('#sent summary')).toContain('서버가 받음');
+    expect(details.isConnected && details.open).toBe(true);
+  });
+
+  it.each([
+    [
+      'en',
+      'loads tells the server that answer',
+      'Test connections the server asked for (your browser lists 79)',
+    ],
+    [
+      'ko',
+      '서버는 그 요청을 보고 답을 알게 됩니다',
+      '서버가 요청한 시험 연결 (브라우저가 알려 준 것 79개)',
+    ],
+  ] as const)('says what the test connections tell (%s)', async (locale, said, listed) => {
+    const probes = {
+      id: 'probes',
+      kind: 'probes',
+      json: '{"cssProbeUrls":["https://api.example/cp/n/1/h/7"]}',
+      bytes: 51,
+      count: 79,
+      answer: null,
+    } as const;
+    await shown({ ...SENT, sent: [probes, ...SENT.sent] }, COMPLETE, locale);
+    expect(text('#sent')).toContain(said);
+    expect(text('#sent summary')).toBe(listed);
+    await readSent();
+    expect(text('#sent pre')).toContain('/h/7');
+  });
+
   it('shows markup in a value as text', async () => {
     const value = '<img src=x onerror=alert(1)>';
     const sent = SENT.sent.map((message) => ({ ...message, json: JSON.stringify({ value }) }));
     await shown({ ...SENT, sent });
+    await readSent();
     expect(document.querySelector('#sent img')).toBeNull();
     expect(text('#sent pre')).toContain(value);
   });
@@ -347,6 +430,7 @@ describe('what the page shows of it', () => {
     ] as const) {
       await shown(state, report, locale);
       for (const details of document.querySelectorAll('details')) details.open = true;
+      if (document.querySelector('#sent details')) await readSent();
       const results = await axe.run(document, {
         runOnly: {
           type: 'tag',
@@ -391,7 +475,7 @@ describe('results that are not there', () => {
     const { fetch } = server({ 'GET /v1/report': () => json({}, 500) });
     await open(live(fetch)).ready;
     for (const id of ['network', 'verdicts', 'adapters'])
-      expect(text(`#${id} .not-ready`)).toContain('the server has not produced this part');
+      expect(text(`#${id} .not-ready`)).toContain('This part did not arrive.');
   });
 
   it.each([
@@ -423,9 +507,13 @@ describe('results that are not there', () => {
 
   it('take the figures off the page when a later report has none', async () => {
     const control = collection();
-    let report = COMPLETE;
+    let report = NETWORK;
     const { fetch } = server({ 'GET /v1/report': () => json(report) });
     const { ready } = open(live(fetch, { collect: control.hook, pollIntervalMs: 2 }));
+    await until(() => expect(control.sessions).toHaveLength(1));
+    control.tell({ ...SENT, phase: 'collecting' });
+    // The analysis of what was sent is there already, and the run has not ended yet.
+    report = COMPLETE;
     await until(() => expect(byId('share-copy')).not.toBeNull());
     report = TOO_FEW;
     control.end();
@@ -497,6 +585,389 @@ describe('a server that refuses the visit', () => {
     await vi.advanceTimersByTimeAsync(31_000);
     // Like a connection that broke: the page does not know what the server did.
     expect(await failure).toMatchObject({ code: 'network' });
+  });
+});
+
+describe('the session that the page collects for', () => {
+  const OTHER: PageSession = { sid: 's_other', nonce: 'n_other', replaced: [] };
+  const named = (sid: string, report = NETWORK): VisitorReport => ({ ...report, sessionId: sid });
+
+  /** A server whose `POST /session` gives `sessions` in turn, and whose cookie names `cookie`. */
+  function strayed(sessions: PageSession[], cookie: { sid: string }) {
+    const control = collection();
+    const left = [...sessions];
+    const { fetch, requests } = server({
+      'POST /session': () => json(left.shift() ?? sessions.at(-1)),
+      'GET /v1/report': () => json(named(cookie.sid)),
+    });
+    return { control, fetch, requests };
+  }
+
+  it('is the one that the reports name, when the cookie comes to name another', async () => {
+    // Two tabs opened a session each at once, and the other tab's cookie came last.
+    const cookie = { sid: SESSION.sid };
+    const { control, fetch, requests } = strayed([SESSION, OTHER], cookie);
+    open(live(fetch, { collect: control.hook, maxWaitMs: 5000 }));
+    await until(() => expect(control.sessions).toEqual([SESSION]));
+    const first = control.tell;
+    first({ sent: SENT.sent });
+    cookie.sid = OTHER.sid;
+    control.end(); // polls at once
+    await until(() => expect(control.sessions).toEqual([SESSION, OTHER]));
+    // The first run ended for good: it sends nothing more, not even a retry.
+    expect(control.signals.map(({ aborted }) => aborted)).toEqual([true, false]);
+    expect(requests.filter((request) => request === 'POST /session')).toHaveLength(2);
+    expect(text('.sent-status')).toContain('Your browser is being read');
+    // What it sent was sent all the same.
+    control.tell({ sent: [{ ...SENT.sent[0], id: 'y' } as (typeof SENT.sent)[0]] });
+    expect(app?.state().collection.sent.map(({ id }) => id)).toEqual(['x', 'y']);
+    first({ phase: 'stopped', sent: SENT.sent.map((sent) => ({ ...sent, answer: 'accepted' })) });
+    expect(app?.state().collection.sent.map(({ id }) => id)).toEqual(['x', 'y']);
+    expect(text('.sent-status')).toContain('Your browser is being read');
+  });
+
+  it('is never the one that a report does not name', async () => {
+    const { control, fetch } = strayed([SESSION, OTHER], { sid: OTHER.sid });
+    open(live(fetch, { collect: control.hook, maxWaitMs: 5000 }));
+    await until(() => expect(control.sessions).toEqual([OTHER]));
+  });
+
+  it('is none when no session of the page is ever named', async () => {
+    const { control, fetch } = strayed([SESSION], { sid: OTHER.sid });
+    const { ready, state } = open(live(fetch, { collect: control.hook, maxWaitMs: 30 }));
+    await ready;
+    expect(control.sessions).toEqual([]);
+    expect(state().phase).toBe('partial');
+    expect(text('.sent-status')).toContain('could not be read or sent');
+  });
+
+  it('does not change for ever', async () => {
+    vi.useFakeTimers();
+    const cookie = { sid: SESSION.sid };
+    let opened = 0;
+    const control = collection();
+    const { fetch } = server({
+      'POST /session': () => {
+        opened += 1;
+        cookie.sid = `s_${opened}`;
+        return json({ ...SESSION, sid: cookie.sid });
+      },
+      // The cookie changes after every report.
+      'GET /v1/report': () => {
+        const report = json(named(cookie.sid));
+        if (control.sessions.length === opened) cookie.sid = 's_again';
+        return report;
+      },
+    });
+    const { state } = open(live(fetch, { collect: control.hook, maxWaitMs: 15_000 }));
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(control.sessions).toHaveLength(3);
+    expect(control.signals.every(({ aborted }) => aborted)).toBe(true);
+    expect(state().phase).toBe('partial');
+    expect(text('.sent-status')).toContain('could not be read or sent');
+  });
+
+  it('is not entered again once a deletion was asked for', async () => {
+    const cookie = { sid: SESSION.sid };
+    const control = collection();
+    const { fetch, requests } = server({
+      'GET /v1/report': () => json(named(cookie.sid)),
+      'DELETE /v1/report': () => new Promise(() => {}),
+    });
+    open(live(fetch, { collect: control.hook, maxWaitMs: 5000 }));
+    await until(() => expect(control.sessions).toHaveLength(1));
+    deleteResults();
+    cookie.sid = OTHER.sid;
+    const before = requests.length;
+    await until(() => expect(requests.slice(before)).toContain('GET /v1/report'));
+    await turn();
+    expect(requests.filter((request) => request === 'POST /session')).toHaveLength(1);
+    expect(control.sessions).toHaveLength(1);
+    expect(text('.sent-status')).toContain('This page has stopped');
+  });
+
+  describe('is opened by one tab at a time', () => {
+    /** The Web Locks of a browser, as its tabs share them. */
+    function locks() {
+      let last: Promise<unknown> = Promise.resolve();
+      const request = (
+        _name: string,
+        { signal }: { signal: AbortSignal },
+        work: () => Promise<void>,
+      ) => {
+        const turn = last;
+        const granted = Promise.race([
+          turn,
+          new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason))),
+        ]).then(work);
+        last = Promise.allSettled([turn, granted]);
+        return granted;
+      };
+      Object.defineProperty(navigator, 'locks', { value: { request }, configurable: true });
+    }
+    afterEach(() => {
+      Reflect.deleteProperty(navigator, 'locks');
+    });
+
+    const twoTabs = (answers: ((response: Response) => void)[]) => {
+      const { fetch, requests } = server({
+        'POST /session': () => new Promise((resolve) => answers.push(resolve)),
+      });
+      const tabs = [live(fetch), live(fetch)];
+      const loads = tabs.map((tab) =>
+        tab.loadReport(() => {}, new AbortController().signal).catch(() => undefined),
+      );
+      return { requests, loads };
+    };
+    const asked = (requests: string[]) => requests.filter((r) => r === 'POST /session').length;
+
+    it('so that the second finds the cookie of the first', async () => {
+      locks();
+      const answers: ((response: Response) => void)[] = [];
+      const { requests, loads } = twoTabs(answers);
+      await turn();
+      expect(asked(requests)).toBe(1);
+      answers[0]?.(json(SESSION));
+      await until(() => expect(asked(requests)).toBe(2));
+      answers[1]?.(json(SESSION));
+      await Promise.all(loads);
+      expect(asked(requests)).toBe(2);
+    });
+
+    it('also after the first failed', async () => {
+      locks();
+      const answers: ((response: Response) => void)[] = [];
+      const { requests, loads } = twoTabs(answers);
+      await turn();
+      answers[0]?.(json({}, 500));
+      await until(() => expect(asked(requests)).toBe(2));
+      answers[1]?.(json(SESSION));
+      await Promise.all(loads);
+      expect(asked(requests)).toBe(2);
+    });
+
+    it('but not for ever, when one hangs', async () => {
+      vi.useFakeTimers();
+      locks();
+      const { requests } = twoTabs([]);
+      await vi.advanceTimersByTimeAsync(9000);
+      expect(asked(requests)).toBe(1);
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(asked(requests)).toBe(2);
+    });
+
+    it('where the browser has locks', async () => {
+      const { requests } = twoTabs([]);
+      await turn();
+      expect(asked(requests)).toBe(2);
+    });
+  });
+});
+
+describe('an analysis from before this page sent its values', () => {
+  const verdictsOf = (outcome: 'not-detected' | 'suspected') => {
+    const verdict = { outcome, confidence: null, labels: [], evidence: [] } as const;
+    return { bot: verdict, spoofing: verdict, privacy: verdict };
+  };
+  const OLD: VisitorReport = { ...TOO_FEW, verdicts: verdictsOf('not-detected') };
+  const NEW: VisitorReport = { ...COMPLETE, verdicts: verdictsOf('suspected') };
+
+  function page(report: VisitorReport) {
+    vi.useFakeTimers();
+    const control = collection();
+    const at = { report };
+    const { fetch, requests } = server({ 'GET /v1/report': () => json(at.report) });
+    const options = { collect: control.hook, pollIntervalMs: 400, maxWaitMs: 15_000 };
+    const { state } = open(live(fetch, options));
+    const polls = () => requests.filter((request) => request === 'GET /v1/report').length;
+    return { control, at, state, polls };
+  }
+  const waits = () => {
+    expect(text('.status-line')).toContain('Still working on:');
+    expect(text('.status-line')).toMatch(/working on:.*Verdicts, Uniqueness, and Fingerprints/);
+    expect(document.querySelector('#verdicts .verdict')).toBeNull();
+    expect(text('#uniqueness')).not.toContain('Not enough contributions');
+    expect(text('#uniqueness')).not.toContain('Nothing to compare');
+  };
+
+  it('is neither shown nor taken for the last word', async () => {
+    const { control, at, state } = page({ ...OLD, browser: null });
+    await vi.advanceTimersByTimeAsync(3000);
+    waits();
+    control.tell(SENT);
+    control.end();
+    // The browser's values are in the results, and the analysis is the one from before.
+    at.report = OLD;
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(state().phase).toBe('loading');
+    waits();
+    at.report = NEW;
+    await vi.advanceTimersByTimeAsync(500);
+    expect(state().phase).toBe('done');
+    expect(text('#verdicts')).toContain('Suspected');
+    expect(text('.hero-figure')).not.toBe('');
+  });
+
+  it('is shown without a word of doubt when no other comes in time', async () => {
+    const { control, state, polls } = page(OLD);
+    await vi.advanceTimersByTimeAsync(3000);
+    control.tell(SENT);
+    control.end();
+    await vi.advanceTimersByTimeAsync(14_000);
+    expect(state().phase).toBe('loading');
+    waits();
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(state().phase).toBe('done');
+    expect(text('.status-line')).toBe('All results are in.');
+    expect(text('#verdicts')).toContain('Not detected');
+    expect(text('#uniqueness')).toContain('Not enough contributions yet');
+    const before = polls();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(polls()).toBe(before);
+  });
+
+  it('is the one of a poll that was under way when the values went out', async () => {
+    vi.useFakeTimers();
+    const control = collection();
+    const answers: ((response: Response) => void)[] = [];
+    const { fetch } = server({
+      'GET /v1/report': () => new Promise((resolve) => answers.push(resolve)),
+    });
+    const options = { collect: control.hook, pollIntervalMs: 400, maxWaitMs: 15_000 };
+    const { state } = open(live(fetch, options));
+    await vi.advanceTimersByTimeAsync(10);
+    answers[0]?.(json(NETWORK));
+    await vi.advanceTimersByTimeAsync(2100);
+    expect(answers).toHaveLength(2);
+    control.tell(SENT);
+    control.end();
+    // It answers with what there was before: an analysis of the connection alone.
+    answers[1]?.(json(OLD));
+    await vi.advanceTimersByTimeAsync(500);
+    expect(state().phase).toBe('loading');
+    waits();
+    answers[2]?.(json(OLD));
+    await vi.advanceTimersByTimeAsync(500);
+    expect(state().phase).toBe('loading');
+    answers[3]?.(json(NEW));
+    await vi.advanceTimersByTimeAsync(10);
+    expect(state().phase).toBe('done');
+  });
+
+  it.each([
+    ['a short record', { phase: 'known', sent: [{ ...SENT.sent[0], count: 0 }] }],
+    ['nothing', { phase: 'declined' }],
+    [
+      'what the server refused',
+      { phase: 'refused', sent: [{ ...SENT.sent[0], answer: 'refused' }] },
+    ],
+  ] as [string, Partial<Collection>][])('stands when the page sent %s', async (_name, sent) => {
+    const { control, state } = page(OLD);
+    await vi.advanceTimersByTimeAsync(3000);
+    control.tell(sent);
+    control.end();
+    await vi.advanceTimersByTimeAsync(500);
+    expect(state().phase).toBe('done');
+    expect(text('#verdicts')).toContain('Not detected');
+  });
+
+  it('is shown when the server cannot be reached any more', async () => {
+    vi.useFakeTimers();
+    const control = collection();
+    let reachable = true;
+    const { fetch } = server({
+      'GET /v1/report': () =>
+        reachable ? json(OLD) : Promise.reject(new TypeError('Failed to fetch')),
+    });
+    const { state } = open(live(fetch, { collect: control.hook, maxWaitMs: 15_000 }));
+    await vi.advanceTimersByTimeAsync(3000);
+    control.tell(SENT);
+    reachable = false;
+    control.end();
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(state().phase).toBe('error');
+    expect(text('#verdicts')).toContain('Not detected');
+    expect(text('.status-line')).toBe(
+      'The server could not be reached. Check your connection, then reload the page to try again.',
+    );
+  });
+});
+
+describe('polls that fail while the browser is being read', () => {
+  it('wait out a 429, but not beyond the time that the results have', async () => {
+    vi.useFakeTimers();
+    const control = collection();
+    let polls = 0;
+    const { fetch } = server({
+      'GET /v1/report': () => {
+        polls += 1;
+        return polls === 1 ? json(NETWORK) : json({}, 429, { 'retry-after': '60' });
+      },
+    });
+    const { state } = open(live(fetch, { collect: control.hook, maxWaitMs: 15_000 }));
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(polls).toBe(2);
+    expect(state().phase).toBe('loading');
+    control.tell(SENT);
+    control.end();
+    await vi.advanceTimersByTimeAsync(100);
+    // The server takes no poll within the 15 seconds that there are now.
+    expect(polls).toBe(2);
+    expect(state().phase).toBe('error');
+    expect(text('.status-line')).toBe(
+      'Some results did not arrive: Browser, Verdicts, Uniqueness, and Fingerprints. The server is busy. Reload the page in 60 seconds to try again.',
+    );
+    expect(text('#verdicts .not-ready')).toBe(
+      'This part did not arrive. Reload the page later to see it.',
+    );
+  });
+
+  it('go on when the 429 is over in time, not before', async () => {
+    vi.useFakeTimers();
+    const control = collection();
+    const at: number[] = [];
+    const { fetch } = server({
+      'GET /v1/report': () => {
+        at.push(Date.now());
+        if (at.length === 1) return json(NETWORK);
+        return at.length === 2 ? json({}, 429, { 'retry-after': '10' }) : json(COMPLETE);
+      },
+    });
+    const { state } = open(live(fetch, { collect: control.hook, maxWaitMs: 15_000 }));
+    await vi.advanceTimersByTimeAsync(3000);
+    control.tell(SENT);
+    control.end();
+    await vi.advanceTimersByTimeAsync(12_000);
+    expect(state().phase).toBe('done');
+    expect((at[2] ?? 0) - (at[1] ?? 0)).toBeGreaterThanOrEqual(10_000);
+  });
+
+  it.each([
+    [
+      'cannot be reached',
+      () => Promise.reject(new TypeError('Failed to fetch')),
+      'The server could not be reached.',
+    ],
+    ['fails', () => json({}, 500), 'The server answered with an error.'],
+  ])('name a server that %s, and claim nothing of what it has', async (_name, answer, said) => {
+    vi.useFakeTimers();
+    const control = collection();
+    let polls = 0;
+    const { fetch } = server({
+      'GET /v1/report': () => {
+        polls += 1;
+        return polls === 1 ? json(BROWSER) : answer();
+      },
+    });
+    const { state } = open(live(fetch, { collect: control.hook, maxWaitMs: 15_000 }));
+    await vi.advanceTimersByTimeAsync(3000);
+    control.tell(SENT);
+    control.end();
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(state().phase).toBe('error');
+    expect(text('.status-line')).toContain(said);
+    expect(text('.status-line')).toContain('Some results did not arrive: Verdicts,');
+    expect(document.body.textContent).not.toContain('Not analysed yet');
   });
 });
 
@@ -636,43 +1107,77 @@ describe('deleting the visit while the browser is being read', () => {
 
   describe('in several tabs', () => {
     function channel() {
-      let listener: () => void = () => {};
+      let listener: (news: VisitNews) => void = () => {};
       const visits = {
-        deleted: vi.fn(),
-        onDeleted: (heard: () => void) => {
+        tell: vi.fn<(news: VisitNews) => void>(),
+        listen: (heard: (news: VisitNews) => void) => {
           listener = heard;
           return vi.fn();
         },
       };
-      return { visits, deletedElsewhere: () => listener() };
+      const told = () => visits.tell.mock.calls.map(([news]) => news);
+      return { visits, told, hear: (news: VisitNews) => listener(news) };
     }
 
-    it('tells the others once it is deleted, and not before', async () => {
-      const { visits } = channel();
+    it('tells the others to stop at once, and of the deletion only when it was made', async () => {
+      const { visits, told } = channel();
       let works = false;
-      await reading(
+      const { control } = await reading(
         { 'DELETE /v1/report': () => json(NOTHING_STORED, works ? 200 : 500) },
         { visits },
       );
-      deleteResults();
+      // A tab that waits for this one's run takes over when it ends, unless it has heard.
+      control.signal?.addEventListener('abort', () => expect(told()).toEqual(['stop']));
+      byId('trust-delete').click();
+      expect(told()).toEqual([]);
+      byId('trust-delete-confirm').click();
+      expect(told()).toEqual(['stop']);
       await until(() => expect(text('.trust .status')).toContain('no confirmation'));
-      expect(visits.deleted).not.toHaveBeenCalled();
+      expect(told()).toEqual(['stop']);
       works = true;
       deleteResults();
-      await until(() => expect(visits.deleted).toHaveBeenCalledOnce());
+      await until(() => expect(told()).toEqual(['stop', 'stop', 'deleted']));
     });
 
-    it('stops in a tab that hears of it, which claims no deletion of its own', async () => {
-      const { visits, deletedElsewhere } = channel();
+    it('stops for good in a tab that hears of it, whatever comes of the deletion', async () => {
+      const { visits, told, hear } = channel();
       const { control, requests } = await reading({}, { visits });
-      deletedElsewhere();
+      hear('stop');
+      expect(control.signal?.aborted).toBe(true);
+      expect(text('.sent-status')).toContain('This page has stopped');
+      expect(text('.trust .status')).toBe(
+        'You asked in another tab to delete this visit, so this page has stopped: it sends nothing more about your browser.',
+      );
+      // The visit may still be there: it can be seen and deleted here as well.
+      expect(app?.state().trust.ended).toBeNull();
+      const before = requests.length;
+      await until(() => expect(requests.length).toBeGreaterThan(before));
+      deleteResults();
+      await until(() => expect(app?.state().trust.ended).toBe('gone'));
+      expect(told()).toEqual(['stop', 'deleted']);
+    });
+
+    it('says so in a tab that has sent everything already, too', async () => {
+      const { visits, hear } = channel();
+      const { control } = await reading({}, { visits });
+      control.tell(SENT);
+      control.end();
+      hear('stop');
+      expect(text('.trust .status')).toContain('it sends nothing more about your browser');
+    });
+
+    it('ends the visit in a tab that hears of it, which claims no deletion of its own', async () => {
+      const { visits, told, hear } = channel();
+      const { control, requests } = await reading({}, { visits });
+      hear('stop');
+      hear('deleted');
       expect(control.signal?.aborted).toBe(true);
       expect(app?.state().trust.ended).toBe('unreached');
       expect(text('#trust-ended')).toContain('It may have been deleted');
       const before = requests.length;
       await turn(60);
       expect(requests).toHaveLength(before);
-      expect(visits.deleted).not.toHaveBeenCalled();
+      expect(told()).toEqual([]);
     });
   });
 });

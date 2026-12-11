@@ -11,8 +11,9 @@ export interface DemoDataSource {
    * Loads the visitor's report. `onUpdate` receives the latest report every time it changes (a new
    * `generatedAt` alone is no change), and a layer that did not change keeps its objects, so the
    * page can leave its section alone. The promise resolves with the complete report, or with the
-   * last partial one when the producer stops before every layer is ready. `onCollection` receives
-   * what becomes of the reading of the visitor's browser, and everything sent about it.
+   * last partial one when the producer stops before every layer is ready. It rejects when reports
+   * stop coming: what arrived until then was passed to `onUpdate`. `onCollection` receives what
+   * becomes of the reading of the visitor's browser, and everything sent about it.
    */
   loadReport(
     onUpdate: (report: VisitorReport) => void,

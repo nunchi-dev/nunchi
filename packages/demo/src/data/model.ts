@@ -482,6 +482,16 @@ export function tooFewToCompare(report: VisitorReport): boolean {
   return report.uniqueness === null && report.verdicts !== null && report.adapters !== null;
 }
 
+/** The report as if it had not been analysed: what it says of the browser may be out of date. */
+export function withoutAnalysis(report: VisitorReport): VisitorReport {
+  return { ...report, verdicts: null, uniqueness: null, adapters: null };
+}
+
+/** The two hold one and the same analysis: layers that `keepUnchanged` took over, or none. */
+export function sameAnalysis(a: VisitorReport, b: VisitorReport): boolean {
+  return [...ANALYSIS_LAYERS].every((layer) => a[layer] === b[layer]);
+}
+
 export function isComplete(report: VisitorReport): boolean {
   return pendingLayers(report).length === 0;
 }

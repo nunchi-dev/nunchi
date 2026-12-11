@@ -600,9 +600,7 @@ describe('live polling', () => {
       onChange({
         phase: 'sent',
         retryAt: null,
-        sent: [
-          { id: 'x', kind: 'payload', json: '{}', bytes: 2, measurements: 1, answer: 'accepted' },
-        ],
+        sent: [{ id: 'x', kind: 'payload', json: '{}', bytes: 2, count: 1, answer: 'accepted' }],
       });
     start('', ['en-US'], () => new LiveDataSource({ apiBase: '/api', fetch, sleep, collect }));
     // The collection ends at once, and the report is polled once more.

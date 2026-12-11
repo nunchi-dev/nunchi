@@ -26,6 +26,7 @@ export const en = {
       'Not available yet: the server has not produced this part. Reload the page later to see it.',
     notAnalysed:
       'Not analysed yet, so this says nothing about your browser either way. Reload the page later to see it.',
+    notArrived: 'This part did not arrive. Reload the page later to see it.',
     notBeforeEnd: 'This part had not arrived when the visit ended.',
     ms: (value: string) => `${value} ms`,
   },
@@ -51,6 +52,7 @@ export const en = {
     statusNotAnalysed: (pending: string) =>
       `Not analysed yet: ${pending}. Reload the page later to see them.`,
     statusError: 'The results could not be loaded. Reload the page to try again.',
+    statusFailed: 'The server answered with an error. Reload the page to try again.',
     statusOffline:
       'The server could not be reached. Check your connection, then reload the page to try again.',
     statusBusy: (seconds: string) =>
@@ -113,6 +115,8 @@ export const en = {
       `This page got no confirmation that your contributions were withdrawn. They may still be in the research dataset. ${withdraw ? `Try again with “${withdraw}”, or use` : again ? 'Try again, or use' : 'Use'} “${del}” to delete what this browser's cookies reach.`,
     deleteUnconfirmed: (del: string) =>
       `This page got no confirmation that your results were deleted. The server may still keep them. Try again with “${del}” to delete what this browser's cookies reach.`,
+    stoppedElsewhere:
+      'You asked in another tab to delete this visit, so this page has stopped: it sends nothing more about your browser.',
     ended: 'This visit ended with your deletion. Reload the page to start a new visit.',
     endedUnreached:
       "The server does not find this visit through this browser's cookies. It may have been deleted or have expired; if the cookies were cleared or blocked instead, the visit stays on the server until its hour ends, and contributions until their 30 days end. Reload the page to start a new visit.",
@@ -275,9 +279,9 @@ export const en = {
         `The server is busy and asked this page to wait. It tries again at ${time}.`,
       sent: 'The server confirmed that it got your browser’s values.',
       known:
-        'The server already had your browser’s values from earlier in this visit, so this page sent only a short record without them.',
+        'The server already had your browser’s values from earlier in this visit, so only a short record without them was sent.',
       declined:
-        'Too many visits came from your network, so the server asked for no values and this page sent only a summary. Reload the page later to send them.',
+        'Too many visits came from your network, so the server asked for no values and none were sent. Reload the page later to send them.',
       'other-tab':
         'Your browser’s values were sent a moment ago, by another tab or by this one before you reloaded it. This page sent none.',
       unconfirmed:
@@ -292,15 +296,18 @@ export const en = {
     payload: (count: number, formatted: string, size: string) =>
       `The values of your browser: ${formatted} ${count === 1 ? 'measurement' : 'measurements'} (${size})`,
     record: (size: string) => `A short record without measurements (${size})`,
-    probes: 'Test connections the server asked for',
+    probes: (formatted: string) =>
+      `Test connections the server asked for (your browser lists ${formatted})`,
     answer: {
       pending: 'on its way',
       accepted: 'the server took it',
       refused: 'the server did not take it',
       none: 'no answer',
     },
+    tests:
+      'The server can ask for test connections. Once they have ended, the list has those that your browser tells this page of. They show the server the addresses that you connect from and look up names through. Its test stylesheet makes your browser load one file for each answer it gives, such as a font it lacks, the colour scheme you chose or a CSS feature it supports, and each of those loads tells the server that answer. When the server has another address than this page, your browser does not list most of them.',
     others:
-      'Its other requests open the visit, ask for these results and do what you ask for with the buttons. They say nothing about your browser beyond what every request shows, which is under Network.',
+      'The other requests of this page open the visit, ask for these results and do what you ask for with the buttons. They say nothing about your browser beyond what every request shows, which is under Network.',
   },
   verdicts: {
     title: 'Verdicts and their evidence',

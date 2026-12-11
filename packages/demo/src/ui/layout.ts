@@ -95,8 +95,18 @@ export function loadingStatus({ t, f }: I18n, state: LoadingState): string {
   const { pending, phase } = state;
   if (phase === 'error') {
     const wait = state.failure?.retryAfterMs ?? null;
-    if (wait !== null) return ti.statusBusy(f.number(Math.ceil(wait / 1000)));
-    return state.failure?.code === 'network' ? ti.statusOffline : ti.statusError;
+    const failed = state.reported ? ti.statusFailed : ti.statusError;
+    const offline = state.failure?.code === 'network';
+    return [
+      state.reported && pending.length > 0 ? ti.statusPartial(names(pending)) : null,
+      wait !== null
+        ? ti.statusBusy(f.number(Math.ceil(wait / 1000)))
+        : offline
+          ? ti.statusOffline
+          : failed,
+    ]
+      .filter((said) => said !== null)
+      .join(' ');
   }
   if (phase === 'partial') {
     const unanalysed =

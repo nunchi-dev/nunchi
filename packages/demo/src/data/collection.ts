@@ -43,15 +43,15 @@ export interface SentMessage {
   readonly id: string;
   /**
    * `plan`: the summary that asks which values are due; `payload`: the values; `probes`: the test
-   * connections that the plan asked for.
+   * connections that the plan asked for, once they were made.
    */
   readonly kind: 'plan' | 'payload' | 'probes';
-  /** The JSON text exactly as it was sent, before compression. */
+  /** The JSON text exactly as it was sent, before compression; of probes, a list of them. */
   readonly json: string;
   /** The size of the text in bytes. */
   readonly bytes: number;
-  /** How many measurements a payload holds; null for the others. */
-  readonly measurements: number | null;
+  /** How many measurements a payload holds, or how many probes there were; null for a plan. */
+  readonly count: number | null;
   /** `none`: no answer came. null: probes are not answered, only observed. */
   readonly answer: 'pending' | 'accepted' | 'refused' | 'none' | null;
 }

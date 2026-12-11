@@ -149,11 +149,11 @@ describe('what the page shows of it', () => {
     expect(last().phase).toBe('sent');
     expect(last().sent).toEqual([
       {
-        id: 'request-1',
+        id: `${SESSION.sid}/request-1`,
         kind: 'plan',
         json: '{"env":{}}',
         bytes: 10,
-        measurements: null,
+        count: null,
         answer: 'accepted',
       },
       {
@@ -161,7 +161,7 @@ describe('what the page shows of it', () => {
         kind: 'payload',
         json: JSON.stringify({ ...PAYLOAD, attempt: 1 }),
         bytes: JSON.stringify({ ...PAYLOAD, attempt: 1 }).length,
-        measurements: 2,
+        count: 2,
         answer: 'accepted',
       },
     ]);
@@ -188,42 +188,50 @@ describe('what the page shows of it', () => {
     expect(last().sent[0]?.json).toContain('"attempt":2');
   });
 
-  it('lists the connections that the plan asked for, without their credentials', async () => {
+  it('lists the probes that ran, and how many', async () => {
     const probes = {
-      iceServers: [
-        { urls: ['stun:a.example:3478'] },
-        { urls: ['turn:a.example:3478'], username: 'user', credential: 'secret' },
-      ],
+      iceServers: ['stun:a.example:3478'],
       resolverProbeUrl: 'https://n-1-abc.r.probe.example/r.gif?t=abc',
-      cssProbeStylesheetUrl: 'cp/n_1-abc/1/s.css',
+      cssProbeUrls: ['/s.css', '/h/0', '/h/7'].map(
+        (path) => `https://api.example/base/cp/n_1-abc/1${path}`,
+      ),
     };
-    const { done, last } = start(
-      async (options) => {
-        await plan(options);
-        return outcome({});
-      },
-      async () => json({ ...PLAN, probes }),
-    );
-    await done;
-    await settle();
-    const shown = last().sent.find(({ kind }) => kind === 'probes');
-    expect(JSON.parse(shown?.json ?? '')).toEqual({
-      ...probes,
-      iceServers: ['stun:a.example:3478', 'turn:a.example:3478'],
-    });
-    expect(shown?.json).not.toContain('secret');
-  });
-
-  it('lists none without probes in the plan, and hands the plan on to the SDK', async () => {
-    let answer: unknown;
     const { done, last } = start(async (options) => {
-      answer = await (await plan(options))?.json();
+      await plan(options);
+      options.onProbes?.(probes);
       return outcome({});
     });
     await done;
     await settle();
-    expect(answer).toEqual(PLAN);
-    expect(last().sent.map(({ kind }) => kind)).toEqual(['plan']);
+    const shown = last().sent.find(({ kind }) => kind === 'probes');
+    expect(JSON.parse(shown?.json ?? '')).toEqual(probes);
+    expect(shown).toMatchObject({ count: 5, answer: null });
+  });
+
+  it('leaves out what did not run, also when the plan asked for it', async () => {
+    const asked = {
+      iceServers: [{ urls: ['stun:a.example:3478'] }],
+      resolverProbeUrl: 'https://n-1-abc.r.elsewhere.example/r.gif?t=abc',
+      cssProbeStylesheetUrl: 'cp/n_1-abc/1/s.css',
+    };
+    const ran = (cssProbeUrls: string[]) => async (options: NunchiOptions) => {
+      await plan(options);
+      // No WebRTC here, and the page's policy blocks the resolver's host.
+      options.onProbes?.({ iceServers: [], resolverProbeUrl: null, cssProbeUrls });
+      return outcome({});
+    };
+    const fetch = async () => json({ ...PLAN, probes: asked });
+    const some = start(ran(['https://api.example/base/cp/n_1-abc/1/s.css']), fetch);
+    await some.done;
+    await settle();
+    const shown = some.last().sent.find(({ kind }) => kind === 'probes');
+    expect(JSON.parse(shown?.json ?? '')).toEqual({
+      cssProbeUrls: ['https://api.example/base/cp/n_1-abc/1/s.css'],
+    });
+    const none = start(ran([]), fetch);
+    await none.done;
+    await settle();
+    expect(none.last().sent.map(({ kind }) => kind)).toEqual(['plan']);
   });
 
   it.each([429, 503])('says until when the server makes it wait after a %i', async (status) => {
@@ -277,7 +285,11 @@ describe('what the page shows of it', () => {
     [{ status: 'sent', mode: 'heartbeat' }, 'known'],
     [{ status: 'skipped', mode: 'none' }, 'declined'],
     [{ status: 'skipped', error: { name: 'NonceUnavailable', message: '' } }, 'failed'],
-    [{ status: 'follower' }, 'other-tab'],
+    [{ status: 'follower', mode: 'full' }, 'other-tab'],
+    [{ status: 'follower', mode: 'delta' }, 'other-tab'],
+    // The other tab's run sent no values, or none but a record: nor does this page say so.
+    [{ status: 'follower', mode: 'none' }, 'declined'],
+    [{ status: 'follower', mode: 'heartbeat' }, 'known'],
     [{ status: 'unacknowledged' }, 'unconfirmed'],
     [{ status: 'lost' }, 'refused'],
     [{ status: 'stopped' }, 'stopped'],

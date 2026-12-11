@@ -196,7 +196,7 @@ export class SampleDataSource implements DemoDataSource {
           kind: 'payload',
           json,
           bytes: new TextEncoder().encode(json).byteLength,
-          measurements: payload.signals.length,
+          count: payload.signals.length,
           answer: null,
         },
       ],

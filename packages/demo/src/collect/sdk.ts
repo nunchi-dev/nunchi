@@ -5,8 +5,7 @@ import {
   type FetchLike,
   networkCollectors,
   PendingStore,
-  type ProbeParameters,
-  parsePlan,
+  type ProbeReport,
 } from '@nunchi/sdk';
 import type {
   CollectHook,
@@ -21,7 +20,7 @@ import type {
 // - nothing above consent tier T1 (T2 needs interaction, T3 permissions, T4 is research mode): the
 //   SDK skips those collectors, and its interaction phase is off;
 // - everything that is sent about the browser can be seen: the SDK sends through `watched` below,
-//   which keeps the text of each request;
+//   which keeps the text of each request, and tells which probes of the plan it ran;
 // - nothing is sent any more once the visitor asks to delete the visit, or it has ended: `signal`.
 
 /** The SDK leaves a longer wait to a later page of the tab (its MAX_RETRY_AFTER_MS). */
@@ -41,7 +40,9 @@ function phaseOf(outcome: CollectOutcome): CollectionPhase {
     case 'skipped':
       return outcome.error ? 'failed' : 'declined';
     case 'follower':
-      return 'other-tab';
+      // What became of the other tab's run, or of this one's before a reload.
+      if (outcome.mode === 'none') return 'declined';
+      return outcome.mode === 'heartbeat' ? 'known' : 'other-tab';
     case 'unacknowledged':
       return 'unconfirmed';
     case 'lost':
@@ -81,28 +82,20 @@ async function messageOf(
       kind,
       json,
       bytes: bytesOf(json),
-      measurements: Array.isArray(body.signals) ? body.signals.length : null,
+      count: Array.isArray(body.signals) ? body.signals.length : null,
     };
   } catch {
     return null;
   }
 }
 
-/** The connections that a plan's probes open, which are sent too; never their credentials. */
-function probesMessage(probes: ProbeParameters | undefined): SentMessage | null {
-  if (typeof probes !== 'object' || probes === null) return null;
-  const { iceServers, resolverProbeUrl, cssProbeStylesheetUrl } = probes;
-  const opened = {
-    ...(Array.isArray(iceServers) && iceServers.length > 0
-      ? { iceServers: iceServers.flatMap((server) => server?.urls ?? []) }
-      : {}),
-    ...(resolverProbeUrl ? { resolverProbeUrl } : {}),
-    ...(cssProbeStylesheetUrl ? { cssProbeStylesheetUrl } : {}),
-  };
-  if (Object.keys(opened).length === 0) return null;
-  const json = JSON.stringify(opened);
-  const bytes = bytesOf(json);
-  return { id: 'probes', kind: 'probes', json, bytes, measurements: null, answer: null };
+/** The connections that a plan's probes made, which tell the server something too. */
+function probesMessage(id: string, probes: ProbeReport): SentMessage | null {
+  const made = Object.entries(probes).filter(([, urls]) => urls && urls.length > 0);
+  if (made.length === 0) return null;
+  const json = JSON.stringify(Object.fromEntries(made));
+  const count = made.flatMap(([, urls]) => urls).length;
+  return { id, kind: 'probes', json, bytes: bytesOf(json), count, answer: null };
 }
 
 /**
@@ -165,7 +158,8 @@ export function sdkCollect({ apiBase, run = collect, ...options }: SdkCollectOpt
       const step = new URL(input).pathname.split('/').at(-1);
       if (step !== 'plan' && step !== 'collect') return send(input, init);
       requests += 1;
-      const message = messageOf(step === 'plan' ? 'plan' : 'payload', `request-${requests}`, init);
+      const id = `${session.sid}/request-${requests}`;
+      const message = messageOf(step === 'plan' ? 'plan' : 'payload', id, init);
       const answered = (answer: SentMessage['answer']) =>
         void message.then((sent) => sent && record({ ...sent, answer }));
       answered('pending');
@@ -178,14 +172,6 @@ export function sdkCollect({ apiBase, run = collect, ...options }: SdkCollectOpt
         throw error;
       }
       answered(response.ok ? 'accepted' : 'refused');
-      if (step === 'plan' && response.ok) {
-        const answer: unknown = await response
-          .clone()
-          .json()
-          .catch(() => null);
-        const opened = probesMessage(parsePlan(answer)?.probes);
-        if (opened) record(opened);
-      }
       if (step === 'collect' && (response.status === 429 || response.status === 503)) {
         const seconds = Number(response.headers.get('retry-after'));
         if (seconds > 0 && seconds <= LONGEST_WAIT_S) {
@@ -206,6 +192,10 @@ export function sdkCollect({ apiBase, run = collect, ...options }: SdkCollectOpt
       interaction: false,
       collectors: [...collectors, ...networkCollectors],
       cssProbeMarkup,
+      onProbes: (probes) => {
+        const made = probesMessage(`${session.sid}/probes`, probes);
+        if (made) record(made);
+      },
       fetch: watched,
       signal,
     });
