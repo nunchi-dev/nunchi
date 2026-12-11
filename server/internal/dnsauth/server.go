@@ -722,6 +722,14 @@ func (s *Server) respond(q query, raw []byte, src, dst net.Addr, transport strin
 	switch {
 	case nonce != "":
 		record := newQuery(s.cfg.Instance, transport, src, dst, q, raw, resp.Rcode)
+		if strings.HasPrefix(record.QName, "_") {
+			// A browser's question about the service at the URL's port (_8443._https.<name>; RFC
+			// 9460, section 2.3). It is evidence too, but none of the probe's queries: a number of
+			// theirs that another name had would look like one that is missing.
+			record.Type = "service-query"
+			s.record(context.Background(), s.gate, nonce, at, "", record, probe.Series{})
+			break
+		}
 		switch s.record(context.Background(), s.gate, nonce, at, "", record, querySeries(src)) {
 		case probe.Refused, probe.Failed:
 			mark = func() { s.markRefused(nonce, at) }
@@ -901,7 +909,8 @@ func (s *Server) record(ctx context.Context, g *probe.Gate, nonce string, at tim
 }
 
 // Query is one resolver query for a probe name: the data of a "dns" observation with type
-// "query". The observation's time is when the query arrived.
+// "query", or, without a Seq, "service-query" when it asks about a service there. The
+// observation's time is when the query arrived.
 type Query struct {
 	Type     string `json:"type"`
 	Instance string `json:"instance"`

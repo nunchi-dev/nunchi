@@ -8,7 +8,8 @@
 // HTTPS only, so someone who saw the name in DNS cannot make the fetch. Every page has its own
 // nonce, so resolver caches never hide the query, and a wildcard certificate for *.r.<zone> covers
 // the name. Names with extra leading labels (<label>.<nonce label>-<tag>.r.<zone>) are answered and
-// recorded too, but a wildcard certificate does not cover them, so they only suit plain-HTTP labs.
+// recorded too, but a wildcard certificate does not cover them, so they only suit plain-HTTP labs;
+// the browser's own question about a URL with a port (_8443._https.<name>) is recorded apart.
 // Names without a valid tag are answered NXDOMAIN, and fetches without the fetch tag get 404,
 // without a store lookup.
 //

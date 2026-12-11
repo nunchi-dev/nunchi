@@ -19,6 +19,21 @@ def test_a_query_before_the_fetch_names_the_resolver() -> None:
     assert found == Resolver("known", None, 0, "198.51.100.53", ("198.51.100.0/24",), "KR", (0,))
 
 
+def test_a_query_about_a_service_is_none_of_the_probe() -> None:
+    """W4 records a browser's question about the port of a URL without a number."""
+    service = {
+        **dns_query(1, "192.0.2.77"),
+        "type": "service-query",
+        "qname": f"_8443._https.{PROBE}",
+    }
+    del service["seq"]
+    observed = [dns_query(1), service, dns_query(2), dns_fetch(3)]
+    assert resolver_of(observed, [KR]) == Resolver(
+        "known", None, 0, "198.51.100.53", ("198.51.100.0/24",), "KR", (0,)
+    )
+    assert resolver_of([service], [KR]).status == "absent"
+
+
 def test_without_queries_there_is_no_resolver() -> None:
     assert resolver_of([]) == Resolver("absent")
     assert resolver_of([dns_fetch(1)], [KR]).status == "absent"

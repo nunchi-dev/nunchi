@@ -320,6 +320,33 @@ func TestStoreOrderOfQueriesAndFetches(t *testing.T) {
 	}
 }
 
+// For a URL that names a port, a browser asks about the service there too, under a name of its own.
+// That is recorded, but has no number: the analysis wants the queries of a probe's name numbered
+// without a gap. One that is not recorded hides no resolver.
+func TestServiceQueriesHaveNoNumber(t *testing.T) {
+	f := newSeriesFixture(t, Config{Budget: probe.Budget{Records: 4, Bytes: 1 << 20}}, "ns1")
+	host, _ := f.srvs[0].ProbeHost(f.nonce)
+	f.name = host + "."
+	f.ask(t, 0, "192.0.2.10:5353")
+	for range 2 {
+		if r := askFrom(t, f.srvs[0], "192.0.2.10:5353", "_8443._https."+f.name); r.Rcode != dns.RcodeSuccess {
+			t.Fatalf("a service query: %v", r)
+		}
+	}
+	f.ask(t, 0, "192.0.2.10:5353")
+	var got []string
+	for _, o := range f.rec.ByNonce(f.nonce) {
+		q := data[Query](t, o)
+		got = append(got, fmt.Sprintf("%s %d", q.Type, q.Seq))
+	}
+	if want := "[query 1 service-query 0 service-query 0 query 2]"; fmt.Sprint(got) != want {
+		t.Errorf("recorded %v, want %s", got, want)
+	}
+	askFrom(t, f.srvs[0], "192.0.2.10:5353", "_8443._https."+f.name) // past the budget
+	time.Sleep(50 * time.Millisecond)
+	f.marks(t, 0)
+}
+
 // noSeriesRecorder is a store without ObserveNonceSeries.
 type noSeriesRecorder struct{ store.Recorder }
 
