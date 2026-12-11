@@ -81,6 +81,8 @@ type Store struct {
 	b     Backend
 	blobs Blobs
 	opt   Options
+	// admitObs decides about probe observations (LimitObservations).
+	admitObs func(ctx context.Context, sid string, size int64) bool
 }
 
 var _ Recorder = (*Store)(nil)
@@ -88,6 +90,16 @@ var _ Recorder = (*Store)(nil)
 // New returns a Store.
 func New(b Backend, blobs Blobs, opt Options) *Store {
 	return &Store{b: b, blobs: blobs, opt: opt.withDefaults()}
+}
+
+// LimitObservations has admit asked about every probe observation that the store would take for a
+// session, with its size as the bundle writes it, before the observation is charged to the
+// session's budget. One that it refuses is refused as past that budget: it is counted among the
+// session's dropped observations, and the probe gets ErrSessionFull. One for a closed nonce never
+// comes to admit. It is for limits on what several sessions add together, such as those of one
+// network; call it before anything is observed.
+func (s *Store) LimitObservations(admit func(ctx context.Context, sid string, size int64) bool) {
+	s.admitObs = admit
 }
 
 // Blobs returns the content-addressed store.
@@ -1470,6 +1482,9 @@ func (s *Store) observeNonce(ctx context.Context, nonce string, obs Observation,
 	if size > MaxObservationBytes {
 		return s.dropObservation(ctx, st.SID, obs.Kind, ttl, ErrNonceFull)
 	}
+	if s.admitObs != nil && !s.admitObs(ctx, st.SID, size) {
+		return s.dropObservation(ctx, st.SID, obs.Kind, ttl, ErrSessionFull)
+	}
 	budgets := append([]budget{
 		{nonceKey(nonce, ":obscount"), 1, MaxNonceObservations},
 		{nonceKey(nonce, ":obsbytes"), size, MaxNonceObservationBytes},
@@ -1562,6 +1577,9 @@ func (s *Store) ObserveSession(ctx context.Context, sid string, obs Observation)
 		return err
 	}
 	if size > MaxObservationBytes {
+		return s.dropObservation(ctx, sid, obs.Kind, ttl, ErrSessionFull)
+	}
+	if s.admitObs != nil && !s.admitObs(ctx, sid, size) {
 		return s.dropObservation(ctx, sid, obs.Kind, ttl, ErrSessionFull)
 	}
 	if over, err := s.charge(ctx, ttl, sessionBudgets(sid, size)...); err != nil {

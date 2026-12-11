@@ -112,7 +112,11 @@ func TestPlansListWhatIsImplemented(t *testing.T) {
 		status[m.ID] = m.Status
 	}
 	for _, ice := range []bool{false, true} {
-		h := newHarness(t, func(c *Config) { c.ICEServers = ice })
+		h := newHarness(t, func(c *Config) {
+			if ice {
+				c.Probes.ICEServers = testICEServers
+			}
+		})
 		h.openConn(0x0a0a)
 		sess := h.session()
 		var req map[string]any

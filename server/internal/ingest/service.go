@@ -94,6 +94,12 @@ type Rates struct {
 	RequestsPerPrefix int
 	HeldPerPrefix     int64
 	TimePerPrefix     time.Duration
+	// The probes of a client prefix (probes.go): the requests for probe resources that it makes in
+	// a minute, the observations of the sessions it started that are stored in a minute, both in
+	// this process, and the bytes of these observations per StoredWindow.
+	ProbeRequestsPerPrefix int
+	ObservationsPerPrefix  int
+	ObservedPerPrefix      int64
 	// The connections of a client prefix: that are open at once in this process, that it opens in
 	// a minute (AdmitConn), and the bytes of their captures per StoredWindow (AdmitCapture).
 	// Visits must reach SessionPerPrefix first, also when all of a minute's come at once. A visit
@@ -121,6 +127,7 @@ func DefaultRates() Rates {
 		Window: time.Minute, PlanPerSession: 10, PayloadPerSession: 20, BlobPerSession: 128,
 		SessionPerPrefix: 600, PlanPerPrefix: 1200, PayloadPerPrefix: 2400,
 		RequestsPerPrefix: 12_000, HeldPerPrefix: 64 * mib, TimePerPrefix: 30 * time.Second,
+		ProbeRequestsPerPrefix: 60_000, ObservationsPerPrefix: 30_000, ObservedPerPrefix: 128 * mib,
 		ConnsPerPrefix: 1536, NewConnsPerPrefix: 2400, CapturedPerPrefix: 256 * mib,
 		StoredPerPrefix: 1024 * mib, StoredWindow: time.Hour,
 		ReportPerSession: 120, DemoPerSession: 30, SessionPerSession: 30,
@@ -143,9 +150,8 @@ type Config struct {
 	// BlobGrace keeps a blob that no bundle references for this long after it was last stored
 	// (default one hour), so uploads and captures on their way to a bundle survive collection.
 	BlobGrace time.Duration
-	// ICEServers says that the server gives pages ICE servers of its own, so that plans ask for
-	// media.ice. Without them its candidates show only the page's own host.
-	ICEServers bool
+	// Probes gives the parameters of the active probes that the server runs, which its plans carry.
+	Probes Probes
 	// Server identifies this build in manifests.
 	Server contract.Build
 	// Signer signs bundle Merkle roots; nil leaves bundles unsigned.
@@ -282,6 +288,7 @@ func New(cfg Config, st *store.Store) (*Service, error) {
 		rebuilds: map[string]*rebuildLock{}, bound: map[string]map[string]bool{}, reserved: map[string]roomUse{},
 		derivedCache: boundedCache[ConnDerived]{max: maxDerivedBytes}, views: viewCache{max: maxViewBytes},
 	}
+	st.LimitObservations(s.admitObservation)
 	for _, m := range contract.Signals {
 		s.registry[m.ID] = m
 		if cfg.planned(m) && slices.ContainsFunc(m.Contexts, isClientContext) {
@@ -295,8 +302,8 @@ func New(cfg Config, st *store.Store) (*Service, error) {
 // that it marks as research, at T4 (eligibleAt), and media.ice exactly when the plans carry ICE
 // servers for it.
 func (c *Config) planned(m contract.SignalMeta) bool {
-	if m.ID == "media.ice" {
-		return c.ICEServers
+	if m.ID == signalICE {
+		return c.Probes.ICEServers != nil
 	}
 	return m.Status == "implemented" || m.Status == "research"
 }

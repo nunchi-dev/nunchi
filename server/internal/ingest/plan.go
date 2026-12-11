@@ -51,7 +51,8 @@ func (s *Service) handlePlan(w http.ResponseWriter, r *http.Request) {
 		none()
 		return
 	}
-	if err := s.checkNonce(r, req.SID, req.Nonce); err != nil {
+	issued, err := s.checkNonce(r, req.SID, req.Nonce)
+	if err != nil {
 		s.respondErr(w, r, err)
 		return
 	}
@@ -65,7 +66,11 @@ func (s *Service) handlePlan(w http.ResponseWriter, r *http.Request) {
 		s.respondErr(w, r, err)
 		return
 	}
-	plan := s.decide(req.EnvDigest, req.ConsentLevel, state, known && !fullRun)
+	plan := s.decide(req.EnvDigest, req.ConsentLevel, state, known && !fullRun, s.probing(issued))
+	if err := s.addProbes(&plan, req.Nonce, issued); err != nil {
+		s.respondErr(w, r, err)
+		return
+	}
 	s.bindLive(ctx, req.SID)
 	writeJSON(w, http.StatusOK, plan)
 }
@@ -136,32 +141,34 @@ func (s *Service) needsFullRun(ctx context.Context, sid string) (bool, error) {
 // payload and not closed by the server. A consumed nonce, such as one read from a bundle, cannot
 // bind a connection here. A nonce whose probe window ended with observations is closed, as a
 // payload that named it would find it (store.SettleNonce): the plan would be of no use to it.
-// Payloads are checked by ClaimPayload.
-func (s *Service) checkNonce(r *http.Request, sid, nonce string) error {
+// Payloads are checked by ClaimPayload. It returns when the nonce was issued.
+func (s *Service) checkNonce(r *http.Request, sid, nonce string) (issued time.Time, err error) {
 	st, ok, err := s.st.SettleNonce(r.Context(), nonce)
 	switch {
 	case err != nil:
-		return err
+		return time.Time{}, err
 	case !ok || (!st.Issued && st.UsedBy == ""):
-		return fail(http.StatusForbidden, "unknown-nonce", "the nonce was not issued by this server; call POST /session")
+		return time.Time{}, fail(http.StatusForbidden, "unknown-nonce", "the nonce was not issued by this server; call POST /session")
 	case st.SID != sid:
-		return fail(http.StatusConflict, "nonce-reused", "the nonce belongs to another session")
+		return time.Time{}, fail(http.StatusConflict, "nonce-reused", "the nonce belongs to another session")
 	case st.Closed:
-		return fail(http.StatusForbidden, "unknown-nonce", "the nonce was closed when its probe window ended; it still takes its payload with the session's cookie")
+		return time.Time{}, fail(http.StatusForbidden, "unknown-nonce", "the nonce was closed when its probe window ended; it still takes its payload with the session's cookie")
 	case !st.Open():
-		return fail(http.StatusConflict, "nonce-reused", "the nonce was already used by a payload; call POST /session")
+		return time.Time{}, fail(http.StatusConflict, "nonce-reused", "the nonce was already used by a payload; call POST /session")
 	}
-	return nil
+	return st.IssuedAt, nil
 }
 
 // eligibleAt lists the signals that a page collects at a consent level (empty: the default).
-func (s *Service) eligibleAt(consent string) []contract.SignalMeta {
+// probing says whether the page's nonce may still probe: media.ice is nothing to a page that gets
+// no ICE servers.
+func (s *Service) eligibleAt(consent string, probing bool) []contract.SignalMeta {
 	if consent == "" {
 		consent = defaultConsent
 	}
 	var out []contract.SignalMeta
 	for _, m := range s.eligible {
-		if tierRank[m.Tier] <= tierRank[consent] && (m.Status != "research" || consent == "T4") {
+		if tierRank[m.Tier] <= tierRank[consent] && (m.Status != "research" || consent == "T4") && (m.ID != signalICE || probing) {
 			out = append(out, m)
 		}
 	}
@@ -171,8 +178,8 @@ func (s *Service) eligibleAt(consent string) []contract.SignalMeta {
 // decide applies the refresh rules within a session: full for its first run or a changed
 // environment, delta for the signals that are due, heartbeat when everything is fresh. A signal to
 // be refreshed every session is fresh once its session collected it.
-func (s *Service) decide(envDigest, consent string, state store.CollectionState, known bool) contract.CollectionPlan {
-	eligible := s.eligibleAt(consent)
+func (s *Service) decide(envDigest, consent string, state store.CollectionState, known, probing bool) contract.CollectionPlan {
+	eligible := s.eligibleAt(consent, probing)
 	ids := func(list []contract.SignalMeta) []string {
 		out := make([]string, len(list))
 		for i, m := range list {
