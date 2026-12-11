@@ -647,7 +647,7 @@ export function syntheticStats(options: SyntheticOptions = {}): ReportStats {
     window: WINDOW,
     algorithms: {
       units: 'units-browser-instance-v1',
-      uniqueness: 'uniqueness-v1',
+      uniqueness: 'uniqueness-v2',
       smr: 'smr-v1',
       fingerprint: 'browser-fp-v1',
     },
