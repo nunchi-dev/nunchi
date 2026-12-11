@@ -115,7 +115,33 @@ def visit(number: int) -> list[dict[str, Any]]:
         signal("engine.timers", {"minStepMs": 0.1, "timeOrigin": 1796973467790.1 + number}),
         signal("env.storage", {"quota": 10737418240 + 2157 * number, "usage": 2157 * number}),
         signal("media.sdp", {"offers": [{"name": "datachannel-av", "sdp": offer}]}),
+        signal("audio.live.fft", {"firstCallbackMs": 91.5 + number, "sampleRate": 48000}),
+        signal("hw.device-list", {"mediaDevices": [{"deviceId": f"made-up-{number}"}]}),
+        signal("hw.generic-sensors", {"sensors": [{"sensor": "Gyroscope", "observedHz": number}]}),
+        signal("hw.motion-sensors", {"motionSamples": 88 + number, "motion": f"{number:064}"}),
+        signal("hw.pointer", {"pointerKinds": {"mouse": 18 + 3 * number}}),
     ]
+
+
+READ = """
+audio.codecs audio.live.props audio.offline.compressor audio.offline.variants audio.speech-voices
+css.layout-defaults css.media-queries css.supports css.system-colors css.system-fonts
+engine.context-consistency engine.errors engine.es-features engine.lie-detection engine.math
+engine.wasm env.api-surface env.auth-payment env.device-apis env.hardware env.intl env.navigator
+env.permissions env.privacy-traces env.screen env.uach ext.adblock ext.automation
+hw.screen-details media.eme media.rtc-capabilities media.video-codecs media.webcodecs
+render.canvas2d render.domrect-svg render.fonts render.mathml render.text-metrics
+render.webgl-image render.webgl-params render.webgpu
+"""
+
+
+def test_every_signal_that_is_recorded_was_looked_at() -> None:
+    """For each one that a collector sends, somebody must have read whether a count, a time, a
+    sample or a random value of the visit is among its values. It is listed in ``PER_VISIT`` then,
+    unless its normalizer leaves that out, and above otherwise."""
+    implemented = {name for name, meta in SIGNALS.items() if meta["status"] == "implemented"}
+    assert implemented & set(result.RECORDED_SIGNALS) == set(READ.split())
+    assert set(result.PER_VISIT) <= implemented
 
 
 def test_what_is_of_one_visit_is_not_recorded(tmp_path: Path) -> None:

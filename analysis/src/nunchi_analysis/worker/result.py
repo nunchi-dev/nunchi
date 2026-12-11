@@ -49,13 +49,19 @@ UNIQUENESS_PART: Final = "index/uniqueness.json"
 FINGERPRINTS: Final = ("browserFP", "deviceFP", "networkFP")
 
 PER_VISIT: Final[Mapping[str, str]] = {
+    "audio.live.fft": "a sample of a tone at the moment it was first heard, and when that was",
     "engine.timers": "the time at which the page began to load, and how long its frames took",
     "env.storage": "how many bytes the site has stored in the browser, which grow with each visit",
+    "hw.device-list": "the random ids that the browser gives to its devices for each site",
+    "hw.generic-sensors": "how many readings each sensor gave in 300 ms",
+    "hw.motion-sensors": "how the device moved, and when",
+    "hw.pointer": "how often the pointer moved, how hard it was pressed, and the time between",
     "media.sdp": "offers of a connection, each with a random id, credentials and a key of its own",
 }
-"""Signals that the registry has as stable, though part of their values is another one at each
-visit by its nature, and no normalizer of the latest suite leaves that part out.
-analysis/docs/worker.md ("Signals that are left out") has the experiment that found them."""
+"""Signals that the registry has as stable, though a count, a time, a sample or a random value of
+the visit (or of the visitor) is among their values, and no normalizer of the latest suite leaves
+it out. They were found by reading every implemented collector, and by an experiment
+(analysis/docs/worker.md, "Signals that are left out")."""
 
 RECORDED_SIGNALS: Final = tuple(
     sorted(
