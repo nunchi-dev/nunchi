@@ -526,7 +526,7 @@ The analysis worker and the operator use a separate listener, which is off by de
 | Method and path                                                 | Answer                                                                                                                                                                                                                |
 | --------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `GET /admin/v1/analysis/pending?after=&limit=&wait=`            | `200 {items: [{sid, manifest, inputs, sealedAt}], next}`, oldest seal first; `400` for a malformed cursor. `limit` is 1 to 1000 (default 100). `wait` (0 to 30 s) long-polls while there is no item after the cursor. |
-| `GET /admin/v1/bundles/{sid}`                                   | `200`: the bundle as a deterministic tar, with headers `Nunchi-Manifest` (manifest digest) and `Nunchi-Analysis-Inputs`; `404`.                                                                                       |
+| `GET /admin/v1/bundles/{sid}?maxBytes=`                         | `200`: the bundle as a deterministic tar, with headers `Nunchi-Manifest` (manifest digest) and `Nunchi-Analysis-Inputs`; `404`; `413 bundle-too-large` ([below](#exporting-a-bundle)); `400` for a bad `maxBytes`.    |
 | `PUT /admin/v1/bundles/{sid}/derived?basedOn=<manifest digest>` | `multipart/form-data`, one part per file named by its path (below). `200 {manifest}`, `400`, `404`, `409` (the bundle changed: export again), `413`, `422`.                                                           |
 | `GET /admin/v1/bundles?after=&limit=&wait=`                     | The bundle feed: `200 {items: [{seq, sid, type, manifest, contributes, at}], next}`; `400` for a malformed cursor, `410` for an expired one.                                                                          |
 | `PUT /admin/v1/stats`                                           | A report-statistics document (`schemas/report-stats.schema.json`): `204`; `400`.                                                                                                                                      |
@@ -549,8 +549,23 @@ The analysis worker and the operator use a separate listener, which is off by de
 - `next` is an opaque cursor: pass it as `after` to list the sessions sealed after those. A bundle
   that the worker cannot analyse stays on the list, and the cursor passes it, so that nobody who
   sends many of them hides newer bundles. A session that is sealed again comes after the cursor
-  again. A worker that gets an empty page starts over without `after` now and then, to try again
-  what it passed.
+  again. A worker that gets an empty page starts over without `after` about once a minute, to try
+  again what it passed.
+- Within one server process, no bundle ever appears behind a cursor that was given. With several
+  processes on one backend whose clocks differ, one that the slower clock dated may. A worker finds
+  it when it starts over.
+
+### Exporting a bundle
+
+- Visitors decide how large a bundle is: no session limit counts uploaded blobs. So a client that
+  exports bundles on its own says with `maxBytes`, a positive integer, how much it takes. The server
+  adds up the sizes in the manifest, those of the files and of `manifest.json` itself, and answers
+  `413 bundle-too-large` when the sum is larger, before it reads any of the files. The tar adds a
+  header and padding to each file.
+- The server reads one file at a time, and checks it against its digest before it sends it.
+- A bundle with a file that is missing is a `500`. A file that turns out to be damaged or gone after
+  the answer began ends the connection before the end of the answer, and a client must not take what
+  came until then for a bundle.
 
 ### Uploading analysis
 

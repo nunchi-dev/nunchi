@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -77,7 +78,8 @@ func (s *Store) ForgetAnomalySession(ctx context.Context, sid string) error {
 	return s.b.RemoveMembers(ctx, anomalySessionsKey, sid)
 }
 
-// PendingAnalysis is a session whose sealed bundle waits for the analysis worker.
+// PendingAnalysis is a session whose sealed bundle waits for the analysis worker. MarkPending sets
+// SealedAt.
 type PendingAnalysis struct {
 	SID      string    `json:"sid"`
 	Manifest string    `json:"manifest"`
@@ -92,8 +94,28 @@ func comparePending(a, b PendingAnalysis) int {
 	return cmp.Or(a.SealedAt.Compare(b.SealedAt), strings.Compare(a.SID, b.SID))
 }
 
-// MarkPending records that a session's bundle needs analysis.
+// sealTimes gives the entries of the pending list their times: last is the latest one.
+type sealTimes struct {
+	mu   sync.Mutex
+	last time.Time
+}
+
+// MarkPending records that a session's bundle, sealed now, needs analysis.
+//
+// The list is read with a cursor that names the last entry read, by its time. So an entry gets a
+// time later than every one before it, and is written before the next gets its own: whoever read
+// an entry could read every one before it, and no entry appears behind a cursor. This holds for
+// one process. One whose clock is behind another's may put an entry behind a cursor that has read
+// the other's; a reader finds it when it reads the list from the start again.
 func (s *Store) MarkPending(ctx context.Context, p PendingAnalysis) error {
+	s.seals.mu.Lock()
+	defer s.seals.mu.Unlock()
+	if now := s.now(); now.After(s.seals.last) {
+		s.seals.last = now
+	} else { // the same tick of the clock, or one that was set back
+		s.seals.last = s.seals.last.Add(1)
+	}
+	p.SealedAt = s.seals.last
 	return s.b.SetFields(ctx, pendingKey, 0, map[string][]byte{p.SID: mustJSON(p)})
 }
 
@@ -178,6 +200,10 @@ func (s *Store) AppendFeed(ctx context.Context, item FeedItem) error {
 // count read before them: every item up to it is in its list by then (AppendFeed numbers and
 // appends in one step), and an item numbered later, which may land in a list already read, comes
 // with a later page instead of being passed over.
+//
+// A reader that follows the feed asks again and again, and one network may append a hundred
+// thousand items in a few hours. So a page costs what is new: when nothing is, no list is read,
+// and of each list only the items that the page can hold (feedAfter).
 func (s *Store) Feed(ctx context.Context, cursor string, limit int) ([]FeedItem, string, error) {
 	high, err := s.feedCount(ctx)
 	if err != nil {
@@ -201,6 +227,9 @@ func (s *Store) Feed(ctx context.Context, cursor string, limit int) ([]FeedItem,
 		}
 		day, after = d, seq
 	}
+	if after == high {
+		return nil, feedCursor(today, after, epoch), nil
+	}
 	if start := day.AddDate(0, 0, -1); !start.Before(oldest) {
 		day = start
 	}
@@ -214,12 +243,12 @@ func (s *Store) Feed(ctx context.Context, cursor string, limit int) ([]FeedItem,
 	// hold later items.
 	full := false
 	for ; !day.After(today.AddDate(0, 0, 1)); day = day.AddDate(0, 0, 1) {
-		list, err := listJSON[FeedItem](ctx, s.b, feedKey(day))
+		list, err := s.feedAfter(ctx, feedKey(day), after, limit)
 		if err != nil {
 			return nil, "", err
 		}
 		for _, it := range list {
-			if it.Seq > after && it.Seq <= high {
+			if it.Seq <= high {
 				items = append(items, found{it, day})
 			}
 		}
@@ -244,6 +273,60 @@ func (s *Store) Feed(ctx context.Context, cursor string, limit int) ([]FeedItem,
 		last.day = today
 	}
 	return out, feedCursor(last.day, last.item.Seq, epoch), nil
+}
+
+// feedAfter returns the items of one list of the feed that are numbered after a number, the first
+// limit of them when limit > 0. The numbers of a list ascend, so it searches for the first.
+func (s *Store) feedAfter(ctx context.Context, key string, after int64, limit int) ([]FeedItem, error) {
+	read := func(start, count int) ([]FeedItem, int, error) {
+		raw, length, err := s.b.ListRange(ctx, key, start, count)
+		if err != nil {
+			return nil, 0, err
+		}
+		items := make([]FeedItem, len(raw))
+		for i, data := range raw {
+			if err := json.Unmarshal(data, &items[i]); err != nil {
+				return nil, 0, fmt.Errorf("store: decode %s: %w", key, err)
+			}
+		}
+		return items, length, nil
+	}
+	first, n, err := read(0, 1)
+	if err != nil || len(first) == 0 {
+		return nil, err
+	}
+	start := 0
+	if first[0].Seq <= after {
+		last, _, err := read(n-1, 1)
+		if err != nil || len(last) == 0 || last[0].Seq <= after {
+			return nil, err
+		}
+		// The item to find is after the first one and no later than the last. From one item to the
+		// next the number grows by one or more, so it is also no later than as many items after the
+		// first as its number is greater, and no earlier than as many before the last: as a rule,
+		// one place is left.
+		lo := max(1, int64(n)-(last[0].Seq-after))
+		hi := min(int64(n)-1, after-first[0].Seq+1)
+		for lo < hi {
+			mid := (lo + hi) / 2
+			item, _, err := read(int(mid), 1)
+			if err != nil || len(item) == 0 {
+				return nil, err
+			}
+			if item[0].Seq > after {
+				hi = mid
+			} else {
+				lo = mid + 1
+			}
+		}
+		start = int(hi)
+	}
+	count := n - start
+	if limit > 0 {
+		count = min(count, limit)
+	}
+	items, _, err := read(start, count)
+	return items, err
 }
 
 // feedCount returns how many items the feed has numbered.

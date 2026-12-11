@@ -9,6 +9,7 @@ import (
 	"errors"
 	"io"
 	"maps"
+	"math"
 	"net"
 	"net/http"
 	"net/netip"
@@ -272,7 +273,8 @@ type pendingItem struct {
 
 // handlePending lists the sessions whose bundle waits for analysis, oldest seal first, after a
 // cursor. A bundle that the worker cannot analyse stays listed, and the cursor passes it: whoever
-// sends many of them hides no newer one.
+// sends many of them hides no newer one. An entry never appears behind a cursor that this process
+// gave (store.MarkPending); with several processes whose clocks differ, one may.
 func (s *Service) handlePending(w http.ResponseWriter, r *http.Request) {
 	limit, err := intParam(r, "limit", 100, 1, 1000)
 	if err != nil {
@@ -390,10 +392,18 @@ func (s *Service) handleFeed(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"items": out, "next": next})
 }
 
-// handleExport answers the session's bundle as a deterministic tar archive.
+// handleExport answers the session's bundle as a deterministic tar archive. Visitors decide how
+// large a bundle is. So when the client says how much it takes (maxBytes), a larger bundle is
+// refused by the sizes in its manifest, before any of its files is read; and a bundle is sent one
+// file at a time.
 func (s *Service) handleExport(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	sid := r.PathValue("sid")
+	maxBytes, err := intParam(r, "maxBytes", 0, 1, math.MaxInt)
+	if err != nil {
+		s.adminErr(w, r, err)
+		return
+	}
 	digest, ok, err := s.st.BundleOf(ctx, sid)
 	if err == nil && !ok {
 		err = fail(http.StatusNotFound, "no-bundle", "no bundle for this session")
@@ -402,13 +412,18 @@ func (s *Service) handleExport(w http.ResponseWriter, r *http.Request) {
 	if err == nil {
 		m, err = s.manifestAt(ctx, digest)
 	}
+	if err == nil && maxBytes > 0 {
+		var size int64
+		if size, err = bundle.Size(m); err == nil && size > int64(maxBytes) {
+			err = fail(http.StatusRequestEntityTooLarge, "bundle-too-large", "the bundle has %d bytes, more than maxBytes", size)
+		}
+	}
 	var inputs string
 	if err == nil {
 		inputs, err = AnalysisInputs(m)
 	}
-	var tarball bytes.Buffer
-	if err == nil {
-		err = bundle.WriteTar(ctx, &tarball, m, s.st.Blobs())
+	if err == nil { // the last moment to answer with an error
+		err = bundle.Check(ctx, m, s.st.Blobs())
 	}
 	if err != nil {
 		s.adminErr(w, r, err)
@@ -420,7 +435,14 @@ func (s *Service) handleExport(w http.ResponseWriter, r *http.Request) {
 	h.Set("Nunchi-Analysis-Inputs", inputs)
 	h.Set("ETag", `"`+digest+`"`)
 	w.WriteHeader(http.StatusOK)
-	w.Write(tarball.Bytes())
+	if err := bundle.StreamTar(ctx, w, m, s.st.Blobs()); err != nil {
+		if ctx.Err() == nil {
+			s.log.Error("export", "sid", sid, "err", err)
+		}
+		// The connection ends before the end of the answer, so that no client takes the files
+		// sent so far for the bundle.
+		panic(http.ErrAbortHandler)
+	}
 }
 
 // derivedDoc holds the fields of an analysis document that the server checks.

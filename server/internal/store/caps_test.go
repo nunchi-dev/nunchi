@@ -242,21 +242,20 @@ func TestLateObservationHasItsOwnError(t *testing.T) {
 	}
 }
 
-// listHook runs hook once, right after the first List of key.
+// listHook runs hook once, right before the first ListRange of key.
 type listHook struct {
 	Backend
 	key  string
 	hook func()
 }
 
-func (b *listHook) List(ctx context.Context, key string) ([][]byte, error) {
-	v, err := b.Backend.List(ctx, key)
+func (b *listHook) ListRange(ctx context.Context, key string, start, count int) ([][]byte, int, error) {
 	if key == b.key && b.hook != nil {
 		hook := b.hook
 		b.hook = nil
 		hook()
 	}
-	return v, err
+	return b.Backend.ListRange(ctx, key, start, count)
 }
 
 // A page of the feed never passes over an item that another process numbers while the page is
@@ -269,7 +268,7 @@ func TestFeedPageEndsAtTheCountReadFirst(t *testing.T) {
 	shared := NewMemoryBackend(clk.Now)
 	a := New(shared, NewMemoryBlobs(), Options{Now: clk.Now})
 	b := New(shared, NewMemoryBlobs(), Options{Now: func() time.Time { return clk.Now().Add(20 * time.Second) }})
-	hooked := &listHook{Backend: shared, key: feedKey(feedDay(clk.Now()))}
+	hooked := &listHook{Backend: shared, key: feedKey(feedDay(clk.Now()).AddDate(0, 0, 1))}
 	reader := New(hooked, NewMemoryBlobs(), Options{Now: clk.Now})
 	if err := a.AppendFeed(ctx, FeedItem{SID: "s_1", Type: FeedDeleted}); err != nil {
 		t.Fatal(err)
