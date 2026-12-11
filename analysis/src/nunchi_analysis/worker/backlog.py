@@ -36,7 +36,7 @@ from typing import Any, Final
 
 from nunchi_analysis.worker.client import Pending
 
-__all__ = ["PARK_LONG", "PARK_SHORT", "Backlog", "Lane"]
+__all__ = ["PARK_LONG", "PARK_SHORT", "Backlog", "Lane", "strike"]
 
 PARK_SHORT: Final = 600.0
 """Seconds before a bundle that took too long is tried again; they double with each try."""
@@ -53,6 +53,14 @@ _STRIKES: Final = 3
 _RETRY, _NEW, _EVIDENCE = range(3)
 """The ranks of what waits: a session whose time is over, one that is seen for the first time,
 and new evidence of one that was seen before."""
+
+
+def strike(up: bool, answered: float, last: float | None) -> float:
+    """What it counts when the server goes away, or fails, with a session: whether it is the
+    server or that one bundle. One, when the server was ``up`` before, or ``answered`` somebody
+    since it failed with the session ``last``. A quarter else: it may be gone for a while, but a
+    bundle that takes it down must not do so for ever."""
+    return 1.0 if up or (last is not None and answered > last) else 0.25
 
 
 class Lane(Enum):
@@ -124,7 +132,8 @@ class Backlog:
         self._running: dict[str, str] = {}  # sid: the inputs that are being analysed
         self._resting: OrderedDict[str, _Rest] = OrderedDict()
         self._slow: OrderedDict[str, None] = OrderedDict()
-        self._strikes: OrderedDict[str, float] = OrderedDict()
+        self._strikes: OrderedDict[str, tuple[float, float]] = OrderedDict()
+        # How many each session has, and when it got the last one.
         self._cramped: OrderedDict[str, int] = OrderedDict()
         self._forgotten = ("", 0.0)  # when the last of those left alone was sealed, and until when
         self._closed = False
@@ -221,17 +230,16 @@ class Backlog:
                 self._put(item, _NEW)
             self._changed.notify_all()
 
-    def interrupted(self, item: Pending, *, strike: float) -> bool:
+    def interrupted(self, item: Pending, *, up: bool, answered: float) -> bool:
         """The server went away: the session is to be tried again. Returns ``True``, and leaves
-        it to ``park``, when it has ``_STRIKES`` strikes: one when the server was there before,
-        less when it may be the server's doing."""
+        it to ``park``, when that makes ``_STRIKES`` strikes (``strike``)."""
         with self._changed:
-            strikes = self._strikes.pop(item.sid, 0) + strike
+            strikes, last = self._strikes.pop(item.sid, (0.0, None))
+            strikes += strike(up, answered, last)
             if strikes >= _STRIKES:
                 return True
-            if strikes:
-                self._strikes[item.sid] = strikes
-                _trim(self._strikes)
+            self._strikes[item.sid] = (strikes, time.monotonic())
+            _trim(self._strikes)
             self.later(item, _INTERRUPTED)
             return False
 

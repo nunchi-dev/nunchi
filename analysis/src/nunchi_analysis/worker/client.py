@@ -51,6 +51,8 @@ _EXPORT_TIME: Final = 120.0
 _CHUNK: Final = 64 * 1024
 _CODE: Final = re.compile(r"[a-z0-9-]{1,64}")
 _DIGEST: Final = re.compile(r"[a-f0-9]{64}")
+_AWAY: Final = (429, 502, 503, 504)
+"""The statuses that say that the server cannot answer now."""
 _LOST: Final = (BrokenPipeError, ConnectionResetError, ConnectionAbortedError)
 
 
@@ -241,7 +243,7 @@ def _problem(status: int, retry_after: str | None, body: bytes) -> Exception:
         found = document.get("code") if isinstance(document, dict) else None
         if isinstance(found, str) and _CODE.fullmatch(found):
             code = found
-    if status in (429, 502, 503, 504):
+    if status in _AWAY:
         return Unavailable(f"{status} {code}".strip(), _retry_after(retry_after))
     return Refused(status, code)
 
@@ -294,8 +296,11 @@ class AdminClient:
     """One connection to the admin API, kept open between requests. It is for one thread, but for
     ``abort``, which ends the request that thread is in."""
 
-    def __init__(self, server: Server) -> None:
+    def __init__(self, server: Server, answered: Callable[[], None] = lambda: None) -> None:
+        """``answered`` is called whenever the server answers, whatever it says, but for that it
+        cannot."""
         self._server = server
+        self._answered = answered
         self._connection: http.client.HTTPConnection | None = None
         self._aborted = False
 
@@ -422,6 +427,8 @@ class AdminClient:
         """The answer to a request. The connection is kept when the answer was read to its end."""
         try:
             answer = self._send(method, path, query, body, content_type, timeout)
+            if answer.status not in _AWAY:
+                self._answered()
             yield answer
             if answer.will_close or not answer.isclosed():
                 self._drop()

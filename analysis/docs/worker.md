@@ -92,7 +92,7 @@ with the same `--state-dir` does not start.
 | Any other refusal of an upload (`500`)                | Leaves the bundle alone for 10 minutes, then 20, 40 and so on.                                                     |
 | Any other `5xx` on an export                          | Exports nothing for a while, up to ten seconds; after some tries, leaves that bundle alone for 10 minutes.         |
 | `429`, `502`, `503`, `504`, no connection             | Leaves the server alone for its `Retry-After`, or for a time that doubles up to ten seconds.                       |
-| The server goes away three times with the same bundle | Leaves the bundle alone for 10 minutes: it may be what the server falls over.                                      |
+| The server goes away three times with the same bundle | Leaves the bundle alone for 10 minutes. If nothing was answered in between, it takes up to twelve times.           |
 | `401`, `403`, `421`, any other refusal of a list      | Says so in the log and tries again every 30 seconds.                                                               |
 | `400`, `413`, `422` on one of the statistics          | Does without it, until there are new ones. The others are sent.                                                    |
 | Any other refusal of one of the statistics            | Says so in the log and tries again a minute later. The others are sent.                                            |
@@ -150,9 +150,12 @@ no statistics are uploaded, before it is whole:
 - the worker has read the feed to its end, so a session that left meanwhile counts for nothing;
 - every contributed session that the feed had named by then was measured, or could not be. Figures of a
   part of the dataset would be wrong. What is contributed later does not hold this up. A session is
-  given up when its bundle is gone or cannot be analysed, or when it was tried in vain three times in
-  half an hour or more, since that may be the server's fault. It is tried again all the same. Of the
-  sessions that are handed to the slow lane, the index waits for 20.
+  given up when its bundle is gone or cannot be analysed, or after a few times that the server fails
+  with it, or the work directory has no room for it, while other bundles fare better. When they do
+  not, that may be anybody's fault: the index waits until the work directory has room, and for the
+  server until the session was tried in vain three times in half an hour or more. What is given up is
+  tried again all the same, after 11 minutes, 22 and so on up to six hours, and at each start of the
+  worker. Of the sessions that are handed to the slow lane, the index waits for 20.
 
 With `--state-dir`, that takes seconds. Without it, or after an update that changes what is kept of a
 session, each contributed bundle is analysed again: several in a second, with two jobs.

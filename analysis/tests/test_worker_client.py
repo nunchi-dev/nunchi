@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import errno
 import http.server
 import io
@@ -140,6 +141,22 @@ def test_a_bundle_is_exported_up_to_a_limit(api: FakeAdmin) -> None:
     sizes = [len(item.tar), item.size - 1, len(item.tar) - 1, len(item.tar)]
     asked = [query for query, _ in api.asked(f"GET /admin/v1/bundles/{SID}")]
     assert asked == [{"maxBytes": str(size)} for size in sizes]
+
+
+@pytest.mark.parametrize(
+    ("status", "there"),
+    [(200, True), (404, True), (500, True), (429, False), (503, False), (0, False)],
+)
+def test_every_answer_says_that_the_server_is_there(
+    api: FakeAdmin, status: int, there: bool
+) -> None:
+    answered: list[bool] = []
+    if status != 200:
+        api.trouble["GET /admin/v1/bundles"] = status
+    client = AdminClient(Server.at(api.url), lambda: answered.append(True))
+    with contextlib.suppress(Refused, Unavailable):
+        client.feed("", limit=1, wait=0)
+    assert answered == [True] * there
 
 
 def test_a_file_that_cannot_be_written_is_not_the_servers_fault(api: FakeAdmin) -> None:

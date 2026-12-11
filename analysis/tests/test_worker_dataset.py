@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import itertools
 import json
 import logging
 import random
@@ -214,13 +215,15 @@ def test_a_session_that_cannot_be_measured_is_left_alone(
     dataset: Dataset, clock: list[float]
 ) -> None:
     dataset.apply([item("s_1")], "c")
-    tries = 0
+    tries = []
     for _ in range(2000):
         clock[0] += 60
         if dataset.take_due(Lane.FAST):
-            tries += 1
+            tries.append(clock[0])
             dataset.unmeasured("s_1")
-    assert tries == 4
+    gaps = [b - a for a, b in itertools.pairwise(tries)]
+    assert gaps[:8] == [660, 1320, 2640, 5280, 10560, 21120, 21600, 21600]
+    assert dataset.waiting() == 1  # it is never left out for good (c81-dataset-r3-2)
     dataset.apply([item("s_1", manifest="m2")], "c")
     clock[0] += 60
     assert dataset.take_due(Lane.FAST) == "s_1"
@@ -329,7 +332,7 @@ def test_who_is_due_first_is_measured_first(dataset: Dataset, clock: list[float]
             case 2:
                 dataset.unmeasured(sid, lane=rng.choice([None, *Lane]))
             case 3:
-                dataset.postpone(sid, rng.randrange(60), strike=rng.random() < 0.2)
+                dataset.postpone(sid, rng.randrange(60))
             case 4:
                 clock[0] += rng.choice([0.5, 3, 11, 700])
             case _:
@@ -351,6 +354,9 @@ ENDS = {
     "of another origin": lambda d: d.measured("s_1", ["m1"], "i1", recent(origin="lab")),
     "its own fault": lambda d: d.unmeasured("s_1", own_fault=True),
     "never to be": lambda d: d.unmeasured("s_1", lasting=True),
+    "its own, since others fare better": lambda d: [
+        d.interrupted("s_1", 30, up=True, answered=0, exported=float("inf")) for _ in range(3)
+    ],
     "deleted": lambda d: d.apply([item("s_1", "deleted", None, False)], "c"),
     "not there": lambda d: d.forget("s_1"),
 }
@@ -374,7 +380,8 @@ def test_the_index_is_of_use_once_every_session_was_measured(
     dataset.unmeasured("s_1", lane=Lane.SLOW)  # it is still to come
     dataset.unmeasured("s_1")  # the server's fault, it may be
     dataset.postpone("s_1", 30)
-    dataset.postpone("s_1", 30, strike=True)
+    dataset.interrupted("s_1", 30, up=True, answered=0, exported=0)
+    dataset.no_room("s_1", 30, found=0)
     dataset.apply([item("s_1", manifest="m1")], "c")
     dataset.apply([item("s_later")], "c")  # it is no part of what is waited for
     dataset.caught_up()
@@ -390,7 +397,7 @@ def test_the_index_is_of_use_once_every_session_was_measured(
 
 
 @pytest.mark.parametrize("start", [346.655251808, 592.885994601, 85921.39])
-@pytest.mark.parametrize("what", ["it cannot be measured", "the server fails", "no room"])
+@pytest.mark.parametrize("what", ["it cannot be measured", "the server fails"])
 def test_the_index_waits_half_an_hour_for_a_session_that_may_be_measured_yet(
     dataset: Dataset, clock: list[float], what: str, start: float
 ) -> None:
@@ -408,14 +415,110 @@ def test_the_index_waits_half_an_hour_for_a_session_that_may_be_measured_yet(
             tries += 1
             if what == "it cannot be measured":
                 dataset.unmeasured("s_1")
-            elif what == "the server fails":
-                dataset.postpone("s_1", 30, strike=True)
             else:
-                dataset.no_room("s_1", 10)
+                dataset.interrupted("s_1", 30, up=True, answered=0, exported=start - 1)
     assert tries >= 3 and 1800 <= clock[0] - began < 3600
     dataset.ready.clear()
     dataset.caught_up()
     assert dataset.usable and dataset.waiting() == 1  # it is tried again all the same
+
+
+NEVER = float("-inf")
+
+
+@pytest.mark.parametrize("up", [True, False])
+def test_a_session_at_which_alone_the_server_fails_holds_up_nobody(
+    tmp_path: Path, clock: list[float], up: bool
+) -> None:
+    """A bundle that the server cannot read, for one, also after a restart (c81-dataset-r3-1)."""
+    dataset = Dataset(tmp_path)
+    filled(dataset, 12)
+    dataset.apply([item("s_1")], "c")
+    dataset.caught_up()
+    began, failures, exported = clock[0], 0, NEVER
+    while not dataset.usable:
+        assert clock[0] - began < 600
+        clock[0] += 10
+        if dataset.take_due(Lane.FAST):
+            failures += 1
+            dataset.interrupted("s_1", 30, up=up, answered=NEVER, exported=exported)
+            if exported == NEVER:
+                exported = clock[0] + 1  # another one is exported, once
+    assert failures == (3 if up else 12)
+    dataset.close()
+    dataset = Dataset(tmp_path)
+    dataset.caught_up()
+    assert dataset.usable and dataset.take_due(Lane.FAST) == "s_1"  # it is tried again
+    dataset.apply([item("s_1", manifest="m2")], "c")
+    dataset.close()
+    dataset = Dataset(tmp_path)
+    dataset.caught_up()
+    assert not dataset.usable  # there is new evidence
+    dataset.close()
+
+
+@pytest.mark.parametrize("how", ["lasting", "own_fault"])
+def test_what_was_given_up_stays_so_after_a_restart(tmp_path: Path, how: str) -> None:
+    dataset = Dataset(tmp_path)
+    filled(dataset, 12)
+    dataset.apply([item("s_1"), item("s_2")], "c")
+    dataset.unmeasured("s_1", **{how: True})
+    dataset.close()
+    dataset = Dataset(tmp_path)
+    dataset.caught_up()
+    assert not dataset.usable and dataset.waiting() == 2
+    dataset.measured("s_2", ["m1"], "i1", recent())
+    assert dataset.usable and dataset.waiting() == 1
+    dataset.measured("s_1", ["m1"], "i1", recent())
+    dataset.close()
+    dataset = Dataset(tmp_path)
+    assert dataset.waiting() == 0 and len(dataset.rows()) == 14
+    dataset.close()
+
+
+@pytest.mark.parametrize("minutes", [60, 90, 600])
+@pytest.mark.parametrize("what", ["no room", "no export"])
+def test_trouble_that_is_everybodys_costs_no_session(
+    dataset: Dataset, clock: list[float], what: str, minutes: int
+) -> None:
+    """However long it goes on (c81-dataset-r3-2)."""
+    dataset.reset()
+    names = [f"s_{number:02}" for number in range(50)]
+    dataset.apply([item(sid) for sid in names], "c")
+    dataset.caught_up()
+    ends = clock[0] + 60 * minutes
+    while clock[0] < ends:
+        clock[0] += 5
+        sid = dataset.take_due(Lane.FAST)
+        if sid is None:
+            continue
+        if what == "no room":
+            dataset.no_room(sid, 10, found=NEVER)
+            assert not dataset.usable  # there is nothing in it
+        else:
+            dataset.interrupted(sid, 30, up=False, answered=NEVER, exported=NEVER)
+    assert dataset.waiting() == 50
+    while dataset.waiting():
+        assert clock[0] < ends + (700 if what == "no room" else 6 * 3600 + 60)
+        clock[0] += 5
+        if sid := dataset.take_due(Lane.FAST):
+            dataset.measured(sid, ["m1"], "i1", recent())
+    assert sessions(dataset) == set(names) and dataset.usable
+
+
+def test_a_session_that_alone_finds_no_room_holds_up_nobody(
+    dataset: Dataset, clock: list[float]
+) -> None:
+    dataset.apply([item("s_1")], "c")
+    dataset.ready.clear()
+    dataset.caught_up()
+    delays = []
+    for found in (NEVER, NEVER, NEVER, NEVER, clock[0] + 10**6, clock[0] + 10**6):
+        clock[0] += 10
+        dataset.no_room("s_1", 10, found=found)
+        delays.append(dataset._due["s_1"].at - clock[0])
+        assert dataset.usable is (found != NEVER)
+    assert delays == [10, 10, 660, 660, 660, 1320]
 
 
 @pytest.mark.parametrize(("tries", "seconds"), [(3, 600), (2, 4000)])

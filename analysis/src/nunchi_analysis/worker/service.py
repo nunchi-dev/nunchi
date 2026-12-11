@@ -139,6 +139,13 @@ class _Gate:
         self._lock = threading.Lock()
         self._until = 0.0
         self._failures = 0
+        self._answered = float("-inf")
+
+    @property
+    def answered(self) -> float:
+        """When the server last answered, if only while others took it for gone."""
+        with self._lock:
+            return self._answered
 
     @property
     def up(self) -> bool:
@@ -160,7 +167,8 @@ class _Gate:
 
     def worked(self) -> None:
         with self._lock:
-            if time.monotonic() < self._until:  # this was asked before the server failed
+            self._answered = now = time.monotonic()
+            if now < self._until:  # this was asked before the server failed
                 return
             before, self._failures = self._failures, 0
         if before:
@@ -204,6 +212,7 @@ class Worker:
         self._lock = threading.Lock()
         self._refused_at = float("-inf")
         self._no_room_at = float("-inf")
+        self._room_at = float("-inf")  # when a bundle found room last
         self._failed = False
 
     # ── Life ────────────────────────────────────────────────────────────────────────────────────
@@ -237,7 +246,7 @@ class Worker:
         return 1 if self._failed else 0
 
     def _thread(self, name: str, work: Callable[..., None], *arguments: object) -> None:
-        client = AdminClient(self._settings.server)
+        client = AdminClient(self._settings.server, self._gate.worked)
         self._clients.append(client)
         thread = threading.Thread(
             target=self._guarded, args=(name, work, client, *arguments), name=name, daemon=True
@@ -321,6 +330,10 @@ class Worker:
         elif not isinstance(error, Interrupted):  # that is one bundle's trouble
             self._gate.failed(error)
 
+    def _last_answer(self, error: Unavailable) -> float:
+        """When the server last did what it now did not do."""
+        return (self._exports if isinstance(error, ExportFailed) else self._gate).answered
+
     # ── The pending list ────────────────────────────────────────────────────────────────────────
 
     def _poll(self, client: AdminClient) -> None:
@@ -341,7 +354,6 @@ class Worker:
         while self._gate.wait():
             asked = time.monotonic()
             page = client.pending(cursor, limit=_PENDING_PAGE, wait=wait)
-            self._gate.worked()
             for item in page.items:
                 self._backlog.offer(item)
             now = time.monotonic()
@@ -376,7 +388,6 @@ class Worker:
                     self._was_refused("the bundle feed", error)
                     self._stop.wait(_REFUSED_WAIT)
                 continue
-            self._gate.worked()
             if page.items or page.next != cursor:
                 self._dataset.apply(page.items, page.next)
             if len(page.items) < _FEED_PAGE:
@@ -420,15 +431,12 @@ class Worker:
         except Stopped:
             return
         except Early:
-            self._gate.worked()
             self._backlog.wait_for_payload(item, self._settings.patience)
             return
         except Unavailable as error:
+            answered = self._last_answer(error)
             self._failed_with(error)
-            # A bundle that takes the server down with it must not do so for ever. One whose
-            # export fails like every other has its time, but not for ever either.
-            strike = 1.0 if was_up else 0.25 * isinstance(error, ExportFailed)
-            if self._backlog.interrupted(item, strike=strike):
+            if self._backlog.interrupted(item, up=was_up, answered=answered):
                 self._given_up(item, "the server fails with it", PARK_SHORT)
             return
         except Refused as error:
@@ -467,7 +475,6 @@ class Worker:
         except Exception as error:
             self._given_up(item, described(error), PARK_SHORT)
             return
-        self._gate.worked()
         self._backlog.done(item, inputs)
         with self._lock:
             self._counts.analysed += 1
@@ -486,15 +493,17 @@ class Worker:
 
     def _measure(self, sid: str, lane: Lane, client: AdminClient, sandbox: Sandbox) -> None:
         """Analyses a contributed session for the index alone."""
-        was_up = self._gate.up
+        was_up = self._gate.up and self._exports.up
         try:
             self._examine(sid, lane, client, sandbox, upload=False)
         except Stopped:
             return
         except Unavailable as error:
+            answered, exported = self._last_answer(error), self._exports.answered
             self._failed_with(error)
-            strike = was_up or isinstance(error, ExportFailed)
-            self._dataset.postpone(sid, _REFUSED_WAIT, strike=strike)
+            self._dataset.interrupted(
+                sid, _REFUSED_WAIT, up=was_up, answered=answered, exported=exported
+            )
         except Refused as error:
             if error.status == 404:
                 self._dataset.forget(sid)
@@ -505,7 +514,7 @@ class Worker:
             else:
                 self._dataset.unmeasured(sid, lasting=error.status in _LASTING)
         except _NoRoom as error:
-            if self._dataset.no_room(sid, _DISK_WAIT):
+            if self._dataset.no_room(sid, _DISK_WAIT, found=self._room_at):
                 log.warning("cannot measure %s: no room for its bundle", sid)
             self._has_no_room(error)
         except TooLarge:
@@ -523,8 +532,6 @@ class Worker:
         except Exception as error:
             log.error("cannot measure %s: %s", sid, described(error))
             self._dataset.unmeasured(sid)
-        else:
-            self._gate.worked()
 
     def _examine(
         self,
@@ -595,6 +602,7 @@ class Worker:
             if error.reason == DISK:
                 raise _NoRoom(None) from None
             raise
+        self._room_at = time.monotonic()
 
     def _parts(self, sid: str, parts: dict[str, bytes], record: Record) -> dict[str, bytes]:
         """The upload: everything at once, so that a report has all the layers or none."""
@@ -671,7 +679,6 @@ class Worker:
                 if error.status in _LASTING:
                     left.discard(fingerprint)
             else:
-                self._gate.worked()
                 left.discard(fingerprint)
                 sent.append(fingerprint)
         if sent:

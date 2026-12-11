@@ -40,7 +40,7 @@ from pathlib import Path
 from typing import Any, Final
 
 from nunchi_analysis.metrics import Observation
-from nunchi_analysis.worker.backlog import Lane
+from nunchi_analysis.worker.backlog import Lane, strike
 from nunchi_analysis.worker.client import ConfigError, FeedItem
 from nunchi_analysis.worker.population import LAYOUT, Population, Row, packed
 from nunchi_analysis.worker.result import Record, parse_time
@@ -60,8 +60,8 @@ _GRACE: Final = 10.0
 pending list, too, and its analysis gives the same record."""
 _RETRY: Final = 660.0
 """Seconds before a session that could not be measured is tried again. They double with each try, so
-that the third comes more than ``_TRIED_FOR`` after the first."""
-_ATTEMPTS: Final = 4
+that the third comes more than ``_TRIED_FOR`` after the first, up to ``_RETRY_MAX``."""
+_RETRY_MAX: Final = 6 * 3600.0
 _STRIKES: Final = 3
 """How often the server may fail with a session, or the work directory, before that counts as an
 attempt to measure it."""
@@ -75,6 +75,8 @@ slow lane may need a minute for each, and anyone may contribute any number of th
 _STALE_MAX: Final = 60.0
 _CURSOR_PAUSE: Final = 60.0
 
+_DUE, _GIVEN_UP = 1, 2
+"""What the file has in ``stale`` for a session that is to be measured; 0 for the others."""
 _SCHEMA: Final = """
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS session (
@@ -101,14 +103,18 @@ class _Session:
 
 @dataclass(slots=True)
 class _Due:
-    """A contributed session that is to be measured. ``failed`` is when that went wrong first,
-    and ``given_up`` whether the index waits for it no more."""
+    """A contributed session that is to be measured. ``failed`` is when that went wrong first.
+    ``last`` is when the server failed with it last, or it had no room, and ``alone`` whether
+    another bundle fared better before that happened again. ``given_up`` says that the index waits
+    for it no more."""
 
     at: float
     attempts: int = 0
-    strikes: int = 0
+    strikes: float = 0.0
     cramped: int = 0
     failed: float | None = None
+    last: float | None = None
+    alone: bool = False
     given_up: bool = False
     lane: Lane = field(default=Lane.FAST)
 
@@ -225,7 +231,7 @@ class Dataset:
                 session.row = _row(sid, observed, *rest)
                 session.same = frozenset() if stale else frozenset({manifest})
             if stale:
-                self._expect(sid, _Due(now))
+                self._expect(sid, _Due(now, given_up=stale == _GIVEN_UP))
 
     def _start(self, about: str) -> None:
         """Begins an empty index, with a key of its own."""
@@ -420,8 +426,9 @@ class Dataset:
         lasting: bool = False,
     ) -> None:
         """The session could not be measured. It is to be, in another ``lane`` at once, or later,
-        or, when that is ``lasting``, not before it is sealed again. The index waits for it no
-        more when it is its ``own_fault``, or after ``_TRIES`` in ``_TRIED_FOR`` seconds."""
+        or, when that is ``lasting``, not before it is sealed again or the worker starts anew. The
+        index waits for it no more when it is its ``own_fault``, or after ``_TRIES`` in
+        ``_TRIED_FOR`` seconds."""
         now = time.monotonic()
         with self._lock:
             due = self._due.get(sid)
@@ -437,50 +444,71 @@ class Dataset:
             attempts = due.attempts + 1
             failed = now if due.failed is None else due.failed
             tried = attempts >= _TRIES and now - failed >= _TRIED_FOR
-            over = lasting or attempts >= _ATTEMPTS
-            given_up = due.given_up or own_fault or tried or over
-            if given_up:
-                self._await_no_more(sid)
-            if over:
-                del self._due[sid]
-                return
+            given_up = due.given_up or own_fault or tried or lasting
+            delay = min(_RETRY * 2 ** min(attempts - 1, 10), _RETRY_MAX)
             self._expect(
                 sid,
-                replace(
-                    due,
-                    attempts=attempts,
-                    failed=failed,
-                    given_up=given_up,
-                    at=now + _RETRY * 2 ** (attempts - 1),
-                ),
+                replace(due, attempts=attempts, failed=failed, given_up=given_up, at=now + delay),
             )
+            if given_up:
+                self._await_no_more(sid)
+                if not due.given_up:  # a restart is not to wait for it either
+                    with self._transaction():
+                        self._save(sid, self._sessions[sid])
+            if lasting:
+                del self._due[sid]
 
-    def postpone(self, sid: str, delay: float, *, strike: bool = False) -> None:
-        """Nothing is known of the session: it is to be measured later. The ``_STRIKES``-th
-        ``strike`` counts as an attempt."""
+    def postpone(self, sid: str, delay: float) -> None:
+        """Nothing is known of the session: it is to be measured later."""
         with self._lock:
             due = self._due.get(sid)
+            if due is not None:
+                self._expect(sid, replace(due, at=time.monotonic() + delay))
+
+    def interrupted(
+        self, sid: str, delay: float, *, up: bool, answered: float, exported: float
+    ) -> None:
+        """The server went away, or failed, with the session: it is to be measured later. From the
+        third ``strike`` on that counts as an attempt. ``exported`` is when a bundle was exported
+        last: if one was since the server failed with this session before, it is this session's
+        own fault."""
+        with self._lock:
+            due = self._failed_again(sid, delay, exported)
             if due is None:
                 return
-            strikes = due.strikes + strike
-            if strikes >= _STRIKES:
-                self.unmeasured(sid)
-            else:
-                self._expect(sid, replace(due, strikes=strikes, at=time.monotonic() + delay))
+            due.strikes += strike(up, answered, due.last)
+            due.last = time.monotonic()
+            if due.strikes >= _STRIKES:
+                self.unmeasured(sid, own_fault=due.alone)
 
-    def no_room(self, sid: str, delay: float) -> bool:
+    def no_room(self, sid: str, delay: float, *, found: float) -> bool:
         """There is no room for the session's bundle: it is to be measured later. From the third
-        time in a row on that counts as an attempt: whether it does."""
+        time in a row on that is much later, as the result says. ``found`` is when a bundle found
+        room last: if none has since this one found none before, that is not this session's fault,
+        and the index goes on waiting for it."""
         with self._lock:
-            due = self._due.get(sid)
+            due = self._failed_again(sid, delay, found)
             if due is None:
                 return False
-            times = due.cramped + 1
-            self._expect(sid, replace(due, cramped=times, at=time.monotonic() + delay))
-            if times < _STRIKES:
+            due.cramped += 1
+            due.last = time.monotonic()
+            if due.cramped < _STRIKES:
                 return False
-            self.unmeasured(sid)
+            if due.alone:
+                self.unmeasured(sid, own_fault=True)
+            else:
+                self.postpone(sid, _RETRY)
             return True
+
+    def _failed_again(self, sid: str, delay: float, fared_better: float) -> _Due | None:
+        """Puts off a session with which something went wrong that may be anybody's fault."""
+        due = self._due.get(sid)
+        if due is None:
+            return None
+        alone = due.alone or (due.last is not None and fared_better > due.last)
+        due = replace(due, alone=alone, at=time.monotonic() + delay)
+        self._expect(sid, due)
+        return due
 
     def unchanged(self, sid: str, inputs: str) -> bool:
         """Whether the evidence with the digest ``inputs`` is what was measured of the session."""
@@ -575,7 +603,9 @@ class Dataset:
             self._save(sid, session)
 
     def _save(self, sid: str, session: _Session) -> None:
-        values: list[Any] = [sid, session.manifest, session.inputs, sid in self._due]
+        due = self._due.get(sid)
+        stale = 0 if due is None else _GIVEN_UP if due.given_up else _DUE
+        values: list[Any] = [sid, session.manifest, session.inputs, stale]
         values.append(session.retain)
         row = session.row
         if row is None:
