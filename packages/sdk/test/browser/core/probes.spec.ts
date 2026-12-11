@@ -1,4 +1,5 @@
 import { createSocket } from 'node:dgram';
+import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import type { Page } from '@playwright/test';
 import type { NunchiOptions, ProbeReport } from '../../../src/index.js';
@@ -17,8 +18,8 @@ const GIF = Buffer.from('R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==', 
 const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /** Starts collect() with markup of the CSS probes; does not wait for its end. */
-async function start(page: Page): Promise<void> {
-  await page.evaluate(() => {
+async function start(page: Page, endpoint?: string): Promise<void> {
+  await page.evaluate((endpoint) => {
     const at = window as unknown as {
       __nunchiOptions: NunchiOptions;
       stop: AbortController;
@@ -31,6 +32,7 @@ async function start(page: Page): Promise<void> {
     void sdk
       .collect({
         ...at.__nunchiOptions,
+        ...(endpoint ? { endpoint } : {}),
         collectors: [...sdk.collectors, ...sdk.networkCollectors],
         signal: at.stop.signal,
         onProbes: (report) => {
@@ -38,12 +40,13 @@ async function start(page: Page): Promise<void> {
         },
         cssProbeMarkup: (url) =>
           `<div class="probes"><i id="probe-a">aaaa</i><button>Probe</button><input type="file">` +
+          Array.from({ length: 60 }, (_, bit) => `<i id="probe-${bit}">a</i>`).join('') +
           `<iframe srcdoc="<link rel=stylesheet href=${url}><i id=probe-b>b</i>"></iframe></div>`,
       })
       .then(({ status }) => {
         at.status = status;
       });
-  });
+  }, endpoint);
 }
 
 const status = (page: Page) =>
@@ -132,6 +135,75 @@ test('a slow link gets all of the CSS probes through', async ({ harness, page })
     '/h/2',
     '/s.css',
   ]);
+});
+
+test('a slow link to an API of another origin gets all of them through', async ({
+  harness,
+  page,
+  browserName,
+}) => {
+  // 60 images, a font and one from the frame, a round trip each: over HTTP/1.1 the browser asks for
+  // a few at a time. Nothing but the time would tell the page when they are over, if the browser
+  // did not list them.
+  const bits = Array.from({ length: 62 }, (_, bit) => `h/${bit}`);
+  const css =
+    bits
+      .slice(0, 60)
+      .map((url, bit) => `#probe-${bit}{background-image:url(${url})}`)
+      .join('') +
+    '@font-face{font-family:probe;src:url(h/60)}#probe-a{font-family:probe}' +
+    '#probe-b{background-image:url(h/61)}';
+  const asked: string[] = [];
+  const api = createServer(async (request, response) => {
+    const { pathname } = new URL(request.url ?? '/', 'http://api.invalid');
+    const { origin = '' } = request.headers;
+    if (pathname.startsWith('/nunchi/cp/')) {
+      asked.push(pathname.slice(pathname.indexOf('/1/') + 3));
+      await pause(120);
+      response.setHeader('access-control-allow-origin', '*');
+      response.setHeader('cache-control', 'no-store');
+      if (pathname.endsWith('/s.css')) response.setHeader('content-type', 'text/css').end(css);
+      else response.writeHead(204).end();
+      return;
+    }
+    response.setHeader('access-control-allow-origin', origin);
+    response.setHeader('access-control-allow-credentials', 'true');
+    response.setHeader('access-control-allow-headers', 'content-type, content-encoding');
+    if (request.method === 'OPTIONS') {
+      response.writeHead(204).end();
+      return;
+    }
+    if (pathname.endsWith('/collect')) asked.push('payload');
+    const body = pathname.endsWith('/plan')
+      ? {
+          ...PLAN,
+          planVersion: 1,
+          planId: 'p_0123456789abcdef',
+          issuedAt: new Date().toISOString(),
+          expiresAt: new Date(Date.now() + 60_000).toISOString(),
+          probes: { cssProbeStylesheetUrl: CSS },
+        }
+      : { status: 'stored', payloadId: 'x', nonce: 'n_next' };
+    response.setHeader('content-type', 'application/json').end(JSON.stringify(body));
+  });
+  await new Promise<void>((resolve) => api.listen(0, '127.0.0.1', resolve));
+  try {
+    const { port } = api.address() as AddressInfo;
+    await harness.openCollect({ autorun: '0', contexts: 'off' });
+    await start(page, `http://127.0.0.1:${port}/nunchi`);
+    await expect.poll(() => status(page), { timeout: 20_000 }).toBe('sent');
+    expect(new Set(asked.slice(0, asked.indexOf('payload')))).toEqual(new Set(['s.css', ...bits]));
+    // The page can tell its visitor, except where the browser lists no images of another origin.
+    if (browserName === 'firefox') return;
+    const { cssProbeUrls } = await page.evaluate(
+      () => (window as unknown as { probes: ProbeReport }).probes,
+    );
+    const listed = cssProbeUrls.map((url) => url.slice(url.indexOf('/1/') + 3));
+    expect(new Set(listed)).toEqual(new Set(['s.css', ...bits]));
+  } finally {
+    api.close();
+    api.closeAllConnections();
+  }
 });
 
 test('a stopped run sends nothing more to the STUN server', async ({

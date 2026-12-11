@@ -17,8 +17,6 @@ export const PROBE_LIMIT_MS = 5000;
 const CSS_QUIET_MS = 400;
 /** A load takes about a round trip, as the stylesheet did: the quiet time leaves room for more. */
 const CSS_QUIET_ROUNDS = 2;
-/** A browser hardly lists what the stylesheet of another origin loads: room for all of it. */
-const CSS_UNSEEN_ROUNDS = 4;
 const CSS_POLL_MS = 50;
 /** How long after a failed image its policy violation may be reported. */
 const VIOLATION_MS = 50;
@@ -37,8 +35,7 @@ export interface ProbeReport {
   readonly resolverProbeUrl: string | null;
   /**
    * The URLs that the CSS probes loaded, the stylesheet's first. Each tells the probe servers one
-   * thing about the browser. They are those that the browser lists (Resource Timing), which are
-   * few when the stylesheet has another origin than the page.
+   * thing about the browser. They are those that the browser lists (Resource Timing).
    */
   readonly cssProbeUrls: readonly string[];
 }
@@ -274,17 +271,25 @@ async function loadCssProbes(
   const host = hiddenHost(document);
   host.append(...[...parsed.body.childNodes].map((node) => document.importNode(node, true)));
   for (const element of host.querySelectorAll<HTMLElement>(FOCUSABLE)) element.tabIndex = -1;
+  const frames = [...host.querySelectorAll('iframe')];
   const link = document.createElement('link');
   link.rel = 'stylesheet';
+  // Chromium and WebKit list what the stylesheet of another origin loads when it was asked for with
+  // CORS, which the probe paths answer for every page. Firefox lists its fonts, and no image.
+  if (new URL(url).origin !== readProp(readProp(scope, 'location'), 'origin')) {
+    link.crossOrigin = 'anonymous';
+    for (const frame of frames) askWithCors(Parser, frame);
+  }
   link.href = url;
-  const frames = [...host.querySelectorAll('iframe')];
   const framed = Promise.all(frames.map(loaded));
 
   const below = url.slice(0, url.lastIndexOf('/') + 1);
   let quietSince = Date.now();
+  const listed = new Set<string>();
   const onLoad = (name: string) => {
-    if (!name.startsWith(below)) return;
+    if (!name.startsWith(below) || name === url) return;
     requested(name);
+    listed.add(name);
     quietSince = Date.now();
   };
   const watching = [watchLoads(scope, onLoad)];
@@ -300,19 +305,46 @@ async function loadCssProbes(
     // The frame loads the stylesheet again, in some engines only after the page has it, and only
     // its own Resource Timing lists its loads: it is a `srcdoc` document of the page's origin.
     await limit.race(framed, undefined);
+    const images = imagesOf(scope, host, below);
     for (const frame of frames) {
-      const window = readProp(frame, 'contentWindow');
-      if (window) watching.push(watchLoads(window as object, onLoad));
+      const window = readProp(frame, 'contentWindow') as Window | null | undefined;
+      if (!window) continue;
+      watching.push(watchLoads(window, onLoad));
+      images.push(...imagesOf(window, window.document, below));
     }
-    const seen = new URL(url).origin === readProp(readProp(scope, 'location'), 'origin');
-    const quiet = Math.max(CSS_QUIET_MS, took * (seen ? CSS_QUIET_ROUNDS : CSS_UNSEEN_ROUNDS));
+    const quiet = Math.max(CSS_QUIET_MS, took * CSS_QUIET_ROUNDS);
     quietSince = Date.now();
-    while (!limit.reached && Date.now() - quietSince < quiet) await pause(CSS_POLL_MS);
+    // Some load in every browser, so where it lists none, or leaves some of the images out, that
+    // it is quiet says nothing: they get all the time there is.
+    const over = () =>
+      listed.size > 0 &&
+      images.every((image) => listed.has(image)) &&
+      Date.now() - quietSince >= quiet;
+    while (!limit.reached && !over()) await pause(CSS_POLL_MS);
   } finally {
     for (const stop of watching) stop();
     link.remove();
     host.remove();
   }
+}
+
+/** Has the stylesheet that the document of a probe frame links asked for with CORS. */
+function askWithCors(Parser: typeof DOMParser, frame: HTMLIFrameElement): void {
+  const inner = new Parser().parseFromString(frame.srcdoc, 'text/html');
+  for (const link of inner.querySelectorAll('link')) link.crossOrigin = 'anonymous';
+  frame.srcdoc = `<!doctype html>${inner.documentElement.outerHTML}`;
+}
+
+/** The images below a path that the elements of a page or of a part of it show. */
+function imagesOf(window: object, root: ParentNode | undefined, below: string): string[] {
+  const styleOf = readProp(window, 'getComputedStyle');
+  if (typeof styleOf !== 'function' || !root) return [];
+  return [...root.querySelectorAll('*')].flatMap((element) => {
+    const { backgroundImage } = (styleOf as typeof getComputedStyle).call(window, element);
+    // Of an image-set() the browser loads one that it does not tell.
+    const image = /^url\((["']?)(.*)\1\)$/.exec(backgroundImage)?.[2];
+    return image?.startsWith(below) ? [image] : [];
+  });
 }
 
 /**

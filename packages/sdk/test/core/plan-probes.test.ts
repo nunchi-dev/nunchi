@@ -28,6 +28,7 @@ class FakeNode {
   rel = '';
   referrerPolicy = '';
   tabIndex = 0;
+  crossOrigin: string | null = null;
   contentWindow: object | null = null;
   constructor(readonly tag: string) {}
   addEventListener(type: string, listener: () => void) {
@@ -41,7 +42,7 @@ class FakeNode {
   }
   querySelectorAll(tags: string): FakeNode[] {
     return this.children.flatMap((node) => [
-      ...(tags.split(',').includes(node.tag) ? [node] : []),
+      ...(tags === '*' || tags.split(',').includes(node.tag) ? [node] : []),
       ...node.querySelectorAll(tags),
     ]);
   }
@@ -263,6 +264,7 @@ describe('the CSS probes', () => {
     });
     const inner = timing();
     frame.contentWindow = inner;
+    scope.location.origin = new URL(CSS_URL).origin;
     const { promise, done } = run(scope, { cssProbeStylesheetUrl: CSS }, withMarkup());
     await turn();
     links()[0]?.fire('load');
@@ -275,21 +277,60 @@ describe('the CSS probes', () => {
     expect((await promise).cssProbeUrls).toEqual([CSS_URL, hit(0), hit(206)]);
   });
 
-  it.each([
-    // A round trip later the first loads end: longer than the 400 ms that a fast link gets.
-    ['of its own origin', 'https://api.example', 450],
-    // The browser lists none of the loads, so there is nothing to wait for but the time.
-    ['of another', 'https://demo.example', 1000],
-  ])('give a slow link the time that the stylesheet took, %s', async (_name, origin, stays) => {
+  it('give a slow link the time that the stylesheet took', async () => {
     const { scope, links, end } = page();
-    scope.location.origin = origin;
     const { promise, done } = run(scope, { cssProbeStylesheetUrl: CSS }, withMarkup());
     await turn(300);
     links()[0]?.fire('load');
-    await turn(stays);
+    end(hit(0));
+    // A round trip later the next ones end: longer than the 400 ms that a fast link gets.
+    await turn(480);
+    expect(done()).toBe(false);
+    end(hit(1));
+    expect((await promise).cssProbeUrls).toContain(hit(1));
+  });
+
+  it('take all the time there is in a browser that lists none of the loads', async () => {
+    const { scope, links, end, left } = page();
+    const options = withMarkup({ limitMs: 900 });
+    const { promise, done } = run(scope, { cssProbeStylesheetUrl: CSS }, options);
+    await turn();
+    links()[0]?.fire('load');
+    // The stylesheet itself is listed: the page links it.
+    end(CSS_URL);
+    await turn(700);
+    expect(done()).toBe(false);
+    expect((await promise).cssProbeUrls).toEqual([CSS_URL]);
+    expect(left()).toEqual([]);
+  });
+
+  it('wait for each image that the markup shows, whatever else was loaded', async () => {
+    const { scope, links, end } = page(() => [new FakeNode('a'), new FakeNode('b')]);
+    const image = { a: `url("${hit(0)}")`, b: `url("https://elsewhere.example/x.png")` };
+    Object.assign(scope, {
+      getComputedStyle: ({ tag }: FakeNode) => ({
+        backgroundImage: image[tag as keyof typeof image] ?? 'none',
+      }),
+    });
+    const { promise, done } = run(scope, { cssProbeStylesheetUrl: CSS }, withMarkup());
+    await turn();
+    links()[0]?.fire('load');
+    // A font, say, which Firefox lists also of another origin.
+    end(hit(1));
+    await turn(700);
     expect(done()).toBe(false);
     end(hit(0));
-    expect((await promise).cssProbeUrls).toContain(hit(0));
+    expect((await promise).cssProbeUrls).toEqual([CSS_URL, hit(1), hit(0)]);
+  });
+
+  it.each([
+    ['another origin', 'https://demo.example', 'anonymous'],
+    ["the page's own", 'https://api.example', null],
+  ])('ask with CORS for the stylesheet of %s', async (_name, origin, crossOrigin) => {
+    const { scope, links } = page();
+    scope.location.origin = origin;
+    await run(scope, { cssProbeStylesheetUrl: CSS }, withMarkup({ limitMs: 20 })).promise;
+    expect(links().map((link) => link.crossOrigin)).toEqual([crossOrigin]);
   });
 
   it("are not told as requested when the page's policy blocks the stylesheet", async () => {
