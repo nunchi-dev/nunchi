@@ -142,7 +142,7 @@ describe('demo page', () => {
   it('keeps a visit for at most an hour, says so, and deletes on request', async () => {
     await mount();
     expect(text('.trust-status')).toContain(
-      'To show you these results, the server keeps them for at most one hour',
+      'for at most one hour. The last raw files leave its disk within about 70 minutes after that.',
     );
     expect(text('.trust-sample')).toContain('nothing leaves your browser');
     byId<HTMLInputElement>('trust-contribute').click();
@@ -156,7 +156,7 @@ describe('demo page', () => {
     await settle();
     // The answer proves only what the browser's cookies reached, so the page claims no more.
     expect(text('.trust .status')).toBe(
-      "Deleted everything this browser's cookies reached on the server. Anything they did not reach, because they had been cleared or were blocked, is deleted when it expires: a visit when its hour ends, a contribution when its 30 days end.",
+      "Deleted. What this browser's cookies reached on the server can no longer be read through this page or the API, and the last raw files leave its disk within about 70 minutes. Anything the cookies did not reach, because they had been cleared or were blocked, expires later: a visit when its hour ends, a contribution when its 30 days end.",
     );
     expect(document.querySelectorAll('.trust-status')).toHaveLength(0);
     expect(byId<HTMLInputElement>('trust-contribute').checked).toBe(false);
@@ -501,7 +501,7 @@ describe('a returning contributor', () => {
     byId('trust-delete-confirm').click();
     await settle();
     expect(text('.trust .status')).toContain(
-      '이 브라우저의 쿠키로 닿은 서버의 데이터를 모두 삭제했습니다.',
+      '마지막 원본 파일은 약 70분 안에 디스크에서 지워집니다.',
     );
     expect(status()).toEqual([]);
     expect(document.getElementById('trust-withdraw')).toBeNull();
@@ -708,7 +708,7 @@ describe('deleting while the report is still loading', () => {
     expect(text('.status-line')).not.toContain('could not be loaded');
     answer(NOTHING_STORED);
     await settle();
-    expect(text('.trust .status')).toContain("Deleted everything this browser's cookies reached");
+    expect(text('.trust .status')).toBe(i18n('en').t.trust.deleted);
     expect(byId('trust-ended')).not.toBeNull();
     // The poll's "not found" came first, and it does not say why: the deletion's answer that
     // follows does not change that verdict.
@@ -724,7 +724,7 @@ describe('deleting while the report is still loading', () => {
     expect(text('.status-line')).toBe(
       'Some results did not arrive: Browser, Verdicts, Uniqueness, and Fingerprints.',
     );
-    expect(text('.trust .status')).toContain("Deleted everything this browser's cookies reached");
+    expect(text('.trust .status')).toBe(i18n('en').t.trust.deleted);
   });
 });
 
@@ -1002,7 +1002,7 @@ describe('the end of a visit, whatever the order of answers', () => {
       json({ ...returning.storage, contributing: true, retainUntil: '2027-01-01T10:00:00.000Z' }),
     );
   const KEPT =
-    /keeps them for at most one hour|deletes them at|You contribute these results|Your fingerprint is kept|next retention sweep/;
+    /the server keeps them until|You contribute these results|Your fingerprint is kept|hour is over/;
 
   /** What an ended visit shows. */
   interface Ended {
@@ -2327,7 +2327,7 @@ describe('the end of a visit, whatever the order of answers', () => {
       checkRevisit: (testId) => sample.checkRevisit(testId),
     };
     const { root } = await mount('?lang=en', ['en-US'], () => expired);
-    expect(statusLines().join(' ')).toContain('keeps them for at most one hour');
+    expect(statusLines().join(' ')).toContain('the server keeps them until');
     byId<HTMLInputElement>('trust-contribute').click();
     await flush();
     // "Not found" does not say why, so the page says neither that the visit was deleted nor that
@@ -2355,8 +2355,8 @@ describe('a visit past its hour', () => {
     // The browser's clock runs two hours fast; the server's report says it is 10:00 there.
     await mount('', ['en-US'], undefined, '/', () => new Date(NOW.getTime() + 2 * 3_600_000));
     const status = [...document.querySelectorAll('.trust-status')].map((p) => p.textContent);
-    expect(status.join(' ')).toContain('the server keeps them for at most one hour');
-    expect(status.join(' ')).not.toContain('next retention sweep');
+    expect(status.join(' ')).toContain('the server keeps them until');
+    expect(status.join(' ')).not.toContain('hour is over');
   });
 
   it('says the next sweep deletes it when the visitor opts out after the hour', async () => {
@@ -2382,7 +2382,7 @@ describe('a visit past its hour', () => {
     await settle();
     const status = [...document.querySelectorAll('.trust-status')].map((p) => p.textContent);
     expect(status).toEqual([
-      "This visit's hour is over: the server deletes its data at its next retention sweep, shortly.",
+      "This visit's hour is over: the server deletes the results shortly, and the last raw files leave its disk within about 70 minutes.",
     ]);
     // By then the session is gone: contributing again finds none.
     byId<HTMLInputElement>('trust-contribute').click();

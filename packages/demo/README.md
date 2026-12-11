@@ -27,9 +27,10 @@ shows the report that the server makes of it ([demo API](../../docs/specs/demo-a
 
 - A visit's results are kept on the server for at most one hour, only to show them. Contributing
   to the research dataset is an explicit opt-in that keeps them 30 days and sets a long-lived
-  cookie, and "Delete my results" removes at once everything the browser's cookies reach. The page
-  claims no more than an answer proves: what cleared or blocked cookies no longer reach stays until
-  it expires, and the page says so.
+  cookie. After "Delete my results" nothing that the browser's cookies reach can be read any more.
+  Either way the last raw files leave the disk within about 70 minutes. The page claims no more than
+  an answer proves: what cleared or blocked cookies no longer reach stays until it expires, and the
+  page says so.
 - In live mode the page reads the browser at consent tier T1 and no higher, and "What this page sent
   about your browser" lists what it reported about it: the script's requests word for word, and the
   test connections that the server's plan asked for (STUN and TURN servers, the resolver probe, and

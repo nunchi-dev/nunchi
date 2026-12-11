@@ -1377,7 +1377,7 @@ describe('a lost opt-in answer (issue 68)', () => {
             }),
     });
     await open(live(fetch)).ready;
-    expect(text('.trust')).toContain('the server keeps them for at most one hour');
+    expect(text('.trust')).toContain('the server keeps them until');
     byId<HTMLInputElement>('trust-contribute').click();
     await until(() => expect(text('.trust .status')).toContain('no confirmation'));
     // The server may keep the results for 30 days: the hour is not mentioned any more.

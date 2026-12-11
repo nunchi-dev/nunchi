@@ -82,9 +82,9 @@ export const en = {
   trust: {
     title: 'Your data',
     keptBriefly: (time: string) =>
-      `To show you these results, the server keeps them for at most one hour and deletes them at ${time}.`,
+      `To show you these results, the server keeps them until ${time}, for at most one hour. The last raw files leave its disk within about 70 minutes after that.`,
     deletingSoon:
-      "This visit's hour is over: the server deletes its data at its next retention sweep, shortly.",
+      "This visit's hour is over: the server deletes the results shortly, and the last raw files leave its disk within about 70 minutes.",
     sampleNote: 'Sample mode: these controls are simulated, and nothing leaves your browser.',
     contributing: (date: string) =>
       `You contribute these results to the research dataset until ${date}.`,
@@ -104,14 +104,14 @@ export const en = {
       "Withdrawn. Nothing that this browser's cookies reach is in the research dataset any more, earlier visits included. Anything contributed under cookies cleared before stays until its 30 days end.",
     contributeLabel: 'Contribute these results to the research dataset',
     contributeHint:
-      'Optional. Your raw results are then kept for 30 days instead of one hour, and a long-lived cookie lets the dataset count your browser once. That cookie is also how this page finds your contributions later: you can withdraw or delete them here at any time while it exists. If you clear this site’s cookies, they stay until their 30 days end.',
+      'Optional. Your raw results are then kept for 30 days, and a long-lived cookie lets the dataset count your browser once. That cookie is also how this page finds your contributions later: you can withdraw or delete them here at any time while it exists. If you clear this site’s cookies, they stay until their 30 days end.',
     delete: 'Delete my results',
     deleteConfirm: 'Delete now',
     deleteCancel: 'Keep them',
     deleteQuestion:
-      "Delete everything this browser's cookies reach on the server now: this visit and everything you contributed on earlier visits?",
+      "Delete everything this browser's cookies reach on the server: this visit and everything you contributed on earlier visits?",
     deleted:
-      "Deleted everything this browser's cookies reached on the server. Anything they did not reach, because they had been cleared or were blocked, is deleted when it expires: a visit when its hour ends, a contribution when its 30 days end.",
+      "Deleted. What this browser's cookies reached on the server can no longer be read through this page or the API, and the last raw files leave its disk within about 70 minutes. Anything the cookies did not reach, because they had been cleared or were blocked, expires later: a visit when its hour ends, a contribution when its 30 days end.",
     failed: 'That did not work. Please try again.',
     contributeUnconfirmed: (again: boolean, del: string) =>
       `This page got no confirmation that your results were contributed. They may have been, and would then be kept for 30 days. ${again ? 'Try again, or use' : 'Use'} “${del}” to delete what this browser's cookies reach.`,
@@ -123,7 +123,7 @@ export const en = {
       'You asked in another tab to delete this visit, so this page has stopped: it sends nothing more about your browser.',
     ended: 'This visit ended with your deletion. Reload the page to start a new visit.',
     endedUnreached:
-      "The server does not find this visit through this browser's cookies. It may have been deleted or have expired; if the cookies were cleared or blocked instead, the visit stays on the server until its hour ends, and contributions until their 30 days end. Reload the page to start a new visit.",
+      "The server does not find this visit through this browser's cookies. It may have been deleted or have expired; if the cookies were cleared or blocked instead, the visit expires when its hour ends, and contributions when their 30 days end. Reload the page to start a new visit.",
     withdrawUnreached:
       "Nothing could be withdrawn: this browser's cookies no longer lead to anything on the server. If they were cleared, what you contributed under them stays in the research dataset until its 30 days end.",
     source: 'Read the server code',
@@ -422,7 +422,7 @@ export const en = {
     instructions:
       'Open the link in a private window (Ctrl+Shift+N, or ⌘+Shift+N on a Mac), or switch on your VPN and open it here.',
     savedUntil: (time: string) =>
-      `Your fingerprint is kept for this test until ${time}. Starting a new test replaces it, and deleting your results removes it at once.`,
+      `Your fingerprint is kept for this test until ${time}. Starting a new test replaces it, and deleting your results removes it too.`,
     hide: 'Hide the link',
     resultTitle: 'Result of your re-visit test',
     outcome: {
