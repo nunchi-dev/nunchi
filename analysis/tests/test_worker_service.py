@@ -1042,6 +1042,7 @@ def test_a_directory_that_cannot_be_removed_is_left_to_the_next_worker(
             (tmp_path / f"{left.name}.lock").write_bytes(b"")
     WorkDir(tmp_path).close()  # it has no more success
     assert left.exists()
+    assert workdir_module._lock_of(left).exists() is (how != "without a lock")
     monkeypatch.setattr(workdir_module.shutil, "rmtree", rmtree)
     WorkDir(tmp_path).close()
     assert [path.name for path in tmp_path.iterdir()] == ["lock"]

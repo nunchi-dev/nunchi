@@ -237,6 +237,15 @@ def _limit(memory: int) -> None:
             Path("/proc/self/oom_score_adj").write_text("1000", encoding="ascii")
 
 
+def _failure(error: Exception) -> str:
+    """What went wrong, without the error's message: that may hold a raw value."""
+    if isinstance(error, MemoryError):
+        return "memory"
+    if isinstance(error, OSError) and error.errno in _DISK_ERRORS:
+        return DISK
+    return f"error {type(error).__name__}"
+
+
 def _child(pipe: Connection, memory: int) -> None:
     _limit(memory)
     from nunchi_analysis.worker import bundletar, result
@@ -249,15 +258,10 @@ def _child(pipe: Connection, memory: int) -> None:
             return
         try:
             answer = _run(job, bundletar, result)
-        except MemoryError:
-            answer = {"failed": "memory"}
         except bundletar.BundleRejected as error:
             answer = {"failed": f"bundle {error.code}"}
-        except OSError as error:
-            full = error.errno in _DISK_ERRORS
-            answer = {"failed": DISK if full else f"error {type(error).__name__}"}
-        except Exception as error:  # its message may hold a raw value
-            answer = {"failed": f"error {type(error).__name__}"}
+        except Exception as error:
+            answer = {"failed": _failure(error)}
         pipe.send_bytes(json.dumps(answer).encode("utf-8"))
 
 

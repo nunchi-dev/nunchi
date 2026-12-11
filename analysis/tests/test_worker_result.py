@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import json
 import sys
 import threading
@@ -320,6 +321,22 @@ def test_what_failed_is_told_without_its_text(box: Sandbox, tmp_path: Path) -> N
     with pytest.raises(Failed) as caught:
         run(box, tmp_path, bundle(SID, files))
     assert "secret" not in str(caught.value)
+
+
+@pytest.mark.parametrize(
+    ("error", "reason"),
+    [
+        (OSError(errno.ENOSPC, "No space left on device", "a path"), "disk"),
+        (OSError(errno.EIO, "Input/output error"), "disk"),
+        (OSError(errno.ENAMETOOLONG, "File name too long", "a path"), "error OSError"),
+        (FileNotFoundError(errno.ENOENT, "No such file", "a path"), "error FileNotFoundError"),
+        (MemoryError(), "memory"),
+        (ValueError("a raw value"), "error ValueError"),
+    ],
+)
+def test_what_went_wrong_in_the_child_is_told_apart(error: Exception, reason: str) -> None:
+    """What the disk does is no bundle's fault."""
+    assert sandbox._failure(error) == reason
 
 
 def test_a_tar_that_is_none_is_refused(box: Sandbox, tmp_path: Path) -> None:
