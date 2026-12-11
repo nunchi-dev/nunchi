@@ -39,7 +39,7 @@ from nunchi_analysis.worker.backlog import PARK_SHORT, Backlog, Lane
 from nunchi_analysis.worker.client import Pending, Server, Unavailable
 from nunchi_analysis.worker.dataset import Dataset
 from nunchi_analysis.worker.sandbox import Failed, Sandbox
-from nunchi_analysis.worker.service import Settings, _Gate
+from nunchi_analysis.worker.service import Settings, Worker, _Gate
 from nunchi_analysis.worker.workdir import WorkDir
 
 PENDING = "GET /admin/v1/analysis/pending"
@@ -350,6 +350,29 @@ def test_a_server_that_goes_away_is_waited_for(
             api.trouble.clear()
         eventually(lambda: api.uploaded("s_first0000"))
     assert 1 <= caplog.text.count("is not available") <= 2  # not once per try
+
+
+def test_a_worker_may_give_up_a_server_that_is_gone(
+    api: FakeAdmin, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """In the network of a container that was started anew, the server never comes back."""
+    api.close()
+    settings = Settings(server=Server.at(api.url), work_dir=tmp_path / "work", give_up=0.5)
+    assert Worker(settings).run() == 1
+    assert "has not answered for" in caplog.text
+
+
+def test_a_server_that_asks_for_patience_is_not_gone() -> None:
+    gate = _Gate(threading.Event())
+    time.sleep(0.1)
+    assert gate.silence >= 0.09
+    gate.worked()
+    assert gate.silence < 0.09
+    gate.failed(Unavailable("503", retry_after=100))
+    assert gate.silence < -99
+    time.sleep(0.1)
+    gate.failed(Unavailable("no answer"))
+    assert gate.silence < -99
 
 
 @pytest.mark.parametrize("what", ["a visit", "a measurement", "the statistics"])

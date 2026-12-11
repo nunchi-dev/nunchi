@@ -84,6 +84,7 @@ def test_every_option_has_its_effect(tmp_path: Path, monkeypatch: pytest.MonkeyP
         "--ca-file": "ca.pem",
         "--client-cert": "client.pem",
         "--client-key": "client.key",
+        "--give-up-after": "90",
         "--state-dir": "state",
         "--work-dir": "work",
         "--jobs": "5",
@@ -108,6 +109,7 @@ def test_every_option_has_its_effect(tmp_path: Path, monkeypatch: pytest.MonkeyP
         fast_timeout=3.5,
         label="A dataset",
         origin="lab",
+        give_up=90.0,
     )
     assert servers == [
         {
@@ -133,6 +135,8 @@ def test_every_option_has_its_effect(tmp_path: Path, monkeypatch: pytest.MonkeyP
         ["--admin-url", URL, "--memory-mib", "-1"],
         ["--admin-url", URL, "--max-bundle-mib", "0"],
         ["--admin-url", URL, "--dataset-label", ""],
+        ["--admin-url", URL, "--give-up-after", "59"],
+        ["--admin-url", URL, "--give-up-after", "nan"],
     ],
 )
 def test_bad_settings_end_the_worker_at_once(

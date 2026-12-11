@@ -113,6 +113,8 @@ class Settings:
     """Seconds between two requests for the pending list, which the server reads as a whole."""
     feed_pause: float = 5.0
     """Seconds between two requests for the feed: nobody waits for it."""
+    give_up: float = float("inf")
+    """Seconds without an answer of the server after which the worker ends."""
 
 
 def described(error: BaseException) -> str:
@@ -140,6 +142,14 @@ class _Gate:
         self._until = 0.0
         self._failures = 0
         self._answered = float("-inf")
+        self._silent_since = time.monotonic()
+
+    @property
+    def silence(self) -> float:
+        """For how many seconds the server has not answered. The time for which it asks to be left
+        alone does not count."""
+        with self._lock:
+            return time.monotonic() - max(self._silent_since, self._answered)
 
     @property
     def answered(self) -> float:
@@ -162,6 +172,8 @@ class _Gate:
             if delay is None:
                 delay = min(0.5 * 2 ** min(self._failures - 1, 10), _BACKOFF_MAX)
             self._until = max(self._until, now + max(delay, 0.25))
+            if error.retry_after is not None:
+                self._silent_since = self._until
         if first and not self._stop.is_set():
             log.warning("%s is not available (%s); trying again", self._what, error)
 
@@ -241,6 +253,11 @@ class Worker:
                 if now - touched >= _TOUCH:
                     touched = now
                     self._work.touch()
+                silence = self._gate.silence
+                if silence > self._settings.give_up:
+                    log.error("the capture server has not answered for %.0f seconds", silence)
+                    self._failed = True
+                    break
         finally:
             self._shut()
         return 1 if self._failed else 0
