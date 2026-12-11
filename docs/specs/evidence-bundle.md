@@ -20,7 +20,7 @@ value can be recomputed, replayed or audited later. Manifest schema:
   network/tls-records.bin       TLS records read when the ClientHello could not be read from them
   network/h2-preface.bin        HTTP/2 client preface and initial frames
   network/h1-request.bin        raw HTTP/1.1 request head
-  network/quic-initial.bin      QUIC Initial (decrypted CRYPTO frames and transport parameters)
+  network/quic-initial.bin      ClientHello of a QUIC connection, from its Initial packets
   network/tls.jsonl             TLS handshake outcomes
   network/ip-intel.jsonl        IP intelligence lookups, one per accepted connection
   network/dns.jsonl             resolver probe observations
@@ -83,6 +83,11 @@ from lowercase identifiers (`<sha256>`, `<payloadId>`).
       with what followed it;
     - for `tls-records`, `{error, bytes, truncated}`: why the ClientHello could not be read, how
       many bytes were read, and whether the file holds only the first 80 KiB of them;
+    - for `quic-initial`, the client's first flight: the protected datagrams as received, and what
+      was read from them, as the registry entry `net.http3.quic` lists it. The server asks a client
+      for proof of its address first ([server API](server-api.md#http3)), and the flight is the one
+      that brings it: the packets carry a token, and after a Retry their numbers need not begin at
+      0. It holds the same ClientHello, which is the content of the capture;
     - a packet's `{linkType, at}`.
   - `dropped` counts the captures and observations of the connection that its budgets refused
     (_Bounds_ below). It is absent when there are none.
@@ -99,9 +104,11 @@ from lowercase identifiers (`<sha256>`, `<payloadId>`).
     ([server API](server-api.md#visitor-cookie)). The `storage.persistence-audit` record is built
     from them.
 - `network/dropped.json` is `{observations: {<kind>: <count>}}`: the observations of each kind
-  that a budget refused, the session's, a page nonce's while it was open, or a connection's
-  (_Bounds_ below). The `network/<kind>.jsonl` file of a listed kind, and the records built from
-  it, lack those. The file is absent when the budgets refused nothing. An observation refused
+  that a budget refused, the session's, a page nonce's while it was open, a connection's (_Bounds_
+  below), or that of the network which started the session
+  ([server API](server-api.md#collection-api)). The `network/<kind>.jsonl` file of a listed kind,
+  and the records built from it, lack those. The file is absent when the budgets refused nothing.
+  An observation refused
   because its nonce is closed (its window is over, a payload used it, or it expired) is not
   counted: bundles name closed nonces, so counting those would let anyone holding a bundle take
   away a verdict that needs the kind complete.

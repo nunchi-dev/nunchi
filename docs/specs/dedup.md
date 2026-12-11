@@ -48,12 +48,26 @@ duplicates across visits.
 
 ### Probe parameters
 
-A plan that collects `media.ice` or `net.dns.resolver` carries `probes`, which the server derives
-from the plan request's `nonce`: the page nonce for the main run, and for a later run of the page
-its unused nonce, the one the previous answer carried. The server builds these values; the SDK never
-builds or parses probe names or credentials, so their format can change without an SDK release:
-it uses `iceServers` and `resolverProbeUrl` as given, the probe URL with its query, and resolves
-`cssProbeStylesheetUrl` against the URL of the plan request.
+A plan carries in `probes` the parameters of the active probes that the server runs and the page is
+to fire. The server derives them from the plan request's `nonce`: the page nonce for the main run,
+and for a later run of the page its unused nonce, the one the previous answer carried. The server
+builds these values; the SDK never builds or parses probe names or credentials, so their format can
+change without an SDK release: it uses `iceServers` and `resolverProbeUrl` as given, the probe URL
+with its query, and resolves `cssProbeStylesheetUrl` against the URL of the plan request.
+
+| Plan                | `probes`                                                                                            |
+| ------------------- | --------------------------------------------------------------------------------------------------- |
+| `full`              | `resolverProbeUrl` and `cssProbeStylesheetUrl`, and `iceServers` when the plan collects `media.ice` |
+| `delta`             | `iceServers` when the plan collects `media.ice`; otherwise the plan has no `probes`                 |
+| `heartbeat`, `none` | none: the plan has no `probes`                                                                      |
+
+- Each member is there only when the server runs its probe, and a plan that would carry none of them
+  has no `probes` member at all. A deployment that runs no probe therefore never sends one.
+- `collect` lists `media.ice` exactly when the plan carries `iceServers`. The resolver and the CSS
+  probes are server-side signals, which `collect` never lists: a page that gets their URLs fires
+  them.
+- A plan for a nonce whose probe window is over (10 minutes after its issue, below) carries no
+  `probes` and does not collect `media.ice`, since nothing would be recorded.
 
 | Field                   | Use                                                                                                                                                                                                                                                    |
 | ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -74,7 +88,8 @@ Value formats, shared with the probe servers:
   tag and `<fetch tag>` is the fetch channel tag. A fetch whose query does not parse, or does not
   hold the fetch tag as its only `t` value, gets 404. A wildcard certificate for `*.r.<zone>` covers the name. The probe
   servers also accept extra leading labels, but a wildcard certificate does not cover them, so
-  plans never use them.
+  plans never use them. The URL names a port when browsers reach the server's TLS at another one
+  than 443.
 - CSS probe stylesheet: `cp/<nonce>-<tag>/<catalog version>/s.css` with the CSS channel tag, a
   path relative to the URL of the plan request, without a leading slash. Resolved against that URL
   it stays under the collection API's base, whatever host or path prefix the API is served under: a
@@ -93,7 +108,7 @@ Value formats, shared with the probe servers:
   missing and `controlsLoaded` is false; every other value is still decoded.
 - TURN credentials follow the TURN REST API (coturn `use-auth-secret`): `username` is
   `<expiry in Unix seconds>:<nonce>`, `credential` is `base64(HMAC-SHA1(secret, username))`, realm
-  `nunchi`, valid for 10 minutes.
+  `nunchi`. They expire 10 minutes after the nonce was issued, when its probe window ends.
 
 Probe parameters are valid for 10 minutes after that nonce was issued, and only until a payload
 consumes it: the probe servers record no evidence for an expired or consumed nonce. A later run
@@ -155,7 +170,7 @@ applies. A visit lasts an hour, so the intervals matter only for lab sessions, w
 
 A plan lists only signals that the registry marks `implemented`, those it marks `research` when
 the request's `consentLevel` is `T4`, and `media.ice` exactly when the server has ICE servers to
-give (`probes.iceServers`). A signal that a payload does not name stays
+give ([`probes.iceServers`](#probe-parameters)). A signal that a payload does not name stays
 due: a page may run with a collector list of its own, so its silence proves nothing. A page whose
 SDK lacks a listed collector is asked for it again, which costs one small payload a page.
 
