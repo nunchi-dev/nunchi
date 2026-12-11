@@ -103,19 +103,24 @@ class _Session:
 
 @dataclass(slots=True)
 class _Due:
-    """A contributed session that is to be measured. ``failed`` is when that went wrong first.
-    ``last`` is when the server failed with it last, or it had no room, and ``alone`` whether
-    another bundle fared better before that happened again. ``given_up`` says that the index waits
-    for it no more."""
+    """A contributed session that is to be measured. ``failed`` is when that went wrong first, and
+    ``given_up`` whether the index waits for it no more.
+
+    ``struck`` is when the server failed with it last, and ``alone`` whether it exported another
+    bundle between two such failures. ``cramped`` counts how often there was no room for it, last
+    at ``cramped_at``, and ``cramped_alone`` the first time and how often another bundle had found
+    some since the time before."""
 
     at: float
     attempts: int = 0
-    strikes: float = 0.0
-    cramped: int = 0
     failed: float | None = None
-    last: float | None = None
-    alone: bool = False
     given_up: bool = False
+    strikes: float = 0.0
+    struck: float | None = None
+    alone: bool = False
+    cramped: int = 0
+    cramped_at: float | None = None
+    cramped_alone: int = 0
     lane: Lane = field(default=Lane.FAST)
 
 
@@ -143,7 +148,9 @@ class Dataset:
         self._lock = threading.RLock()
         self._sessions: dict[str, _Session] = {}
         self._due: dict[str, _Due] = {}
-        self._queues: dict[Lane, list[tuple[float, str]]] = {lane: [] for lane in Lane}
+        self._queues: dict[tuple[Lane, bool], list[tuple[float, str]]] = {
+            (lane, given_up): [] for lane in Lane for given_up in (False, True)
+        }
         # Heaps of when who is due. An entry that is not as ``_due`` has it is out of date.
         self._awaited: set[str] | None = None
         # The sessions that must be measured for the index to be whole: not known at first.
@@ -393,23 +400,26 @@ class Dataset:
     def _expect(self, sid: str, due: _Due) -> None:
         """The session is to be measured when it is due."""
         self._due[sid] = due
-        heapq.heappush(self._queues[due.lane], (due.at, sid))
+        heapq.heappush(self._queues[due.lane, due.given_up], (due.at, sid))
 
     def take_due(self, lane: Lane) -> str | None:
         """A contributed session that is to be measured now, for ``measured``, ``renewed``,
-        ``unmeasured``, ``postpone`` or ``forget``. It is given to nobody else for a while."""
-        now, queue = time.monotonic(), self._queues[lane]
+        ``unmeasured``, ``postpone`` or the like. One that was given up comes after all others. It
+        is given to nobody else for a while."""
+        now = time.monotonic()
         with self._lock:
-            while queue:
-                at, sid = queue[0]
-                due = self._due.get(sid)
-                if due is not None and due.lane is lane and due.at == at:
-                    if at > now:
-                        return None
-                    heapq.heappop(queue)
-                    self._expect(sid, replace(due, at=now + _RETRY))
-                    return sid
-                heapq.heappop(queue)  # out of date
+            for given_up in (False, True):
+                queue = self._queues[lane, given_up]
+                while queue:
+                    at, sid = queue[0]
+                    due = self._due.get(sid)
+                    if due is not None and (due.lane, due.given_up, due.at) == (lane, given_up, at):
+                        if at > now:
+                            break
+                        heapq.heappop(queue)
+                        self._expect(sid, replace(due, at=now + _RETRY))
+                        return sid
+                    heapq.heappop(queue)  # out of date
             return None
 
     def waiting(self) -> int:
@@ -465,50 +475,48 @@ class Dataset:
             if due is not None:
                 self._expect(sid, replace(due, at=time.monotonic() + delay))
 
-    def interrupted(
-        self, sid: str, delay: float, *, up: bool, answered: float, exported: float
-    ) -> None:
-        """The server went away, or failed, with the session: it is to be measured later. From the
-        third ``strike`` on that counts as an attempt. ``exported`` is when a bundle was exported
-        last: if one was since the server failed with this session before, it is this session's
-        own fault."""
+    def interrupted(self, sid: str, delay: float, *, up: bool, exported: float) -> None:
+        """The server failed with the session, which is to be measured later. From the third
+        ``strike`` on that counts as an attempt. ``exported`` is when it exported a bundle last:
+        if it did between two failures with this session, it is this session's own fault."""
         with self._lock:
-            due = self._failed_again(sid, delay, exported)
+            due = self._due.get(sid)
             if due is None:
                 return
-            due.strikes += strike(up, answered, due.last)
-            due.last = time.monotonic()
+            now, struck = time.monotonic(), due.struck
+            due = replace(
+                due,
+                alone=due.alone or (struck is not None and exported > struck),
+                strikes=due.strikes + strike(up, exported, struck),
+                struck=now,
+                at=now + delay,
+            )
+            self._expect(sid, due)
             if due.strikes >= _STRIKES:
                 self.unmeasured(sid, own_fault=due.alone)
 
     def no_room(self, sid: str, delay: float, *, found: float) -> bool:
-        """There is no room for the session's bundle: it is to be measured later. From the third
-        time in a row on that is much later, as the result says. ``found`` is when a bundle found
-        room last: if none has since this one found none before, that is not this session's fault,
-        and the index goes on waiting for it."""
+        """There is no room for the session's bundle, which is to be measured later: much later, as
+        the result says, when that happens again and again. ``found`` is when a bundle found room
+        last. A time counts against the session only when another one did since the time before, and
+        the index waits for it until ``_STRIKES`` times count."""
         with self._lock:
-            due = self._failed_again(sid, delay, found)
+            due = self._due.get(sid)
             if due is None:
                 return False
-            due.cramped += 1
-            due.last = time.monotonic()
-            if due.cramped < _STRIKES:
-                return False
-            if due.alone:
+            now, counts = time.monotonic(), due.cramped_at is None or found > due.cramped_at
+            due = replace(
+                due,
+                cramped=due.cramped + 1,
+                cramped_at=now,
+                cramped_alone=due.cramped_alone + counts,
+            )
+            much_later = not counts and due.cramped >= _STRIKES
+            self._expect(sid, replace(due, at=now + (_RETRY if much_later else delay)))
+            if due.cramped_alone >= _STRIKES:
                 self.unmeasured(sid, own_fault=True)
-            else:
-                self.postpone(sid, _RETRY)
-            return True
-
-    def _failed_again(self, sid: str, delay: float, fared_better: float) -> _Due | None:
-        """Puts off a session with which something went wrong that may be anybody's fault."""
-        due = self._due.get(sid)
-        if due is None:
-            return None
-        alone = due.alone or (due.last is not None and fared_better > due.last)
-        due = replace(due, alone=alone, at=time.monotonic() + delay)
-        self._expect(sid, due)
-        return due
+                return True
+            return much_later
 
     def unchanged(self, sid: str, inputs: str) -> bool:
         """Whether the evidence with the digest ``inputs`` is what was measured of the session."""

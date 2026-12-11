@@ -55,12 +55,11 @@ _RETRY, _NEW, _EVIDENCE = range(3)
 and new evidence of one that was seen before."""
 
 
-def strike(up: bool, answered: float, last: float | None) -> float:
-    """What it counts when the server goes away, or fails, with a session: whether it is the
-    server or that one bundle. One, when the server was ``up`` before, or ``answered`` somebody
-    since it failed with the session ``last``. A quarter else: it may be gone for a while, but a
-    bundle that takes it down must not do so for ever."""
-    return 1.0 if up or (last is not None and answered > last) else 0.25
+def strike(up: bool, exported: float, last: float | None) -> float:
+    """What it counts against a bundle when the server fails with it: one, or a quarter when all
+    the exports fail, as far as is known. They do not when they were ``up`` before, or when another
+    bundle was ``exported`` since the server failed with this one ``last``."""
+    return 1.0 if up or (last is not None and exported > last) else 0.25
 
 
 class Lane(Enum):
@@ -230,12 +229,12 @@ class Backlog:
                 self._put(item, _NEW)
             self._changed.notify_all()
 
-    def interrupted(self, item: Pending, *, up: bool, answered: float) -> bool:
-        """The server went away: the session is to be tried again. Returns ``True``, and leaves
-        it to ``park``, when that makes ``_STRIKES`` strikes (``strike``)."""
+    def interrupted(self, item: Pending, *, up: bool, exported: float) -> bool:
+        """The server failed with the session, which is to be tried again. Returns ``True``, and
+        leaves it to ``park``, when that makes ``_STRIKES`` strikes (``strike``)."""
         with self._changed:
             strikes, last = self._strikes.pop(item.sid, (0.0, None))
-            strikes += strike(up, answered, last)
+            strikes += strike(up, exported, last)
             if strikes >= _STRIKES:
                 return True
             self._strikes[item.sid] = (strikes, time.monotonic())

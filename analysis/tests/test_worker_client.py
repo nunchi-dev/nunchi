@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import contextlib
 import errno
 import http.server
 import io
@@ -143,20 +142,25 @@ def test_a_bundle_is_exported_up_to_a_limit(api: FakeAdmin) -> None:
     assert asked == [{"maxBytes": str(size)} for size in sizes]
 
 
-@pytest.mark.parametrize(
-    ("status", "there"),
-    [(200, True), (404, True), (500, True), (429, False), (503, False), (0, False)],
-)
-def test_every_answer_says_that_the_server_is_there(
-    api: FakeAdmin, status: int, there: bool
-) -> None:
-    answered: list[bool] = []
-    if status != 200:
-        api.trouble["GET /admin/v1/bundles"] = status
-    client = AdminClient(Server.at(api.url), lambda: answered.append(True))
-    with contextlib.suppress(Refused, Unavailable):
+def test_what_concerns_a_bundle_is_asked_for_once(api: FakeAdmin) -> None:
+    """Also when the connection was kept, and is lost: the server may have gone down with it."""
+    client = AdminClient(Server.at(api.url))
+    item = bundle(SID)
+    api.seal(item)
+    feed = "GET /admin/v1/bundles"
+    for request, ask in (
+        (f"{feed}/{SID}", lambda: client.export(SID, io.BytesIO(), limit=10**9)),
+        (f"PUT /admin/v1/bundles/{SID}/derived", lambda: client.upload(SID, item.manifest, {})),
+    ):
         client.feed("", limit=1, wait=0)
-    assert answered == [True] * there
+        api.answer(request, 0)
+        with pytest.raises(Unavailable):
+            ask()
+        assert len(api.asked(request)) == 1
+    client.feed("", limit=1, wait=0)
+    api.answer(feed, 0)
+    client.feed("", limit=1, wait=0)  # anything else is asked for again
+    assert len(api.asked(feed)) == 2 + 1 + 2
 
 
 def test_a_file_that_cannot_be_written_is_not_the_servers_fault(api: FakeAdmin) -> None:
