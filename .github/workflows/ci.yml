@@ -138,8 +138,6 @@ jobs:
           sh deploy/check.sh
           sh deploy/check.sh
           curl -ksf https://localhost:8443/healthz
-      - name: Show what becomes of the worker (temporary)
-        run: sh deploy/experiment.sh
       - name: Stop it
         run: docker compose -f deploy/docker-compose.yml down -v
       - name: Visit it in the probe lab
