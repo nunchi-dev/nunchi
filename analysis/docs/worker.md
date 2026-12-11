@@ -71,7 +71,8 @@ with the same `--state-dir` does not start.
   the slow lane, which takes one at a time, for up to `--timeout` and `--max-bundle-mib`. A session
   that was slow once stays there, whatever it adds.
 - **Bounds.** The worker remembers 20,000 sessions that wait in a lane and 50,000 that it leaves
-  alone, and forgets the oldest past that: the pending list names them again.
+  alone. Past that it forgets the oldest, which the pending list names again. One that was left
+  alone is not looked at again before its time, even so.
 - **One upload** holds all the parts, so that a report has every layer of an analysis or none.
 
 | What happens                                           | What the worker does                                                                                                  |
@@ -79,7 +80,8 @@ with the same `--state-dir` does not start.
 | `404`                                                  | Lets the session go, in the index too.                                                                                |
 | `409` on an upload                                     | Exports the bundle again, up to three times at once. The analysis is done again only if the inputs changed.           |
 | `400`, `413`, `422` on an upload, a malformed bundle   | Leaves the bundle alone for six hours, or until new evidence changes its inputs.                                      |
-| A timeout, too much memory, `500`                      | The slow lane; then leaves it alone for 10 minutes, 20, 40 and so on.                                                 |
+| A timeout, too much memory                             | Tries the slow lane; after that, leaves the bundle alone for 10 minutes, then 20, 40 and so on.                       |
+| `500`                                                  | Leaves the bundle alone for 10 minutes, then 20, 40 and so on.                                                        |
 | `429`, `502`, `503`, `504`, no connection              | Leaves the server alone for its `Retry-After`, or for a time that doubles up to ten seconds.                          |
 | The server goes away three times with the same bundle  | Leaves the bundle alone for 10 minutes: it may be what the server falls over.                                         |
 | `401`, `403`, `421`, any other refusal of a list       | Says so in the log and tries again every 30 seconds.                                                                  |

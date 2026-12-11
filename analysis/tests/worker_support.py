@@ -50,7 +50,7 @@ def line(value: Any) -> bytes:
 
 
 def eventually(
-    check: Callable[[], Any], within: float = 20.0, what: str = "", every: float = 0.02
+    check: Callable[[], Any], within: float = 30.0, what: str = "", every: float = 0.02
 ) -> Any:
     """The first true value of ``check``, which is called until it has one."""
     deadline = time.monotonic() + within

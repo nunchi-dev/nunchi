@@ -217,7 +217,8 @@ def test_a_bundle_that_changes_is_exported_again(api: FakeAdmin, tmp_path: Path)
     api.answer(put(item.sid), 409, b'{"code":"bundle-changed"}')
     with working(api.url, tmp_path):
         eventually(lambda: api.uploaded(item.sid))
-    assert len(api.asked(export(item.sid))) == 2
+    _, again = api.times[export(item.sid)]
+    assert again - api.times[put(item.sid)][0] < 1  # at once
 
 
 def test_a_bundle_that_changed_meanwhile_is_uploaded_for_what_it_is(
@@ -610,6 +611,25 @@ def test_the_logs_hold_no_secret(
     kept = b"".join(p.read_bytes() for p in (tmp_path / "state").iterdir())
     for secret in (TOKEN, raw, VISITOR):
         assert secret.encode() not in kept
+
+
+def test_an_unexpected_error_ends_nothing_and_is_told_without_its_text(
+    api: FakeAdmin,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    def fail(*_: Any) -> None:
+        raise RuntimeError("a-raw-value-of-a-visitor")
+
+    monkeypatch.setattr(service, "report_statistics", fail)
+    monkeypatch.setattr(service.Worker, "_parts", fail)
+    api.seal(bundle("s_first0000"))
+    with working(api.url, tmp_path) as worker:
+        eventually(lambda: "stats failed: RuntimeError at" in caplog.text)
+        eventually(lambda: "cannot analyse s_first0000 (RuntimeError at" in caplog.text)
+        assert all(thread.is_alive() for thread in worker._threads)
+    assert "a-raw-value" not in caplog.text
 
 
 def test_a_worker_that_stops_gives_up_what_it_does(api: FakeAdmin, tmp_path: Path) -> None:
