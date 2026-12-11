@@ -42,7 +42,7 @@ func TestEvidenceStoreKeepsRecordsMadeBeforeThePayload(t *testing.T) {
 		}
 		vs = append(vs, visitor{sid, n})
 		for range 30 {
-			srv.record(n, time.Now(), tx("Binding", ""))
+			srv.record(n, networkOf(len(vs)), time.Now(), tx("Binding", ""))
 		}
 	}
 	time.Sleep(150 * time.Millisecond)
@@ -74,7 +74,7 @@ func TestEvidenceStoreKeepsRecordsMadeBeforeThePayload(t *testing.T) {
 	// A record made after the claim is refused.
 	srv2stop, srv2done := make(chan struct{}), make(chan struct{})
 	go srv.writeRecords(srv2stop, srv2done)
-	srv.record(vs[0].nonce, time.Now(), tx("Binding", ""))
+	srv.record(vs[0].nonce, networkOf(1), time.Now(), tx("Binding", ""))
 	close(srv2stop)
 	<-srv2done
 	if obs, _ := st.SessionObservations(ctx, vs[0].sid); len(obs) != 30 {

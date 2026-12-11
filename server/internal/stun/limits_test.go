@@ -89,7 +89,7 @@ func TestOnlyRecordsThatWaitedWarn(t *testing.T) {
 	}
 	// write hands the writers a record that then waits for wait.
 	write := func(wait time.Duration) {
-		srv.record(nonce, now, tx("Binding", ""))
+		srv.record(nonce, visitorIP, now, tx("Binding", ""))
 		r := <-srv.queue
 		now = now.Add(wait)
 		srv.write(r)

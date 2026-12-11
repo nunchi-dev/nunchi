@@ -8,7 +8,8 @@
 // HTTPS only, so someone who saw the name in DNS cannot make the fetch. Every page has its own
 // nonce, so resolver caches never hide the query, and a wildcard certificate for *.r.<zone> covers
 // the name. Names with extra leading labels (<label>.<nonce label>-<tag>.r.<zone>) are answered and
-// recorded too, but a wildcard certificate does not cover them, so they only suit plain-HTTP labs.
+// recorded too, but a wildcard certificate does not cover them, so they only suit plain-HTTP labs;
+// the browser's own question about a URL with a port (_8443._https.<name>) is recorded apart.
 // Names without a valid tag are answered NXDOMAIN, and fetches without the fetch tag get 404,
 // without a store lookup.
 //
@@ -27,7 +28,9 @@
 // resolution. The store numbers a nonce's DNS observations in the order it takes them
 // (Query.Seq) and records its queries from at most 8 resolver networks (/24, /48), for all
 // instances together; no probe process keeps either, so neither a restart nor queries for other
-// names can reset them, and only queries the gate admits count. The analysis draws no conclusion
+// names can reset them, and only queries the gate admits count. A query is answered once the store
+// has taken it, or has not within a second, so the fetch that an answer brings is numbered after
+// its query. The analysis draws no conclusion
 // about the resolver when the queries came from several operators. An observer that sees the name
 // first could still use up the budgets or the networks, so that the resolver's queries go
 // unrecorded; a query that goes unrecorded leaves a refusal mark (Refused), which is tried for

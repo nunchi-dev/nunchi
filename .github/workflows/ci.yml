@@ -26,6 +26,7 @@ jobs:
       cssprobes: ${{ steps.filter.outputs.cssprobes }}
       cssprobesmac: ${{ steps.filter.outputs.cssprobesmac }}
       demo: ${{ steps.filter.outputs.demo }}
+      deploy: ${{ steps.filter.outputs.deploy }}
     steps:
       - uses: actions/checkout@v7
       - uses: dorny/paths-filter@v4
@@ -59,6 +60,9 @@ jobs:
             go:
               - *contracts
               - 'server/**'
+              # A test reads the flags that they start the server with.
+              - 'deploy/docker-compose.yml'
+              - 'deploy/README.md'
               - 'go.work'
               - 'packages/css-probes/generated/**'
               - 'repro/fixtures/**'
@@ -89,6 +93,51 @@ jobs:
             # GitHub is often out of macOS runners, so a change to this file alone needs none.
             cssprobesmac:
               - 'packages/css-probes/**'
+            # What the server's image is built from.
+            deploy:
+              - 'deploy/**'
+              - 'server/**'
+              - 'packages/**'
+              - 'package.json'
+              - 'pnpm-lock.yaml'
+              - 'pnpm-workspace.yaml'
+              - 'tsconfig.base.json'
+              - '.github/workflows/ci.yml'
+
+  # The capture server as deploy/README.md starts it, and in the probe lab, where headless Chromium
+  # visits it: its report and its bundle must hold what every probe saw.
+  deploy:
+    name: deploy
+    needs: changes
+    if: needs.changes.outputs.deploy == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - name: Start the capture server
+        run: docker compose -f deploy/docker-compose.yml up -d --build --wait
+      - name: Visit it
+        run: |
+          curl -ksf https://localhost:8443/ | grep 'id="app"'
+          curl -ksf -c cookies.txt -X POST https://localhost:8443/session
+          curl -ksf -b cookies.txt https://localhost:8443/v1/report | grep '"ja4"'
+      # In a Compose project of its own, beside the one above; it can be run again.
+      - name: Delete visits from a real Redis, also from one that is full
+        run: |
+          sh deploy/check.sh
+          sh deploy/check.sh
+          curl -ksf https://localhost:8443/healthz
+      - name: Stop it
+        run: docker compose -f deploy/docker-compose.yml down -v
+      - name: Visit it in the probe lab
+        run: |
+          docker compose -f deploy/probes/compose.yaml --profile server run --rm visitor
+          docker compose -f deploy/probes/compose.yaml --profile server run --rm check-bundle
+      - name: Show the logs
+        if: failure()
+        run: |
+          docker compose -f deploy/docker-compose.yml logs
+          docker compose -f deploy/probes/compose.yaml --profile server logs
 
   # Biome checks every file it formats (TypeScript, JSON, CSS and Markdown) wherever it lives, so it
   # runs on every change, not only when the TypeScript packages change.
@@ -167,10 +216,11 @@ jobs:
           fi
       - run: go vet ./...
       - run: go test ./...
-      # Once, with the stable release: the race detector makes the tests several times slower.
+      # Once, with the stable release: the race detector makes the tests several times slower. Those of
+      # internal/ingest took 401 s of the 600 s that a package has by default.
       - name: go test -race
         if: matrix.go == 'stable'
-        run: go test -race ./...
+        run: go test -race -timeout 20m ./...
 
   python:
     name: python (${{ matrix.python }})
@@ -470,6 +520,7 @@ jobs:
         css-probes-browser,
         css-probes-macos,
         css-probes-windows,
+        deploy,
         repro,
         golden,
       ]

@@ -1,5 +1,10 @@
-# Only the Go module and the generated CSS probe catalog are needed.
+# Only the code of the Go module and the generated CSS probe catalog are needed.
 *
-!server/
+!server/go.mod
+!server/go.sum
+!server/cmd/
+!server/internal/
 !packages/css-probes/generated/
-server/bin/
+**/nunchi-data/
+**/*.pem
+**/*.key

@@ -94,7 +94,7 @@ func TestNonceSeriesNumbersAndBoundsObservations(t *testing.T) {
 		}
 
 		// The series goes with its session.
-		if err := s.DeleteSession(ctx, sid); err != nil {
+		if err := s.deleteWhole(ctx, sid); err != nil {
 			t.Fatal(err)
 		}
 		for _, key := range []string{nonceKey(nonce, ":series"), seriesKey(nonce, "dns", "seq"), seriesKey(nonce, "dns", "1"), seriesKey(nonce, "dns", "2")} {

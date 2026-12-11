@@ -3,6 +3,7 @@ package ingest
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io/fs"
 	"maps"
 	"os"
@@ -54,56 +55,95 @@ func (s *Service) scheduleRetention(ctx context.Context, sess store.Session) err
 	return s.st.ScheduleRetention(ctx, sess.SID, s.retainUntil(from, contributes))
 }
 
-// SweepRetention deletes the sessions whose retention has ended and reports how many it deleted.
+// SweepRetention deletes the sessions whose retention has ended, finishes the deletions that have
+// begun, and reports how many sessions it deleted. One that fails keeps none of the others: it
+// stays filed, and the next sweep tries it again. The error joins the first few failures.
 func (s *Service) SweepRetention(ctx context.Context) (int, error) {
 	buckets, err := s.st.DueRetentions(ctx)
 	if err != nil {
 		return 0, err
 	}
 	now := s.now()
-	deleted := 0
+	deleted, failures := 0, 0
+	var errs []error
+	failed := func(err error) {
+		if failures++; len(errs) < 8 {
+			errs = append(errs, err)
+		}
+	}
 	for _, b := range buckets {
 		for _, sid := range b.SIDs {
-			until, ok, err := s.st.RetainUntil(ctx, sid)
-			if err != nil {
-				return deleted, err
+			if ctx.Err() != nil {
+				return deleted, errors.Join(append(errs, ctx.Err())...)
 			}
-			if ok && until.After(now) {
-				continue // rescheduled (the visitor opted in) or due later in this hour
-			}
-			if ok { // without a record the session was deleted already (by DELETE or a sweep)
-				gone, err := s.deleteIfDue(ctx, sid, now)
-				if err != nil {
-					return deleted, err
-				}
-				if !gone {
-					continue // opted in meanwhile: it stays filed under its new hour
-				}
+			gone, err := s.sweep(ctx, b.Hour, sid, now)
+			if gone {
 				deleted++
 			}
-			if err := s.st.UnfileRetention(ctx, b.Hour, sid); err != nil {
-				return deleted, err
+			if err != nil {
+				failed(fmt.Errorf("session %s: %w", sid, err))
 			}
 		}
-		if b.Hour.Add(time.Hour).Compare(now) <= 0 {
+		// The next sweep begins after the last hour that is finished, so once a session failed no
+		// hour is: it may still be filed in its own.
+		if failures == 0 && b.Hour.Add(time.Hour).Compare(now) <= 0 {
 			if err := s.st.FinishRetentionHour(ctx, b.Hour); err != nil {
-				return deleted, err
+				failed(err)
 			}
 		}
 	}
-	return deleted, nil
+	if failures > len(errs) {
+		errs = append(errs, fmt.Errorf("and %d failures more", failures-len(errs)))
+	}
+	return deleted, errors.Join(errs...)
 }
 
-// deleteIfDue deletes a session whose retention has ended, reading the retention again under the
-// session lock: an opt-in that completed after the sweep read it keeps the session.
+// sweep deletes a session that is filed in the bucket of an hour, if it is due.
+func (s *Service) sweep(ctx context.Context, hour time.Time, sid string, now time.Time) (gone bool, err error) {
+	// The lock is for those that are due: the others may be busy.
+	if due, filed, err := s.due(ctx, sid, now); err != nil || filed && !due {
+		return false, err // rescheduled (the visitor opted in) or due later in this hour
+	} else if due {
+		if gone, err = s.deleteIfDue(ctx, sid, now); err != nil {
+			return false, errors.Join(err, s.st.RefileRetention(ctx, hour, sid))
+		} else if !gone {
+			return false, nil // opted in meanwhile: it stays filed under its new hour
+		}
+	} // otherwise it was deleted already (by DELETE or a sweep)
+	return gone, s.st.UnfileRetention(ctx, hour, sid)
+}
+
+// due reports whether a session is to be deleted: when its retention has ended, or its deletion
+// has begun. filed is false for a session that is gone.
+func (s *Service) due(ctx context.Context, sid string, now time.Time) (due, filed bool, err error) {
+	begun, err := s.st.Deleting(ctx, sid)
+	if err != nil || begun {
+		return begun, begun, err
+	}
+	until, ok, err := s.st.RetainUntil(ctx, sid)
+	return ok && !until.After(now), ok, err
+}
+
+// deleteIfDue deletes a session that is due, as it is under the session lock: an opt-in that
+// completed after the sweep read it keeps the session.
 func (s *Service) deleteIfDue(ctx context.Context, sid string, now time.Time) (bool, error) {
 	unlock := s.lockSession(sid)
 	defer unlock()
-	until, ok, err := s.st.RetainUntil(ctx, sid)
-	if err != nil || !ok || until.After(now) {
+	if due, _, err := s.due(ctx, sid, now); err != nil || !due {
 		return false, err
 	}
-	return true, s.deleteSessionLocked(ctx, sid)
+	begun, err := s.st.Deleting(ctx, sid)
+	if err != nil {
+		return false, err
+	}
+	deletion := s.st.DeleteSession // to finish one that the visitor may have begun
+	if !begun {
+		deletion = s.st.ExpireSession
+	}
+	if err := s.deleteSessionLocked(ctx, sid, deletion); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // SweepReseals reseals the sessions whose probe observations became sealable without a payload:
@@ -139,12 +179,23 @@ func (s *Service) SweepReseals(ctx context.Context) (int, error) {
 
 // DeleteSession removes a session's state, its bundle and its index entry at once and appends a
 // tombstone to the bundle feed. Its blobs go at the next collection unless another bundle
-// references them.
+// references them. When it fails the visitor's cookies reach what is left, and the retention sweep
+// tries again.
 func (s *Service) DeleteSession(ctx context.Context, sid string) error {
 	unlock := s.lockSession(sid)
 	defer unlock()
-	return s.deleteSessionLocked(ctx, sid)
+	err := s.deleteSessionLocked(ctx, sid, s.st.DeleteSession)
+	if errors.Is(err, errUnended) {
+		s.log.Error("end a deletion; the retention sweep tries again", "sid", sid, "err", err)
+		return nil // what was to be deleted is gone
+	}
+	return err
 }
+
+// errUnended reports a session of which nothing is left but what its visitor's cookies reach it by,
+// and its mark: the bundle feed is not told of its deletion yet, for which a full store has no
+// memory. It stays filed for the sweep.
+var errUnended = errors.New("ingest: the session's data is deleted, but its deletion has not ended")
 
 // finishDeletion completes a deletion of a session that failed half-way, if there was one.
 func (s *Service) finishDeletion(ctx context.Context, sid string) error {
@@ -154,26 +205,54 @@ func (s *Service) finishDeletion(ctx context.Context, sid string) error {
 	return s.DeleteSession(ctx, sid)
 }
 
-// deleteSessionLocked is DeleteSession for a caller that holds the session lock.
-func (s *Service) deleteSessionLocked(ctx context.Context, sid string) error {
+// deleteSessionLocked is DeleteSession for a caller that holds the session lock; deletion is the
+// store's part of it. It returns errUnended when only the end of the deletion failed.
+//
+// The session's data goes first, which gives a full store the memory for the rest. Then the feed is
+// told, once, and the index entry goes: while that is there, so are the files of the bundle. What
+// the visitor's cookies reach the session by goes last, with the mark that the sweep comes back for:
+// the sessions that it replaced are reached through it alone, so a deletion of one of these ends
+// first.
+func (s *Service) deleteSessionLocked(ctx context.Context, sid string, deletion func(context.Context, string) error) error {
 	defer s.views.drop(sid) // what is left of a deletion that fails is not shown either
-	if err := s.st.DeleteSession(ctx, sid); err != nil {
+	if err := deletion(ctx, sid); err != nil {
 		return err
+	}
+	untold := s.st.TellDeletion(ctx, sid)
+	if untold == nil {
+		s.changes.broadcast()
 	}
 	if s.cfg.IndexDir != "" {
 		if err := os.Remove(filepath.Join(s.cfg.IndexDir, store.SafeName(sid))); err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return err
+			return errors.Join(fmt.Errorf("ingest: the index entry of session %s: %w", sid, err), untold)
 		}
 	}
-	if err := s.st.AppendFeed(ctx, store.FeedItem{SID: sid, Type: store.FeedDeleted}); err != nil {
-		s.log.Error("append a tombstone to the bundle feed", "sid", sid, "err", err)
+	if untold != nil {
+		return fmt.Errorf("%w: tell the feed: %w", errUnended, untold)
 	}
-	s.changes.broadcast()
+	replaced, err := s.replacedSessions(ctx, sid)
+	if err != nil {
+		return err
+	}
+	for _, t := range replaced { // each is older, and locks none of those that replaced it
+		if err := s.finishDeletion(ctx, t); err != nil {
+			return err
+		}
+		if begun, err := s.st.Deleting(ctx, t); err != nil {
+			return err
+		} else if begun {
+			return fmt.Errorf("%w: that of session %s, which it replaced, has not", errUnended, t)
+		}
+	}
+	if err := s.st.FinishDeletion(ctx, sid); err != nil {
+		return fmt.Errorf("%w: %w", errUnended, err)
+	}
 	return nil
 }
 
 // CollectBlobs deletes the blobs that no kept bundle references and that were last stored before
-// the grace period; it reports how many it deleted. The roots are:
+// the grace period; it reports how many it deleted. What a process that died left of a blob that it
+// was storing goes as well, once it is as old. The roots are:
 //   - the manifests of the live bundles, every file they list, and the analysis documents and
 //     index parts of those sessions;
 //   - what a rebuild of a live session reads besides its manifest files: each segment's payload,
@@ -196,14 +275,20 @@ func (s *Service) deleteSessionLocked(ctx context.Context, sid string) error {
 // Nothing is collected until the backend's state is older than the grace period
 // (store.StateEpoch): right after a restart or a flush, the live set is not complete yet.
 func (s *Service) CollectBlobs(ctx context.Context) (int, error) {
+	cutoff := s.now().Add(-s.cfg.BlobGrace)
+	unfinished := s.st.Blobs().DropUnfinished(ctx, cutoff)
+	deleted, err := s.collectBlobs(ctx, cutoff)
+	return deleted, errors.Join(unfinished, err)
+}
+
+func (s *Service) collectBlobs(ctx context.Context, cutoff time.Time) (int, error) {
 	epoch, err := s.st.StateEpoch(ctx)
 	if err != nil {
 		return 0, err
 	}
-	if s.now().Sub(epoch) < s.cfg.BlobGrace {
+	if epoch.After(cutoff) {
 		return 0, nil
 	}
-	cutoff := s.now().Add(-s.cfg.BlobGrace)
 	sids, err := s.st.LiveBundles(ctx)
 	if err != nil {
 		return 0, err
@@ -263,7 +348,8 @@ func (s *Service) CollectBlobs(ctx context.Context) (int, error) {
 			return 0, err
 		}
 	}
-	if err := s.markIndexed(ctx, marked); err != nil {
+	stuck, err := s.markIndexed(ctx, marked)
+	if err != nil {
 		return 0, err
 	}
 	// A kept concatenation keeps its parts. Parts are never concatenations themselves. A key that
@@ -295,7 +381,7 @@ func (s *Service) CollectBlobs(ctx context.Context) (int, error) {
 		}
 		return err
 	})
-	return deleted, err
+	return deleted, errors.Join(stuck, err)
 }
 
 // markSessionInputs marks the blobs a rebuild of a live session reads besides the files its
@@ -329,17 +415,18 @@ func (s *Service) markSessionInputs(ctx context.Context, sid string, marked map[
 
 // markIndexed marks every bundle that the on-disk index names and whose retention has not ended,
 // with all its files. An entry whose retention ended is removed, and its blobs go with the next
-// collection: the sweeper would have deleted the session, had the backend still known it.
-func (s *Service) markIndexed(ctx context.Context, marked map[string]bool) error {
+// collection: the sweeper would have deleted the session, had the backend still known it. One that
+// cannot be removed keeps its blobs, and those alone: stuck tells of it.
+func (s *Service) markIndexed(ctx context.Context, marked map[string]bool) (stuck, err error) {
 	if s.cfg.IndexDir == "" {
-		return nil
+		return nil, nil
 	}
 	entries, err := os.ReadDir(s.cfg.IndexDir)
 	if errors.Is(err, fs.ErrNotExist) {
-		return nil
+		return nil, nil
 	}
 	if err != nil {
-		return err
+		return nil, err
 	}
 	for _, e := range entries {
 		if e.IsDir() || strings.HasPrefix(e.Name(), ".tmp-") {
@@ -348,7 +435,7 @@ func (s *Service) markIndexed(ctx context.Context, marked map[string]bool) error
 		path := filepath.Join(s.cfg.IndexDir, e.Name())
 		data, err := os.ReadFile(path)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		digest := strings.TrimSpace(string(data))
 		if !store.ValidDigest(digest) || marked[digest] {
@@ -359,26 +446,28 @@ func (s *Service) markIndexed(ctx context.Context, marked map[string]bool) error
 			continue
 		}
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if until, err := time.Parse(time.RFC3339Nano, m.RetainUntil); err == nil && !until.After(s.now()) {
-			if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
-				return err
+			err := os.Remove(path)
+			if err == nil || errors.Is(err, fs.ErrNotExist) {
+				continue
 			}
-			continue
+			stuck = errors.Join(stuck, err)
 		}
 		marked[digest] = true
 		for _, f := range m.Files {
 			marked[f.SHA256] = true
 		}
 	}
-	return nil
+	return stuck, nil
 }
 
 // RunMaintenance sweeps expired sessions and seals late probe evidence every sweepEvery, and
 // collects blobs every collectEvery, until ctx is done.
 func (s *Service) RunMaintenance(ctx context.Context, sweepEvery, collectEvery time.Duration) {
 	go s.runCollections(ctx, collectEvery) // it takes long when there is much: the sweeps go on
+	go s.runRewrites(ctx, store.RewriteEvery)
 	sweep := time.NewTicker(sweepEvery)
 	defer sweep.Stop()
 	for {
@@ -386,14 +475,43 @@ func (s *Service) RunMaintenance(ctx context.Context, sweepEvery, collectEvery t
 		case <-ctx.Done():
 			return
 		case <-sweep.C:
-			if n, err := s.SweepRetention(ctx); err != nil {
+			n, err := s.SweepRetention(ctx)
+			if err != nil {
 				s.log.Error("retention sweep", "err", err)
-			} else if n > 0 {
+			}
+			if n > 0 {
 				s.log.Info("retention sweep", "deletedSessions", n)
 			}
 			if _, err := s.SweepReseals(ctx); err != nil {
 				s.log.Error("reseal sweep", "err", err)
 			}
+		}
+	}
+}
+
+// runRewrites has the store's file written anew, without what was deleted. With the interval of
+// the sweep and the time that it takes, what was deleted is gone from there within about a quarter
+// of an hour. It logs when that begins to fail, and when it works again.
+func (s *Service) runRewrites(ctx context.Context, every time.Duration) {
+	rewrite := time.NewTicker(every)
+	defer rewrite.Stop()
+	failing := false
+	for {
+		did, err := s.st.RewriteLog(ctx)
+		if ctx.Err() != nil {
+			return
+		}
+		if failed := did.Failed || err != nil; failed != failing {
+			if failing = failed; failed {
+				s.log.Error("Redis does not write its append-only file anew: what was deleted may stay in it", "err", err)
+			} else {
+				s.log.Info("Redis writes its append-only file anew again")
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-rewrite.C:
 		}
 	}
 }

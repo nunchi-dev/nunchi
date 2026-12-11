@@ -81,6 +81,8 @@ type Store struct {
 	b     Backend
 	blobs Blobs
 	opt   Options
+	// admitObs decides about probe observations (LimitObservations).
+	admitObs func(ctx context.Context, sid string, size int64) bool
 }
 
 var _ Recorder = (*Store)(nil)
@@ -88,6 +90,16 @@ var _ Recorder = (*Store)(nil)
 // New returns a Store.
 func New(b Backend, blobs Blobs, opt Options) *Store {
 	return &Store{b: b, blobs: blobs, opt: opt.withDefaults()}
+}
+
+// LimitObservations has admit asked about every probe observation that the store would take for a
+// session, with its size as the bundle writes it, before the observation is charged to the
+// session's budget. One that it refuses is refused as past that budget: it is counted among the
+// session's dropped observations, and the probe gets ErrSessionFull. One for a closed nonce never
+// comes to admit. It is for limits on what several sessions add together, such as those of one
+// network; call it before anything is observed.
+func (s *Store) LimitObservations(admit func(ctx context.Context, sid string, size int64) bool) {
+	s.admitObs = admit
 }
 
 // Blobs returns the content-addressed store.
@@ -182,13 +194,29 @@ func listJSON[T any](ctx context.Context, b Backend, key string) ([]T, error) {
 	return out, nil
 }
 
+// encode returns v in JSON as the store keeps it. Without the escapes that json.Marshal makes for
+// HTML it is as long as what the bundle writes of it: a client could else have a record take up six
+// times what it counts.
+func encode(v any) ([]byte, error) {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(v); err != nil {
+		return nil, err
+	}
+	return bytes.TrimSuffix(buf.Bytes(), []byte("\n")), nil
+}
+
 func mustJSON(v any) []byte {
-	data, err := json.Marshal(v)
+	data, err := encode(v)
 	if err != nil {
 		panic(fmt.Sprintf("store: encode %T: %v", v, err))
 	}
 	return data
 }
+
+// SegmentSize returns the bytes that the record of a payload takes.
+func SegmentSize(seg Segment) int64 { return int64(len(mustJSON(seg))) }
 
 // StartSession creates the session record when sid is new and refreshes its lifetime otherwise.
 // It reports whether the session was created.
@@ -439,6 +467,8 @@ func (c Claim) String() string {
 // once, and a nonce may be reused only by retries of the same payload. Every step is a single
 // atomic backend operation, so concurrent duplicates (fetch and sendBeacon) are safe.
 //
+// A session that is gone takes no payload: ErrSessionClosed.
+//
 // A Claimed payload is pending for ClaimLease: store it, then CommitSegment, or ReleasePayload
 // when storing fails. A pending claim answers other requests InFlight, not Duplicate, and one
 // whose holder vanished expires, so a payload is never acknowledged before it is stored.
@@ -482,26 +512,70 @@ func (s *Store) claimPayload(ctx context.Context, sid, payloadID, nonce string, 
 	if err != nil {
 		return 0, err
 	}
-	if c, err := s.useNonce(ctx, sid, payloadID, nonce, probeEnd, ttl, holder); err != nil || c != Claimed {
-		return c, err
+	c, created, err := s.claimWith(ctx, sid, payloadID, nonce, probeEnd, ttl, holder)
+	// The session may have been deleted since its nonce was read, and nothing of one may stay,
+	// whatever came of the claim, and also when its request goes away.
+	kept := context.WithoutCancel(ctx)
+	live, serr := true, error(nil)
+	if _, live, serr = s.Session(kept, sid); serr == nil && !live {
+		return 0, errors.Join(ErrSessionClosed, s.dropNonce(kept, sid, nonce, pkey))
 	}
-	created, err := s.b.SetNX(ctx, pkey, claimPending, s.opt.ClaimLease)
+	if err = errors.Join(err, serr); err != nil && created {
+		// Claimed comes only with a nil error: drop the claim so that a retry can take it.
+		_, rerr := s.b.CompareAndDelete(ctx, pkey, claimPending)
+		err = errors.Join(err, rerr)
+	}
 	if err != nil {
 		return 0, err
+	}
+	return c, nil
+}
+
+// claimWith claims a payload with its nonce, and reports whether it made the claim itself.
+func (s *Store) claimWith(ctx context.Context, sid, payloadID, nonce string, probeEnd time.Time, ttl time.Duration, holder bool) (c Claim, created bool, err error) {
+	if c, err := s.useNonce(ctx, sid, payloadID, nonce, probeEnd, ttl, holder); err != nil || c != Claimed {
+		return c, false, err
+	}
+	pkey := sessKey(sid, ":payload:"+part(payloadID))
+	if created, err = s.b.SetNX(ctx, pkey, claimPending, s.opt.ClaimLease); err != nil {
+		return 0, false, err
 	}
 	if !created {
 		v, ok, err := s.b.Get(ctx, pkey)
 		if err != nil || !ok { // released or expired meanwhile: still in flight for this request
-			return InFlight, err
+			return InFlight, false, err
 		}
-		return claimState(v), nil
+		return claimState(v), false, nil
 	}
-	if err := s.b.AddMembers(ctx, sessKey(sid, ":nonces"), ttl, nonce); err != nil {
-		// Claimed comes only with a nil error: drop the claim so that a retry can take it.
-		_, rerr := s.b.CompareAndDelete(ctx, pkey, claimPending)
-		return 0, errors.Join(err, rerr)
+	return Claimed, true, s.b.AddMembers(ctx, sessKey(sid, ":nonces"), ttl, nonce)
+}
+
+// dropNonce takes back what was written with a nonce, for a session that is gone, and the other
+// keys that were. The nonce goes whole: the deletion may still have to read the session's nonces,
+// and does not find this one any more.
+func (s *Store) dropNonce(ctx context.Context, sid, nonce string, other ...string) error {
+	if st, _, err := s.NonceState(ctx, nonce); err != nil {
+		return err
+	} else if st.SID != "" && st.SID != sid { // another session's, for which nothing was written
+		return s.del(ctx, other)
 	}
-	return Claimed, nil
+	series, err := s.seriesKeys(ctx, nonce)
+	if err != nil {
+		return err
+	}
+	keys := append(nonceKeys(nonce), other...)
+	if len(series) > 1 { // more than the key of their names
+		keys = append(keys, series...)
+	}
+	if err := s.b.Del(ctx, keys...); err != nil {
+		return err
+	}
+	return s.b.RemoveMembers(ctx, sessKey(sid, ":nonces"), nonce)
+}
+
+// nonceKeys returns the keys of a nonce, but those of its series.
+func nonceKeys(nonce string) []string {
+	return []string{nonceKey(nonce, ""), nonceKey(nonce, ":obs"), nonceKey(nonce, ":use"), nonceKey(nonce, ":late"), nonceKey(nonce, ":obscount"), nonceKey(nonce, ":obsbytes")}
 }
 
 // useNonce binds a nonce to a payload, once: Claimed when this payload holds the nonce (now, or
@@ -589,7 +663,8 @@ func (s *Store) observed(ctx context.Context, nonce string) (bool, error) {
 // closeProbed closes an open nonce whose probe window and grace are over and that holds
 // observations, so that a bundle may name it: from then on it claims no payload and takes no
 // observation. It reports the state after the attempt; a payload that claimed the nonce at the
-// same moment wins, and the nonce is closed by it instead.
+// same moment wins, and the nonce is closed by it instead. One whose session has gone meanwhile
+// goes too (ErrSessionClosed).
 func (s *Store) closeProbed(ctx context.Context, nonce string, st NonceInfo) (NonceInfo, error) {
 	now := s.now()
 	if !st.Open() || now.Before(st.IssuedAt.Add(ProbeWindow+LateObservationGrace)) {
@@ -599,7 +674,11 @@ func (s *Store) closeProbed(ctx context.Context, nonce string, st NonceInfo) (No
 	if err != nil {
 		return st, err
 	}
-	if _, err := s.b.SetNX(ctx, nonceKey(nonce, ":use"), useRecord(st.SID, "", now), ttl); err != nil {
+	_, err = s.b.SetNX(ctx, nonceKey(nonce, ":use"), useRecord(st.SID, "", now), ttl)
+	kept := context.WithoutCancel(ctx) // as in claimPayload
+	if _, live, serr := s.Session(kept, st.SID); serr == nil && !live {
+		return NonceInfo{}, errors.Join(ErrSessionClosed, s.dropNonce(kept, st.SID, nonce))
+	} else if err = errors.Join(err, serr); err != nil {
 		return st, err
 	}
 	st, _, err = s.NonceState(ctx, nonce)
@@ -608,7 +687,8 @@ func (s *Store) closeProbed(ctx context.Context, nonce string, st NonceInfo) (No
 
 // SettleNonce returns what the store knows about a nonce after closing it when that is due
 // (closeProbed). A request that names a nonce is answered from it, so it finds the state that a
-// payload's claim or a reseal would find at the same moment.
+// payload's claim or a reseal would find at the same moment. It knows no nonce of a session that is
+// gone.
 func (s *Store) SettleNonce(ctx context.Context, nonce string) (NonceInfo, bool, error) {
 	st, ok, err := s.NonceState(ctx, nonce)
 	if err != nil || !ok || !st.Open() {
@@ -617,7 +697,9 @@ func (s *Store) SettleNonce(ctx context.Context, nonce string) (NonceInfo, bool,
 	if has, err := s.observed(ctx, nonce); err != nil || !has {
 		return st, true, err
 	}
-	st, err = s.closeProbed(ctx, nonce, st)
+	if st, err = s.closeProbed(ctx, nonce, st); errors.Is(err, ErrSessionClosed) {
+		return NonceInfo{}, false, nil
+	}
 	return st, true, err
 }
 
@@ -769,14 +851,11 @@ func (s *Store) AddCapture(ctx context.Context, connID, kind, mediaType string, 
 	c := Capture{Kind: kind, SHA256: Digest(content), MediaType: mediaType, Bytes: int64(len(content)), At: s.now()}
 	if meta != nil {
 		var err error
-		if c.Meta, err = json.Marshal(meta); err != nil {
+		if c.Meta, err = canonjson.Marshal(meta); err != nil {
 			return Capture{}, fmt.Errorf("store: encode capture meta: %w", err)
 		}
 	}
-	line, err := canonjson.Line(c) // the record as network/connections.jsonl writes it
-	if err != nil {
-		return Capture{}, fmt.Errorf("store: capture record: %w", err)
-	}
+	record := mustJSON(c)
 	ttl, err := s.connTTL(ctx, connID)
 	if err != nil {
 		return Capture{}, err
@@ -786,7 +865,7 @@ func (s *Store) AddCapture(ctx context.Context, connID, kind, mediaType string, 
 	}
 	switch over, err := s.charge(ctx, ttl,
 		budget{connKey(connID, ":capcount"), 1, MaxConnCaptures},
-		budget{connKey(connID, ":capbytes"), int64(len(line)), MaxConnCaptureBytes}); {
+		budget{connKey(connID, ":capbytes"), int64(len(record)), MaxConnCaptureBytes}); {
 	case err != nil:
 		return Capture{}, err
 	case over >= 0:
@@ -795,7 +874,28 @@ func (s *Store) AddCapture(ctx context.Context, connID, kind, mediaType string, 
 	if _, err := s.blobs.Put(ctx, content); err != nil {
 		return Capture{}, err
 	}
-	return c, s.b.Append(ctx, connKey(connID, ":captures"), ttl, mustJSON(c))
+	return c, s.b.Append(ctx, connKey(connID, ":captures"), ttl, record)
+}
+
+// DropCaptures takes away the captures of a connection that no session uses, and counts them among
+// those that it dropped (ConnRecord.Dropped). It reports false for one that a session does use:
+// what its bundle holds stays.
+func (s *Store) DropCaptures(ctx context.Context, connID string) (bool, error) {
+	if n, err := s.b.CountMembers(ctx, connKey(connID, ":refs")); err != nil || n > 0 {
+		return false, err
+	}
+	captures, err := s.b.List(ctx, connKey(connID, ":captures"))
+	if err != nil || len(captures) == 0 {
+		return err == nil, err
+	}
+	ttl, err := s.connTTL(ctx, connID)
+	if err != nil {
+		return false, err
+	}
+	if _, err := s.b.IncrBy(ctx, connKey(connID, ":dropped"), int64(len(captures)), ttl); err != nil {
+		return false, err
+	}
+	return true, s.b.Del(ctx, connKey(connID, ":captures"))
 }
 
 // RefuseCapture counts a capture of a connection that is not stored (ConnRecord.Dropped).
@@ -825,7 +925,7 @@ func (s *Store) dropConn(ctx context.Context, connID, kind string, ttl time.Dura
 
 var kindRE = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,31}$`)
 
-// prepare validates an observation and normalises it to one compact JSON line.
+// prepare validates an observation and writes its data in canonical JSON, as the bundle does.
 func (s *Store) prepare(obs Observation) (Observation, error) {
 	if !kindRE.MatchString(obs.Kind) || obs.Kind == "connections" { // network/connections.jsonl is the index
 		return obs, fmt.Errorf("store: invalid observation kind %q", obs.Kind)
@@ -834,15 +934,15 @@ func (s *Store) prepare(obs Observation) (Observation, error) {
 	if len(trimmed) == 0 || trimmed[0] != '{' {
 		return obs, errors.New("store: observation data must be a JSON object")
 	}
-	var compact bytes.Buffer
-	if err := json.Compact(&compact, obs.Data); err != nil {
-		return obs, fmt.Errorf("store: observation data: %w", err)
-	}
-	// The bundle writes it in canonical JSON, inside records a few levels deep.
+	// The bundle writes it inside records a few levels deep.
 	if err := canonjson.CheckDepth(obs.Data, MaxObservationDepth); err != nil {
 		return obs, fmt.Errorf("store: observation data: %w", err)
 	}
-	obs.Data = compact.Bytes()
+	data, err := canonjson.Canonicalize(obs.Data)
+	if err != nil {
+		return obs, fmt.Errorf("store: observation data: %w", err)
+	}
+	obs.Data = data
 	if obs.At.IsZero() {
 		obs.At = s.now()
 	}
@@ -859,10 +959,8 @@ func (s *Store) ObserveConn(ctx context.Context, connID string, obs Observation)
 		return err
 	}
 	obs.ConnID = connID
-	size, err := recordSize(obs)
-	if err != nil {
-		return err
-	}
+	record := mustJSON(obs)
+	size := int64(len(record))
 	ttl, err := s.connTTL(ctx, connID)
 	if err != nil {
 		return err
@@ -878,22 +976,13 @@ func (s *Store) ObserveConn(ctx context.Context, connID string, obs Observation)
 	case over >= 0:
 		return s.dropConn(ctx, connID, obs.Kind, ttl)
 	}
-	if err := s.b.Append(ctx, connKey(connID, ":obs"), ttl, mustJSON(obs)); err != nil {
+	if err := s.b.Append(ctx, connKey(connID, ":obs"), ttl, record); err != nil {
 		return errors.Join(err, s.refund(ctx, ttl, []budget{
 			{connKey(connID, ":obscount"), 1, MaxConnObservations},
 			{connKey(connID, ":obsbytes"), size, MaxConnObservationBytes},
 		}))
 	}
 	return nil
-}
-
-// recordSize is the size of an observation as the bundle writes it: one canonical JSON line.
-func recordSize(obs Observation) (int64, error) {
-	line, err := canonjson.Line(obs)
-	if err != nil {
-		return 0, fmt.Errorf("store: observation: %w", err)
-	}
-	return int64(len(line)), nil
 }
 
 // ErrConnGone reports a connection whose record expired (it stayed unbound for longer than
@@ -922,7 +1011,8 @@ func (s *Store) BindConn(ctx context.Context, connID, sid string) error {
 	if err != nil {
 		return err
 	}
-	if _, ok, err := s.b.Get(ctx, connKey(connID, "")); err != nil {
+	conn, ok, err := getJSON[Conn](ctx, s.b, connKey(connID, ""))
+	if err != nil {
 		return err
 	} else if !ok {
 		return ErrConnGone
@@ -947,6 +1037,9 @@ func (s *Store) BindConn(ctx context.Context, connID, sid string) error {
 		return err
 	}
 	err = s.joinConn(ctx, connID, sid, ttl)
+	if err == nil && conn.Transport == "tcp" {
+		err = s.b.Set(ctx, sessKey(sid, ":tcp"), []byte("1"), ttl)
+	}
 	// DeleteSession marks the session and then leaves every connection that the session noted: it
 	// found this one, or this finds the session marked or gone.
 	if _, live, serr := s.Session(ctx, sid); serr != nil {
@@ -954,7 +1047,13 @@ func (s *Store) BindConn(ctx context.Context, connID, sid string) error {
 	} else if live {
 		return err
 	}
-	return errors.Join(ErrSessionClosed, s.unbindConn(ctx, connID, sid))
+	return errors.Join(ErrSessionClosed, s.unbindConn(ctx, connID, sid), s.b.Del(ctx, sessKey(sid, ":tcp")))
+}
+
+// HasTCPConn reports whether a connection over TCP was bound to a session (BindConn).
+func (s *Store) HasTCPConn(ctx context.Context, sid string) (bool, error) {
+	_, ok, err := s.b.Get(ctx, sessKey(sid, ":tcp"))
+	return ok, err
 }
 
 // joinConn makes a session one of a connection's, unless the connection is gone.
@@ -1114,6 +1213,11 @@ func (s *Store) SessionConnCount(ctx context.Context, sid string) (int, error) {
 	return s.b.CountMembers(ctx, sessKey(sid, ":conns"))
 }
 
+// ConnBound reports whether a connection is bound to a session.
+func (s *Store) ConnBound(ctx context.Context, connID, sid string) (bool, error) {
+	return s.b.HasMember(ctx, sessKey(sid, ":conns"), connID)
+}
+
 // SessionNotes returns the small named values that the ingest service keeps about a session
 // (SetSessionNotes): one record of the session, which lives and is deleted with it.
 func (s *Store) SessionNotes(ctx context.Context, sid string) (map[string]string, error) {
@@ -1127,6 +1231,10 @@ func (s *Store) SessionNotes(ctx context.Context, sid string) (map[string]string
 	}
 	return notes, nil
 }
+
+// NoteReplaced is the note of the sessions that a session replaced, which the visitor's cookie
+// reaches through it. Of the notes it stays the longest (FinishDeletion).
+const NoteReplaced = "replaced"
 
 // SetSessionNotes sets named values of a session, leaving its other notes as they are.
 func (s *Store) SetSessionNotes(ctx context.Context, sid string, notes map[string]string) error {
@@ -1456,10 +1564,8 @@ func (s *Store) observeNonce(ctx context.Context, nonce string, obs Observation,
 		return ErrNonceClosed // issued after the visit
 	}
 	obs.Nonce = nonce
-	size, err := recordSize(obs)
-	if err != nil {
-		return err
-	}
+	record := mustJSON(obs)
+	size := int64(len(record))
 	if sr != nil {
 		size += seqBytes
 	}
@@ -1467,8 +1573,16 @@ func (s *Store) observeNonce(ctx context.Context, nonce string, obs Observation,
 	if err != nil {
 		return err
 	}
+	counted := obs.Kind
+	if obs.Minor {
+		counted = ""
+	}
+	drop := func(refusal error) error { return s.dropObservation(ctx, nonce, st.SID, counted, ttl, refusal) }
 	if size > MaxObservationBytes {
-		return s.dropObservation(ctx, st.SID, obs.Kind, ttl, ErrNonceFull)
+		return drop(ErrNonceFull)
+	}
+	if s.admitObs != nil && !s.admitObs(ctx, st.SID, size) {
+		return drop(ErrSessionFull)
 	}
 	budgets := append([]budget{
 		{nonceKey(nonce, ":obscount"), 1, MaxNonceObservations},
@@ -1478,9 +1592,9 @@ func (s *Store) observeNonce(ctx context.Context, nonce string, obs Observation,
 	case err != nil:
 		return err
 	case over == 0, over == 1:
-		return s.dropObservation(ctx, st.SID, obs.Kind, ttl, ErrNonceFull)
+		return drop(ErrNonceFull)
 	case over > 1:
-		return s.dropObservation(ctx, st.SID, obs.Kind, ttl, ErrSessionFull)
+		return drop(ErrSessionFull)
 	}
 	// refused gives the budgets back for an observation that is not stored after all, and takes
 	// back what its series wrote if the session was deleted meanwhile.
@@ -1495,7 +1609,7 @@ func (s *Store) observeNonce(ctx context.Context, nonce string, obs Observation,
 		if taken, err := s.claimDistinct(ctx, nonce, sr, ttl); err != nil {
 			return refused(err)
 		} else if !taken {
-			return refused(s.dropObservation(ctx, st.SID, obs.Kind, ttl, ErrSeriesFull))
+			return refused(drop(ErrSeriesFull))
 		}
 	}
 	if err := s.ScheduleReseal(ctx, st.SID, sealable); err != nil {
@@ -1504,7 +1618,7 @@ func (s *Store) observeNonce(ctx context.Context, nonce string, obs Observation,
 	if sr != nil {
 		err = s.appendNumbered(ctx, nonce, obs, sr, ttl)
 	} else {
-		err = s.b.Append(ctx, nonceKey(nonce, ":obs"), ttl, mustJSON(obs))
+		err = s.b.Append(ctx, nonceKey(nonce, ":obs"), ttl, record)
 	}
 	if err != nil {
 		return refused(err)
@@ -1553,23 +1667,24 @@ func (s *Store) ObserveSession(ctx context.Context, sid string, obs Observation)
 	} else if !visit {
 		return ErrSessionClosed
 	}
-	size, err := recordSize(obs)
-	if err != nil {
-		return err
-	}
+	record := mustJSON(obs)
+	size := int64(len(record))
 	ttl, err := s.sessionTTL(ctx, sid)
 	if err != nil {
 		return err
 	}
 	if size > MaxObservationBytes {
-		return s.dropObservation(ctx, sid, obs.Kind, ttl, ErrSessionFull)
+		return s.dropObservation(ctx, "", sid, obs.Kind, ttl, ErrSessionFull)
+	}
+	if s.admitObs != nil && !s.admitObs(ctx, sid, size) {
+		return s.dropObservation(ctx, "", sid, obs.Kind, ttl, ErrSessionFull)
 	}
 	if over, err := s.charge(ctx, ttl, sessionBudgets(sid, size)...); err != nil {
 		return err
 	} else if over >= 0 {
-		return s.dropObservation(ctx, sid, obs.Kind, ttl, ErrSessionFull)
+		return s.dropObservation(ctx, "", sid, obs.Kind, ttl, ErrSessionFull)
 	}
-	if err := s.b.Append(ctx, sessKey(sid, ":obs"), ttl, mustJSON(obs)); err != nil {
+	if err := s.b.Append(ctx, sessKey(sid, ":obs"), ttl, record); err != nil {
 		return errors.Join(err, s.refund(ctx, ttl, sessionBudgets(sid, size)))
 	}
 	return nil
@@ -1588,23 +1703,56 @@ func (s *Store) inVisit(ctx context.Context, sid string, t time.Time) (bool, err
 	return t.Before(sess.CreatedAt.Add(s.opt.VisitTTL)), nil
 }
 
-// dropObservation counts an observation of a session that a budget refused, by kind, for as long
-// as the session lives, and returns refusal.
+// dropObservation counts an observation of a session, and of a nonce when it names one, that a
+// budget refused, by kind ("" to count none), for as long as the session lives, and returns refusal.
 // The first refusal of a kind files the session for a reseal: the bundle then says that the kind
 // is incomplete even when no other evidence follows. Later ones change no conclusion and wait
 // for the next reseal.
-func (s *Store) dropObservation(ctx context.Context, sid, kind string, ttl time.Duration, refusal error) error {
-	n, err := s.b.Incr(ctx, sessKey(sid, ":dropped:"+kind), ttl)
-	if err == nil {
-		err = s.b.AddMembers(ctx, sessKey(sid, ":dropped-kinds"), ttl, kind)
+func (s *Store) dropObservation(ctx context.Context, nonce, sid, kind string, ttl time.Duration, refusal error) error {
+	var err error
+	if kind != "" {
+		var n int64
+		if n, err = s.b.Incr(ctx, sessKey(sid, ":dropped:"+kind), ttl); err == nil {
+			err = s.b.AddMembers(ctx, sessKey(sid, ":dropped-kinds"), ttl, kind)
+		}
+		if err == nil && n == 1 {
+			err = s.ScheduleReseal(ctx, sid, s.now())
+		}
 	}
-	if err == nil && n == 1 {
-		err = s.ScheduleReseal(ctx, sid, s.now())
+	// The session may have been deleted meanwhile, and nothing of one may stay. A deletion reads
+	// the kinds once it has marked the session: either it finds this one, or this finds the mark,
+	// or no session any more.
+	ctx = context.WithoutCancel(ctx)
+	if _, live, serr := s.Session(ctx, sid); serr != nil {
+		err = errors.Join(err, serr)
+	} else if !live {
+		left := []string{sessKey(sid, ":dropped:"+kind), sessKey(sid, ":obscount"), sessKey(sid, ":obsbytes")}
+		if nonce != "" { // what charging it left
+			left = append(left, nonceKey(nonce, ":obscount"), nonceKey(nonce, ":obsbytes"))
+		}
+		// Of the kinds only this one goes: the deletion may still have to read the others.
+		err = errors.Join(err, s.b.Del(ctx, left...), s.b.RemoveMembers(ctx, sessKey(sid, ":dropped-kinds"), kind))
 	}
 	if err != nil {
 		return errors.Join(refusal, err)
 	}
 	return refusal
+}
+
+// ObservedSize returns how many probe observations a session holds, and their bytes.
+func (s *Store) ObservedSize(ctx context.Context, sid string) (count, bytes int64, err error) {
+	for suffix, n := range map[string]*int64{":obscount": &count, ":obsbytes": &bytes} {
+		v, ok, err := s.b.Get(ctx, sessKey(sid, suffix))
+		if err != nil {
+			return 0, 0, err
+		}
+		if ok {
+			if *n, err = strconv.ParseInt(string(v), 10, 64); err != nil {
+				return 0, 0, err
+			}
+		}
+	}
+	return count, bytes, nil
 }
 
 // DroppedObservations returns, by kind, how many probe observations the budgets refused for a
@@ -1849,6 +1997,22 @@ func (s *Store) Used(ctx context.Context, name, key string, window time.Duration
 		return 0, err
 	}
 	return strconv.ParseInt(string(v), 10, 64)
+}
+
+// GiveBack takes n units that Reserve charged back.
+func (s *Store) GiveBack(ctx context.Context, name, key string, n int64, window time.Duration) error {
+	_, err := s.AllowN(ctx, name, key, -n, 1, window)
+	return err
+}
+
+// Reserve is AllowN, but a refused request is charged nothing.
+func (s *Store) Reserve(ctx context.Context, name, key string, n, limit int64, window time.Duration) (bool, error) {
+	ok, err := s.AllowN(ctx, name, key, n, limit, window)
+	if err != nil || ok {
+		return ok, err
+	}
+	_, err = s.AllowN(context.WithoutCancel(ctx), name, key, -n, limit, window)
+	return false, err
 }
 
 // AllowN is Allow for a budget of units, such as bytes, within a window: it charges n units and

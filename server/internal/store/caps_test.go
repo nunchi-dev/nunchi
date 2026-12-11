@@ -353,14 +353,14 @@ func TestConnectionOutlivesItsListedSessions(t *testing.T) {
 			}
 		}
 		for i := range last {
-			if err := s.DeleteSession(ctx, sid(i)); err != nil {
+			if err := s.deleteWhole(ctx, sid(i)); err != nil {
 				t.Fatal(err)
 			}
 			if conns, err := s.SessionConns(ctx, sid(last)); err != nil || len(conns) != 1 {
 				t.Fatalf("after %d deletions the last session has %d connections, %v", i+1, len(conns), err)
 			}
 		}
-		if err := s.DeleteSession(ctx, sid(last)); err != nil {
+		if err := s.deleteWhole(ctx, sid(last)); err != nil {
 			t.Fatal(err)
 		}
 		if _, ok, err := s.ConnRecord(ctx, id); ok || err != nil {
@@ -394,13 +394,13 @@ func TestReplaceSession(t *testing.T) {
 				t.Errorf("step %d: %q %v", i, got, err)
 			}
 		}
-		if err := s.DeleteSession(ctx, "s_a"); err != nil {
+		if err := s.deleteWhole(ctx, "s_a"); err != nil {
 			t.Fatal(err)
 		}
 		if got, err := s.ReplaceSession(ctx, "s_full", "s_b"); got != "s_b" || err != nil {
 			t.Errorf("after the first was deleted: %q %v", got, err)
 		}
-		if err := s.DeleteSession(ctx, "s_full"); err != nil {
+		if err := s.deleteWhole(ctx, "s_full"); err != nil {
 			t.Fatal(err)
 		}
 		if next, _, err := s.Replacement(ctx, "s_full"); next != "" || err != nil {
@@ -426,7 +426,7 @@ func TestSessionTokens(t *testing.T) {
 				t.Errorf("token: %q %v %v", sid, ok, err)
 			}
 		}
-		if err := s.DeleteSession(ctx, "s_tabs"); err != nil {
+		if err := s.deleteWhole(ctx, "s_tabs"); err != nil {
 			t.Fatal(err)
 		}
 		for _, token := range tokens {

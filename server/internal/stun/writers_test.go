@@ -41,7 +41,7 @@ func TestSTUNRecordsKeepUpWithABurst(t *testing.T) {
 		rec.AddNonce(n, fmt.Sprintf("visitor-%d", v))
 		nonces = append(nonces, n)
 		for range 30 {
-			srv.record(n, time.Now(), tx("Binding", ""))
+			srv.record(n, networkOf(v), time.Now(), tx("Binding", ""))
 		}
 		consumed.Add(1)
 		time.AfterFunc(2*time.Second, func() { rec.ConsumeNonce(n); consumed.Done() })
@@ -88,7 +88,7 @@ func TestSTUNRecordsMadeBeforeThePayloadAreKept(t *testing.T) {
 		rec.AddNonce(n, fmt.Sprintf("visitor-%d", v))
 		nonces = append(nonces, n)
 		for range 30 {
-			srv.record(n, time.Now(), tx("Binding", ""))
+			srv.record(n, networkOf(v), time.Now(), tx("Binding", ""))
 		}
 	}
 	time.Sleep(150 * time.Millisecond)
