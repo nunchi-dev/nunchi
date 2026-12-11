@@ -207,7 +207,7 @@ def test_a_flood_of_visits_without_a_payload_holds_up_nobody(
         with api.lock:
             return {path.rpartition("/")[2] for _, path, _, _ in api.requests}
 
-    with working(api.url, tmp_path) as worker:
+    with working(api.url, tmp_path, fast_timeout=60) as worker:
         pouring = threading.Thread(target=pour)
         pouring.start()
         try:
@@ -1457,15 +1457,16 @@ def test_a_full_disk_is_no_outage_of_the_server(
     monkeypatch.setattr(Path, "open", open_one)
     monkeypatch.setattr(Sandbox, "analyse", analyse_one)
     blamed: list[str] = []
-    for owner, name in (
-        (_Gate, "failed"),
-        (Backlog, "interrupted"),
-        (Backlog, "park"),
-        (Dataset, "unmeasured"),
-    ):
-        monkeypatch.setattr(owner, name, lambda *_, name=name, **__: blamed.append(name))
     item = bundle("s_first0000")
     with working(api.url, tmp_path) as worker:
+        for owner, name in (
+            (worker._gate, "failed"),
+            (worker._exports, "failed"),
+            (worker._backlog, "interrupted"),
+            (worker._backlog, "park"),
+            (worker._dataset, "unmeasured"),
+        ):
+            monkeypatch.setattr(owner, name, lambda *_, name=name, **__: blamed.append(name))
         eventually(lambda: worker._dataset.ready.is_set())
         api.seal(item, contributes=what == "contribution", pending=what == "visit")
         if what == "visit":

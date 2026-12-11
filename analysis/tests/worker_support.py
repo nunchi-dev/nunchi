@@ -278,6 +278,7 @@ class FakeAdmin:
         self.times: dict[str, list[float]] = {}
         self.holds: dict[str, threading.Event] = {}
         self.trouble: dict[str, int] = {}
+        self.closed = False
         self.seals = 0
         self.exported: dict[str, int] = {}
         self.pause = 0.0
@@ -308,7 +309,8 @@ class FakeAdmin:
 
     def close(self) -> None:
         with self.lock:
-            self.lock.notify_all()
+            self.closed = True
+            self.lock.notify_all()  # nobody is left in a long poll
         self._server.shutdown()
         self._server.server_close()
 
@@ -463,7 +465,7 @@ class FakeAdmin:
                 if status != 200:
                     return problem(status, "cursor-expired")
                 left = deadline - time.monotonic()
-                if items or left <= 0:
+                if items or left <= 0 or self.closed:
                     return 200, {}, line({"items": items, "next": following})
                 self.lock.wait(left)
 
