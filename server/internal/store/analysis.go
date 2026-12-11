@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -93,6 +94,12 @@ func comparePending(a, b PendingAnalysis) int {
 	return cmp.Or(a.SealedAt.Compare(b.SealedAt), strings.Compare(a.SID, b.SID))
 }
 
+// sealTimes gives the entries of the pending list their times: last is the latest one.
+type sealTimes struct {
+	mu   sync.Mutex
+	last time.Time
+}
+
 // MarkPending records that a session's bundle, sealed now, needs analysis.
 //
 // The list is read with a cursor that names the last entry read, by its time. So an entry gets a
@@ -101,14 +108,14 @@ func comparePending(a, b PendingAnalysis) int {
 // one process. One whose clock is behind another's may put an entry behind a cursor that has read
 // the other's; a reader finds it when it reads the list from the start again.
 func (s *Store) MarkPending(ctx context.Context, p PendingAnalysis) error {
-	s.markedMu.Lock()
-	defer s.markedMu.Unlock()
-	if now := s.now(); now.After(s.marked) {
-		s.marked = now
+	s.seals.mu.Lock()
+	defer s.seals.mu.Unlock()
+	if now := s.now(); now.After(s.seals.last) {
+		s.seals.last = now
 	} else { // the same tick of the clock, or one that was set back
-		s.marked = s.marked.Add(1)
+		s.seals.last = s.seals.last.Add(1)
 	}
-	p.SealedAt = s.marked
+	p.SealedAt = s.seals.last
 	return s.b.SetFields(ctx, pendingKey, 0, map[string][]byte{p.SID: mustJSON(p)})
 }
 
