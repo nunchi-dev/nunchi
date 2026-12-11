@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { CATALOG_V1, generate } from '@nunchi/css-probes';
 import { type BrowserContext, test as base, expect, type Page } from '@playwright/test';
-import { ADMIN, API, DEMO, PROBE_ZONE, SAME_ORIGIN_FILES } from './addresses.mjs';
+import { ADMIN, API, PROBE_ZONE, SAME_ORIGIN_FILES } from './addresses.mjs';
 
 // The page as a visitor sees it: the built demo runs the real SDK against the real capture server
 // (stack.mjs), and shows what the server made of it. Nothing leaves this machine.
@@ -251,7 +251,7 @@ test('what was sent opens at once', async ({ page }) => {
       const at = performance.now();
       summary?.click();
       do await frame();
-      while (!details?.querySelector('pre')?.scrollHeight);
+      while (!details?.querySelector('pre')?.textContent);
       await frame();
       opened.push(performance.now() - at);
       summary?.click();
@@ -522,7 +522,7 @@ test.describe('the probes of a plan', () => {
   async function withProbes(
     page: Page,
     probes: Readonly<Record<string, unknown>>,
-    { cssDelayMs = 0 } = {},
+    { stylesheetMs = 0 } = {},
   ) {
     const answered: string[] = [];
     await page.route('**/plan', async (route) => {
@@ -534,14 +534,17 @@ test.describe('the probes of a plan', () => {
       });
     });
     const { stylesheet } = generate(CATALOG_V1);
+    let copies = 0;
     await page.route('**/cp/**', async (route) => {
       const { pathname } = new URL(route.request().url());
       answered.push(pathname);
-      if (cssDelayMs > 0) await new Promise((resolve) => setTimeout(resolve, cssDelayMs));
-      const headers = { 'access-control-allow-origin': DEMO };
-      if (pathname.endsWith('/s.css'))
-        await route.fulfill({ headers, contentType: 'text/css', body: stylesheet });
-      else await route.fulfill({ headers, contentType: 'image/gif', body: GIF });
+      if (!pathname.endsWith('/s.css'))
+        return route.fulfill({ contentType: 'image/gif', body: GIF });
+      // The page and the frame ask for it at the same time here. Over the network, Chromium has the
+      // frame wait for the page's answer.
+      copies += 1;
+      await new Promise((resolve) => setTimeout(resolve, copies * stylesheetMs));
+      return route.fulfill({ contentType: 'text/css', body: stylesheet });
     });
     await page.route(/^https:\/\/[^/]+\.r\.[a-z.]+\.localhost(:\d+)?\//, async (route) => {
       answered.push(route.request().url());
@@ -597,11 +600,13 @@ test.describe('the probes of a plan', () => {
     if (webrtc) expect(ice?.raw).toMatchObject({ iceServers: ['stun:127.0.0.1:34781'] });
   });
 
-  test('all arrive over a slow link, too', async ({ page }) => {
+  test('all arrive when the stylesheet is slow, which the frame loads as well', async ({
+    page,
+  }) => {
     const answered = await withProbes(
       page,
       { cssProbeStylesheetUrl: `${CSS}/s.css` },
-      { cssDelayMs: 600 },
+      { stylesheetMs: 700 },
     );
     await page.goto('/');
     await read(page);

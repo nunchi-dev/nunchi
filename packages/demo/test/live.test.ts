@@ -626,6 +626,32 @@ describe('the session that the page collects for', () => {
     expect(text('.sent-status')).toContain('Your browser is being read');
   });
 
+  it('is entered without saying that the page has stopped', async () => {
+    const control = collection();
+    const cookie = { sid: SESSION.sid };
+    let answer: ((response: Response) => void) | null = null;
+    let opened = 0;
+    const { fetch } = server({
+      'POST /session': () => {
+        opened += 1;
+        return opened === 1 ? json(SESSION) : new Promise((resolve) => (answer = resolve));
+      },
+      'GET /v1/report': () => json(named(cookie.sid)),
+    });
+    open(live(fetch, { collect: control.hook, maxWaitMs: 5000 }));
+    await until(() => expect(control.sessions).toHaveLength(1));
+    cookie.sid = OTHER.sid;
+    control.end();
+    await until(() => expect(answer).not.toBeNull());
+    expect(control.signal?.aborted).toBe(true);
+    expect(text('.sent-status')).toContain('Your browser is being read');
+    // Unless it has: the visitor asks for the deletion just then.
+    deleteResults();
+    (answer as unknown as (response: Response) => void)(json(OTHER));
+    await until(() => expect(text('.sent-status')).toContain('This page has stopped'));
+    expect(control.sessions).toHaveLength(1);
+  });
+
   it('is never the one that a report does not name', async () => {
     const { control, fetch } = strayed([SESSION, OTHER], { sid: OTHER.sid });
     open(live(fetch, { collect: control.hook, maxWaitMs: 5000 }));
