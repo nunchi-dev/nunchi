@@ -208,6 +208,18 @@ export function sendWithBeacon(scope: object, url: string, body: EncodedBody): b
   }
 }
 
+/** Resolves after `ms`, or as soon as `signal` aborts. */
+function wait(ms: number, signal: AbortSignal | undefined): Promise<void> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(resolve, ms);
+    const stop = () => {
+      clearTimeout(timer);
+      resolve();
+    };
+    signal?.addEventListener('abort', stop, { once: true });
+  });
+}
+
 export interface SenderOptions {
   readonly scope: object;
   readonly endpoint: string;
@@ -218,6 +230,8 @@ export interface SenderOptions {
   readonly compress?: boolean;
   readonly retryDelaysMs?: readonly number[];
   readonly fetchTimeoutMs?: number;
+  /** Once it aborts, the payload is dropped: no retry, no beacon, and the tab keeps it no more. */
+  readonly signal?: AbortSignal | undefined;
 }
 
 /**
@@ -242,7 +256,11 @@ export class PayloadSender {
   #listening = false;
   readonly #onPageHide = () => this.flushWithBeacon();
 
-  constructor(private readonly options: SenderOptions) {}
+  constructor(private readonly options: SenderOptions) {
+    const { signal } = options;
+    if (signal?.aborted) this.#settle();
+    else signal?.addEventListener('abort', () => this.#settle(), { once: true });
+  }
 
   get acknowledged(): boolean {
     return this.#acked;
@@ -296,6 +314,7 @@ export class PayloadSender {
    * 429 or 503; resolves with the last answer.
    */
   async send(): Promise<Ack | null> {
+    if (this.options.signal?.aborted) return null;
     this.#fixed = true;
     this.#listen();
     const delays = this.options.retryDelaysMs ?? RETRY_DELAYS_MS;
@@ -305,13 +324,14 @@ export class PayloadSender {
       if (attempt === null) break;
       const body = await this.#encode(attempt);
       await this.#prepareBeacon(attempt + 1);
-      if (!this.options.fetch) break;
+      if (!this.options.fetch || this.options.signal?.aborted) break;
       last = await sendWithFetch(
         this.options.fetch,
         endpointUrl(this.options.endpoint, 'collect', this.options.scope),
         body,
         this.options.fetchTimeoutMs,
       );
+      if (this.options.signal?.aborted) return last;
       if (isSessionFull(last)) {
         this.#refuse();
         return last;
@@ -328,7 +348,7 @@ export class PayloadSender {
       }
       const delay = delays[i];
       if (delay === undefined) break;
-      await new Promise((resolve) => setTimeout(resolve, Math.max(delay, retryAfter)));
+      await wait(Math.max(delay, retryAfter), this.options.signal);
     }
     return last;
   }
@@ -371,7 +391,8 @@ export class PayloadSender {
       return;
     }
     try {
-      this.#beacon = { body: await this.#encode(attempt), attempt };
+      const body = await this.#encode(attempt);
+      this.#beacon = this.options.signal?.aborted ? null : { body, attempt };
     } catch {
       this.#beacon = null;
     }

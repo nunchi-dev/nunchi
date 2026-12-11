@@ -20,6 +20,7 @@ import { runCollectors } from './runner.js';
 import { PHASE_BUDGET_MS, phaseOf, runSchedule, type ScheduleReport } from './scheduler.js';
 import { requestSession, SESSION_RETRY_DELAYS_MS } from './session.js';
 import { DEFAULT_LOCK_TTL_MS, singleFlight } from './single-flight.js';
+import { fetchUntil } from './stop.js';
 import { isTierAllowed } from './tier.js';
 import {
   type Ack,
@@ -67,6 +68,13 @@ export interface NunchiOptions {
   /** Global scope (default globalThis); injectable for tests. */
   readonly scope?: object;
   readonly fetch?: FetchLike;
+  /**
+   * Stops the run, for a visitor who deletes the visit or takes back their consent. Once it aborts,
+   * no collector starts and nothing more is sent: requests under way are aborted, neither a retry
+   * nor a pagehide beacon follows, and the payloads kept in the tab are dropped, those of its
+   * earlier pages included, so no later page sends them.
+   */
+  readonly signal?: AbortSignal;
 }
 
 export interface CollectOutcome {
@@ -82,10 +90,18 @@ export interface CollectOutcome {
    * `MAX_KEPT_PAYLOAD_CHARS`, the tab keeps too much already, or sessionStorage is unavailable.
    * Accepted: nothing in the page sends it again after the tries of `POST /session` (review
    * sdk-core-r3-1). skipped: plan `none`, or no unused nonce was left for the payload (`error` says so), as for the page's follow-up payloads after
-   * one that ingest did not acknowledge. follower: another tab collected. failed: an unexpected
-   * error.
+   * one that ingest did not acknowledge. follower: another tab collected. stopped:
+   * `NunchiOptions.signal` ended the run before ingest acknowledged a payload. failed: an
+   * unexpected error.
    */
-  readonly status: 'sent' | 'unacknowledged' | 'lost' | 'skipped' | 'follower' | 'failed';
+  readonly status:
+    | 'sent'
+    | 'unacknowledged'
+    | 'lost'
+    | 'skipped'
+    | 'follower'
+    | 'stopped'
+    | 'failed';
   readonly mode: PlanMode;
   readonly payloadId: string | null;
   /**
@@ -131,9 +147,35 @@ function outcome(
   };
 }
 
+const isStopped = (options: NunchiOptions): boolean => options.signal?.aborted === true;
+
+/** The fetch of a run: it ends with the run's `signal`. */
+function fetchOf(options: NunchiOptions, scope: object): FetchLike | undefined {
+  return fetchUntil(options.fetch ?? defaultFetch(scope), options.signal);
+}
+
+/** Once the run is stopped, no later page of this tab sends what earlier ones left either. */
+function dropLeftWhenStopped({ signal }: NunchiOptions, scope: object): void {
+  const drop = () => {
+    for (const pending of PendingStore.left(scope)) pending.discard();
+  };
+  if (signal?.aborted) drop();
+  else signal?.addEventListener('abort', drop, { once: true });
+}
+
 async function runCollection(options: NunchiOptions): Promise<CollectOutcome> {
+  const result = await runUntilDone(options);
+  // Whatever a stopped run came to short of an acknowledged payload, the caller stopped it.
+  return isStopped(options) && result.status !== 'sent' && result.status !== 'follower'
+    ? { ...result, status: 'stopped' }
+    : result;
+}
+
+async function runUntilDone(options: NunchiOptions): Promise<CollectOutcome> {
   try {
     const scope = options.scope ?? globalThis;
+    dropLeftWhenStopped(options, scope);
+    if (isStopped(options)) return outcome({ status: 'stopped' });
     resendLeft(options, scope);
     const summary = readEnvSummary(scope);
     const digest = await envDigest(summary);
@@ -173,7 +215,7 @@ async function runCollection(options: NunchiOptions): Promise<CollectOutcome> {
  * do not use this page's nonce. A payload whose session is full goes to a new session instead.
  */
 function resendLeft(options: NunchiOptions, scope: object): void {
-  const fetchFn = options.fetch ?? defaultFetch(scope);
+  const fetchFn = fetchOf(options, scope);
   const consentTier = options.consentTier ?? 'T1';
   const granted = new Set(options.grantedPermissions ?? []);
   for (const pending of PendingStore.left(scope)) {
@@ -208,6 +250,7 @@ async function resendKept(
       endpoint: options.endpoint,
       fetch: fetchFn,
       pending,
+      signal: options.signal,
     });
     if (!isSessionFull(await sender.send())) return;
   }
@@ -243,13 +286,15 @@ async function ownerRun(
   digest: string,
   setLockTtl: (ms: number) => void,
 ): Promise<CollectOutcome> {
+  // Stopped while this tab waited for another one's run.
+  if (isStopped(options)) return outcome({ status: 'stopped', envDigest: digest });
   // A page whose payloads used up its nonces can send nothing more: a repeated run asks for no
   // plan and runs no collector.
   const chain = nonceChain(options.sid, options.nonce);
   if (chain.exhausted) {
     return outcome({ status: 'skipped', envDigest: digest, error: nonceUnavailable('main') });
   }
-  const fetchFn = options.fetch ?? defaultFetch(scope);
+  const fetchFn = fetchOf(options, scope);
   const consentTier = options.consentTier ?? 'T1';
   const build = options.build ?? SDK_BUILD;
   type MainRun = { readonly result: CollectOutcome; readonly arm?: () => void };
@@ -275,6 +320,11 @@ async function ownerRun(
         ...(lastPlanId ? { lastPlanId } : {}),
       },
     });
+    const stopped = () => ({
+      value: { result: outcome({ status: 'stopped', envDigest: digest }) },
+      next: null,
+    });
+    if (isStopped(options)) return stopped();
     if (plan) {
       sessionValue(scope, lastPlanKey(options.sid), plan.planId);
       if (plan.lockTtlMs !== undefined) setLockTtl(plan.lockTtlMs);
@@ -324,6 +374,7 @@ async function ownerRun(
             consentTier,
             grantedPermissions,
             ...(only ? { only } : {}),
+            ...(options.signal ? { stop: options.signal } : {}),
             contextRunners:
               options.contexts === false
                 ? []
@@ -337,6 +388,7 @@ async function ownerRun(
                   }),
           });
 
+    if (isStopped(options)) return stopped();
     const page = pageInfo(scope);
     const base = {
       payloadVersion: 1 as const,
@@ -361,7 +413,7 @@ async function ownerRun(
       ...(report && report.blobs.length > 0 ? { blobs: toPayloadBlobs(report.blobs) } : {}),
     });
     const result = outcome({
-      status: statusOf(sent),
+      status: statusOf(sent, options),
       mode,
       payloadId: sent.payloadId,
       sid: sent.sid,
@@ -419,9 +471,13 @@ interface Sent {
 }
 
 /** The outcome status of a payload that was sent (or tried). */
-function statusOf(sent: Sent): 'sent' | 'unacknowledged' | 'lost' {
-  if (sent.lost) return 'lost';
-  return sent.ack?.ok ? 'sent' : 'unacknowledged';
+function statusOf(
+  sent: Sent,
+  options: NunchiOptions,
+): 'sent' | 'unacknowledged' | 'lost' | 'stopped' {
+  if (sent.ack?.ok) return 'sent';
+  if (isStopped(options)) return 'stopped';
+  return sent.lost ? 'lost' : 'unacknowledged';
 }
 
 /**
@@ -441,7 +497,13 @@ async function sendPayload(
   payload: Omit<PendingBody, 'payloadId'>,
 ): Promise<Sent> {
   const pending = PendingStore.start(scope, payload.sid, kind, payload);
-  const sender = new PayloadSender({ scope, endpoint: options.endpoint, fetch: fetchFn, pending });
+  const sender = new PayloadSender({
+    scope,
+    endpoint: options.endpoint,
+    fetch: fetchFn,
+    pending,
+    signal: options.signal,
+  });
   return sendOrMove(options, scope, fetchFn, sender, pending);
 }
 
@@ -499,6 +561,10 @@ async function moveToNewSession(
     retryDelaysMs: SESSION_RETRY_DELAYS_MS,
   });
   const { payloadId: originalId, ...payload } = pending.payload;
+  if (isStopped(options)) {
+    pending.discard();
+    return null;
+  }
   if (!session || session.sid === payload.sid) {
     pending.release();
     return null;
@@ -521,6 +587,7 @@ async function moveToNewSession(
     endpoint: options.endpoint,
     fetch: fetchFn,
     pending: copy,
+    signal: options.signal,
   });
   const ack = await sender.send();
   // Refused as full there as well, the copy goes nowhere else, and the original is gone already.
@@ -566,7 +633,7 @@ function armInteraction(
 ): void {
   const add = readProp(scope, 'addEventListener') as typeof addEventListener | undefined;
   const remove = readProp(scope, 'removeEventListener') as typeof removeEventListener | undefined;
-  if (typeof add !== 'function' || typeof remove !== 'function') return;
+  if (typeof add !== 'function' || typeof remove !== 'function' || isStopped(options)) return;
   const windowMs =
     (options.interaction ? options.interaction.windowMs : undefined) ??
     DEFAULT_INTERACTION_WINDOW_MS;
@@ -627,6 +694,7 @@ function armInteraction(
           endpoint: options.endpoint,
           fetch: context.fetchFn,
           pending,
+          signal: options.signal,
         });
         held = report;
         await sender.prepare();
@@ -639,16 +707,18 @@ function armInteraction(
     let wait = 0;
     while (!closed && passive.length > 0) {
       await Promise.race([windowClosed, new Promise((resolve) => setTimeout(resolve, wait))]);
-      if (!closed) await arm(await collectNow(passive));
+      if (!closed && !isStopped(options)) await arm(await collectNow(passive));
       wait = wait === 0 ? SECOND_SNAPSHOT_MS : SNAPSHOT_INTERVAL_MS;
     }
     await windowClosed;
-    const report = await collectNow(deferred);
-    await arm(report);
+    const report = await collectNow(isStopped(options) ? [] : deferred);
+    if (!isStopped(options)) await arm(report);
     const current = sender as PayloadSender | null;
     const kept = pending as PendingStore | null;
     const snapshot = held as Awaited<ReturnType<typeof collectNow>> | null;
     if (!current || !kept) return { value: { report, sent: null }, next: nonce };
+    // Stopped: the sender dropped its payload, and nothing is sent or moved.
+    if (isStopped(options)) return { value: { report, sent: null }, next: null };
     let sent = await sendOrMove(options, scope, context.fetchFn, current, kept);
     let sentReport = snapshot ?? report;
     if (sentReport !== report && !sameContent(sentReport, report)) {
@@ -679,6 +749,8 @@ function armInteraction(
     if (started) return;
     started = true;
     for (const type of INTERACTION_EVENTS) remove.call(scope, type, onEvent, true);
+    if (isStopped(options)) return;
+    options.signal?.addEventListener('abort', closeWindow, { once: true });
     const timer = setTimeout(closeWindow, Math.min(windowMs, PHASE_BUDGET_MS.t4));
     document?.addEventListener('visibilitychange', onHidden);
     void windowClosed.then(() => {
@@ -706,7 +778,7 @@ function armInteraction(
           if (!sent) return;
           options.onInteraction?.(
             outcome({
-              status: statusOf(sent),
+              status: statusOf(sent, options),
               mode: 'delta',
               payloadId: sent.payloadId,
               sid: sent.sid,
@@ -745,7 +817,8 @@ export async function collectAfterConsent(
 ): Promise<CollectOutcome> {
   try {
     const scope = options.scope ?? globalThis;
-    const fetchFn = options.fetch ?? defaultFetch(scope);
+    if (isStopped(options)) return outcome({ status: 'stopped', mode: 'delta' });
+    const fetchFn = fetchOf(options, scope);
     const consentTier = options.consentTier ?? 'T3';
     const chain = nonceChain(options.sid, options.nonce);
     // The payload belongs to the page's main run and names that run's plan and environment: a
@@ -770,6 +843,7 @@ export async function collectAfterConsent(
         consentTier,
         grantedPermissions,
         phases,
+        ...(options.signal ? { stop: options.signal } : {}),
       });
       const sent = await sendPayload(options, scope, fetchFn, 'consent', {
         payloadVersion: 1,
@@ -803,7 +877,7 @@ export async function collectAfterConsent(
     }
     const { report, sent, run } = step.value;
     return outcome({
-      status: statusOf(sent),
+      status: statusOf(sent, options),
       mode: 'delta',
       payloadId: sent.payloadId,
       sid: sent.sid,

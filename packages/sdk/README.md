@@ -32,6 +32,16 @@ const report = await runCollectors(collectors, {
 });
 ```
 
+## Running on a page
+
+`collect(options)` asks the server for a plan, runs the collectors it lists and sends their results
+(`NunchiOptions` in `src/core/client.ts`; [collect payload](../../docs/specs/collect-payload.md)).
+
+- **Stopping.** A page that lets its visitor delete the visit, or take back their consent, passes
+  `signal`, an `AbortSignal`. Once it aborts, no collector starts and nothing more is sent: requests
+  under way are aborted, no retry or `pagehide` beacon follows, and what the tab keeps for a later
+  page is dropped. That holds after `collect()` has resolved, too.
+
 ## Registering collectors
 
 Collectors are grouped by registry category. Each directory under `src/collectors/` has an
