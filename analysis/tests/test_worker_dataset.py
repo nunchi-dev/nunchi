@@ -523,25 +523,42 @@ def test_a_session_that_alone_finds_no_room_holds_up_nobody(
         much_later.append(dataset.no_room("s_1", 10, found=found))
         delays.append(dataset._due["s_1"].at - clock[0])
         usable.append(dataset.usable)
-    assert delays == [10, 10, 660, 660, 10, 660, 660, 1320]
-    assert much_later == [False, False, True, True, False, True, True, True]
-    assert usable == [False] * 6 + [True] * 2
+    # Only the times right after another bundle found room count: the first is nobody's fault.
+    assert delays == [10, 10, 660, 660, 10, 660, 10, 660]
+    assert much_later == [False, False, True, True, False, True, False, True]
+    assert usable == [False] * 7 + [True]
 
 
-def test_one_bundle_that_finds_room_once_is_not_the_fault_of_the_others(
-    dataset: Dataset, clock: list[float]
+@pytest.mark.parametrize(
+    "rooms",
+    [
+        [1800],
+        [1802, 3602],  # off the grid of the tries
+        [600 * number + 7 for number in range(1, 18)],
+        sorted(random.Random(81).uniform(0, 3 * 3600) for _ in range(40)),
+    ],
+)
+def test_bundles_that_find_room_now_and_then_are_not_the_fault_of_the_others(
+    dataset: Dataset, clock: list[float], rooms: list[float]
 ) -> None:
-    """The directory is full, but for a while (c81-dataset-r3-2)."""
+    """The directory is full, but for a moment now and then, when another bundle (a visitor's)
+    finds room (c81-dataset-r3-2)."""
     dataset.reset()
     dataset.apply([item(f"s_{number:02}") for number in range(50)], "c")
     dataset.caught_up()
-    began = clock[0]
+    began, missed = clock[0], NEVER
     while clock[0] < began + 3 * 3600:
         clock[0] += 5
         if sid := dataset.take_due(Lane.FAST):
-            found = began + 1800 if clock[0] > began + 1800 else NEVER
-            dataset.no_room(sid, 10, found=found)
-    assert not dataset.usable and not any(due.given_up for due in dataset._due.values())
+            found = max((began + at for at in rooms if began + at < clock[0]), default=NEVER)
+            dataset.no_room(sid, 10, found=found, missed=missed)
+            missed = clock[0]
+    # Only the first that finds no room after a moment of room has a time that counts: a session
+    # is given up for three such moments at least, and the index is far from whole.
+    given_up = sum(due.given_up for due in dataset._due.values())
+    assert not dataset.usable and given_up * dataset_module._STRIKES <= len(rooms)
+    if len(rooms) < 3:
+        assert not given_up
 
 
 @pytest.mark.parametrize("lane", list(Lane))

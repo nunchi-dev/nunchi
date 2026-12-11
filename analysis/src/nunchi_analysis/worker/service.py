@@ -319,6 +319,7 @@ class Worker:
         self._refused_at = float("-inf")
         self._no_room_at = float("-inf")
         self._room_at = float("-inf")  # when a bundle found room last
+        self._cramped_at = float("-inf")  # when one found none last
         self._failed = False
 
     # ── Life ────────────────────────────────────────────────────────────────────────────────────
@@ -417,6 +418,12 @@ class Worker:
             self._refused_at = now
         hint = ": check the token and the certificates" if error.status in (401, 403) else ""
         log.error("the capture server refuses %s (%s)%s", what, error, hint)
+
+    def _found_no_room(self) -> float:
+        """A bundle found no room in the work directory. Returns when one found none before."""
+        with self._lock:
+            before, self._cramped_at = self._cramped_at, time.monotonic()
+        return before
 
     def _has_no_room(self, error: _NoRoom) -> None:
         """Says, now and then, that the work directory cannot be used, and waits a little: no
@@ -589,6 +596,7 @@ class Worker:
                 self._given_up(item, f"refused, {error}", PARK_LONG if lasting else PARK_SHORT)
             return
         except _NoRoom as error:
+            self._found_no_room()
             if self._backlog.no_room(item, _DISK_WAIT):
                 self._given_up(item, "no room for its bundle", PARK_SHORT)
             self._has_no_room(error)
@@ -649,7 +657,8 @@ class Worker:
             else:
                 self._dataset.unmeasured(sid, lasting=error.status in _LASTING)
         except _NoRoom as error:
-            if self._dataset.no_room(sid, _DISK_WAIT, found=self._room_at):
+            missed = self._found_no_room()
+            if self._dataset.no_room(sid, _DISK_WAIT, found=self._room_at, missed=missed):
                 log.warning("cannot measure %s: no room for its bundle", sid)
             self._has_no_room(error)
         except TooLarge:

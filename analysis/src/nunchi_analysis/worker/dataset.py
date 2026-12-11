@@ -108,8 +108,7 @@ class _Due:
 
     ``struck`` is when the server failed with it last, and ``alone`` whether it exported another
     bundle between two such failures. ``cramped`` counts how often there was no room for it, last
-    at ``cramped_at``, and ``cramped_alone`` the first time and how often another bundle had found
-    some since the time before."""
+    at ``cramped_at``, and ``cramped_alone`` how often another bundle had found some just before."""
 
     at: float
     attempts: int = 0
@@ -495,16 +494,21 @@ class Dataset:
             if due.strikes >= _STRIKES:
                 self.unmeasured(sid, own_fault=due.alone)
 
-    def no_room(self, sid: str, delay: float, *, found: float) -> bool:
+    def no_room(
+        self, sid: str, delay: float, *, found: float, missed: float = float("-inf")
+    ) -> bool:
         """There is no room for the session's bundle, which is to be measured later: much later, as
         the result says, when that happens again and again. ``found`` is when a bundle found room
-        last. A time counts against the session only when another one did since the time before, and
-        the index waits for it until ``_STRIKES`` times count."""
+        last, and ``missed`` when one found none before this one. A time counts against the session
+        only when the last that happened to any bundle before it was that one found room: when the
+        directory was full for others too, it is nobody's fault. The index waits for the session
+        until ``_STRIKES`` times count."""
         with self._lock:
             due = self._due.get(sid)
             if due is None:
                 return False
-            now, counts = time.monotonic(), due.cramped_at is None or found > due.cramped_at
+            before = float("-inf") if due.cramped_at is None else due.cramped_at
+            now, counts = time.monotonic(), found > max(before, missed)
             due = replace(
                 due,
                 cramped=due.cramped + 1,
