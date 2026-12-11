@@ -226,6 +226,8 @@ def test_a_session_that_cannot_be_measured_is_left_alone(
     assert dataset.take_due(Lane.SLOW) is None
     clock[0] += 2
     assert dataset.take_due(Lane.SLOW) == "s_1"
+    dataset.unmeasured("s_1", lasting=True)
+    assert not dataset.waiting()
 
 
 def test_whoever_is_sealed_again_and_again_is_measured_all_the_same(
@@ -369,7 +371,10 @@ def test_the_index_is_of_use_once_every_session_was_measured(
     assert not dataset.usable
 
 
-def test_an_index_that_was_kept_lacks_what_was_sealed_meanwhile(tmp_path: Path) -> None:
+@pytest.mark.parametrize("evidence", ["new", "the same"])
+def test_an_index_that_was_kept_lacks_what_was_sealed_meanwhile(
+    tmp_path: Path, evidence: str
+) -> None:
     first = Dataset(tmp_path)
     contributed(first, "s_1")
     contributed(first, "s_2")
@@ -378,7 +383,10 @@ def test_an_index_that_was_kept_lacks_what_was_sealed_meanwhile(tmp_path: Path) 
     second.apply([item("s_2", manifest="m2")], "c")
     second.caught_up()
     assert not second.usable
-    second.measured("s_2", ["m2"], "i2", recent())
+    if evidence == "new":
+        second.measured("s_2", ["m2"], "i2", recent())
+    else:
+        second.renewed("s_2", "m2", "i1", Terms(None, "visitor"))
     assert second.usable
     second.close()
 
