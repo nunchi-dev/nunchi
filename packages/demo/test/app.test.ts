@@ -578,11 +578,13 @@ describe('data source choice', () => {
 
 describe('live polling', () => {
   it('leaves the page alone while the polls only restamp the report', async () => {
-    const partial = generateReport('windows-chrome', { layers: ['network', 'browser'] });
+    const sid = 's_0123456789abcdef';
+    const layers = ['network', 'browser'] as const;
+    const partial = { ...generateReport('windows-chrome', { layers }), sessionId: sid };
     let polls = 0;
     const fetch = (async (url: string | URL | Request) => {
       if (String(url).endsWith('/session'))
-        return new Response(JSON.stringify({ sid: 's_0123456789abcdef', nonce: 'n_0123456789' }));
+        return new Response(JSON.stringify({ sid, nonce: 'n_0123456789' }));
       polls += 1;
       // Like W3's server: the same report, with a new generatedAt on every answer.
       const generatedAt = new Date(NOW.getTime() + polls * 400).toISOString();

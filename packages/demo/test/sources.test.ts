@@ -168,13 +168,14 @@ const json = (body: unknown, status = 200) =>
 
 /** What `POST /session` answers. */
 const SESSION = { sid: 's_8f2c41d0a7e94b1c', nonce: 'n_3b7e19c25d4f8a60', replaced: [] };
+const ofSession = (report: VisitorReport): VisitorReport => ({ ...report, sessionId: SESSION.sid });
 
 describe('LiveDataSource', () => {
   const noSleep = async () => {};
 
   it('polls the report until every layer has arrived and reports only changes', async () => {
-    const partial = generateReport('android-chrome', { layers: ['network'] });
-    const complete = generateReport('android-chrome');
+    const partial = ofSession(generateReport('android-chrome', { layers: ['network'] }));
+    const complete = ofSession(generateReport('android-chrome'));
     const { fetch, calls } = fakeFetch([
       json(SESSION),
       json(partial),
@@ -229,7 +230,7 @@ describe('LiveDataSource', () => {
   });
 
   it('opens the session once, and collects for it after the first report', async () => {
-    const complete = generateReport('android-chrome');
+    const complete = ofSession(generateReport('android-chrome'));
     const { fetch, calls } = fakeFetch([json(SESSION), json(complete)]);
     const order: string[] = [];
     const collect = vi.fn(async () => {
@@ -257,13 +258,15 @@ describe('LiveDataSource', () => {
     expect(sleep).toHaveBeenCalledWith(2000, expect.anything());
   });
 
-  it('keeps the partial report when a rate limit outlasts the deadline', async () => {
+  it('gives up when a rate limit outlasts the deadline, with what has arrived', async () => {
     const partial = generateReport('android-chrome', { layers: ['network'] });
     const limited = new Response('{}', { status: 429, headers: { 'retry-after': '60' } });
     const { fetch } = fakeFetch([json({}), json(partial), limited]);
     const source = new LiveDataSource({ apiBase: '/api', fetch, sleep: noSleep, maxWaitMs: 5_000 });
-    const report = await source.loadReport(() => {}, new AbortController().signal);
-    expect(report.browser).toBeNull();
+    const updates: VisitorReport[] = [];
+    const loading = source.loadReport((r) => updates.push(r), new AbortController().signal);
+    await expect(loading).rejects.toMatchObject({ code: 'rate-limited', retryAfterMs: 60_000 });
+    expect(updates).toEqual([partial]);
   });
 
   it('keeps the partial report when the server stays incomplete past the deadline', async () => {

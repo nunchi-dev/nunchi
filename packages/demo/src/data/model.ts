@@ -482,6 +482,10 @@ export function tooFewToCompare(report: VisitorReport): boolean {
   return report.uniqueness === null && report.verdicts !== null && report.adapters !== null;
 }
 
+export function hasAnalysis(report: VisitorReport): boolean {
+  return [...ANALYSIS_LAYERS].some((layer) => report[layer] !== null);
+}
+
 /** The report as if it had not been analysed: what it says of the browser may be out of date. */
 export function withoutAnalysis(report: VisitorReport): VisitorReport {
   return { ...report, verdicts: null, uniqueness: null, adapters: null };

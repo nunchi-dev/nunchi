@@ -6,6 +6,7 @@ import {
   type PageSession,
 } from './collection.js';
 import {
+  hasAnalysis,
   isComplete,
   keepUnchanged,
   type RevisitResult,
@@ -418,7 +419,7 @@ export class LiveDataSource implements DemoDataSource {
         const current =
           run !== null &&
           (sentValues(run.state()) ? !sameAnalysis(unsent ?? report, report) : run.over);
-        const withhold = !current && !timeUp;
+        const withhold = !current && !timeUp && hasAnalysis(report);
         if (merged.changed || withhold !== withheld)
           onUpdate(withhold ? withoutAnalysis(report) : report);
         withheld = withhold;
