@@ -18,7 +18,7 @@ func composeFlags(t *testing.T, env map[string]string) (args []string) {
 		t.Fatal(err)
 	}
 	variable := regexp.MustCompile(`\$\{(\w+):-([^}]*)\}`)
-	for _, m := range regexp.MustCompile(`(?m)^      - (-[a-z]\S*)`).FindAllStringSubmatch(string(file), -1) {
+	for _, m := range regexp.MustCompile(`(?m)^      - (-[a-z0-9-]+=\S*)`).FindAllStringSubmatch(string(file), -1) {
 		args = append(args, variable.ReplaceAllStringFunc(m[1], func(v string) string {
 			name := variable.FindStringSubmatch(v)
 			if set := env[name[1]]; set != "" {
@@ -31,6 +31,26 @@ func composeFlags(t *testing.T, env map[string]string) (args []string) {
 		t.Fatalf("the flags of the Compose file: %q", args)
 	}
 	return args
+}
+
+// The steps that lead to the certificate of the probe hosts come in the order in which they work:
+// the alias is in the zone before the authority asks for it, and the certificate is there before
+// the server reads it.
+func TestStepsToTheCertificate(t *testing.T) {
+	readme, err := os.ReadFile(deployDir + "README.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, steps, ok := strings.Cut(string(readme), "#### The certificate of the probe hosts")
+	if !ok {
+		t.Fatal("the README says nothing of it")
+	}
+	const start = "docker compose -f deploy/docker-compose.yml -f public.yml up -d"
+	for _, step := range []string{"export NUNCHI_DNS_CNAME=", "unset NUNCHI_TLS_CERT NUNCHI_TLS_KEY", start, "acme.sh --issue", "acme.sh --install-cert", "export NUNCHI_TLS_CERT=", start} {
+		if _, steps, ok = strings.Cut(steps, step); !ok {
+			t.Fatalf("%q does not come where it should", step)
+		}
+	}
 }
 
 // The flags of the Compose file work together, as it is and with the settings that its README

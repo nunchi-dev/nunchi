@@ -85,10 +85,17 @@ yet. It will join the network namespace of the service `server` and read the bun
   IPv6 /48) that goes to all its limits can have about 1.5 GB there for an hour, and 128 MiB of
   contributions for 30 days. When Redis is full, new visits fail until older ones end or are
   deleted, which goes on working.
-- **What Redis has on disk.** It notes every change in a file (`appendonly`), so that a crash brings
-  no deleted visit back. What was deleted stays in that file until it is written anew, which the
-  server asks for every ten minutes: deleted data is gone from the disk within about a quarter of an
-  hour. A copy of the volume that you make holds what the file held then.
+- **When deleted data leaves the disk.** What a visitor deletes, and what its hour or its 30 days
+  are over for, goes from the two volumes at different times:
+  - `redis-data`: within about a quarter of an hour. Redis notes every change in a file
+    (`appendonly`), so that a crash brings no deleted visit back. What was deleted stays in that file
+    until Redis writes it anew, which the server asks for every ten minutes. When Redis fails to, for
+    lack of space on the disk for example, the server logs it.
+  - `server-data`: within about 70 minutes. It has the raw files: payloads, uploads, captures and
+    bundles. Every ten minutes the server removes those that no visit has any more and that are at
+    least an hour old.
+
+  A copy that you make of either volume keeps what it holds.
 
 ## The probes
 
@@ -108,8 +115,8 @@ It shows which DNS resolver a visitor uses. It needs what one machine does not h
   points to a name with the server's address), and port 53 (UDP and TCP) open to the internet. Do
   not put the page's own host into it: a flood of forged DNS queries can keep a resolver from its
   names;
-- a certificate that browsers trust for `*.r.<zone>`, besides the page's own host
-  ([below](#the-certificate-of-the-probe-hosts)).
+- a certificate that browsers trust for `*.r.<zone>`, besides the page's own host. If you have none,
+  get it [first](#the-certificate-of-the-probe-hosts).
 
 Publish the DNS port and mount the certificate in an override file, for example `public.yml`:
 
@@ -144,13 +151,21 @@ TXT record at `_acme-challenge.r.<zone>`. That name is in the zone that only `nu
 for, and it serves no TXT records. So let the name stand for one in a zone whose records you can
 change by an API, which is what ACME clients call an alias. With
 [acme.sh](https://github.com/acmesh-official/acme.sh/wiki/DNS-alias-mode) and the alias
-`probe-acme.example.net`:
+`probe-acme.example.net`, in this order:
 
-1. Start the server as above with the zone, but without `NUNCHI_TLS_CERT` and `NUNCHI_TLS_KEY`: it
-   makes a certificate, and answers for the zone. Add the alias:
+1. Start the server with the settings above and the alias, but without the certificate. It makes one
+   itself, and answers for the zone:
 
    ```sh
    export NUNCHI_DNS_CNAME=_acme-challenge.r=_acme-challenge.probe-acme.example.net
+   unset NUNCHI_TLS_CERT NUNCHI_TLS_KEY
+   docker compose -f deploy/docker-compose.yml -f public.yml up -d --build --wait
+   ```
+
+   This shows the alias once the zone is delegated:
+
+   ```sh
+   dig +short CNAME _acme-challenge.r.probe.example.net
    ```
 
 2. Get the certificate, with the plugin of the provider of `example.net` in place of `dns_xx`:
@@ -169,8 +184,12 @@ change by an API, which is what ACME clients call an alias. With
      --reloadcmd 'chown 65532 /etc/nunchi/tls/key.pem && docker restart nunchi-server-1'
    ```
 
-4. Start the server with `NUNCHI_TLS_CERT` and `NUNCHI_TLS_KEY`. Keep `NUNCHI_DNS_CNAME`: renewals
-   take the same way.
+4. Start the server with it. Keep `NUNCHI_DNS_CNAME`: renewals take the same way.
+
+   ```sh
+   export NUNCHI_TLS_CERT=/etc/nunchi/tls/cert.pem NUNCHI_TLS_KEY=/etc/nunchi/tls/key.pem
+   docker compose -f deploy/docker-compose.yml -f public.yml up -d --wait
+   ```
 
 ## The probe lab
 

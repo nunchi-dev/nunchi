@@ -70,24 +70,20 @@ services:
   # server alone. It notes every change in a file within a second: without that, a visitor who opted
   # in could not opt out any more after a crash, and with an older snapshot, what visitors deleted
   # would come back. What was deleted is in the file until it is written anew, which the server asks
-  # for every ten minutes when there is something to it. The memory is what README.md ("Settings")
-  # says of NUNCHI_REDIS_MEMORY.
+  # for every ten minutes. A Redis that dies while it writes one leaves it there, a copy of all that
+  # it had, and never looks at it again: so that goes first. The memory is what README.md
+  # ("Settings") says of NUNCHI_REDIS_MEMORY.
   redis:
     image: redis:7.4-alpine
     command:
-      - redis-server
-      - --save
-      - ""
-      - --appendonly
-      - "yes"
-      - --appendfsync
-      - everysec
-      - --auto-aof-rewrite-min-size
-      - 1mb
-      - --maxmemory
-      - ${NUNCHI_REDIS_MEMORY:-1gb}
-      - --maxmemory-policy
-      - noeviction
+      - sh
+      - -c
+      - >-
+        rm -f /data/temp-*.aof /data/temp-*.rdb;
+        exec docker-entrypoint.sh redis-server --save '' --appendonly yes --appendfsync everysec
+        --auto-aof-rewrite-min-size 1mb --maxmemory "$$MEMORY" --maxmemory-policy noeviction
+    environment:
+      MEMORY: ${NUNCHI_REDIS_MEMORY:-1gb}
     volumes:
       - redis-data:/data
     restart: unless-stopped

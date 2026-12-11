@@ -111,6 +111,8 @@ jobs:
           curl -ksf https://localhost:8443/ | grep 'id="app"'
           curl -ksf -c cookies.txt -X POST https://localhost:8443/session
           curl -ksf -b cookies.txt https://localhost:8443/v1/report | grep '"ja4"'
+      - name: Delete visits from its Redis, also from one that is full
+        run: sh deploy/check.sh
       - name: Stop it
         run: docker compose -f deploy/docker-compose.yml down -v
       - name: Visit it in the probe lab
