@@ -48,6 +48,7 @@ export {
 } from './core/payload.js';
 export { MAX_ATTEMPTS, type PendingPayload, PendingStore } from './core/pending.js';
 export { type FetchLike, PLAN_TIMEOUT_MS, parsePlan, requestPlan } from './core/plan.js';
+export { type CssProbeMarkup, PROBE_LIMIT_MS } from './core/plan-probes.js';
 export { inRegistryOrder, registryIndex } from './core/registry.js';
 export {
   partition,

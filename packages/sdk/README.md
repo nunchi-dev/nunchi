@@ -41,6 +41,13 @@ const report = await runCollectors(collectors, {
   `signal`, an `AbortSignal`. Once it aborts, no collector starts and nothing more is sent: requests
   under way are aborted, no retry or `pagehide` beacon follows, and what the tab keeps for a later
   page is dropped. That holds after `collect()` has resolved, too.
+- **Probes.** The main run executes the `probes` of its plan
+  ([probe parameters](../../docs/specs/dedup.md#probe-parameters)) and ends them, within 3 s, before
+  it sends the payload that uses up their nonce. `iceServers` go to `media.ice`, which runs only
+  when the page passes `networkCollectors`. The CSS probes need their markup on the page: one that
+  does not render them on the server passes `cssProbeMarkup`, which gives the markup for a
+  stylesheet URL (`embedMarkup` of `@nunchi/css-probes`). A page with a Content Security Policy has
+  to allow the probes.
 
 ## Registering collectors
 
