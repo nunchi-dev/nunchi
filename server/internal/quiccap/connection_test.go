@@ -32,13 +32,16 @@ type running struct {
 	stop func() error // once
 }
 
-func run(t *testing.T, cfg Config, h http.HandlerFunc) *running {
+func run(t *testing.T, cfg Config, h http.HandlerFunc, set ...func(*Server)) *running {
 	t.Helper()
 	rec := probe.NewMemoryRecorder()
 	cert, pool := selfSigned(t)
 	s, err := New(cfg, rec, &tls.Config{Certificates: []tls.Certificate{cert}}, h)
 	if err != nil {
 		t.Fatal(err)
+	}
+	for _, f := range set {
+		f(s)
 	}
 	pc, err := net.ListenPacket("udp4", "127.0.0.1:0")
 	if err != nil {

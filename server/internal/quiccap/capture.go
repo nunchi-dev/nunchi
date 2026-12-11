@@ -90,9 +90,18 @@ type Initial struct {
 	// DatagramSizes lists the size of every datagram in Datagrams.
 	DatagramSizes []int    `json:"datagramSizes"`
 	Packets       []Packet `json:"packets"`
-	// Complete reports that the whole ClientHello was received, and that nothing shows another one to
-	// be the handshake's: no byte or packet of it came twice in two forms, no other flight came from
-	// the same address meanwhile, and it is like the one that crypto/tls saw.
+	// Complete reports that the whole ClientHello was received, and that it is the handshake's as far
+	// as the server can tell: no byte of it came twice with two values, and it is like the one that
+	// crypto/tls saw in all that crypto/tls tells of one, which is its cipher suites, extension
+	// types, SNI, ALPN, groups, point formats, signature schemes and versions. The inputs of JA4 are
+	// among these.
+	//
+	// The rest is not compared: its random, and what is in the other extensions, such as the
+	// transport parameters and the key shares. A client that sends two ClientHellos which differ in
+	// that alone, for example one of them in a packet that quic-go drops, may have either one
+	// recorded. No more is done about it, since a client that can do so has a QUIC stack of its own:
+	// it can send any ClientHello as its real one. So this value tells what a client chose to send,
+	// as all of its first flight does, and costs no browser its record.
 	Complete bool `json:"complete"`
 	// TLSExtensions lists the ClientHello's extension types in wire order.
 	TLSExtensions []uint16 `json:"tlsExtensions"`
@@ -206,6 +215,8 @@ type Server struct {
 	pinned *probe.Bounded[string, netip.Prefix, *flow] // flows of created connections, until claimed
 	open   map[*connection]struct{}                    // connections that are served
 	ending bool                                        // Serve ends: no connection is served any more
+
+	tokenAge time.Duration // how long a connection's token proves an address for the next one: quic-go's default when zero
 }
 
 // flow is the first flight of a client that has no connection yet, or whose connection is not
@@ -220,9 +231,7 @@ type flow struct {
 	datagrams [][]byte      // as received, at most maxFlowDatagrams
 	stream    *cryptoStream // what came of the ClientHello, until that is whole
 	hello     []byte        // the ClientHello, once it is whole
-	packets   packetSums    // the Initial packets that came
-	token     bool          // whether it answers a Retry
-	conflict  bool          // whether quic-go may have read another ClientHello
+	conflict  bool          // whether a byte of the ClientHello came twice, with two values
 	seen      *helloSummary // what crypto/tls saw, once it did
 	started   time.Time
 }
@@ -301,6 +310,7 @@ func (s *Server) Serve(ctx context.Context, pc net.PacketConn) error {
 		Conn: &capturingConn{PacketConn: pc, s: s},
 		// Called when quic-go creates a connection for a client's Initial, before the handshake.
 		ConnContext: s.admit,
+		MaxTokenAge: s.tokenAge,
 		// quic-go answers a new client with a Retry first when this says so: a spoofed source never
 		// gets a connection, while a real client proves its address within one round trip.
 		VerifySourceAddress: func(addr net.Addr) bool { return s.cfg.RequireRetry || s.crowded(addr) },
@@ -378,30 +388,32 @@ func (s *Server) admit(ctx context.Context, info *quic.ClientInfo) (context.Cont
 }
 
 // pinFlow moves the first flight of a connection that quic-go has just created out of the
-// evicting table, so that no flood can push it out before record claims it. The pin ends
-// when the connection's context does (its handshake failed or it closed).
+// evicting table, so that no flood can push it out before record claims it. It is the newest one
+// that came from the address: the earlier ones got a Retry, or were an earlier connection's. The
+// pin ends when the connection's context does (its handshake failed or it closed), or when the
+// address has a newer one.
 func (s *Server) pinFlow(ctx context.Context, info *quic.ClientInfo) (context.Context, error) {
 	key := info.RemoteAddr.String()
 	s.mu.Lock()
+	defer s.mu.Unlock()
 	f, ok := s.flows.Delete(key)
-	if _, other := s.pinned.Get(key); other {
-		ok = false // another connection from this address is being made: one of them has a capture
+	if !ok {
+		return ctx, nil
 	}
-	if ok {
-		s.pinned.Add(key, probe.SourcePrefix(info.RemoteAddr), f)
+	s.pinned.Delete(key)
+	s.pinned.Add(key, probe.SourcePrefix(info.RemoteAddr), f)
+	p := weak.Make(f) // what hangs on the context stays for as long as the connection does
+	context.AfterFunc(ctx, func() { s.unpin(key, p.Value()) })
+	return context.WithValue(ctx, flowKey{}, p), nil
+}
+
+// unpin ends the pin of a flow, if that is still the one of its address.
+func (s *Server) unpin(key string, f *flow) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if cur, ok := s.pinned.Get(key); ok && cur == f {
+		s.pinned.Delete(key)
 	}
-	s.mu.Unlock()
-	if ok {
-		ctx = context.WithValue(ctx, flowKey{}, weak.Make(f))
-		context.AfterFunc(ctx, func() {
-			s.mu.Lock()
-			defer s.mu.Unlock()
-			if cur, _ := s.pinned.Get(key); cur == f {
-				s.pinned.Delete(key)
-			}
-		})
-	}
-	return ctx, nil
 }
 
 // crowded reports whether either table is half full, when quic-go should verify new clients'
@@ -441,11 +453,7 @@ func (s *Server) expire(now time.Time) {
 func (s *Server) record(conn *quic.Conn) (id string) {
 	key := conn.RemoteAddr().String()
 	f := flightOf(conn.Context()) // and no other that came from the address
-	s.mu.Lock()
-	if cur, _ := s.pinned.Get(key); cur == f {
-		s.pinned.Delete(key)
-	}
-	s.mu.Unlock()
+	s.unpin(key, f)
 
 	id = store.NewID("c")
 	if s.cfg.Unrecorded != nil && s.cfg.Unrecorded(conn.ConnectionState().TLS.ServerName) {
@@ -512,13 +520,10 @@ func (s *Server) track(b []byte, src net.Addr) {
 	if err != nil || !startsHandshake(b, h, keys) {
 		return
 	}
-	nf := &flow{keys: keys, version: h.version, odcid: slices.Clone(h.dcid), token: h.tokenLen > 0, started: time.Now()}
+	nf := &flow{keys: keys, version: h.version, odcid: slices.Clone(h.dcid), started: time.Now()}
 	s.mu.Lock()
-	if old, ok := s.flows.Delete(key); ok {
-		// The same client after a Retry, or a new connection from its address. The next connection
-		// that quic-go makes may be either one's, unless only the new one can be proven.
-		nf.conflict = !nf.token || old.token
-	}
+	// The one that waited is of the same client before its Retry, or of an earlier connection.
+	s.flows.Delete(key)
 	s.flows.Add(key, probe.SourcePrefix(src), nf) // evicts the oldest flow when the table is full
 	s.mu.Unlock()
 	nf.add(b)
@@ -564,15 +569,11 @@ func (f *flow) add(datagram []byte) {
 	if f.stream == nil {
 		f.stream = new(cryptoStream)
 	}
-	eachPacket(datagram, f.keys, func(_ longHeader, pn *uint64, _ int, payload []byte) {
-		if pn != nil && !f.packets.add(*pn, payload) {
-			f.conflict = true
-		}
+	eachPacket(datagram, f.keys, func(_ longHeader, _ *uint64, _ int, payload []byte) {
 		_ = eachFrame(payload, func(fr frame) { f.stream.add(fr.offset, fr.data) })
 	})
 	if hello, whole := f.stream.hello(); whole {
-		f.conflict = f.conflict || f.stream.conflict
-		f.hello, f.stream = hello, nil
+		f.hello, f.conflict, f.stream = hello, f.stream.conflict, nil
 	}
 }
 

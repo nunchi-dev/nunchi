@@ -9,7 +9,9 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"runtime"
 	"slices"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -77,11 +79,6 @@ func TestAnotherClientHelloThanTheHandshakes(t *testing.T) {
 			return [][]byte{seal(0, cryptoFrame(10, decoy[10:len(decoy)-1]), cryptoFrame(10, real[10:]), cryptoFrame(0, real[:10]))}
 		},
 		"a packet that is dropped": func(real, decoy []byte, seal func(uint64, ...[]byte) []byte) [][]byte {
-			return [][]byte{seal(0, cryptoFrame(0, real[:10])), seal(0, cryptoFrame(10, decoy[10:]))}
-		},
-		"a packet that is dropped, whose ClientHello looks the same": func(real, _ []byte, seal func(uint64, ...[]byte) []byte) [][]byte {
-			decoy := slices.Clone(real)
-			decoy[20] ^= 1
 			return [][]byte{seal(0, cryptoFrame(0, real[:10])), seal(0, cryptoFrame(10, decoy[10:]))}
 		},
 		"a packet that comes twice": func(real, _ []byte, seal func(uint64, ...[]byte) []byte) [][]byte {
@@ -174,9 +171,8 @@ func (c *decoyConn) WriteTo(p []byte, to net.Addr) (int, error) {
 	return c.UDPConn.WriteTo(p, to)
 }
 
-// A client sends another first flight from its address while its connection is made, with a
-// ClientHello of its choice. The connection's own flight is recorded, or one that is not complete;
-// quic-go makes no other connection of it that is told to be what it is not.
+// A client sends another first flight from its address while its connection is made, with another
+// ClientHello. Whichever of the two is recorded, that one is not told to be the handshake's.
 func TestAnotherFlightFromTheSameAddress(t *testing.T) {
 	for _, retry := range []bool{false, true} {
 		for n := 1; n <= 5; n++ {
@@ -241,11 +237,12 @@ func TestAnotherFlightFromTheSameAddress(t *testing.T) {
 	}
 }
 
-// Of two flights from an address that may be a connection's neither is complete, and no more is one
-// that crypto/tls saw nothing of. A connection that is being made keeps its own.
+// Of several flights from an address the newest is the one of the connection that quic-go makes
+// then. What comes of that one while the connection is being made goes to it.
 func TestFlightsFromTheSameAddress(t *testing.T) {
 	addr := &net.UDPAddr{IP: net.IPv4(192, 0, 2, 1), Port: 4433}
-	pin := func(s *Server) *flow {
+	s := newTestServer(t, Config{})
+	pin := func() *flow {
 		t.Helper()
 		ctx, err := s.pinFlow(context.Background(), &quic.ClientInfo{RemoteAddr: addr})
 		if err != nil {
@@ -253,31 +250,193 @@ func TestFlightsFromTheSameAddress(t *testing.T) {
 		}
 		return flightOf(ctx)
 	}
-	s := newTestServer(t, Config{})
+	if pin() != nil {
+		t.Error("a connection that sent nothing has a flight")
+	}
 	s.track(craftedInitial(t, 1), addr)
 	one := flowOf(s, addr.String())
-	if m, _ := one.describe("x"); one.conflict || m.Complete {
-		t.Errorf("a flight that crypto/tls has not seen: conflict %v, complete %v", one.conflict, m.Complete)
-	}
-	if m := metaOf(one); !m.Complete {
-		t.Error("a flight that crypto/tls has seen is not complete")
-	}
 	s.track(craftedInitial(t, 2), addr)
 	two := flowOf(s, addr.String())
-	if m := metaOf(two); two == one || m.Complete {
-		t.Errorf("a second flight is the first one, %v, or complete, %v", two == one, m.Complete)
+	if one == two || pin() != two {
+		t.Fatal("the connection's flight is not the newest")
 	}
+	if m, _ := two.describe("x"); m.Complete {
+		t.Error("a flight that crypto/tls saw nothing of is complete")
+	}
+	if !metaOf(two).Complete {
+		t.Error("a flight that crypto/tls saw is not complete")
+	}
+	s.track(craftedInitial(t, 2), addr) // once more: its client sends again
+	if flowOf(s, addr.String()) != nil {
+		t.Error("the flight of the connection that is being made starts another one")
+	}
+	s.track(craftedInitial(t, 3), addr) // the next connection
+	three := flowOf(s, addr.String())
+	if pin() != three {
+		t.Error("the next connection's flight is not the newest")
+	}
+	s.unpin(addr.String(), two) // as when the one before ends
+	if cur, _ := s.pinned.Get(addr.String()); cur != three {
+		t.Error("a connection that ends takes the next one's flight along")
+	}
+}
 
-	s = newTestServer(t, Config{})
-	s.track(craftedInitial(t, 1), addr)
-	made := pin(s)
-	s.track(craftedInitial(t, 2), addr)
-	if made == nil || pin(s) != nil {
-		t.Error("two connections from an address that are made at once have flights")
+// retryCounter counts the Retry packets that come to a client.
+type retryCounter struct {
+	net.PacketConn
+	n atomic.Int64
+}
+
+func (c *retryCounter) ReadFrom(p []byte) (int, net.Addr, error) {
+	n, addr, err := c.PacketConn.ReadFrom(p)
+	if n > 0 && p[0]&0xf0 == 0xf0 { // a long header of QUIC v1, type Retry
+		c.n.Add(1)
 	}
-	s.track(craftedInitial(t, 1), addr) // once more: the first one's client sends again
-	if cur, _ := s.pinned.Get(addr.String()); cur != made || !metaOf(made).Complete {
-		t.Errorf("the connection's flight is another, or not complete: %v", metaOf(made).Complete)
+	return n, addr, err
+}
+
+// tokenStore keeps the last token that a client got of a server.
+type tokenStore struct {
+	mu   sync.Mutex
+	last *quic.ClientToken
+	used int
+}
+
+func (s *tokenStore) Put(_ string, t *quic.ClientToken) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.last = t
+}
+
+func (s *tokenStore) Pop(string) *quic.ClientToken {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	t := s.last
+	if s.last = nil; t != nil {
+		s.used++
+	}
+	return t
+}
+
+// A client that comes back brings the token that the server gave it on its last connection. The
+// server may not take it any more: then it has the client prove its address with a Retry, as a new
+// one. The first flight is recorded in full either way.
+func TestClientThatComesBack(t *testing.T) {
+	for name, c := range map[string]struct{ restarted, moved, expired bool }{
+		"soon":                          {},
+		"after a restart of the server": {restarted: true},
+		"from another address":          {moved: true},
+		"when its token has expired":    {expired: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			start := func() *running {
+				return run(t, Config{RequireRetry: true}, ok, func(s *Server) {
+					if c.expired {
+						s.tokenAge = 1
+					}
+				})
+			}
+			tokens := &tokenStore{}
+			sessions := tls.NewLRUClientSessionCache(1)
+			// visit makes a connection from an address, and reports whether a Retry came for it.
+			visit := func(r *running, from string) bool {
+				t.Helper()
+				udp, err := net.ListenPacket("udp4", from+":0")
+				if err != nil {
+					t.Skip(err) // not every system has more than one address for itself
+				}
+				defer udp.Close()
+				addr, err := net.ResolveUDPAddr("udp4", r.addr)
+				if err != nil {
+					t.Fatal(err)
+				}
+				client := &retryCounter{PacketConn: udp}
+				qtr := &quic.Transport{Conn: client}
+				defer qtr.Close()
+				conf := r.tls()
+				conf.ClientSessionCache = sessions
+				tr := &http3.Transport{
+					TLSClientConfig: conf, QUICConfig: &quic.Config{TokenStore: tokens},
+					Dial: func(ctx context.Context, _ string, conf *tls.Config, qconf *quic.Config) (*quic.Conn, error) {
+						return qtr.DialEarly(ctx, addr, conf, qconf)
+					},
+				}
+				defer tr.Close()
+				resp, err := (&http.Client{Transport: tr, Timeout: 5 * time.Second}).Get("https://" + r.addr + "/")
+				if err != nil {
+					t.Fatal(err)
+				}
+				resp.Body.Close()
+				eventually(t, "a token of the server", func() bool {
+					tokens.mu.Lock()
+					defer tokens.mu.Unlock()
+					return tokens.last != nil
+				})
+				conns := r.rec.Conns()
+				i := slices.IndexFunc(conns, func(c probe.MemoryConn) bool { return c.Conn.Remote == udp.LocalAddr().String() })
+				if i < 0 || len(conns[i].Captures) != 1 {
+					t.Fatalf("recorded %+v", conns)
+				}
+				var m Initial
+				if err := json.Unmarshal(conns[i].Captures[0].Meta, &m); err != nil {
+					t.Fatal(err)
+				}
+				if !m.Complete || m.SNI != "localhost" || len(m.TLSExtensions) == 0 || len(m.TransportParameters) == 0 {
+					t.Errorf("the first flight: complete %v, SNI %q, %d extensions, %d transport parameters", m.Complete, m.SNI, len(m.TLSExtensions), len(m.TransportParameters))
+				}
+				if len(m.Packets) == 0 || m.Packets[0].TokenLength == 0 {
+					t.Errorf("the flight is not the one that proves the address: %+v", m.Packets)
+				}
+				return client.n.Load() > 0
+			}
+
+			r := start()
+			if !visit(r, "127.0.0.1") {
+				t.Error("no Retry for a new client")
+			}
+			if c.restarted {
+				if err := r.stop(); err != nil {
+					t.Fatal(err)
+				}
+				r = start()
+			}
+			from := "127.0.0.1"
+			if c.moved {
+				from = "127.0.0.2"
+			}
+			if retried, want := visit(r, from), c != struct{ restarted, moved, expired bool }{}; retried != want {
+				t.Errorf("a Retry for the client that comes back: %v, want %v", retried, want)
+			}
+			tokens.mu.Lock()
+			defer tokens.mu.Unlock()
+			if tokens.used != 1 {
+				t.Errorf("the client brought %d tokens", tokens.used)
+			}
+		})
+	}
+}
+
+// A connection that stays open does not keep its first flight, which is recorded by then.
+func TestRecordedFlightsAreForgotten(t *testing.T) {
+	conns := make(chan context.Context, 1)
+	r := run(t, Config{OnOpen: func(ctx context.Context, _, _ string) {
+		if flightOf(ctx) == nil {
+			t.Error("a connection has no flight when it opens")
+		}
+		conns <- ctx
+	}}, ok)
+	resp, err := r.client(t).Get("https://" + r.addr + "/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	ctx := <-conns
+	eventually(t, "the flight is gone", func() bool {
+		runtime.GC()
+		return flightOf(ctx) == nil
+	})
+	if conns := r.rec.Conns(); len(conns) != 1 || len(conns[0].Captures) != 1 {
+		t.Errorf("recorded %+v", conns)
 	}
 }
 
@@ -305,18 +464,5 @@ func TestHelloLike(t *testing.T) {
 		if like := helloSeen(full()).like(helloSeen(other)); like != (what == "") {
 			t.Errorf("with other %s: %v", what, like)
 		}
-	}
-}
-
-// A flight that has too many packets to tell whether one came twice is in conflict.
-func TestPacketsAreBounded(t *testing.T) {
-	var p packetSums
-	for i := range uint64(maxPackets) {
-		if !p.add(i, []byte{byte(i)}) || !p.add(i, []byte{byte(i)}) || p.add(i, []byte{byte(i) + 1}) {
-			t.Fatalf("packet %d", i)
-		}
-	}
-	if p.add(maxPackets, nil) || len(p) != maxPackets {
-		t.Errorf("%d packets", len(p))
 	}
 }
