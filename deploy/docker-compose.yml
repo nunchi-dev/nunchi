@@ -38,6 +38,7 @@ services:
       - -dns-listen=${NUNCHI_DNS_LISTEN:-}
       - -dns-zone=${NUNCHI_DNS_ZONE:-}
       - -dns-a=${NUNCHI_DNS_A:-}
+      - -dns-cname=${NUNCHI_DNS_CNAME:-}
       - -dns-fetch-port=${NUNCHI_PORT:-8443}
     environment:
       # Optional: without it the server draws one at start, which is enough for one server.
@@ -68,8 +69,9 @@ services:
   # What the server remembers of its sessions, and what its probes recorded. It is reached by the
   # server alone. It notes every change in a file within a second: without that, a visitor who opted
   # in could not opt out any more after a crash, and with an older snapshot, what visitors deleted
-  # would come back. The file is written anew, without what was deleted, whenever it has doubled.
-  # The memory is what README.md ("Settings") says of NUNCHI_REDIS_MEMORY.
+  # would come back. What was deleted is in the file until it is written anew, which the server asks
+  # for every ten minutes when there is something to it. The memory is what README.md ("Settings")
+  # says of NUNCHI_REDIS_MEMORY.
   redis:
     image: redis:7.4-alpine
     command:

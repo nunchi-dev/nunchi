@@ -76,13 +76,19 @@ yet. It will join the network namespace of the service `server` and read the bun
   | `NUNCHI_DNS_LISTEN`                 | Address of the DNS server inside the container, such as `:53` | empty: no resolver probe        |
   | `NUNCHI_DNS_ZONE`                   | Zone that is delegated to it                                  | empty                           |
   | `NUNCHI_DNS_A`                      | Address at which browsers reach the server                    | empty                           |
+  | `NUNCHI_DNS_CNAME`                  | `NAME=TARGET`: a name of the zone that stands for another     | empty                           |
 
   `nunchi-server -h` lists every flag.
 - **Redis's memory.** A visit with every probe takes about 100 KB of it for an hour, and one that its
   visitor contributes for 30 days. Give it what the busiest hour and the contributions of a month
-  take together, and as much again. Each network (an IPv4 /24, an IPv6 /48) can contribute 128 MiB
-  of what the probes recorded, so a public server needs room for several that do. When Redis is full,
-  new visits fail until older ones end or are deleted, which goes on working.
+  take together, and as much again. A public server takes several GB: one network (an IPv4 /24, an
+  IPv6 /48) that goes to all its limits can have about 1.5 GB there for an hour, and 128 MiB of
+  contributions for 30 days. When Redis is full, new visits fail until older ones end or are
+  deleted, which goes on working.
+- **What Redis has on disk.** It notes every change in a file (`appendonly`), so that a crash brings
+  no deleted visit back. What was deleted stays in that file until it is written anew, which the
+  server asks for every ten minutes: deleted data is gone from the disk within about a quarter of an
+  hour. A copy of the volume that you make holds what the file held then.
 
 ## The probes
 
@@ -99,9 +105,11 @@ their flags and limits). Compose turns on three of them:
 It shows which DNS resolver a visitor uses. It needs what one machine does not have, so it is off:
 
 - a zone, such as `probe.example.net`, whose parent delegates it to the server (an `NS` record that
-  points to a name with the server's address), and port 53 (UDP and TCP) open to the internet. Keep
-  the page's own host out of it;
-- a certificate that browsers trust for `*.r.<zone>`, besides the page's own host.
+  points to a name with the server's address), and port 53 (UDP and TCP) open to the internet. Do
+  not put the page's own host into it: a flood of forged DNS queries can keep a resolver from its
+  names;
+- a certificate that browsers trust for `*.r.<zone>`, besides the page's own host
+  ([below](#the-certificate-of-the-probe-hosts)).
 
 Publish the DNS port and mount the certificate in an override file, for example `public.yml`:
 
@@ -128,6 +136,41 @@ docker compose -f deploy/docker-compose.yml -f public.yml up -d --build --wait
 
 With a port other than 443, such as `NUNCHI_PORT=8443` and the origin `https://demo.example.net:8443`,
 it works the same way: the probe's URLs name the port.
+
+#### The certificate of the probe hosts
+
+Let's Encrypt and other ACME authorities give a certificate for `*.r.<zone>` to whoever publishes a
+TXT record at `_acme-challenge.r.<zone>`. That name is in the zone that only `nunchi-server` answers
+for, and it serves no TXT records. So let the name stand for one in a zone whose records you can
+change by an API, which is what ACME clients call an alias. With
+[acme.sh](https://github.com/acmesh-official/acme.sh/wiki/DNS-alias-mode) and the alias
+`probe-acme.example.net`:
+
+1. Start the server as above with the zone, but without `NUNCHI_TLS_CERT` and `NUNCHI_TLS_KEY`: it
+   makes a certificate, and answers for the zone. Add the alias:
+
+   ```sh
+   export NUNCHI_DNS_CNAME=_acme-challenge.r=_acme-challenge.probe-acme.example.net
+   ```
+
+2. Get the certificate, with the plugin of the provider of `example.net` in place of `dns_xx`:
+
+   ```sh
+   acme.sh --issue --dns dns_xx -d demo.example.net --challenge-alias no \
+     -d '*.r.probe.example.net' --challenge-alias probe-acme.example.net
+   ```
+
+3. Install it. The same command installs each renewal, and starts the server again, which reads the
+   certificate at its start:
+
+   ```sh
+   acme.sh --install-cert -d demo.example.net --fullchain-file /etc/nunchi/tls/cert.pem \
+     --key-file /etc/nunchi/tls/key.pem \
+     --reloadcmd 'chown 65532 /etc/nunchi/tls/key.pem && docker restart nunchi-server-1'
+   ```
+
+4. Start the server with `NUNCHI_TLS_CERT` and `NUNCHI_TLS_KEY`. Keep `NUNCHI_DNS_CNAME`: renewals
+   take the same way.
 
 ## The probe lab
 

@@ -55,6 +55,11 @@ func TestComposeFlags(t *testing.T) {
 		elsewhere[name] = value
 	}
 	elsewhere["NUNCHI_PORT"], elsewhere["NUNCHI_ORIGIN"] = "8443", public["NUNCHI_ORIGIN"]+":8443"
+	alias := regexp.MustCompile(`(?m)^ +export NUNCHI_DNS_CNAME=(.*)$`).FindStringSubmatch(string(readme))
+	if alias == nil {
+		t.Fatal("the README has no alias")
+	}
+	elsewhere["NUNCHI_DNS_CNAME"] = alias[1]
 	for name, c := range map[string]struct {
 		env       map[string]string
 		resolver  bool
@@ -82,6 +87,9 @@ func TestComposeFlags(t *testing.T) {
 			}
 			if resolver := s.flags.probeHostPattern() != ""; resolver != c.resolver || s.flags.dnsFetchPort != c.fetchPort {
 				t.Errorf("the resolver probe is on: %v, at port %d", resolver, s.flags.dnsFetchPort)
+			}
+			if got := f.probes.dnsCNAME["_acme-challenge.r"]; got != strings.TrimPrefix(c.env["NUNCHI_DNS_CNAME"], "_acme-challenge.r=") || len(f.probes.dnsCNAME) > 1 {
+				t.Errorf("the aliases are %q", f.probes.dnsCNAME)
 			}
 			if c.env == nil {
 				if _, err := loadTLS(*f); err != nil {
