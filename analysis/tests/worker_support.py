@@ -256,7 +256,8 @@ class FakeAdmin:
     """The admin API as docs/specs/server-api.md has it, with its state in plain sight.
 
     ``answers`` are answers that come before those of the API: a list, per ``"METHOD path"``, of
-    ``(status, headers, body)``, each given once. ``holds`` are events, per ``"METHOD path"``: the
+    ``(status, headers, body)``, each given once; with the header ``Cut``, the body ends in the
+    middle. ``holds`` are events, per ``"METHOD path"``: the
     answer to a GET is ready, and a PUT is not looked at, until its event is set. ``pause`` are the
     seconds an export takes."""
 
@@ -385,11 +386,16 @@ class FakeAdmin:
         if status == 0:  # the server goes away in the middle of it
             request.close_connection = True
             return
+        cut = "Cut" in extra  # an answer that the server breaks off, as it does in chunks
         request.send_response(status)
         for name, value in extra.items():
             request.send_header(name, value)
-        request.send_header("Content-Length", str(len(data)))
+        length = ("Transfer-Encoding", "chunked") if cut else ("Content-Length", str(len(data)))
+        request.send_header(*length)
         request.end_headers()
+        if cut:
+            data = b"%x\r\n%s\r\n" % (len(data), data)
+            request.close_connection = True
         request.wfile.write(data)
 
     def _answer(

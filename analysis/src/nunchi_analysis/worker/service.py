@@ -35,6 +35,7 @@ from nunchi_analysis.worker.backlog import PARK_LONG, PARK_SHORT, Backlog, Lane
 from nunchi_analysis.worker.client import (
     MAX_UPLOAD,
     AdminClient,
+    Interrupted,
     Pending,
     Refused,
     Server,
@@ -403,7 +404,8 @@ class Worker:
             self._backlog.wait_for_payload(item, self._settings.patience)
             return
         except Unavailable as error:
-            self._gate.failed(error)
+            if not isinstance(error, Interrupted):
+                self._gate.failed(error)
             # A bundle that takes the server down with it must not do so for ever.
             if self._backlog.interrupted(item, strike=was_up):
                 self._given_up(item, "the server fails with it", PARK_SHORT)
@@ -468,7 +470,8 @@ class Worker:
         except Stopped:
             return
         except Unavailable as error:
-            self._gate.failed(error)
+            if not isinstance(error, Interrupted):
+                self._gate.failed(error)
             self._dataset.postpone(sid, _REFUSED_WAIT, strike=was_up)
         except Refused as error:
             if error.status == 404:

@@ -403,6 +403,33 @@ def test_a_bundle_that_takes_the_server_down_does_so_three_times_at_most(
     assert len(api.asked(export(poison.sid))) <= 3
 
 
+@pytest.mark.parametrize("what", ["visit", "contribution"])
+def test_a_bundle_that_the_server_breaks_off_does_not_hold_up_the_others(
+    api: FakeAdmin,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    what: str,
+) -> None:
+    """The server does that when it finds a file of it damaged."""
+    monkeypatch.setattr(dataset_module, "_GRACE", 0.0)
+    item = bundle("s_damaged00")
+    digests = {"Nunchi_Manifest": item.manifest, "Nunchi_Analysis_Inputs": item.inputs}
+    for _ in range(100):
+        api.answer(export(item.sid), 200, item.tar[:3000], Cut="yes", **digests)
+    api.seal(item, contributes=what == "contribution", pending=what == "visit")
+    with working(api.url, tmp_path, again=0.2) as worker:
+        if what == "visit":
+            eventually(lambda: "s_damaged00 (the server fails with it)" in caplog.text)
+        else:
+            eventually(lambda: api.asked(export(item.sid)) and not worker._dataset.usable)
+            time.sleep(0.5)
+        api.seal(bundle("s_other0000"))
+        eventually(lambda: api.uploaded("s_other0000"))
+    assert len(api.asked(export(item.sid))) == (3 if what == "visit" else 1)
+    assert "not available" not in caplog.text and not api.uploaded(item.sid)
+
+
 # ── Hostile bundles ─────────────────────────────────────────────────────────────────────────────
 
 
@@ -801,12 +828,12 @@ def test_contributions_are_measured_in_the_rush_hour_too(
     assert waiting > 20, "there was nothing else to do"
 
 
-@pytest.mark.parametrize("status", [400, 413, 422])
+@pytest.mark.parametrize(("status", "pause"), [(400, 0.0), (413, 0.0), (422, 0.0), (400, 1e6)])
 def test_statistics_that_are_refused_for_good_are_not_repeated(
-    api: FakeAdmin, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, status: int
+    api: FakeAdmin, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, status: int, pause: float
 ) -> None:
-    """The others are sent all the same."""
-    monkeypatch.setattr(service, "_STATS_PAUSE", 0.0)
+    """The others are sent all the same, and at once."""
+    monkeypatch.setattr(service, "_STATS_PAUSE", pause)
     api.answer(STATS, status, b'{"code":"bad-stats"}')
     with working(api.url, tmp_path):
         eventually(lambda: len(api.stats) == 2)

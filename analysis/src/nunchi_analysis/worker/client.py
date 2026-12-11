@@ -30,6 +30,7 @@ __all__ = [
     "ConfigError",
     "Export",
     "FeedItem",
+    "Interrupted",
     "Page",
     "Pending",
     "Refused",
@@ -63,6 +64,11 @@ class Unavailable(Exception):
     def __init__(self, reason: str, retry_after: float | None = None) -> None:
         super().__init__(reason)
         self.retry_after = retry_after
+
+
+class Interrupted(Unavailable):
+    """The server broke off in the middle of a bundle, as it does when it finds a file of it
+    damaged. Whether it is there says the next request."""
 
 
 class Refused(Exception):
@@ -313,7 +319,7 @@ class AdminClient:
             if not _DIGEST.fullmatch(manifest) or not _DIGEST.fullmatch(inputs):
                 raise Unavailable("the export names no manifest")
             size = 0
-            while chunk := answer.read(_CHUNK):
+            while chunk := self._piece(answer):
                 size += len(chunk)
                 if size > limit:
                     raise TooLarge(f"a bundle of more than {limit} bytes")
@@ -324,6 +330,13 @@ class AdminClient:
                 except OSError as error:
                     raise Unwritable(error.errno) from None
         return Export(manifest=manifest, inputs=inputs)
+
+    @staticmethod
+    def _piece(answer: http.client.HTTPResponse) -> bytes:
+        try:
+            return answer.read(_CHUNK)
+        except (http.client.IncompleteRead, *_LOST) as error:
+            raise Interrupted(f"half an answer ({type(error).__name__})") from None
 
     def upload(self, sid: str, based_on: str, parts: Mapping[str, bytes]) -> str:
         """``PUT /admin/v1/bundles/{sid}/derived``: hands over the analysis of the bundle with
