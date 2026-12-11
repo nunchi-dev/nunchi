@@ -516,9 +516,8 @@ class Worker:
                 since = now
                 continue
             to = datetime.now(UTC).date() - timedelta(days=1)
-            day = self._dataset.withdrawn()
-            if day is not None and to - timedelta(days=WINDOW_DAYS) < day <= to:
-                withdrawn = True
+            days = self._dataset.withdrawn()
+            withdrawn |= any(to - timedelta(days=WINDOW_DAYS) < day <= to for day in days)
             settled = self._dataset.waiting() == 0 or now - since >= _SETTLE
             if now < next_at or not (withdrawn if self._stats_done == to else settled):
                 continue

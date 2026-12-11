@@ -71,6 +71,22 @@ def sessions(dataset: Dataset) -> set[str]:
     return {row.observation.session_id for row in dataset.rows()}
 
 
+@pytest.fixture
+def clock(monkeypatch: pytest.MonkeyPatch) -> list[float]:
+    """The clock of ``time.monotonic`` in the dataset."""
+    now = [time.monotonic()]
+
+    class Time:
+        time = staticmethod(time.time)
+
+        @staticmethod
+        def monotonic() -> float:
+            return now[0]
+
+    monkeypatch.setattr(dataset_module, "time", Time)
+    return now
+
+
 # ── Who is in it ────────────────────────────────────────────────────────────────────────────────
 
 
@@ -108,6 +124,27 @@ def test_a_page_of_the_feed_is_read_in_its_order(dataset: Dataset) -> None:
     assert len(dataset) == 1 and dataset.cursor == "c2"
 
 
+def test_visits_that_do_not_contribute_are_not_written_down(
+    tmp_path: Path, clock: list[float]
+) -> None:
+    """A write waits for the disk. After a restart their items are read again."""
+    dataset = Dataset(tmp_path)
+    contributed(dataset, "s_1")
+    written = dataset._db.total_changes
+    for number in range(50):
+        dataset.apply([item(f"s_visit{number}", contributes=False)], f"c{number}")
+    assert dataset._db.total_changes == written and dataset.cursor == "c49"
+    clock[0] += 61
+    dataset.apply([item("s_visit", contributes=False)], "c50")
+    assert dataset._db.total_changes > written
+    dataset.apply([item("s_visit", contributes=False)], "c51")
+    dataset.apply([item("s_1", "deleted", None, False)], "c52")  # this one is
+    dataset.close()
+    dataset = Dataset(tmp_path)
+    assert dataset.cursor == "c52" and len(dataset) == 0
+    dataset.close()
+
+
 def test_sessions_of_another_origin_are_not_counted(dataset: Dataset) -> None:
     contributed(dataset, "s_1", recent(origin="lab"))
     contributed(dataset, "s_2", recent(origin="synthetic"))
@@ -125,22 +162,6 @@ def test_the_index_is_bounded(caplog: pytest.LogCaptureFixture) -> None:
 
 
 # ── Measuring ───────────────────────────────────────────────────────────────────────────────────
-
-
-@pytest.fixture
-def clock(monkeypatch: pytest.MonkeyPatch) -> list[float]:
-    """The clock of ``time.monotonic`` in the dataset."""
-    now = [time.monotonic()]
-
-    class Time:
-        time = staticmethod(time.time)
-
-        @staticmethod
-        def monotonic() -> float:
-            return now[0]
-
-    monkeypatch.setattr(dataset_module, "time", Time)
-    return now
 
 
 def test_a_contributed_session_is_measured_unless_its_analysis_came_first(
@@ -267,7 +288,7 @@ def test_a_session_is_forgotten_when_its_retention_ends(dataset: Dataset) -> Non
     contributed(dataset, "s_open", recent())
     dataset.expire()
     assert sessions(dataset) == {"s_new", "s_open"}
-    assert dataset.withdrawn() is None
+    assert not dataset.withdrawn()
 
 
 def test_withdrawals_are_told_from_the_end_of_the_retention(dataset: Dataset) -> None:
@@ -277,8 +298,8 @@ def test_withdrawals_are_told_from_the_end_of_the_retention(dataset: Dataset) ->
     contributed(dataset, "s_2", recent(days=5, retain_until=ends))
     contributed(dataset, "s_3", recent(days=30, retain_until=over))
     dataset.apply([item(f"s_{n}", "deleted", None, False) for n in (1, 2, 3)], "c")
-    assert dataset.withdrawn() == TODAY - timedelta(days=5)
-    assert dataset.withdrawn() is None
+    assert dataset.withdrawn() == {TODAY - timedelta(days=3), TODAY - timedelta(days=5)}
+    assert not dataset.withdrawn()
 
 
 @pytest.mark.parametrize("what", ["other layout", "damaged", "not a database"])

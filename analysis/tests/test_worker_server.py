@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+import tempfile
 import time
 from collections.abc import Iterator
 from pathlib import Path
@@ -27,8 +29,20 @@ def program(tmp_path_factory: pytest.TempPathFactory) -> Path:
 
 
 @pytest.fixture
-def server(program: Path, tmp_path: Path) -> Iterator[CaptureServer]:
-    with CaptureServer(program, tmp_path / "data") as running:
+def data(tmp_path: Path) -> Iterator[Path]:
+    """The server's data directory, in memory where that is easy: the server waits for the disk
+    with every write, and turns a visitor away who keeps it waiting for long."""
+    memory = Path("/dev/shm")
+    if not os.access(memory, os.W_OK):
+        yield tmp_path / "data"
+        return
+    with tempfile.TemporaryDirectory(dir=memory) as folder:
+        yield Path(folder)
+
+
+@pytest.fixture
+def server(program: Path, data: Path) -> Iterator[CaptureServer]:
+    with CaptureServer(program, data) as running:
         yield running
 
 
@@ -92,10 +106,9 @@ def test_the_report_gets_its_verdicts_adapters_and_uniqueness(
     assert not [text for text in server.log if '"ERROR"' in text]
 
 
-def test_a_worker_follows_a_server_that_restarts(program: Path, tmp_path: Path) -> None:
+def test_a_worker_follows_a_server_that_restarts(program: Path, data: Path, tmp_path: Path) -> None:
     """With in-memory state: what the first server knew, the second one does not."""
     state = {"state_dir": tmp_path / "state"}
-    data = tmp_path / "data"
     with (
         CaptureServer(program, data) as server,
         working(server.admin_url, tmp_path, **state) as worker,
@@ -113,12 +126,12 @@ def test_a_worker_follows_a_server_that_restarts(program: Path, tmp_path: Path) 
 
 
 def test_a_server_that_wants_a_token_gets_it(
-    program: Path, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    program: Path, data: Path, tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
     token = "correct-horse-battery-staple-0123456789"
     file = tmp_path / "token"
     file.write_text(token)
-    with CaptureServer(program, tmp_path / "data", "-admin-token-file", str(file)) as server:
+    with CaptureServer(program, data, "-admin-token-file", str(file)) as server:
         with working(server.admin_url, tmp_path, token=token):
             analysed(arrive(server))
         with working(server.admin_url, tmp_path):

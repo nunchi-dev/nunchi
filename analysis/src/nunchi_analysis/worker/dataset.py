@@ -29,7 +29,7 @@ import secrets
 import sqlite3
 import threading
 import time
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
 from pathlib import Path
@@ -56,6 +56,7 @@ pending list, too, and its analysis gives the same record."""
 _RETRY: Final = 600.0
 _ATTEMPTS: Final = 4
 _STALE_MAX: Final = 60.0
+_CURSOR_PAUSE: Final = 60.0
 
 _SCHEMA: Final = """
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID;
@@ -113,7 +114,8 @@ class Dataset:
         self._population: tuple[int, date, float, Population] | None = None
         self._version = 0  # of what is measured
         self._cost = 0.0  # seconds to build a population
-        self._withdrawn_to: date | None = None
+        self._withdrawn: set[date] = set()
+        self._written = float("-inf")  # when the cursor was
         self._full = False
         self._db = self._open(directory)
         self._load()
@@ -219,16 +221,24 @@ class Dataset:
         with self._lock:
             return len(self._sessions)
 
-    def apply(self, items: Iterable[FeedItem], cursor: str) -> None:
+    def apply(self, items: Sequence[FeedItem], cursor: str) -> None:
         """Takes in a page of the feed, and the cursor behind it."""
-        with self._lock, self._transaction():
-            for item in items:
-                if item.type == "deleted" or not item.contributes:
-                    self._forget(item.sid)
-                else:
-                    self._contributes(item.sid, item.manifest)
-            self._db.execute("INSERT OR REPLACE INTO meta VALUES ('cursor', ?)", (cursor,))
+        with self._lock:
             self._cursor = cursor
+            joins = [item.type != "deleted" and item.contributes for item in items]
+            changes = any(joins) or any(item.sid in self._sessions for item in items)
+            if not changes and time.monotonic() - self._written < _CURSOR_PAUSE:
+                # A visit that never contributed, as most do not, is not worth a write. After a
+                # restart its items are read again.
+                return
+            with self._transaction():
+                for item, joined in zip(items, joins, strict=True):
+                    if joined:
+                        self._contributes(item.sid, item.manifest)
+                    else:
+                        self._forget(item.sid)
+                self._db.execute("INSERT OR REPLACE INTO meta VALUES ('cursor', ?)", (cursor,))
+            self._written = time.monotonic()
 
     def reset(self) -> None:
         """The server does not know the cursor: forgets everything."""
@@ -269,8 +279,8 @@ class Dataset:
         self._full = False
         if session.row is not None:
             at = session.row.observation.observed_at.astimezone(UTC).date()
-            if session.retain is None or time.time() < session.retain:  # withdrawn
-                self._withdrawn_to = min(at, self._withdrawn_to or at)
+            if session.retain is None or time.time() < session.retain:
+                self._withdrawn.add(at)
             self._forgot()
 
     def _forgot(self) -> None:
@@ -287,12 +297,12 @@ class Dataset:
             for sid in old:
                 self.forget(sid)
 
-    def withdrawn(self) -> date | None:
-        """The day of the earliest session that was withdrawn or deleted before its time since
-        this was last asked, if there was one."""
+    def withdrawn(self) -> set[date]:
+        """The days of the sessions that were withdrawn, or deleted before their time, since
+        this was last asked."""
         with self._lock:
-            day, self._withdrawn_to = self._withdrawn_to, None
-            return day
+            days, self._withdrawn = self._withdrawn, set()
+            return days
 
     # ── Measuring ───────────────────────────────────────────────────────────────────────────────
 
