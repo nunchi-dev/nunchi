@@ -121,6 +121,7 @@ def visit(number: int) -> list[dict[str, Any]]:
         signal("hw.generic-sensors", {"sensors": [{"sensor": "Gyroscope", "observedHz": number}]}),
         signal("hw.motion-sensors", {"motionSamples": 88 + number, "motion": f"{number:064}"}),
         signal("hw.pointer", {"pointerKinds": {"mouse": 18 + 3 * number}}),
+        signal("env.api-surface", {"globalInterfaces": ["Lock", "Window"][:: 1 - 2 * number]}),
         signal("css.nojs-probes", {"loads": [{"type": "hit", "bit": number}]}, ctx="css"),
     ]
 
@@ -129,7 +130,7 @@ READ = """
 audio.codecs audio.live.props audio.offline.compressor audio.offline.variants audio.speech-voices
 css.layout-defaults css.media-queries css.supports css.system-colors css.system-fonts
 engine.context-consistency engine.errors engine.es-features engine.lie-detection engine.math
-engine.wasm env.api-surface env.auth-payment env.device-apis env.hardware env.intl env.navigator
+engine.wasm env.auth-payment env.device-apis env.hardware env.intl env.navigator
 env.permissions env.privacy-traces env.screen env.uach ext.adblock ext.automation
 hw.screen-details media.eme media.rtc-capabilities media.video-codecs media.webcodecs
 render.canvas2d render.domrect-svg render.fonts render.mathml render.text-metrics

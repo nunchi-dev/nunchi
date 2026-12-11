@@ -52,6 +52,8 @@ PER_VISIT: Final[Mapping[str, str]] = {
     "audio.live.fft": "a sample of a tone at the moment it was first heard, and when that was",
     "css.nojs-probes": "which of the loads came before the payload, after which none is taken",
     "engine.timers": "the time at which the page began to load, and how long its frames took",
+    # Until the next suite sorts them (issue #84).
+    "env.api-surface": "the order in which Firefox lists its interfaces, new at nearly every visit",
     "env.storage": "how many bytes the site has stored in the browser, which grow with each visit",
     "hw.device-list": "the random ids that the browser gives to its devices for each site",
     "hw.generic-sensors": "how many readings each sensor gave in 300 ms",
