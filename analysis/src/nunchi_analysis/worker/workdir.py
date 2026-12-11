@@ -2,15 +2,17 @@
 
 A bundle is personal data that the server deletes at the end of its retention, so no copy may
 stay behind, not even when a worker is killed. Each worker has a directory of its own, whose lock
-it holds while it lives, and the next worker removes the directories whose lock nobody holds. Put
-them on a memory file system (the container image's ``/tmp`` with ``--tmpfs``), and no bundle
-reaches a disk at all.
+it holds while it lives, and the next worker removes the directories whose lock nobody holds, or
+that have none. A lock goes after its directory: one that cannot be removed, since a file in it is
+still open, is left to the next worker. Put them on a memory file system (the container image's
+``/tmp`` with ``--tmpfs``), and no bundle reaches a disk at all.
 """
 
 from __future__ import annotations
 
 import contextlib
 import itertools
+import logging
 import os
 import secrets
 import shutil
@@ -24,6 +26,8 @@ from typing import IO, Any
 from nunchi_analysis.worker.client import ConfigError
 
 __all__ = ["WorkDir"]
+
+log = logging.getLogger(__name__)
 
 if sys.platform == "win32":
     import msvcrt
@@ -64,6 +68,16 @@ def _base(directory: Path | None) -> Path:
     return directory
 
 
+def _lock_of(directory: Path) -> Path:
+    return directory.with_name(f"{directory.name}.lock")
+
+
+def _removed(directory: Path) -> bool:
+    """Removes a directory with all it holds. Whether it is gone."""
+    shutil.rmtree(directory, ignore_errors=True)
+    return not os.path.lexists(directory)
+
+
 class WorkDir:
     """This worker's directory, below ``directory`` or the system's temporary directory."""
 
@@ -74,11 +88,13 @@ class WorkDir:
                 _lock(starting, wait=True)  # one worker at a time from here
                 for lock in base.glob("run-*.lock"):
                     self._remove_if_dead(lock)
+                for path in base.glob("run-*"):
+                    if path.suffix != ".lock" and not _lock_of(path).exists():
+                        _removed(path)
                 name = f"run-{secrets.token_hex(8)}"
-                self._lock_path = base / f"{name}.lock"
-                self._lock_file: Any = self._lock_path.open("ab")
-                _lock(self._lock_file, wait=False)
                 self.path = base / name
+                self._lock_file: Any = _lock_of(self.path).open("ab")
+                _lock(self._lock_file, wait=False)
                 self.path.mkdir(mode=0o700)
         except OSError as error:
             raise ConfigError(f"the work directory {base} cannot be used: {error}") from None
@@ -88,9 +104,8 @@ class WorkDir:
     def _remove_if_dead(lock: Path) -> None:
         with contextlib.suppress(OSError):
             with lock.open("ab") as file:
-                if not _lock(file, wait=False):
+                if not _lock(file, wait=False) or not _removed(lock.with_suffix("")):
                     return
-                shutil.rmtree(lock.with_suffix(""), ignore_errors=True)
             lock.unlink()
 
     @contextlib.contextmanager
@@ -104,7 +119,10 @@ class WorkDir:
             shutil.rmtree(path, ignore_errors=True)
 
     def close(self) -> None:
-        shutil.rmtree(self.path, ignore_errors=True)
+        gone = _removed(self.path)
         self._lock_file.close()
+        if not gone:
+            log.warning("a file in %s is still open: the next worker removes it", self.path)
+            return
         with contextlib.suppress(OSError):
-            self._lock_path.unlink()
+            _lock_of(self.path).unlink()
