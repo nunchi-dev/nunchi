@@ -70,8 +70,9 @@ services:
   # it (analysis/docs/worker.md).
   #
   # It loses its network when the server's container starts again, and gets the new one by starting
-  # again itself. Compose sees to that where it was Compose that restarted the server. Where it was
-  # Docker, the worker ends when it has not reached the server for a minute, and Docker restarts it.
+  # again itself. Compose sees to that when it restarts the server. When Docker does, the worker ends
+  # once it has not reached the server for a minute, and Docker restarts it as well (README.md, "The
+  # worker's network").
   worker:
     build: ../analysis
     image: nunchi-analysis-worker:local

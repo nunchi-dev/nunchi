@@ -1,14 +1,15 @@
 # deploy
 
-`docker-compose.yml` runs the capture server with the demo page, and the Redis that it keeps its
-sessions in. Everything is published on loopback only.
+`docker-compose.yml` runs the capture server with the demo page, the Redis that it keeps its
+sessions in, and the [analysis worker](../analysis/docs/worker.md). Everything is published on
+loopback only.
 
 ## From a clone to a first report
 
 You need Docker Engine 25 or later with Compose v2, and free ports 8443 (TCP and UDP), 3478 and 3479
 (UDP).
 
-1. Clone the repository and start the server. The first start builds the image, which takes a few
+1. Clone the repository and start the server. The first start builds the images, which takes a few
    minutes:
 
    ```sh
@@ -18,9 +19,12 @@ You need Docker Engine 25 or later with Compose v2, and free ports 8443 (TCP and
    ```
 
 2. Open <https://localhost:8443/>. The certificate is made by the server itself, so the browser
-   warns about it: go on to the page. It shows what the server observed of the visit.
+   warns about it: go on to the page. It shows what the server observed of the visit, what your
+   browser told it, and what the worker made of both. It tells how unique your browser is once ten
+   others with your operating system are in the research dataset.
 
-3. Or visit it without a browser. `curl` starts a session, and the report shows its network layer:
+3. Or visit it without a browser. `curl` starts a session, and the report shows its network layer.
+   It has no verdicts: the worker waits for what a browser tells.
 
    ```sh
    curl -sk -c cookies.txt -X POST https://localhost:8443/session
@@ -37,11 +41,7 @@ You need Docker Engine 25 or later with Compose v2, and free ports 8443 (TCP and
    ```
 
 A visit is kept for one hour, or 30 days once its visitor opts in. `docker compose -f
-deploy/docker-compose.yml down` stops the server, and `down -v` deletes what it kept as well.
-
-The report's verdicts and uniqueness come from the analysis worker, which is not part of this file
-yet. It will join the network namespace of the service `server` and read the bundles at
-`http://127.0.0.1:9443`, which is why that listener stays inside the container.
+deploy/docker-compose.yml down` stops all of it, and `down -v` deletes what it kept as well.
 
 ## What to know about this setup
 
@@ -60,8 +60,16 @@ yet. It will join the network namespace of the service `server` and read the bun
   resolver probe, only with one that they trust. `NUNCHI_TLS_CERT` and `NUNCHI_TLS_KEY` name its
   files inside the container, which an override file has to mount; the user 65532 must be able to
   read them.
-- **Privileges.** The container runs as a user without privileges, on a read-only file system, with
-  the one capability that TCP SYN capture takes (`NET_RAW`).
+- **Privileges.** The server and the worker run as a user without privileges, on read-only file
+  systems. The server has the one capability that TCP SYN capture takes (`NET_RAW`), and the worker
+  has none. What the worker is given to analyse comes from visitors
+  ([how it treats that](../analysis/docs/worker.md#bundles-are-untrusted)).
+- **The worker's network** is that of the server's container, since the admin listener answers
+  nowhere else, and it is gone once that container stops. A worker that has not reached the server
+  for a minute ends, and Docker starts it again, in the network that the server has then. It cannot
+  while the server is down, nor after `up -d server` replaced the server's container alone. The
+  worker then stays stopped until you start everything:
+  `docker compose -f deploy/docker-compose.yml up -d --wait`.
 - **Settings.** These variables change the service without a copy of the file:
 
   | Variable                            | Purpose                                                       | Default                         |
@@ -86,7 +94,7 @@ yet. It will join the network namespace of the service `server` and read the bun
   contributions for 30 days. When Redis is full, new visits fail until older ones end or are
   deleted, which goes on working.
 - **When deleted data leaves the disk.** What a visitor deletes, and what its hour or its 30 days
-  are over for, goes from the two volumes at different times:
+  are over for, goes from the three volumes at different times:
   - `redis-data`: within about a quarter of an hour. Redis notes every change in a file
     (`appendonly`), so that a crash brings no deleted visit back. What was deleted stays in that file
     until Redis writes it anew, which the server asks for every ten minutes. When Redis fails to, for
@@ -94,8 +102,11 @@ yet. It will join the network namespace of the service `server` and read the bun
   - `server-data`: within about 70 minutes. It has the raw files: payloads, uploads, captures and
     bundles. Every ten minutes the server removes those that no visit has any more and that are at
     least an hour old.
+  - `worker-state`: within seconds. Of a visit that was contributed, it has little more than
+    digests ([which ones](../analysis/docs/worker.md#the-dataset-index)). A worker that was down
+    learns of a deletion when it starts.
 
-  A copy that you make of either volume keeps what it holds.
+  A copy that you make of a volume keeps what it holds.
 
 ## The probes
 

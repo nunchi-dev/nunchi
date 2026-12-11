@@ -10,7 +10,8 @@ It uses the standard library only, and needs no configuration but the address of
 
 ## Running it
 
-Start the capture server with an admin listener, then the worker:
+[Docker Compose](../../deploy/README.md) starts it with the capture server. To start it by hand,
+start the capture server with an admin listener, then the worker:
 
 ```sh
 nunchi-server -admin-listen 127.0.0.1:9443 …
@@ -18,8 +19,8 @@ uv run nunchi-analysis-worker --admin-url http://127.0.0.1:9443 --state-dir /var
 ```
 
 `python -m nunchi_analysis.worker` is the same program. It works until SIGTERM or SIGINT, and then
-ends within a few seconds. The exit status is 0, or 1 when it cannot go on (its index file fails), or
-2 for settings it does not start with.
+ends within a few seconds. The exit status is 0, or 1 when it cannot go on (its index file fails, or
+the server is gone: `--give-up-after`), or 2 for settings it does not start with.
 
 In a container, in the network namespace of the server's container, which makes the admin listener's
 loopback address its own:
@@ -27,13 +28,18 @@ loopback address its own:
 ```sh
 docker build -t nunchi-analysis-worker analysis
 docker run --network container:nunchi-server --read-only --cap-drop ALL \
-  --security-opt no-new-privileges --memory 3g \
+  --security-opt no-new-privileges --memory 3g --restart unless-stopped \
   --tmpfs /tmp:size=512m,mode=1777 -v nunchi-analysis:/var/lib/nunchi-analysis \
-  nunchi-analysis-worker --admin-url http://127.0.0.1:9443 --state-dir /var/lib/nunchi-analysis
+  nunchi-analysis-worker --admin-url http://127.0.0.1:9443 --give-up-after 60 \
+  --state-dir /var/lib/nunchi-analysis
 ```
 
 The image runs as user 65532 and holds nothing but Python and this package. With `/tmp` in memory, no
 bundle reaches a disk.
+
+When the server's container is started again, it gets a new network namespace, and the worker's has no
+server in it any more. With `--give-up-after` the worker ends then, and Docker starts it again, in the
+new one.
 
 | Option                           | Meaning                                                                                                                                    |
 | -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -41,6 +47,7 @@ bundle reaches a disk.
 | `--token-file FILE`              | Holds the bearer token. It may come from the environment variable `NUNCHI_ADMIN_TOKEN` instead, and never from the command line.           |
 | `--ca-file FILE`                 | The PEM CA certificates to trust instead of the system's. Certificates must be as RFC 5280 says: Python checks that since 3.13.          |
 | `--client-cert`, `--client-key`  | PEM client certificate and key, for mutual TLS.                                                                                            |
+| `--give-up-after SECONDS`        | Ends the worker when the server has not answered for so long, at least 60. Default: never.                                                 |
 | `--state-dir DIR`                | Keeps the dataset index across restarts. Without it the index is in memory, and a restart analyses every contributed bundle again.         |
 | `--work-dir DIR`                 | Holds each bundle while it is analysed. Default: a private directory below the system's temporary directory.                               |
 | `--jobs N`                       | Bundles analysed at once, besides one slow one. Default 2.                                                                                 |
