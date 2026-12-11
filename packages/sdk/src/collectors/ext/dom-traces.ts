@@ -1,4 +1,5 @@
 import { attempt, documentOf } from '../../core/probe.js';
+import { hasOwn } from '../../core/read.js';
 import type { Collector } from '../../core/types.js';
 
 /** DOM traces extensions are known to inject: [extension, CSS selector]. */
@@ -67,7 +68,7 @@ export const domTracesCollector: Collector<DomTracesRaw> = {
       return result.ok && result.value;
     }).map(([name]) => name);
     const globals = GLOBALS.filter((name) => {
-      const result = attempt(() => Object.hasOwn(env.global, name));
+      const result = attempt(() => hasOwn(env.global, name));
       return result.ok && result.value;
     });
     const origins = new Set<string>();

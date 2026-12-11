@@ -24,6 +24,12 @@ export const en = {
     notAvailable: 'Not available',
     notReady:
       'Not available yet: the server has not produced this part. Reload the page later to see it.',
+    notAnalysed:
+      'Not analysed yet, so this says nothing about your browser either way. Reload the page later to see it.',
+    previousAnalysis:
+      'These results come from an earlier analysis of this visit. The next one has not arrived.',
+    notArrived: 'This part did not arrive. Reload the page later to see it.',
+    notBeforeEnd: 'This part had not arrived when the visit ended.',
     ms: (value: string) => `${value} ms`,
   },
   missing: {
@@ -42,8 +48,19 @@ export const en = {
     statusCollecting: (done: string, pending: string) =>
       `Collecting. Ready: ${done}. Still working on: ${pending}.`,
     statusDone: 'All results are in.',
+    statusWaiting: (time: string) =>
+      `The server is busy and asked this page to wait. It tries again at ${time}.`,
     statusPartial: (pending: string) => `Some results did not arrive: ${pending}.`,
+    statusNotAnalysed: (pending: string) =>
+      `Not analysed yet: ${pending}. Reload the page later to see them.`,
+    statusPrevious: (layers: string) =>
+      `From an earlier analysis of this visit: ${layers}. The next one has not arrived yet. Reload the page later to see it.`,
     statusError: 'The results could not be loaded. Reload the page to try again.',
+    statusFailed: 'The server answered with an error. Reload the page to try again.',
+    statusOffline:
+      'The server could not be reached. Check your connection, then reload the page to try again.',
+    statusBusy: (seconds: string) =>
+      `The server is busy. Reload the page in ${seconds} seconds to try again.`,
   },
   personas: {
     'windows-chrome': 'Chrome on Windows',
@@ -65,9 +82,9 @@ export const en = {
   trust: {
     title: 'Your data',
     keptBriefly: (time: string) =>
-      `To show you these results, the server keeps them for at most one hour and deletes them at ${time}.`,
+      `To show you these results, the server keeps them until ${time}, for at most one hour. The last raw files leave its disk within about 70 minutes after that.`,
     deletingSoon:
-      "This visit's hour is over: the server deletes its data at its next retention sweep, shortly.",
+      "This visit's hour is over: the server deletes the results shortly, and the last raw files leave its disk within about 70 minutes.",
     sampleNote: 'Sample mode: these controls are simulated, and nothing leaves your browser.',
     contributing: (date: string) =>
       `You contribute these results to the research dataset until ${date}.`,
@@ -87,14 +104,14 @@ export const en = {
       "Withdrawn. Nothing that this browser's cookies reach is in the research dataset any more, earlier visits included. Anything contributed under cookies cleared before stays until its 30 days end.",
     contributeLabel: 'Contribute these results to the research dataset',
     contributeHint:
-      'Optional. Your raw results are then kept for 30 days instead of one hour, and a long-lived cookie lets the dataset count your browser once. That cookie is also how this page finds your contributions later: you can withdraw or delete them here at any time while it exists. If you clear this site’s cookies, they stay until their 30 days end.',
+      'Optional. Your raw results are then kept for 30 days, and a long-lived cookie lets the dataset count your browser once. That cookie is also how this page finds your contributions later: you can withdraw or delete them here at any time while it exists. If you clear this site’s cookies, they stay until their 30 days end.',
     delete: 'Delete my results',
     deleteConfirm: 'Delete now',
     deleteCancel: 'Keep them',
     deleteQuestion:
-      "Delete everything this browser's cookies reach on the server now: this visit and everything you contributed on earlier visits?",
+      "Delete everything this browser's cookies reach on the server: this visit and everything you contributed on earlier visits?",
     deleted:
-      "Deleted everything this browser's cookies reached on the server. Anything they did not reach, because they had been cleared or were blocked, is deleted when it expires: a visit when its hour ends, a contribution when its 30 days end.",
+      "Deleted. What this browser's cookies reached on the server can no longer be read through this page or the API, and the last raw files leave its disk within about 70 minutes. Anything the cookies did not reach, because they had been cleared or were blocked, expires later: a visit when its hour ends, a contribution when its 30 days end.",
     failed: 'That did not work. Please try again.',
     contributeUnconfirmed: (again: boolean, del: string) =>
       `This page got no confirmation that your results were contributed. They may have been, and would then be kept for 30 days. ${again ? 'Try again, or use' : 'Use'} “${del}” to delete what this browser's cookies reach.`,
@@ -102,9 +119,11 @@ export const en = {
       `This page got no confirmation that your contributions were withdrawn. They may still be in the research dataset. ${withdraw ? `Try again with “${withdraw}”, or use` : again ? 'Try again, or use' : 'Use'} “${del}” to delete what this browser's cookies reach.`,
     deleteUnconfirmed: (del: string) =>
       `This page got no confirmation that your results were deleted. The server may still keep them. Try again with “${del}” to delete what this browser's cookies reach.`,
+    stoppedElsewhere:
+      'You asked in another tab to delete this visit, so this page has stopped: it sends nothing more about your browser.',
     ended: 'This visit ended with your deletion. Reload the page to start a new visit.',
     endedUnreached:
-      "The server does not find this visit through this browser's cookies. It may have been deleted or have expired; if the cookies were cleared or blocked instead, the visit stays on the server until its hour ends, and contributions until their 30 days end. Reload the page to start a new visit.",
+      "The server does not find this visit through this browser's cookies. It may have been deleted or have expired; if the cookies were cleared or blocked instead, the visit expires when its hour ends, and contributions when their 30 days end. Reload the page to start a new visit.",
     withdrawUnreached:
       "Nothing could be withdrawn: this browser's cookies no longer lead to anything on the server. If they were cleared, what you contributed under them stays in the research dataset until its 30 days end.",
     source: 'Read the server code',
@@ -252,9 +271,47 @@ export const en = {
       count: (shown: string, tested: string) => `${shown} of ${tested} system colours`,
       reveals: 'Theme and accent colours come from your operating system settings.',
     },
-    raw: 'Show the raw values your browser reported',
-    rawNote: 'This is the payload the SDK sends to the server, exactly as collected.',
-    rawNone: 'The raw payload is not available.',
+  },
+  sent: {
+    nav: 'What was sent',
+    title: 'What this page sent about your browser',
+    lede: 'Everything the script on this page reported to the server, word for word.',
+    status: {
+      idle: 'Nothing has been sent yet.',
+      collecting: 'Your browser is being read. The values go to the server as soon as they are in.',
+      waiting: (time: string) =>
+        `The server is busy and asked this page to wait. It tries again at ${time}.`,
+      sent: 'The server confirmed that it got your browser’s values.',
+      known:
+        'The server already had your browser’s values from earlier in this visit, so only a short record without them was sent.',
+      declined:
+        'Too many visits came from your network, so the server asked for no values and none were sent. Reload the page later to send them.',
+      'other-tab':
+        'Your browser’s values were sent a moment ago, by another tab or by this one before you reloaded it. This page sent none.',
+      unconfirmed:
+        'The server did not confirm that it got your browser’s values. This tab may send them again when you leave or reload the page. “Delete my results” stops that.',
+      refused: 'The server did not take your browser’s values, so they are not in the results.',
+      stopped: 'This page has stopped: it sends nothing more about your browser.',
+      failed: 'Your browser’s values could not be read or sent. Reload the page to try again.',
+      sample:
+        'Sample data: nothing was read from your browser and nothing was sent. This is what a page would send for the sample browser.',
+    },
+    plan: (size: string) => `A summary that asks which values are needed (${size})`,
+    payload: (count: number, formatted: string, size: string) =>
+      `The values of your browser: ${formatted} ${count === 1 ? 'measurement' : 'measurements'} (${size})`,
+    record: (size: string) => `A short record without measurements (${size})`,
+    probes: (formatted: string) =>
+      `Test connections the server asked for (your browser lists ${formatted})`,
+    answer: {
+      pending: 'on its way',
+      accepted: 'the server took it',
+      refused: 'the server did not take it',
+      none: 'no answer',
+    },
+    tests:
+      'The server can ask for test connections. Once they have ended, the list has those that your browser tells this page of. They show the server the addresses that you connect from and look up names through. Its test stylesheet makes your browser load one file for each answer it gives, such as a font it lacks, the colour scheme you chose or a CSS feature it supports, and each of those loads tells the server that answer. When the server has another address than this page, some browsers do not list them all.',
+    others:
+      'The other requests of this page open the visit, ask for these results and do what you ask for with the buttons. They say nothing about your browser beyond what every request shows, which is under Network.',
   },
   verdicts: {
     title: 'Verdicts and their evidence',
@@ -272,6 +329,7 @@ export const en = {
     },
     confidence: (percent: string) => `Confidence ${percent}`,
     noEvidence: 'No rule fired.',
+    notChecked: 'None of its rules could be checked, so this says nothing either way.',
     evidenceTitle: 'Evidence',
     severity: { info: 'Note', low: 'Low', medium: 'Medium', high: 'High' },
     privacyNote:
@@ -292,6 +350,10 @@ export const en = {
   },
   uniqueness: {
     title: 'How unique is your browser?',
+    tooFew:
+      'Not enough contributions yet: there are too few browsers with your operating system in the research dataset to compare yours with.',
+    nothingToCompare:
+      'Nothing to compare: the results do not have your browser’s values, only your network’s.',
     oneIn: (n: string) => `1 in ${n}`,
     matchesNone: (n: string, os: string) =>
       `None of the ${n} ${os} browsers in the sample has exactly your fingerprint.`,
@@ -360,7 +422,7 @@ export const en = {
     instructions:
       'Open the link in a private window (Ctrl+Shift+N, or ⌘+Shift+N on a Mac), or switch on your VPN and open it here.',
     savedUntil: (time: string) =>
-      `Your fingerprint is kept for this test until ${time}. Starting a new test replaces it, and deleting your results removes it at once.`,
+      `Your fingerprint is kept for this test until ${time}. Starting a new test replaces it, and deleting your results removes it too.`,
     hide: 'Hide the link',
     resultTitle: 'Result of your re-visit test',
     outcome: {
@@ -558,6 +620,8 @@ export const en = {
     'tor-exit': () => 'The address is a Tor exit node.',
     'vpn-list': () => 'The address is on a list of VPN servers.',
     'proxy-list': () => 'The address is on a list of open proxies.',
+    'getters-replaced': (p: P) =>
+      `A script replaced functions that come with the browser (${p.tampered}). Privacy extensions do this too.`,
     // Deferred to rules-v2 (W5); kept for when it arrives.
     'standardized-values': () =>
       'Fonts and the graphics renderer match the standard values of a fingerprinting protection.',

@@ -149,11 +149,16 @@ export function loading({ t }: I18n): HTMLElement {
 }
 
 /**
- * The body of a layer that has not arrived: a spinner while the report is loading, a plain note
- * once loading has ended without it (the server has not produced that part yet).
+ * The body of a layer that has not arrived: a spinner while it may still come, and afterwards the
+ * note that says why it did not.
  */
-export function pending(i18n: I18n, settled: boolean): HTMLElement {
-  return settled ? h('p', { class: 'missing not-ready' }, i18n.t.common.notReady) : loading(i18n);
+export function pending(i18n: I18n, note: string | null): HTMLElement {
+  return note === null ? loading(i18n) : h('p', { class: 'missing not-ready' }, note);
+}
+
+/** What a layer is told with when it comes from an earlier analysis; null else. */
+export function outdatedNote({ t }: I18n, outdated: boolean): HTMLElement | null {
+  return outdated ? h('p', { class: 'note outdated' }, t.common.previousAnalysis) : null;
 }
 
 /** Sets CSS custom properties through the CSSOM, which a strict style-src policy allows. */

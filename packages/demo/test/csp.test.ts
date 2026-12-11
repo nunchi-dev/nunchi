@@ -126,6 +126,21 @@ describe('content security policy', () => {
     expect(allows(policy, 'img-src', probe.replace('https:', 'http:'), lab)).toBe(false);
   });
 
+  it('allows the probe on the configured port alone, also where that is not 443', () => {
+    const policy = policyOf({ NUNCHI_DEMO_PROBE_ZONE: 'probe.example.net:8443' });
+    const at = (port: string) => RESOLVER_PROBE.replace('example.net/', `example.net${port}/`);
+    for (const directive of ['img-src', 'connect-src']) {
+      expect(sourcesOf(policy, directive)).toContain('https://*.r.probe.example.net:8443');
+      expect(allows(policy, directive, at(':8443'))).toBe(true);
+      for (const port of ['', ':443', ':8444', ':80'])
+        expect(allows(policy, directive, at(port)), port).toBe(false);
+    }
+    // Without a port the zone's hosts are allowed on 443, the one that a source without one means.
+    const standard = policyOf({ NUNCHI_DEMO_PROBE_ZONE: 'probe.example.net' });
+    expect(allows(standard, 'img-src', at(''))).toBe(true);
+    expect(allows(standard, 'img-src', at(':8443'))).toBe(false);
+  });
+
   it("lets the CSS probes load from another API origin, below the server's /cp/ path only", () => {
     const policy = policyOf({ NUNCHI_DEMO_API_BASE: 'https://collect.example' });
     const stylesheet = `https://collect.example/cp/${NONCE}/1/s.css`;

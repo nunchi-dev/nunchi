@@ -1,5 +1,5 @@
 import { attempt, documentOf, removeQuietly } from '../../core/probe.js';
-import { readProp } from '../../core/read.js';
+import { hasOwn, readProp } from '../../core/read.js';
 import type { Collector, SignalError } from '../../core/types.js';
 
 /**
@@ -158,9 +158,9 @@ function check(
     native: source.ok ? looksNative(source.value, member) : null,
     name: name.ok ? name.value : null,
     length: length.ok ? length.value : null,
-    hasPrototype: Object.hasOwn(fn, 'prototype'),
+    hasPrototype: hasOwn(fn, 'prototype'),
     shadowedOnInstance:
-      instance !== undefined && kind === 'get' ? Object.hasOwn(instance as object, member) : null,
+      instance !== undefined && kind === 'get' ? hasOwn(instance as object, member) : null,
     foreignReceiver,
     stackNamesExtension,
   };

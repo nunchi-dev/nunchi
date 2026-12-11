@@ -15,11 +15,18 @@ import type {
 } from './payload.js';
 import { MAX_MOVE_AGE_MS, type PendingBody, PendingStore } from './pending.js';
 import { defaultFetch, type FetchLike, PLAN_TIMEOUT_MS, requestPlan } from './plan.js';
+import {
+  type CssProbeMarkup,
+  type ProbeReport,
+  runPlanProbes,
+  withIceServers,
+} from './plan-probes.js';
 import { readProp } from './read.js';
 import { runCollectors } from './runner.js';
 import { PHASE_BUDGET_MS, phaseOf, runSchedule, type ScheduleReport } from './scheduler.js';
 import { requestSession, SESSION_RETRY_DELAYS_MS } from './session.js';
 import { DEFAULT_LOCK_TTL_MS, singleFlight } from './single-flight.js';
+import { fetchUntil, whenStopped } from './stop.js';
 import { isTierAllowed } from './tier.js';
 import {
   type Ack,
@@ -63,10 +70,26 @@ export interface NunchiOptions {
   /** Called with the outcome of the interaction-phase payload. */
   readonly onInteraction?: (outcome: CollectOutcome) => void;
   readonly planTimeoutMs?: number;
+  /**
+   * The markup of the plan's CSS probes, for a page that does not render them on the server. The
+   * SDK puts it on the page, hidden, with the plan's stylesheet until their loads are over.
+   * Without it the SDK leaves the CSS probes alone.
+   */
+  readonly cssProbeMarkup?: CssProbeMarkup;
+  /** Called with what the plan's probes requested, once they have ended. */
+  readonly onProbes?: (report: ProbeReport) => void;
   readonly build?: Build;
   /** Global scope (default globalThis); injectable for tests. */
   readonly scope?: object;
   readonly fetch?: FetchLike;
+  /**
+   * Stops the run, for a visitor who deletes the visit or takes back their consent. Once it aborts,
+   * no collector starts and nothing more is sent: requests and collectors under way are aborted,
+   * neither a retry nor a pagehide beacon follows, what the interaction phase recorded is
+   * forgotten, and the payloads kept in the tab are dropped, those of its earlier pages included,
+   * so no later page sends them.
+   */
+  readonly signal?: AbortSignal;
 }
 
 export interface CollectOutcome {
@@ -82,10 +105,18 @@ export interface CollectOutcome {
    * `MAX_KEPT_PAYLOAD_CHARS`, the tab keeps too much already, or sessionStorage is unavailable.
    * Accepted: nothing in the page sends it again after the tries of `POST /session` (review
    * sdk-core-r3-1). skipped: plan `none`, or no unused nonce was left for the payload (`error` says so), as for the page's follow-up payloads after
-   * one that ingest did not acknowledge. follower: another tab collected. failed: an unexpected
-   * error.
+   * one that ingest did not acknowledge. follower: another tab collected. stopped:
+   * `NunchiOptions.signal` ended the run before ingest acknowledged a payload. failed: an
+   * unexpected error.
    */
-  readonly status: 'sent' | 'unacknowledged' | 'lost' | 'skipped' | 'follower' | 'failed';
+  readonly status:
+    | 'sent'
+    | 'unacknowledged'
+    | 'lost'
+    | 'skipped'
+    | 'follower'
+    | 'stopped'
+    | 'failed';
   readonly mode: PlanMode;
   readonly payloadId: string | null;
   /**
@@ -100,19 +131,37 @@ export interface CollectOutcome {
   readonly error: SignalError | null;
 }
 
-const inflight = new Map<string, Promise<CollectOutcome>>();
+interface Run {
+  readonly outcome: Promise<CollectOutcome>;
+  /** Stops the run; aborted by the signal of any call that shares it. */
+  readonly stop: AbortController;
+}
+
+const inflight = new Map<string, Run>();
 
 /**
  * Collects once per page and session: repeated calls on the same page share the in-flight run
  * (dedup layer 2), other tabs wait for the tab holding the lock, and the collection plan (layer
- * 1) decides which signals are due.
+ * 1) decides which signals are due. The `signal` of any call stops the run that it shares, and a
+ * call after that starts a new one.
  */
 export function collect(options: NunchiOptions): Promise<CollectOutcome> {
-  const existing = inflight.get(options.sid);
-  if (existing) return existing;
-  const run = runCollection(options).finally(() => inflight.delete(options.sid));
-  inflight.set(options.sid, run);
-  return run;
+  const { sid, signal } = options;
+  const shared = inflight.get(sid);
+  if (shared && !shared.stop.signal.aborted) {
+    whenStopped(signal, () => shared.stop.abort(signal?.reason));
+    return shared.outcome;
+  }
+  const stop = new AbortController();
+  whenStopped(signal, () => stop.abort(signal?.reason));
+  const run: Run = {
+    stop,
+    outcome: runCollection({ ...options, signal: stop.signal }).finally(() => {
+      if (inflight.get(sid) === run) inflight.delete(sid);
+    }),
+  };
+  inflight.set(sid, run);
+  return run.outcome;
 }
 
 function outcome(
@@ -131,9 +180,33 @@ function outcome(
   };
 }
 
+const isStopped = (options: NunchiOptions): boolean => options.signal?.aborted === true;
+
+/** The fetch of a run: it ends with the run's `signal`. */
+function fetchOf(options: NunchiOptions, scope: object): FetchLike | undefined {
+  return fetchUntil(options.fetch ?? defaultFetch(scope), options.signal);
+}
+
+/** Once the run is stopped, no later page of this tab sends what earlier ones left either. */
+function dropLeftWhenStopped({ signal }: NunchiOptions, scope: object): void {
+  whenStopped(signal, () => {
+    for (const pending of PendingStore.left(scope)) pending.discard();
+  });
+}
+
 async function runCollection(options: NunchiOptions): Promise<CollectOutcome> {
+  const result = await runUntilDone(options);
+  // Whatever a stopped run came to short of an acknowledged payload, the caller stopped it.
+  return isStopped(options) && result.status !== 'sent' && result.status !== 'follower'
+    ? { ...result, status: 'stopped' }
+    : result;
+}
+
+async function runUntilDone(options: NunchiOptions): Promise<CollectOutcome> {
   try {
     const scope = options.scope ?? globalThis;
+    dropLeftWhenStopped(options, scope);
+    if (isStopped(options)) return outcome({ status: 'stopped' });
     resendLeft(options, scope);
     const summary = readEnvSummary(scope);
     const digest = await envDigest(summary);
@@ -173,7 +246,7 @@ async function runCollection(options: NunchiOptions): Promise<CollectOutcome> {
  * do not use this page's nonce. A payload whose session is full goes to a new session instead.
  */
 function resendLeft(options: NunchiOptions, scope: object): void {
-  const fetchFn = options.fetch ?? defaultFetch(scope);
+  const fetchFn = fetchOf(options, scope);
   const consentTier = options.consentTier ?? 'T1';
   const granted = new Set(options.grantedPermissions ?? []);
   for (const pending of PendingStore.left(scope)) {
@@ -192,6 +265,8 @@ function resendLeft(options: NunchiOptions, scope: object): void {
       pending.release();
       continue;
     }
+    // This page has it now: the stop drops it whatever becomes of it here.
+    whenStopped(options.signal, () => pending.discard());
     void resendKept(options, scope, fetchFn, pending).catch(() => undefined);
   }
 }
@@ -208,6 +283,7 @@ async function resendKept(
       endpoint: options.endpoint,
       fetch: fetchFn,
       pending,
+      signal: options.signal,
     });
     if (!isSessionFull(await sender.send())) return;
   }
@@ -243,13 +319,15 @@ async function ownerRun(
   digest: string,
   setLockTtl: (ms: number) => void,
 ): Promise<CollectOutcome> {
+  // Stopped while this tab waited for another one's run.
+  if (isStopped(options)) return outcome({ status: 'stopped', envDigest: digest });
   // A page whose payloads used up its nonces can send nothing more: a repeated run asks for no
   // plan and runs no collector.
   const chain = nonceChain(options.sid, options.nonce);
   if (chain.exhausted) {
     return outcome({ status: 'skipped', envDigest: digest, error: nonceUnavailable('main') });
   }
-  const fetchFn = options.fetch ?? defaultFetch(scope);
+  const fetchFn = fetchOf(options, scope);
   const consentTier = options.consentTier ?? 'T1';
   const build = options.build ?? SDK_BUILD;
   type MainRun = { readonly result: CollectOutcome; readonly arm?: () => void };
@@ -259,8 +337,9 @@ async function ownerRun(
   const step = await chain.run(async (nonce, sid): Promise<NonceStep<MainRun>> => {
     const startedAt = new Date().toISOString();
     const lastPlanId = sessionValue(scope, lastPlanKey(options.sid));
+    const planUrl = endpointUrl(options.endpoint, 'plan', scope);
     const plan = await requestPlan({
-      url: endpointUrl(options.endpoint, 'plan', scope),
+      url: planUrl,
       fetch: fetchFn,
       timeoutMs: options.planTimeoutMs ?? PLAN_TIMEOUT_MS,
       request: {
@@ -275,6 +354,12 @@ async function ownerRun(
         ...(lastPlanId ? { lastPlanId } : {}),
       },
     });
+    // Unless something was sent with the nonce, a later run of the page may use it.
+    const stopped = (tried = false) => ({
+      value: { result: outcome({ status: 'stopped', envDigest: digest }) },
+      next: tried ? null : nonce,
+    });
+    if (isStopped(options)) return stopped();
     if (plan) {
       sessionValue(scope, lastPlanKey(options.sid), plan.planId);
       if (plan.lockTtlMs !== undefined) setLockTtl(plan.lockTtlMs);
@@ -294,7 +379,20 @@ async function ownerRun(
     }
     chain.mainRun = { envDigest: digest, ...(plan ? { planId: plan.planId } : {}) };
     const mode: PayloadMode = plan ? (plan.mode as PayloadMode) : 'full';
-    const collectors = options.collectors ?? registeredCollectors;
+    // The plan's probes belong to this nonce, which the payload below uses up.
+    const probing = runPlanProbes({
+      scope,
+      probes: plan?.probes,
+      planUrl,
+      cssProbeMarkup: options.cssProbeMarkup,
+      signal: options.signal,
+    });
+    const iceServers: string[] = [];
+    const collectors = withIceServers(
+      options.collectors ?? registeredCollectors,
+      plan?.probes,
+      (urls) => iceServers.push(...urls),
+    );
     const env = currentEnvironment(scope);
     const only = plan ? plan.collect : undefined;
     const grantedPermissions = options.grantedPermissions ?? [];
@@ -312,6 +410,7 @@ async function ownerRun(
         } catch {
           // Observation is best effort.
         }
+        whenStopped(options.signal, () => collector.unobserve?.(env));
       }
     }
 
@@ -324,6 +423,7 @@ async function ownerRun(
             consentTier,
             grantedPermissions,
             ...(only ? { only } : {}),
+            ...(options.signal ? { stop: options.signal } : {}),
             contextRunners:
               options.contexts === false
                 ? []
@@ -332,6 +432,7 @@ async function ownerRun(
                     consentTier,
                     grantedPermissions,
                     ...(only ? { only } : {}),
+                    ...(options.signal ? { stop: options.signal } : {}),
                     // Contexts run only the caller's collectors, not every registered one.
                     ...(options.collectors ? { collectors: options.collectors } : {}),
                   }),
@@ -353,15 +454,31 @@ async function ownerRun(
       ...(page ? { page } : {}),
     };
     const deferred = report?.deferred ?? [];
-    const sent = await sendPayload(options, scope, fetchFn, 'main', {
-      ...base,
-      nonce,
-      signals: report?.results ?? [],
-      ...(report ? { skipped: skippedOf(report, deferred) } : {}),
-      ...(report && report.blobs.length > 0 ? { blobs: toPayloadBlobs(report.blobs) } : {}),
-    });
+    const outgoing = isStopped(options)
+      ? null
+      : startPayload(options, scope, fetchFn, 'main', {
+          ...base,
+          nonce,
+          signals: report?.results ?? [],
+          ...(report ? { skipped: skippedOf(report, deferred) } : {}),
+          ...(report && report.blobs.length > 0 ? { blobs: toPayloadBlobs(report.blobs) } : {}),
+        });
+    // The probes may take seconds more: a visitor who leaves meanwhile has the payload sent with a
+    // beacon, or by a later page of the tab, if it is small enough. A full first run is over the
+    // 64 KiB that Chromium and WebKit give a beacon, and over what the tab keeps: it is lost there.
+    const [probed] = await Promise.all([
+      probing,
+      plan?.probes ? outgoing?.sender.prepare() : undefined,
+    ]);
+    try {
+      options.onProbes?.({ iceServers, ...probed });
+    } catch {
+      // The page's own error: the run goes on.
+    }
+    if (!outgoing || isStopped(options)) return stopped(outgoing?.sender.tried);
+    const sent = await sendOrMove(options, scope, fetchFn, outgoing.sender, outgoing.pending);
     const result = outcome({
-      status: statusOf(sent),
+      status: statusOf(sent, options),
       mode,
       payloadId: sent.payloadId,
       sid: sent.sid,
@@ -377,7 +494,7 @@ async function ownerRun(
           ? { arm: () => armInteraction(options, scope, deferred, { plan, digest, base, fetchFn }) }
           : {}),
       },
-      next: sent.ack?.ok ? (sent.ack.nonce ?? null) : null,
+      next: nonceAfter(sent, nonce),
       sid: sent.sid,
     };
   });
@@ -416,12 +533,24 @@ interface Sent {
   readonly sid: string;
   /** No page sends it again: refused for good, or neither this page nor a later one can. */
   readonly lost: boolean;
+  /** A request with it was made, so its nonce may be used up. */
+  readonly tried: boolean;
+}
+
+/** The page's nonce after a payload that had `nonce`: the answer's, or the same when unused. */
+function nonceAfter({ ack, tried }: Sent, nonce: string): string | null {
+  if (ack?.ok) return ack.nonce ?? null;
+  return tried ? null : nonce;
 }
 
 /** The outcome status of a payload that was sent (or tried). */
-function statusOf(sent: Sent): 'sent' | 'unacknowledged' | 'lost' {
-  if (sent.lost) return 'lost';
-  return sent.ack?.ok ? 'sent' : 'unacknowledged';
+function statusOf(
+  sent: Sent,
+  options: NunchiOptions,
+): 'sent' | 'unacknowledged' | 'lost' | 'stopped' {
+  if (sent.ack?.ok) return 'sent';
+  if (isStopped(options)) return 'stopped';
+  return sent.lost ? 'lost' : 'unacknowledged';
 }
 
 /**
@@ -433,6 +562,25 @@ function isLost(ack: Ack | null, sender: PayloadSender, pending: PendingStore): 
   return sender.deferred && !pending.kept;
 }
 
+/** Keeps a payload of this page in the tab, with a sender for it. */
+function startPayload(
+  options: NunchiOptions,
+  scope: object,
+  fetchFn: FetchLike | undefined,
+  kind: string,
+  payload: Omit<PendingBody, 'payloadId'>,
+): { readonly pending: PendingStore; readonly sender: PayloadSender } {
+  const pending = PendingStore.start(scope, payload.sid, kind, payload);
+  const sender = new PayloadSender({
+    scope,
+    endpoint: options.endpoint,
+    fetch: fetchFn,
+    pending,
+    signal: options.signal,
+  });
+  return { pending, sender };
+}
+
 async function sendPayload(
   options: NunchiOptions,
   scope: object,
@@ -440,8 +588,7 @@ async function sendPayload(
   kind: string,
   payload: Omit<PendingBody, 'payloadId'>,
 ): Promise<Sent> {
-  const pending = PendingStore.start(scope, payload.sid, kind, payload);
-  const sender = new PayloadSender({ scope, endpoint: options.endpoint, fetch: fetchFn, pending });
+  const { pending, sender } = startPayload(options, scope, fetchFn, kind, payload);
   return sendOrMove(options, scope, fetchFn, sender, pending);
 }
 
@@ -459,12 +606,13 @@ async function sendOrMove(
   const { sid } = pending.payload;
   const ack = await sender.send();
   if (!isSessionFull(ack)) {
-    return { payloadId: pending.payloadId, ack, sid, lost: isLost(ack, sender, pending) };
+    const lost = isLost(ack, sender, pending);
+    return { payloadId: pending.payloadId, ack, sid, lost, tried: sender.tried };
   }
   const moved = await moveToNewSession(options, scope, fetchFn, pending);
   // No new session took it: a later page moves it only when this tab still keeps it
   // (review sdk-core-r3-1).
-  return moved ?? { payloadId: pending.payloadId, ack, sid, lost: !pending.kept };
+  return moved ?? { payloadId: pending.payloadId, ack, sid, lost: !pending.kept, tried: true };
 }
 
 /**
@@ -497,8 +645,13 @@ async function moveToNewSession(
     url: endpointUrl(options.endpoint, 'session', scope),
     fetch: fetchFn,
     retryDelaysMs: SESSION_RETRY_DELAYS_MS,
+    signal: options.signal,
   });
   const { payloadId: originalId, ...payload } = pending.payload;
+  if (isStopped(options)) {
+    pending.discard();
+    return null;
+  }
   if (!session || session.sid === payload.sid) {
     pending.release();
     return null;
@@ -521,12 +674,13 @@ async function moveToNewSession(
     endpoint: options.endpoint,
     fetch: fetchFn,
     pending: copy,
+    signal: options.signal,
   });
   const ack = await sender.send();
   // Refused as full there as well, the copy goes nowhere else, and the original is gone already.
   const lost = isLost(ack, sender, copy);
   if (isSessionFull(ack)) copy.discard();
-  return { payloadId: copy.payloadId, ack, sid: session.sid, lost };
+  return { payloadId: copy.payloadId, ack, sid: session.sid, lost, tried: true };
 }
 
 const INTERACTION_EVENTS = ['pointerdown', 'keydown', 'touchend'] as const;
@@ -566,7 +720,7 @@ function armInteraction(
 ): void {
   const add = readProp(scope, 'addEventListener') as typeof addEventListener | undefined;
   const remove = readProp(scope, 'removeEventListener') as typeof removeEventListener | undefined;
-  if (typeof add !== 'function' || typeof remove !== 'function') return;
+  if (typeof add !== 'function' || typeof remove !== 'function' || isStopped(options)) return;
   const windowMs =
     (options.interaction ? options.interaction.windowMs : undefined) ??
     DEFAULT_INTERACTION_WINDOW_MS;
@@ -586,6 +740,7 @@ function armInteraction(
       context: 'window',
       consentTier: options.consentTier ?? 'T1',
       grantedPermissions: options.grantedPermissions ?? [],
+      ...(options.signal ? { stop: options.signal } : {}),
     });
   const payloadOf = (
     report: Awaited<ReturnType<typeof collectNow>>,
@@ -621,13 +776,13 @@ function armInteraction(
       if (report.results.length === 0 && report.skipped.length === 0) return;
       const payload = payloadOf(report, nonce, sid);
       if (!pending || !sender) {
-        pending = PendingStore.start(scope, sid, 'interaction', payload);
-        sender = new PayloadSender({
+        ({ pending, sender } = startPayload(
+          options,
           scope,
-          endpoint: options.endpoint,
-          fetch: context.fetchFn,
-          pending,
-        });
+          context.fetchFn,
+          'interaction',
+          payload,
+        ));
         held = report;
         await sender.prepare();
       } else if (await sender.prepare(payload)) {
@@ -639,16 +794,21 @@ function armInteraction(
     let wait = 0;
     while (!closed && passive.length > 0) {
       await Promise.race([windowClosed, new Promise((resolve) => setTimeout(resolve, wait))]);
-      if (!closed) await arm(await collectNow(passive));
+      if (!closed && !isStopped(options)) await arm(await collectNow(passive));
       wait = wait === 0 ? SECOND_SNAPSHOT_MS : SNAPSHOT_INTERVAL_MS;
     }
     await windowClosed;
-    const report = await collectNow(deferred);
-    await arm(report);
+    const report = await collectNow(isStopped(options) ? [] : deferred);
+    if (!isStopped(options)) await arm(report);
     const current = sender as PayloadSender | null;
     const kept = pending as PendingStore | null;
     const snapshot = held as Awaited<ReturnType<typeof collectNow>> | null;
     if (!current || !kept) return { value: { report, sent: null }, next: nonce };
+    // Stopped: the sender dropped its payload, and nothing is sent or moved. A beacon may have gone.
+    if (isStopped(options)) {
+      return { value: { report, sent: null }, next: current.tried ? null : nonce };
+    }
+    let last = nonce;
     let sent = await sendOrMove(options, scope, context.fetchFn, current, kept);
     let sentReport = snapshot ?? report;
     if (sentReport !== report && !sameContent(sentReport, report)) {
@@ -658,6 +818,7 @@ function armInteraction(
       // handed over; without one, only the snapshot was sent, and that is what the outcome reports.
       const next = sent.ack?.ok ? sent.ack.nonce : undefined;
       if (next) {
+        last = next;
         sent = await sendPayload(
           options,
           scope,
@@ -670,7 +831,7 @@ function armInteraction(
     }
     return {
       value: { report: sentReport, sent },
-      next: sent.ack?.ok ? (sent.ack.nonce ?? null) : null,
+      next: nonceAfter(sent, last),
       sid: sent.sid,
     };
   };
@@ -679,6 +840,8 @@ function armInteraction(
     if (started) return;
     started = true;
     for (const type of INTERACTION_EVENTS) remove.call(scope, type, onEvent, true);
+    if (isStopped(options)) return;
+    options.signal?.addEventListener('abort', closeWindow, { once: true });
     const timer = setTimeout(closeWindow, Math.min(windowMs, PHASE_BUDGET_MS.t4));
     document?.addEventListener('visibilitychange', onHidden);
     void windowClosed.then(() => {
@@ -706,7 +869,7 @@ function armInteraction(
           if (!sent) return;
           options.onInteraction?.(
             outcome({
-              status: statusOf(sent),
+              status: statusOf(sent, options),
               mode: 'delta',
               payloadId: sent.payloadId,
               sid: sent.sid,
@@ -745,7 +908,8 @@ export async function collectAfterConsent(
 ): Promise<CollectOutcome> {
   try {
     const scope = options.scope ?? globalThis;
-    const fetchFn = options.fetch ?? defaultFetch(scope);
+    if (isStopped(options)) return outcome({ status: 'stopped', mode: 'delta' });
+    const fetchFn = fetchOf(options, scope);
     const consentTier = options.consentTier ?? 'T3';
     const chain = nonceChain(options.sid, options.nonce);
     // The payload belongs to the page's main run and names that run's plan and environment: a
@@ -770,7 +934,10 @@ export async function collectAfterConsent(
         consentTier,
         grantedPermissions,
         phases,
+        ...(options.signal ? { stop: options.signal } : {}),
       });
+      // Nothing was sent with the nonce: the page may use it when the visitor consents again.
+      if (isStopped(options)) return { value: null, next: nonce };
       const sent = await sendPayload(options, scope, fetchFn, 'consent', {
         payloadVersion: 1,
         sid,
@@ -789,7 +956,7 @@ export async function collectAfterConsent(
       });
       return {
         value: { report, sent, run },
-        next: sent.ack?.ok ? (sent.ack.nonce ?? null) : null,
+        next: nonceAfter(sent, nonce),
         sid: sent.sid,
       };
     });
@@ -801,9 +968,10 @@ export async function collectAfterConsent(
         error: nonceUnavailable('consent'),
       });
     }
+    if (!step.value) return outcome({ status: 'stopped', mode: 'delta' });
     const { report, sent, run } = step.value;
     return outcome({
-      status: statusOf(sent),
+      status: statusOf(sent, options),
       mode: 'delta',
       payloadId: sent.payloadId,
       sid: sent.sid,

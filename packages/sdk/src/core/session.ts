@@ -1,4 +1,5 @@
 import { COLLECTION_CREDENTIALS, type FetchLike } from './plan.js';
+import { wait } from './stop.js';
 
 /** The answer of `POST /session`: the page's session and the nonce of its first payload. */
 export interface SessionAnswer {
@@ -22,6 +23,8 @@ export interface SessionRequestOptions {
   readonly timeoutMs?: number;
   /** Delays before trying again while no session comes back (default: one try). */
   readonly retryDelaysMs?: readonly number[];
+  /** Ends the tries at once. */
+  readonly signal?: AbortSignal | undefined;
 }
 
 /**
@@ -38,8 +41,9 @@ export async function requestSession(
   for (let i = 0; ; i++) {
     const answer = await requestOnce(options);
     const delay = delays[i];
-    if (answer || delay === undefined) return answer;
-    await new Promise((resolve) => setTimeout(resolve, delay));
+    if (answer || delay === undefined || options.signal?.aborted) return answer;
+    await wait(delay, options.signal);
+    if (options.signal?.aborted) return null;
   }
 }
 

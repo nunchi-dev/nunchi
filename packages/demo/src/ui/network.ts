@@ -53,7 +53,7 @@ export function parseAkamai(fingerprint: string): AkamaiParts | null {
 export function networkSection(
   i18n: I18n,
   layer: NetworkLayer | null,
-  settled = false,
+  note: string | null = null,
 ): HTMLElement {
   const { t, f } = i18n;
   const n = t.network;
@@ -190,9 +190,9 @@ export function networkSection(
           n.webrtc.reveals,
         ),
       )
-    : pending(i18n, settled);
+    : pending(i18n, note);
   return section(
-    { id: 'network', title: n.title, lede: n.lede, busy: !layer && !settled },
+    { id: 'network', title: n.title, lede: n.lede, busy: !layer && note === null },
     body,
     layer ? ipCredits(i18n, layer) : null,
   );

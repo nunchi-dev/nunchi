@@ -10,12 +10,15 @@
     "build": "vite build && node scripts/check-dist.mjs",
     "preview": "vite preview",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "vitest run"
+    "test": "vitest run",
+    "test:browser": "pnpm --filter @nunchi/sdk --filter @nunchi/css-probes build && playwright test"
   },
   "dependencies": {
+    "@nunchi/css-probes": "workspace:*",
     "@nunchi/sdk": "workspace:*"
   },
   "devDependencies": {
+    "@playwright/test": "^1.65.2",
     "@types/node": "^24.19.4",
     "ajv": "^8.20.0",
     "ajv-formats": "^3.0.1",

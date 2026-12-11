@@ -237,10 +237,16 @@ importers:
 
   packages/demo:
     dependencies:
+      '@nunchi/css-probes':
+        specifier: workspace:*
+        version: link:../css-probes
       '@nunchi/sdk':
         specifier: workspace:*
         version: link:../sdk
     devDependencies:
+      '@playwright/test':
+        specifier: ^1.65.2
+        version: 1.65.2
       '@types/node':
         specifier: ^24.19.4
         version: 24.19.4

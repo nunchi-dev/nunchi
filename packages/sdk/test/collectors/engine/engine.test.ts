@@ -277,6 +277,83 @@ describe('engine.microbench', () => {
   });
 });
 
+describe('engine.microbench, its workers', () => {
+  /** Workers that never answer. */
+  function benchScope(answer: (worker: BenchWorker) => void = () => undefined) {
+    const workers: BenchWorker[] = [];
+    class FakeWorker implements BenchWorker {
+      onmessage: BenchWorker['onmessage'] = null;
+      onerror: BenchWorker['onerror'] = null;
+      terminated = false;
+      id = '';
+      constructor() {
+        workers.push(this);
+      }
+      postMessage({ id }: { id: string }) {
+        this.id = id;
+        answer(this);
+      }
+      terminate() {
+        this.terminated = true;
+      }
+    }
+    const scope = { Worker: FakeWorker, navigator: { hardwareConcurrency: 4 }, performance };
+    return { scope, workers };
+  }
+  interface BenchWorker {
+    onmessage: ((event: { data: object }) => void) | null;
+    onerror: ((event: { message: string; preventDefault(): void }) => void) | null;
+    terminated: boolean;
+    id: string;
+  }
+
+  it('end at once when the run is stopped, and no timer is left', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const { scope, workers } = benchScope();
+    const controller = new AbortController();
+    const pending = microbenchCollector.collect(fakeContext(scope, { signal: controller.signal }));
+    expect(workers.map(({ terminated }) => terminated)).toEqual([false, false, false, false]);
+    controller.abort();
+    const raw = await pending;
+    expect(workers.every(({ terminated }) => terminated)).toBe(true);
+    expect(raw.workerError?.name).toBe('AbortError');
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('end when the time is over', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const { scope, workers } = benchScope();
+    const pending = microbenchCollector.collect(fakeContext(scope));
+    await vi.advanceTimersByTimeAsync(3000);
+    expect((await pending).workerError).toEqual({
+      name: 'TimeoutError',
+      message: 'bench worker timed out',
+    });
+    expect(workers.every(({ terminated }) => terminated)).toBe(true);
+  });
+
+  it('are timed together, and end with the last round', async () => {
+    const { scope, workers } = benchScope((worker) =>
+      queueMicrotask(() => worker.onmessage?.({ data: { id: worker.id } })),
+    );
+    const raw = await microbenchCollector.collect(fakeContext(scope));
+    expect(raw.workerScaling?.map((round) => round.workers)).toEqual([1, 2, 4]);
+    expect(raw.workerError).toBeNull();
+    expect(workers.every(({ terminated }) => terminated)).toBe(true);
+  });
+
+  it('end when one of them fails', async () => {
+    const { scope, workers } = benchScope((worker) =>
+      queueMicrotask(() =>
+        worker.onerror?.({ message: 'no such file', preventDefault: () => undefined }),
+      ),
+    );
+    const raw = await microbenchCollector.collect(fakeContext(scope));
+    expect(raw.workerError).toEqual({ name: 'WorkerError', message: 'no such file' });
+    expect(workers.every(({ terminated }) => terminated)).toBe(true);
+  });
+});
+
 describe('engine.context-consistency', () => {
   it('snapshots the values other contexts are compared with', async () => {
     const raw = await contextConsistencyCollector.collect(

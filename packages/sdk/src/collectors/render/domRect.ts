@@ -57,6 +57,19 @@ export interface DomRectSvgRaw {
   };
 }
 
+/**
+ * Puts the markup into the measuring area with its styles set through the CSSOM. Parsed `style`
+ * attributes would be the same on most pages, but a page whose Content Security Policy allows no
+ * inline styles drops them, and the collector would measure something else there.
+ */
+function place(root: Element | ShadowRoot): void {
+  root.innerHTML = MARKUP.replaceAll(' style="', ' data-style="');
+  for (const element of root.querySelectorAll<HTMLElement | SVGElement>('[data-style]')) {
+    element.style.cssText = element.getAttribute('data-style') ?? '';
+    element.removeAttribute('data-style');
+  }
+}
+
 const finite = (values: readonly number[]): Tuple => values.map(finiteOrNull);
 const box = (rect: { x: number; y: number; width: number; height: number }): Tuple =>
   finite([rect.x, rect.y, rect.width, rect.height]);
@@ -90,7 +103,7 @@ export const domRectSvgCollector: ParamCollector<DomRectSvgRaw> = {
     const area = createMeasuringArea(env.global);
     if (!area) throw new Error('document is not available');
     try {
-      area.root.innerHTML = MARKUP;
+      place(area.root);
       const find = <T extends Element>(id: string) =>
         area.root.querySelector(`[data-id="${id}"]`) as T | null;
       const emojiRow = find<HTMLElement>('emoji');

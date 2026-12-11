@@ -14,10 +14,10 @@ export interface DemoConfig {
   /** Sample browser shown when no API is configured. */
   readonly samplePersona: PersonaId;
   /**
-   * DNS zone of the resolver probe (the probe server's `-dns-zone`), with the port of its HTTP
-   * listener when that is not the default; empty when the deployment runs no resolver probe. The
-   * content security policy allows the probe hosts `https://*.r.<zone>` and nothing else outside the page
-   * and the API.
+   * DNS zone of the resolver probe (the probe server's `-dns-zone`), with the port that browsers
+   * reach its HTTPS on when that is not 443; empty when the deployment runs no resolver probe. The
+   * content security policy allows the probe hosts `https://*.r.<zone>`, on that port alone, and
+   * nothing else outside the page and the API.
    */
   readonly probeZone: string;
 }
