@@ -35,7 +35,8 @@ export interface ProbeReport {
   readonly resolverProbeUrl: string | null;
   /**
    * The URLs that the CSS probes loaded, the stylesheet's first. Each tells the probe servers one
-   * thing about the browser. They are those that the browser lists (Resource Timing).
+   * thing about the browser. They are those that the browser lists (Resource Timing), which
+   * may not be all: Firefox leaves out images of another origin, and WebKit at times a font.
    */
   readonly cssProbeUrls: readonly string[];
 }
@@ -293,6 +294,13 @@ async function loadCssProbes(
     quietSince = Date.now();
   };
   const watching = [watchLoads(scope, onLoad)];
+  const ownFonts = new Set(fontsOf(document));
+  const documents = () => [document, ...frames.map((frame) => readProp(frame, 'contentDocument'))];
+  /** Fonts count apart: WebKit does not list each of them, so no list tells that they are over. */
+  const loadingFonts = () =>
+    documents()
+      .flatMap(fontsOf)
+      .some((font) => font.status === 'loading' && !ownFonts.has(font));
   try {
     const started = Date.now();
     const start = () => {
@@ -319,6 +327,7 @@ async function loadCssProbes(
     const over = () =>
       listed.size > 0 &&
       images.every((image) => listed.has(image)) &&
+      !loadingFonts() &&
       Date.now() - quietSince >= quiet;
     while (!limit.reached && !over()) await pause(CSS_POLL_MS);
   } finally {
@@ -345,6 +354,16 @@ function imagesOf(window: object, root: ParentNode | undefined, below: string): 
     const image = /^url\((["']?)(.*)\1\)$/.exec(backgroundImage)?.[2];
     return image?.startsWith(below) ? [image] : [];
   });
+}
+
+/** The fonts of a document, those of its stylesheets included. */
+function fontsOf(document: unknown): FontFace[] {
+  const fonts: FontFace[] = [];
+  const set = readProp(document, 'fonts') as FontFaceSet | undefined;
+  set?.forEach?.((font) => {
+    fonts.push(font);
+  });
+  return fonts;
 }
 
 /**

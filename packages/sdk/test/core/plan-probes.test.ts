@@ -323,6 +323,25 @@ describe('the CSS probes', () => {
     expect((await promise).cssProbeUrls).toEqual([CSS_URL, hit(1), hit(0)]);
   });
 
+  it('wait for the fonts of the stylesheet, which the browser may not list', async () => {
+    const { scope, links, end } = page();
+    const own = { status: 'loading' };
+    const font = { status: 'loading' };
+    const fonts = new Set([own]);
+    Object.assign(scope.document, { fonts });
+    const { promise, done } = run(scope, { cssProbeStylesheetUrl: CSS }, withMarkup());
+    await turn();
+    links()[0]?.fire('load');
+    fonts.add(font);
+    end(hit(0));
+    await turn(700);
+    expect(done()).toBe(false);
+    // Whatever becomes of the page's own.
+    font.status = 'error';
+    expect((await promise).cssProbeUrls).toEqual([CSS_URL, hit(0)]);
+    expect(own.status).toBe('loading');
+  });
+
   it.each([
     ['another origin', 'https://demo.example', 'anonymous'],
     ["the page's own", 'https://api.example', null],

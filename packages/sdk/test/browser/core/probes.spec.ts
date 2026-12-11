@@ -193,13 +193,16 @@ test('a slow link to an API of another origin gets all of them through', async (
     await start(page, `http://127.0.0.1:${port}/nunchi`);
     await expect.poll(() => status(page), { timeout: 20_000 }).toBe('sent');
     expect(new Set(asked.slice(0, asked.indexOf('payload')))).toEqual(new Set(['s.css', ...bits]));
-    // The page can tell its visitor, except where the browser lists no images of another origin.
+    // The page can tell its visitor, as far as the browser lists them: Firefox leaves out images of
+    // another origin, and WebKit at times the font, although it has the answer by then.
     if (browserName === 'firefox') return;
     const { cssProbeUrls } = await page.evaluate(
       () => (window as unknown as { probes: ProbeReport }).probes,
     );
     const listed = cssProbeUrls.map((url) => url.slice(url.indexOf('/1/') + 3));
-    expect(new Set(listed)).toEqual(new Set(['s.css', ...bits]));
+    const sure = browserName === 'webkit' ? bits.filter((bit) => bit !== 'h/60') : bits;
+    expect(listed).toEqual(expect.arrayContaining(['s.css', ...sure]));
+    expect(['s.css', ...bits]).toEqual(expect.arrayContaining(listed));
   } finally {
     api.close();
     api.closeAllConnections();
