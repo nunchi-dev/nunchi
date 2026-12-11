@@ -25,6 +25,7 @@ import (
 
 // running is a Server on a loopback socket.
 type running struct {
+	s    *Server
 	addr string
 	pool *x509.CertPool
 	rec  *probe.MemoryRecorder
@@ -60,7 +61,7 @@ func run(t *testing.T, cfg Config, h http.HandlerFunc) *running {
 			t.Error(err)
 		}
 	})
-	return &running{addr: pc.LocalAddr().String(), pool: pool, rec: rec, stop: stop}
+	return &running{s: s, addr: pc.LocalAddr().String(), pool: pool, rec: rec, stop: stop}
 }
 
 func (r *running) tls() *tls.Config {
@@ -447,6 +448,17 @@ func TestShutdownOfIdleConnectionsIsQuick(t *testing.T) {
 	} else {
 		resp.Body.Close()
 	}
+	// Nor does it wait for a client that does not heed the GOAWAY.
+	conn, err := quic.DialAddr(t.Context(), r.addr, r.tls(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.CloseWithError(0, "")
+	eventually(t, "both connections are served", func() bool {
+		r.s.mu.Lock()
+		defer r.s.mu.Unlock()
+		return len(r.s.open) == 2
+	})
 	start := time.Now()
 	if err := r.stop(); err != nil {
 		t.Fatal(err)

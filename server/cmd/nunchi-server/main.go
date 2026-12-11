@@ -92,6 +92,7 @@ type serveFlags struct {
 	probes                                         probeFlags
 	site                                           string
 	rates                                          *ingest.Rates // of a test; no flag
+	blobs                                          store.Blobs   // of a test; no flag
 }
 
 func serve(args []string) error {
@@ -553,9 +554,13 @@ func isLoopback(addr string) (bool, error) {
 }
 
 func openStore(f serveFlags) (*store.Store, func(), error) {
-	blobs, err := store.NewFSBlobs(filepath.Join(f.data, "blobs"))
-	if err != nil {
-		return nil, nil, err
+	blobs := f.blobs
+	if blobs == nil {
+		dir, err := store.NewFSBlobs(filepath.Join(f.data, "blobs"))
+		if err != nil {
+			return nil, nil, err
+		}
+		blobs = dir
 	}
 	// A session takes probe observations for as long as its data is kept without an opt-in.
 	opt := store.Options{VisitTTL: ingest.DefaultRetention(f.origin, f.retention, f.retentionContributed)}

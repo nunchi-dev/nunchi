@@ -429,8 +429,11 @@ func (p *probes) openHTTP3(rec store.Recorder, tlsCfg *tls.Config, handler http.
 	}
 	var err error
 	p.h3, err = quiccap.New(quiccap.Config{
-		Instance: instanceName, RequireRetry: true, Logger: p.log,
-		Admit: svc.AdmitConn, AdmitCapture: svc.AdmitCapture, OnClose: svc.ForgetConn,
+		Instance: instanceName, RequireRetry: true, MaxFlows: maxFlows, MaxPinned: maxFlows / 4, Logger: p.log,
+		Admit: svc.AdmitConn, OnClose: svc.ForgetConn,
+		AdmitCapture: func(ctx context.Context, connID, remote string, n int) bool {
+			return svc.AdmitCapture(ctx, connID, remote, flightWeight*n)
+		},
 		OnOpen: func(ctx context.Context, connID, remote string) {
 			svc.TrackConn(connID)
 			fs.RecordIPIntel(ctx, connID, remote)
@@ -438,6 +441,16 @@ func (p *probes) openHTTP3(rec store.Recorder, tlsCfg *tls.Config, handler http.
 	}, rec, tlsCfg, handler)
 	return err
 }
+
+const (
+	// maxFlows bounds the first flights that wait for quic-go to look at them, about 35 KB each at
+	// most: it queues no more than 1,024 datagrams.
+	maxFlows = 2048
+	// flightWeight is what a byte of a first flight counts among the captures of its network. It
+	// is kept with the record of its connection, in the memory of the store, while the captures of
+	// a connection over TCP are on disk.
+	flightWeight = 8
+)
 
 // modules returns what is to run.
 func (p *probes) modules() []Module {

@@ -8,9 +8,11 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"os"
 	"slices"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -363,6 +365,53 @@ func TestShutdownEndsIdleConnections(t *testing.T) {
 		t.Fatalf("after %v: %v", time.Since(start), err)
 	}
 	t.Logf("shut down in %v", time.Since(start))
+}
+
+// exhausted is a listener that has no file for its first connections.
+type exhausted struct {
+	net.Listener
+	left atomic.Int64
+}
+
+func (l *exhausted) Accept() (net.Conn, error) {
+	if l.left.Add(-1) >= 0 {
+		return nil, &net.OpError{Op: "accept", Net: "tcp", Err: os.NewSyscallError("accept4", syscall.EMFILE)}
+	}
+	return l.Listener.Accept()
+}
+
+// A process that runs out of files for a moment, as in a flood, goes on accepting after it: the
+// end of a listener ends the server.
+func TestAcceptOutlivesAFlood(t *testing.T) {
+	srv, err := front.New(front.Config{
+		TLSConfig: &tls.Config{Certificates: []tls.Certificate{selfSigned(t)}},
+		Handler:   http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, "ok") }),
+		Recorder:  store.New(store.NewMemoryBackend(nil), store.NewMemoryBlobs(), store.Options{}),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ex := &exhausted{Listener: ln}
+	ex.left.Store(3)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- srv.ServeTLS(ctx, ex) }()
+	tr := &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}, ForceAttemptHTTP2: true}
+	defer tr.CloseIdleConnections()
+	if resp, _ := get(t, &http.Client{Transport: tr, Timeout: 10 * time.Second}, "https://"+ln.Addr().String()+"/"); resp.StatusCode != http.StatusOK {
+		t.Errorf("status %d", resp.StatusCode)
+	}
+	cancel()
+	if err := <-done; err != nil {
+		t.Errorf("ServeTLS = %v", err)
+	}
+	sctx, scancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer scancel()
+	srv.Shutdown(sctx)
 }
 
 // What bounds a request over HTTP/1.1 bounds one over HTTP/2: a head over 64 KiB is refused.

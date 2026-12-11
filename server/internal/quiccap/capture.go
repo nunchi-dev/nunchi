@@ -146,8 +146,9 @@ type Config struct {
 	// (default 64); its own oldest flow makes room for a new one.
 	MaxFlowsPerPrefix int
 	// MaxPinned bounds the flows of connections that quic-go has created and the front server has
-	// not claimed yet (default 1024). Pinned flows leave the evicting table, so a flood of crafted
-	// Initials cannot push a real connection's first flight out before the connection claims it.
+	// not claimed yet (default 1024); one client network has at most four times MaxFlowsPerPrefix
+	// of them. Pinned flows leave the evicting table, so a flood of crafted Initials cannot push a
+	// real connection's first flight out before the connection claims it.
 	MaxPinned int
 	// FlowTTL is how long a flow whose handshake never completes is kept (default 30 s).
 	FlowTTL time.Duration
@@ -199,16 +200,21 @@ type Server struct {
 	ending bool                                        // Serve ends: no connection is served any more
 }
 
+// flow is the first flight of a client that has no connection yet, or whose connection is not
+// claimed yet: what came, and no more of what it means than shows when the ClientHello is whole.
+// A client that cannot answer can send a flight whose description takes many times its size, so
+// that is made when a connection claims the flow (describe).
 type flow struct {
-	mu       sync.Mutex
-	keys     *initialKeys
-	odcid    []byte
-	meta     Initial
-	hello    []byte
-	chunks   []cryptoChunk
-	cbytes   int
-	started  time.Time
-	finished bool // ClientHello complete or flow abandoned
+	mu        sync.Mutex
+	keys      *initialKeys
+	version   uint32
+	odcid     []byte
+	datagrams [][]byte // as received, at most maxFlowDatagrams
+	hello     []byte   // the ClientHello, as much of it as came
+	chunks    []cryptoChunk
+	cbytes    int
+	started   time.Time
+	complete  bool // hello is whole: what follows is not the first flight's
 }
 
 // New returns the module. tlsConf must hold the front server's certificates; handler serves the
@@ -249,7 +255,7 @@ func New(cfg Config, rec store.Recorder, tlsConf *tls.Config, handler http.Handl
 	}
 	s := &Server{cfg: cfg, rec: rec, tls: tlsConf, handler: handler, log: cfg.Logger, rate: probe.NewRate(nil),
 		flows:  probe.NewBounded[string, netip.Prefix, *flow](cfg.MaxFlows, cfg.MaxFlowsPerPrefix),
-		pinned: probe.NewBounded[string, netip.Prefix, *flow](cfg.MaxPinned, 0),
+		pinned: probe.NewBounded[string, netip.Prefix, *flow](cfg.MaxPinned, 4*cfg.MaxFlowsPerPrefix),
 		open:   map[*connection]struct{}{}}
 	if s.log == nil {
 		s.log = slog.Default()
@@ -434,10 +440,8 @@ func (s *Server) record(conn *quic.Conn) (id string, ok bool) {
 		s.cfg.OnOpen(ctx, id, key)
 	}
 	if f != nil {
-		f.mu.Lock()
-		meta, hello := f.meta.bounded(), slices.Clone(f.hello)
-		f.mu.Unlock()
-		s.storeFlight(ctx, id, key, hello, meta)
+		meta, hello := f.describe(s.cfg.Instance)
+		s.storeFlight(ctx, id, key, hello, meta.bounded())
 	}
 	return id, true
 }
@@ -487,8 +491,7 @@ func (s *Server) track(b []byte, src net.Addr) {
 	if err != nil || !startsHandshake(b, h, keys) {
 		return
 	}
-	nf := &flow{keys: keys, odcid: slices.Clone(h.dcid), started: time.Now()}
-	nf.meta = Initial{Instance: s.cfg.Instance, Version: h.version, DCID: hex.EncodeToString(h.dcid)}
+	nf := &flow{keys: keys, version: h.version, odcid: slices.Clone(h.dcid), started: time.Now()}
 	s.mu.Lock()
 	if f != nil {
 		// A new connection from the same address (or the same client after a Retry); the tracked
@@ -532,53 +535,84 @@ func (f *flow) sameConnection(b []byte, h longHeader) bool {
 	return err == nil
 }
 
-// add decrypts the packets of one datagram into the flow.
+// add keeps a datagram and collects the CRYPTO data of its Initial packets, until the ClientHello
+// is whole.
 func (f *flow) add(datagram []byte) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if f.finished || len(f.meta.Datagrams) >= maxFlowDatagrams {
+	if f.complete || len(f.datagrams) >= maxFlowDatagrams {
 		return
 	}
-	idx := len(f.meta.Datagrams)
-	f.meta.Datagrams = append(f.meta.Datagrams, base64.StdEncoding.EncodeToString(datagram))
-	f.meta.DatagramSizes = append(f.meta.DatagramSizes, len(datagram))
+	f.datagrams = append(f.datagrams, slices.Clone(datagram))
+	eachPacket(datagram, f.keys, func(_ longHeader, _ *uint64, _ int, payload []byte) {
+		_, chunks, _ := parseFrames(payload)
+		for _, ch := range chunks {
+			if f.cbytes+len(ch.data) <= maxCryptoBytes {
+				f.chunks = append(f.chunks, cryptoChunk{offset: ch.offset, data: slices.Clone(ch.data)})
+				f.cbytes += len(ch.data)
+			}
+		}
+	})
+	f.assemble()
+}
 
+// eachPacket calls do with each long-header packet of a datagram, and for an Initial packet that
+// opens with keys with its packet number, the length of that, and the payload.
+func eachPacket(datagram []byte, keys *initialKeys, do func(h longHeader, pn *uint64, pnLen int, payload []byte)) {
 	buf := slices.Clone(datagram)
 	for len(buf) > 0 {
 		h, err := parseLongHeader(buf)
 		if err != nil {
 			return // trailing padding or a short-header packet
 		}
-		p := Packet{
-			Datagram:    idx,
-			Type:        h.typ,
-			Length:      h.end,
-			DCID:        hex.EncodeToString(h.dcid),
-			SCID:        hex.EncodeToString(h.scid),
-			TokenLength: h.tokenLen,
-		}
 		if h.typ == "initial" {
-			pn, pnLen, payload, err := decryptInitial(buf[:h.end], h, f.keys)
-			if err == nil {
-				p.PacketNumber, p.PNLength = &pn, pnLen
-				frames, chunks, _ := parseFrames(payload)
-				p.Frames = frames
-				for _, ch := range chunks {
-					if f.cbytes+len(ch.data) <= maxCryptoBytes {
-						f.chunks = append(f.chunks, cryptoChunk{offset: ch.offset, data: slices.Clone(ch.data)})
-						f.cbytes += len(ch.data)
-					}
-				}
+			if pn, pnLen, payload, err := decryptInitial(buf[:h.end], h, keys); err == nil {
+				do(h, &pn, pnLen, payload)
+				buf = buf[h.end:]
+				continue
 			}
 		}
-		f.meta.Packets = append(f.meta.Packets, p)
+		do(h, nil, 0, nil)
 		buf = buf[h.end:]
 	}
-	f.assemble()
 }
 
-// assemble rebuilds the CRYPTO stream from offset 0 and, once the ClientHello is complete,
-// parses it.
+// describe returns the flight as its capture: the meta and the content.
+func (f *flow) describe(instance string) (Initial, []byte) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	m := Initial{Instance: instance, Version: f.version, DCID: hex.EncodeToString(f.odcid), Complete: f.complete}
+	for i, d := range f.datagrams {
+		m.Datagrams = append(m.Datagrams, base64.StdEncoding.EncodeToString(d))
+		m.DatagramSizes = append(m.DatagramSizes, len(d))
+		eachPacket(d, f.keys, func(h longHeader, pn *uint64, pnLen int, payload []byte) {
+			frames, _, _ := parseFrames(payload)
+			m.Packets = append(m.Packets, Packet{
+				Datagram:     i,
+				Type:         h.typ,
+				Length:       h.end,
+				PacketNumber: pn,
+				PNLength:     pnLen,
+				DCID:         hex.EncodeToString(h.dcid),
+				SCID:         hex.EncodeToString(h.scid),
+				TokenLength:  h.tokenLen,
+				Frames:       frames,
+			})
+		})
+	}
+	if f.complete {
+		if s, err := parseClientHello(f.hello); err == nil {
+			m.TLSExtensions = s.Extensions
+			m.ALPN = s.ALPN
+			m.SNI = s.SNI
+			m.TransportParametersExtension = s.ParamsExt
+			m.TransportParameters = s.Params
+		}
+	}
+	return m, slices.Clone(f.hello)
+}
+
+// assemble rebuilds the CRYPTO stream from offset 0 as far as it came.
 func (f *flow) assemble() {
 	slices.SortStableFunc(f.chunks, func(a, b cryptoChunk) int {
 		switch {
@@ -609,18 +643,7 @@ func (f *flow) assemble() {
 		stream = stream[:need]
 	}
 	f.hello = stream
-	if len(stream) < need {
-		return
-	}
-	f.meta.Complete = true
-	f.finished = true
-	if s, err := parseClientHello(stream); err == nil {
-		f.meta.TLSExtensions = s.Extensions
-		f.meta.ALPN = s.ALPN
-		f.meta.SNI = s.SNI
-		f.meta.TransportParametersExtension = s.ParamsExt
-		f.meta.TransportParameters = s.Params
-	}
+	f.complete = len(stream) >= need
 }
 
 // capturingConn is the PacketConn handed to quic-go.

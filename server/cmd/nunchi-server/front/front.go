@@ -185,8 +185,10 @@ func (s *Server) serve(ctx context.Context, ln net.Listener, useTLS bool) error 
 				return nil
 			}
 			var ne net.Error
-			if errors.As(err, &ne) && ne.Timeout() {
+			if errors.As(err, &ne) && (ne.Timeout() || ne.Temporary()) { //nolint:staticcheck // as net/http asks
+				// Among others, the process has no file left: it must outlive the flood that does that.
 				delay = min(max(2*delay, 5*time.Millisecond), time.Second)
+				s.cfg.Logger.Warn("accept", "err", err, "retry", delay)
 				time.Sleep(delay)
 				continue
 			}

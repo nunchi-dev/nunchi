@@ -314,27 +314,42 @@ func (s *Server) Run(ctx context.Context) error {
 	return s.Serve(ctx, pc, ln)
 }
 
-// Listen binds UDP and TCP on the same port, as DNS needs. With port 0 the system picks a UDP
-// port that may already be taken for TCP; then it tries another one.
+// Listen binds UDP and TCP on the same port, as DNS needs. With port 0 the system picks a port
+// for one of them, which the other may not have: then it tries again, with the other first in
+// turn, since a system can reserve whole ranges of the ports of one (Windows does).
 func Listen(addr string) (net.PacketConn, net.Listener, error) {
 	_, port, err := net.SplitHostPort(addr)
 	if err != nil {
 		return nil, nil, err
 	}
 	for attempt := 1; ; attempt++ {
-		pc, err := net.ListenPacket("udp", addr)
-		if err != nil {
+		pc, ln, err := listenBoth(addr, attempt%2 == 0)
+		if err == nil || port != "0" || attempt == 10 {
+			return pc, ln, err
+		}
+	}
+}
+
+func listenBoth(addr string, tcpFirst bool) (pc net.PacketConn, ln net.Listener, err error) {
+	if tcpFirst {
+		if ln, err = net.Listen("tcp", addr); err != nil {
 			return nil, nil, err
 		}
-		ln, err := net.Listen("tcp", pc.LocalAddr().String())
-		if err == nil {
-			return pc, ln, nil
+		addr = ln.Addr().String()
+	}
+	if pc, err = net.ListenPacket("udp", addr); err != nil {
+		if ln != nil {
+			_ = ln.Close()
 		}
-		_ = pc.Close()
-		if port != "0" || attempt == 10 {
+		return nil, nil, err
+	}
+	if ln == nil {
+		if ln, err = net.Listen("tcp", pc.LocalAddr().String()); err != nil {
+			_ = pc.Close()
 			return nil, nil, err
 		}
 	}
+	return pc, ln, nil
 }
 
 // Serve answers queries on pc and ln (either may be nil) until ctx is cancelled, then closes

@@ -20,8 +20,8 @@ type connection struct {
 	conn *quic.Conn
 	// h3 serves this connection alone, since http3 ends connections by the server: its Shutdown
 	// tells the client to send no more requests (GOAWAY), and lets those under way end.
-	h3   *http3.Server
-	idle time.Duration
+	h3             *http3.Server
+	idle, retireIn time.Duration
 
 	mu     sync.Mutex
 	active int // requests under way
@@ -40,7 +40,7 @@ func (s *Server) serveConn(conn *quic.Conn) {
 		_ = conn.CloseWithError(quic.ApplicationErrorCode(http3.ErrCodeInternalError), "")
 		return
 	}
-	c := &connection{conn: conn, idle: s.cfg.IdleTimeout}
+	c := &connection{conn: conn, idle: s.cfg.IdleTimeout, retireIn: s.cfg.RequestTimeout}
 	c.h3 = &http3.Server{
 		Handler: http.HandlerFunc(s.serveRequest),
 		ConnContext: func(ctx context.Context, _ *quic.Conn) context.Context {
@@ -96,11 +96,12 @@ func (c *connection) closeIdle() {
 }
 
 // retire ends the connection once the requests under way are answered: its client sends the
-// others on another one. A client that keeps it open loses it after shutdownGrace.
+// others on another one. A client that keeps it open loses it when it is idle, or when no request
+// can be under way any more.
 func (c *connection) retire() {
 	c.retireOnce.Do(func() {
 		go func() {
-			ctx, cancel := context.WithTimeout(context.Background(), shutdownGrace)
+			ctx, cancel := context.WithTimeout(context.Background(), c.retireIn)
 			defer cancel()
 			_ = c.h3.Shutdown(ctx)
 		}()
@@ -145,18 +146,14 @@ func (s *Server) serveRequest(w http.ResponseWriter, r *http.Request) {
 }
 
 // answer is the answer to a request. A handler ends the connection after it as over TCP, with the
-// header "Connection: close", which HTTP/3 has no place for.
+// header "Connection: close", which HTTP/3 has no place for and http3 leaves out.
 type answer struct {
 	http.ResponseWriter
 	last bool // the connection ends
 }
 
 func (a *answer) check() {
-	h := a.Header()
-	if v := h.Get("Connection"); v != "" {
-		a.last = a.last || strings.EqualFold(v, "close")
-		h.Del("Connection")
-	}
+	a.last = a.last || strings.EqualFold(a.Header().Get("Connection"), "close")
 }
 
 func (a *answer) WriteHeader(status int) {

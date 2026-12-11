@@ -52,8 +52,11 @@ func TestPlansCarryProbeParameters(t *testing.T) {
 		t.Errorf("probes %+v", first.Probes)
 	}
 
-	// Later in the window, with another nonce of the session.
+	// Later in the window, with the same nonce and with another of the session.
 	h.now = h.now.Add(4 * time.Minute)
+	if again := h.plan(sess.SID, sess.Nonce, "", exampleEnv); again.Probes == nil || again.Probes.ICEServers[1].Username != turn.Username {
+		t.Errorf("a second plan for the nonce: probes %+v, not with the TURN user %s", again.Probes, turn.Username)
+	}
 	later := h.plan(sess.SID, h.nonce(sess.SID), "", exampleEnv)
 	if later.Probes == nil || !strings.HasPrefix(later.Probes.ICEServers[1].Username, fmt.Sprint(h.now.Add(store.ProbeWindow).Unix())) {
 		t.Errorf("a later plan's probes %+v", later.Probes)

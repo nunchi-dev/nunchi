@@ -147,8 +147,8 @@ func TestHeldRequestsAreBounded(t *testing.T) {
 	a := newAttributor(time.Hour, time.Minute)
 	now := time.Unix(1000, 0)
 	for i := range maxHeldRequests + 5000 {
-		n := networkOf(i / 16 % (1 << 16))
-		a.packet(fmt.Sprintf("192.0.2.1:3478|%s:%d", n.Addr(), i%16), n, tx("Binding", ""), now)
+		n := networkOf(i / 64) // 16 sources of four requests each: fewer sources than may wait
+		a.packet(fmt.Sprintf("192.0.2.1:3478|%s:%d", n.Addr(), i/4%16), n, tx("Binding", ""), now)
 	}
 	count := 0
 	a.pending.Range(func(_ string, l []pendingTx) bool { count += len(l); return true })

@@ -32,6 +32,7 @@ import (
 	"github.com/nunchi-dev/nunchi/server/cmd/nunchi-server/front"
 	"github.com/nunchi-dev/nunchi/server/internal/contract"
 	"github.com/nunchi-dev/nunchi/server/internal/ingest"
+	"github.com/nunchi-dev/nunchi/server/internal/store"
 )
 
 const (
@@ -93,6 +94,7 @@ func startServer(t *testing.T, rates *ingest.Rates, args ...string) *testServer 
 		t.Fatal(err)
 	}
 	f.rates = rates
+	f.blobs = store.NewMemoryBlobs() // some tests measure time, and the disk is everyone's
 	s := &testServer{t: t, logs: &lockedBuffer{}, from: net.IPv4(127, 0, 0, 1)}
 	ctx, cancel := context.WithCancel(context.Background())
 	ready, done := make(chan *instance, 1), make(chan error, 1)
@@ -665,22 +667,18 @@ func TestHTTP3GoesThroughTheGates(t *testing.T) {
 			t.Errorf("connections %+v, %v", conns, err)
 		}
 	})
-	t.Run("bindings", func(t *testing.T) {
-		// Each connection is bound to the session once: the server remembers what it bound.
-		s := startServer(t, nil, allProbes()...)
+	t.Run("addresses", func(t *testing.T) {
+		list := filepath.Join(t.TempDir(), "asn.tsv")
+		if err := os.WriteFile(list, []byte("127.0.0.0\t127.255.255.255\t64496\tZZ\tEXAMPLE-LOOPBACK\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		s := startServer(t, nil, append(allProbes(), "-ip-asn", list)...)
 		b := s.browser()
-		first := b.session(b.udp)
-		for range 5 {
-			if again := b.session(b.udp); again.SID != first.SID {
-				t.Fatal("another session")
-			}
-		}
-		if conns, err := s.store.SessionConns(context.Background(), first.SID); err != nil || len(conns) != 1 {
+		sess := b.session(b.udp)
+		conns, err := s.store.SessionConns(context.Background(), sess.SID)
+		if err != nil || len(conns) != 1 || len(conns[0].Observations) != 1 || conns[0].Observations[0].Kind != "ip-intel" ||
+			!strings.Contains(string(conns[0].Observations[0].Data), "EXAMPLE-LOOPBACK") {
 			t.Errorf("connections %+v, %v", conns, err)
-		}
-		time.Sleep(50 * time.Millisecond)
-		if n := strings.Count(s.logs.String(), "level=ERROR"); n != 0 {
-			t.Errorf("%d errors", n)
 		}
 	})
 }
