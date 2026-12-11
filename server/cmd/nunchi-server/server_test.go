@@ -26,6 +26,7 @@ import (
 	"github.com/miekg/dns"
 	"github.com/pion/logging"
 	"github.com/pion/turn/v4"
+	"github.com/quic-go/quic-go"
 	"github.com/quic-go/quic-go/http3"
 
 	"github.com/nunchi-dev/nunchi/server/cmd/nunchi-server/front"
@@ -49,6 +50,14 @@ type testServer struct {
 	t    *testing.T
 	logs *lockedBuffer
 	stop func() error // once; the error that run returned
+	from net.IP       // the address of its clients
+}
+
+// as returns the server for clients of another address.
+func (s *testServer) as(from string) *testServer {
+	other := *s
+	other.from = net.ParseIP(from)
+	return &other
 }
 
 type lockedBuffer struct {
@@ -84,7 +93,7 @@ func startServer(t *testing.T, rates *ingest.Rates, args ...string) *testServer 
 		t.Fatal(err)
 	}
 	f.rates = rates
-	s := &testServer{t: t, logs: &lockedBuffer{}}
+	s := &testServer{t: t, logs: &lockedBuffer{}, from: net.IPv4(127, 0, 0, 1)}
 	ctx, cancel := context.WithCancel(context.Background())
 	ready, done := make(chan *instance, 1), make(chan error, 1)
 	go func() {
@@ -123,19 +132,42 @@ type browser struct {
 	tcp, udp *http.Client
 }
 
+// browser returns a new browser at the address of s.
 func (s *testServer) browser() *browser {
 	s.t.Helper()
 	jar, _ := cookiejar.New(nil)
 	conf := &tls.Config{InsecureSkipVerify: true}
-	h2 := &http.Transport{TLSClientConfig: conf, ForceAttemptHTTP2: true}
+	h2 := &http.Transport{TLSClientConfig: conf, ForceAttemptHTTP2: true, DialContext: s.dialer("tcp").DialContext}
 	h3 := &http3.Transport{TLSClientConfig: conf}
 	s.t.Cleanup(func() { h2.CloseIdleConnections(); h3.Close() })
+	if s.probes.h3Conn != nil {
+		pc, err := net.ListenUDP("udp", &net.UDPAddr{IP: s.from})
+		if err != nil {
+			s.t.Fatal(err)
+		}
+		tr := &quic.Transport{Conn: pc}
+		h3.Dial = func(ctx context.Context, addr string, tlsConf *tls.Config, conf *quic.Config) (*quic.Conn, error) {
+			to, err := net.ResolveUDPAddr("udp", addr)
+			if err != nil {
+				return nil, err
+			}
+			return tr.DialEarly(ctx, to, tlsConf, conf)
+		}
+		s.t.Cleanup(func() { h3.Close(); tr.Close(); pc.Close() })
+	}
 	return &browser{t: s.t, s: s, tcp: &http.Client{Transport: h2, Jar: jar, Timeout: 20 * time.Second},
 		udp: &http.Client{Transport: h3, Jar: jar, Timeout: 20 * time.Second}}
 }
 
+func (s *testServer) dialer(network string) *net.Dialer {
+	if network == "udp" {
+		return &net.Dialer{LocalAddr: &net.UDPAddr{IP: s.from}}
+	}
+	return &net.Dialer{LocalAddr: &net.TCPAddr{IP: s.from}}
+}
+
 func (b *browser) url(client *http.Client, path string) string {
-	if client == b.udp {
+	if client != nil && client == b.udp {
 		return "https://" + b.s.probes.h3Conn.LocalAddr().String() + path
 	}
 	return "https://" + b.s.listeners.tls.Addr().String() + path
@@ -234,7 +266,7 @@ func (b *browser) collect(client *http.Client, s ingest.SessionResponse) {
 func (s *testServer) resolve(network, name string) (*dns.Msg, error) {
 	m := new(dns.Msg)
 	m.SetQuestion(dns.Fqdn(name), dns.TypeA)
-	r, _, err := (&dns.Client{Net: network, Timeout: 2 * time.Second}).Exchange(m, s.probes.dnsUDP.LocalAddr().String())
+	r, _, err := (&dns.Client{Net: network, Dialer: s.dialer(network), Timeout: 2 * time.Second}).Exchange(m, s.probes.dnsUDP.LocalAddr().String())
 	return r, err
 }
 
@@ -245,7 +277,7 @@ func (s *testServer) fetch(raw, host string, h2 bool) (*http.Response, error) {
 		TLSClientConfig:   &tls.Config{InsecureSkipVerify: true},
 		ForceAttemptHTTP2: h2,
 		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-			return (&net.Dialer{}).DialContext(ctx, "tcp", s.listeners.tls.Addr().String())
+			return s.dialer("tcp").DialContext(ctx, "tcp", s.listeners.tls.Addr().String())
 		},
 	}
 	if !h2 {
@@ -271,7 +303,7 @@ func (s *testServer) fetch(raw, host string, h2 bool) (*http.Response, error) {
 func (s *testServer) gather(servers []contract.ICEServer) error {
 	for _, u := range servers[1].URLs {
 		addr := strings.TrimSuffix(strings.TrimPrefix(u, "turn:"), "?transport=udp")
-		conn, err := net.ListenPacket("udp4", "127.0.0.1:0")
+		conn, err := net.ListenUDP("udp4", &net.UDPAddr{IP: s.from})
 		if err != nil {
 			return err
 		}

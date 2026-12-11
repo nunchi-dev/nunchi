@@ -386,7 +386,7 @@ func (p *probes) register(mux *http.ServeMux, svc *ingest.Service) http.Handler 
 		p.fetch = svc.CountedProbe(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			// A page loads one URL of its probe host. A connection that was made for it is good
 			// for nothing else, and would count among those of its network until it is idle.
-			if r.ProtoMajor < 3 && r.TLS != nil && p.dns.IsProbeHost(r.TLS.ServerName) {
+			if r.TLS != nil && p.dns.IsProbeHost(r.TLS.ServerName) {
 				w.Header().Set("Connection", "close")
 			}
 			routes.ServeHTTP(w, r)

@@ -3,6 +3,7 @@ package quiccap
 import (
 	"context"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
@@ -17,31 +18,56 @@ import (
 // counts the streams that are open, and a client can leave one open whose request it never sends.
 type connection struct {
 	conn *quic.Conn
+	// h3 serves this connection alone, since http3 ends connections by the server: its Shutdown
+	// tells the client to send no more requests (GOAWAY), and lets those under way end.
+	h3   *http3.Server
 	idle time.Duration
 
 	mu     sync.Mutex
 	active int // requests under way
 	timer  *time.Timer
+
+	retireOnce sync.Once
 }
 
 type connectionKey struct{}
 
-// watch starts to watch a connection.
-func (s *Server) watch(conn *quic.Conn) *connection {
+// serveConn records a connection, whose handshake is complete, and serves it until it ends.
+func (s *Server) serveConn(conn *quic.Conn) {
+	defer conn.CloseWithError(quic.ApplicationErrorCode(http3.ErrCodeNoError), "")
+	id, ok := s.record(conn)
+	if !ok {
+		_ = conn.CloseWithError(quic.ApplicationErrorCode(http3.ErrCodeInternalError), "")
+		return
+	}
 	c := &connection{conn: conn, idle: s.cfg.IdleTimeout}
+	c.h3 = &http3.Server{
+		Handler: http.HandlerFunc(s.serveRequest),
+		ConnContext: func(ctx context.Context, _ *quic.Conn) context.Context {
+			return context.WithValue(store.WithConnID(ctx, id), connectionKey{}, c)
+		},
+		MaxHeaderBytes: maxHeaderBytes, ReadHeaderTimeout: readHeaderTimeout,
+	}
 	c.mu.Lock()
 	c.timer = time.AfterFunc(c.idle, c.closeIdle)
 	c.mu.Unlock()
 	s.mu.Lock()
 	s.open[c] = struct{}{}
+	ending := s.ending
 	s.mu.Unlock()
-	context.AfterFunc(conn.Context(), func() {
+	defer func() {
 		c.timer.Stop()
 		s.mu.Lock()
 		delete(s.open, c)
 		s.mu.Unlock()
-	})
-	return c
+		if s.cfg.OnClose != nil {
+			s.cfg.OnClose(id)
+		}
+	}()
+	if ending {
+		return
+	}
+	_ = c.h3.ServeQUICConn(conn)
 }
 
 // begin and end are called around each request.
@@ -69,9 +95,22 @@ func (c *connection) closeIdle() {
 	}
 }
 
-// closeIdle closes the connections that have no request under way.
-func (s *Server) closeIdle() {
+// retire ends the connection once the requests under way are answered: its client sends the
+// others on another one. A client that keeps it open loses it after shutdownGrace.
+func (c *connection) retire() {
+	c.retireOnce.Do(func() {
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), shutdownGrace)
+			defer cancel()
+			_ = c.h3.Shutdown(ctx)
+		}()
+	})
+}
+
+// endConnections closes the connections that have no request under way, and retires the others.
+func (s *Server) endConnections() {
 	s.mu.Lock()
+	s.ending = true
 	open := make([]*connection, 0, len(s.open))
 	for c := range s.open {
 		open = append(open, c)
@@ -79,6 +118,7 @@ func (s *Server) closeIdle() {
 	s.mu.Unlock()
 	for _, c := range open {
 		c.closeIdle()
+		c.retire()
 	}
 }
 
@@ -86,7 +126,7 @@ func (s *Server) closeIdle() {
 // http3 does not.
 func (s *Server) serveRequest(w http.ResponseWriter, r *http.Request) {
 	c, ok := r.Context().Value(connectionKey{}).(*connection)
-	if _, known := store.ConnIDFrom(r.Context()); !ok || !known {
+	if !ok { // never: every connection that is served has one
 		http.Error(w, "the connection is not recorded", http.StatusServiceUnavailable)
 		return
 	}
@@ -96,5 +136,38 @@ func (s *Server) serveRequest(w http.ResponseWriter, r *http.Request) {
 	rc := http.NewResponseController(w)
 	_ = rc.SetReadDeadline(deadline)
 	_ = rc.SetWriteDeadline(deadline)
-	s.handler.ServeHTTP(w, r)
+	a := &answer{ResponseWriter: w}
+	s.handler.ServeHTTP(a, r)
+	a.check() // a handler that wrote nothing
+	if a.last {
+		c.retire()
+	}
 }
+
+// answer is the answer to a request. A handler ends the connection after it as over TCP, with the
+// header "Connection: close", which HTTP/3 has no place for.
+type answer struct {
+	http.ResponseWriter
+	last bool // the connection ends
+}
+
+func (a *answer) check() {
+	h := a.Header()
+	if v := h.Get("Connection"); v != "" {
+		a.last = a.last || strings.EqualFold(v, "close")
+		h.Del("Connection")
+	}
+}
+
+func (a *answer) WriteHeader(status int) {
+	a.check()
+	a.ResponseWriter.WriteHeader(status)
+}
+
+func (a *answer) Write(p []byte) (int, error) {
+	a.check()
+	return a.ResponseWriter.Write(p)
+}
+
+// Unwrap is for http.ResponseController.
+func (a *answer) Unwrap() http.ResponseWriter { return a.ResponseWriter }

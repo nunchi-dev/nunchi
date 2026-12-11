@@ -99,7 +99,7 @@ func (s *Service) demo(next func(http.ResponseWriter, *http.Request, string)) ht
 				return
 			}
 		}
-		s.counted(w, r, s.adminErr, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		s.counted(w, mayEndConn(w, r), s.adminErr, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			sid, _, err := s.sessionFromCookie(r)
 			if err != nil {
 				s.adminErr(w, r, err)
@@ -594,6 +594,9 @@ func (s *Service) setContribution(ctx context.Context, sid string, contributes b
 // the visitor cookie. It then clears both cookies. Deleting twice gives the same answer.
 func (s *Service) handleDeleteReport(w http.ResponseWriter, r *http.Request, sid string) {
 	ctx := context.WithoutCancel(r.Context()) // the deletion completes although the page is left
+	// The captures of the connection go with the session that it is bound to, so nothing could
+	// show the next visit's network on it.
+	endConn(ctx)
 	_, vid, hasVisitor := requestVisitor(r)
 	defer s.choices.optOut(sid, vid)() // a deletion overrides every opt-in of the visitor, too
 	ctx, turn, err := s.turn(ctx, true)

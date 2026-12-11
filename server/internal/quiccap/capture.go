@@ -196,6 +196,7 @@ type Server struct {
 	flows  *probe.Bounded[string, netip.Prefix, *flow] // by client address, until quic-go creates a connection
 	pinned *probe.Bounded[string, netip.Prefix, *flow] // flows of created connections, until claimed
 	open   map[*connection]struct{}                    // connections that are served
+	ending bool                                        // Serve ends: no connection is served any more
 }
 
 type flow struct {
@@ -295,43 +296,43 @@ func (s *Server) Serve(ctx context.Context, pc net.PacketConn) error {
 		_ = pc.Close()
 		return fmt.Errorf("quiccap: listen: %w", err)
 	}
-	h3 := &http3.Server{
-		Handler: http.HandlerFunc(s.serveRequest), ConnContext: s.connContext,
-		MaxHeaderBytes: maxHeaderBytes, ReadHeaderTimeout: readHeaderTimeout,
-	}
-	errs := make(chan error, 1)
-	go func() { errs <- h3.ServeListener(ln) }()
+	ended := make(chan error, 1)
+	var serving sync.WaitGroup
+	go func() {
+		for {
+			conn, err := ln.Accept(ctx)
+			if err != nil {
+				ended <- err
+				return
+			}
+			serving.Go(func() { s.serveConn(conn) })
+		}
+	}()
 	tick := time.NewTicker(s.cfg.FlowTTL / 3)
 	defer tick.Stop()
-	shutdown := func() error {
-		s.closeIdle()
-		sctx, cancel := context.WithTimeout(context.Background(), shutdownGrace)
-		defer cancel()
-		if err := h3.Shutdown(sctx); err != nil {
-			s.log.Debug("quiccap: shutdown", "err", err) // it closed what was left
-		}
-		err := errors.Join(ln.Close(), tr.Close(), pc.Close())
-		if errors.Is(err, net.ErrClosed) {
-			err = nil
-		}
-		return err
-	}
-	for {
+	for accepting := true; accepting; {
 		select {
-		case <-ctx.Done():
-			err := shutdown()
-			<-errs
-			return err
-		case err := <-errs:
-			_ = shutdown()
-			if errors.Is(err, http.ErrServerClosed) {
-				err = nil
-			}
-			return err
+		case err = <-ended:
+			accepting = false
 		case <-tick.C:
 			s.expire(time.Now())
 		}
 	}
+	s.endConnections()
+	served := make(chan struct{})
+	go func() { serving.Wait(); close(served) }()
+	select {
+	case <-served:
+	case <-time.After(shutdownGrace):
+	}
+	closed := errors.Join(ln.Close(), tr.Close(), pc.Close())
+	switch {
+	case ctx.Err() == nil:
+		return fmt.Errorf("quiccap: %w", err)
+	case errors.Is(closed, net.ErrClosed):
+		return nil
+	}
+	return closed
 }
 
 var (
@@ -359,7 +360,7 @@ func (s *Server) admit(ctx context.Context, info *quic.ClientInfo) (context.Cont
 }
 
 // pinFlow moves the first flight of a connection that quic-go has just created out of the
-// evicting table, so that no flood can push it out before connContext claims it. The pin ends
+// evicting table, so that no flood can push it out before record claims it. The pin ends
 // when the connection's context does (its handshake failed or it closed).
 func (s *Server) pinFlow(ctx context.Context, info *quic.ClientInfo) (context.Context, error) {
 	key := info.RemoteAddr.String()
@@ -411,8 +412,9 @@ func (s *Server) expire(now time.Time) {
 	})
 }
 
-// connContext registers an accepted connection and its first flight with the store.
-func (s *Server) connContext(ctx context.Context, conn *quic.Conn) context.Context {
+// record registers an accepted connection and its first flight with the store. It reports whether
+// the connection is served: without its record, nothing that came on it would be evidence.
+func (s *Server) record(conn *quic.Conn) (id string, ok bool) {
 	key := conn.RemoteAddr().String()
 	s.mu.Lock()
 	f, ok := s.pinned.Delete(key)
@@ -421,27 +423,23 @@ func (s *Server) connContext(ctx context.Context, conn *quic.Conn) context.Conte
 	}
 	s.mu.Unlock()
 
-	id := store.NewID("c")
-	rctx := context.WithoutCancel(ctx)
+	id = store.NewID("c")
+	ctx := context.WithoutCancel(conn.Context())
 	c := store.Conn{ID: id, Transport: "quic", Listener: "quic", Local: conn.LocalAddr().String(), Remote: key, AcceptedAt: time.Now().UTC()}
-	if err := s.rec.OpenConn(rctx, c); err != nil {
+	if err := s.rec.OpenConn(ctx, c); err != nil {
 		s.log.Error("quiccap: open connection", "err", err)
-		_ = conn.CloseWithError(quic.ApplicationErrorCode(http3.ErrCodeInternalError), "")
-		return ctx // without a connection id: its requests are refused
+		return "", false
 	}
 	if s.cfg.OnOpen != nil {
-		s.cfg.OnOpen(rctx, id, key)
-	}
-	if s.cfg.OnClose != nil {
-		context.AfterFunc(conn.Context(), func() { s.cfg.OnClose(id) })
+		s.cfg.OnOpen(ctx, id, key)
 	}
 	if f != nil {
 		f.mu.Lock()
 		meta, hello := f.meta.bounded(), slices.Clone(f.hello)
 		f.mu.Unlock()
-		s.storeFlight(rctx, id, key, hello, meta)
+		s.storeFlight(ctx, id, key, hello, meta)
 	}
-	return context.WithValue(store.WithConnID(ctx, id), connectionKey{}, s.watch(conn))
+	return id, true
 }
 
 func (s *Server) storeFlight(ctx context.Context, id, remote string, hello []byte, meta Initial) {

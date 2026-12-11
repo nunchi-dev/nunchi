@@ -355,7 +355,7 @@ func (s *Service) cors(next http.Handler) http.Handler {
 			}
 		}
 		w.Header().Set("Cache-Control", "no-store")
-		next.ServeHTTP(w, r)
+		next.ServeHTTP(w, mayEndConn(w, r))
 	})
 }
 
@@ -569,6 +569,13 @@ func (s *Service) bindConn(ctx context.Context, sid string) bool {
 		return false
 	}
 	if err := s.st.BindConn(ctx, connID, sid); err != nil {
+		if errors.Is(err, store.ErrConnGone) {
+			// Its captures went with a visit that was deleted, or with the time that they wait for
+			// one, and nothing brings them back: the client has to connect again.
+			endConn(ctx)
+			s.log.Debug("bind connection", "conn", connID, "err", err)
+			return false
+		}
 		s.log.Warn("bind connection", "conn", connID, "err", err)
 		return false
 	}
@@ -584,12 +591,36 @@ func (s *Service) bindConn(ctx context.Context, sid string) bool {
 }
 
 // bindLive is bindConn for a request that does not hold the session lock: it takes the lock and
-// binds only to a session that still exists, so a deletion that came first is not undone.
+// binds only to a session that still exists, so a deletion that came first is not undone. What
+// the connection shows is sealed by the reseal sweep.
 func (s *Service) bindLive(ctx context.Context, sid string) {
 	unlock := s.lockSession(sid)
 	defer unlock()
-	if exists, err := s.sessionExists(ctx, sid); err == nil && exists {
-		s.bindConn(ctx, sid)
+	if exists, err := s.sessionExists(ctx, sid); err != nil || !exists || !s.bindConn(ctx, sid) {
+		return
+	}
+	if err := s.st.ScheduleReseal(ctx, sid, s.now()); err != nil {
+		s.log.Warn("seal a connection", "sid", sid, "err", err)
+	}
+}
+
+type endConnKey struct{}
+
+// mayEndConn returns a request for a handler that answers on w, which may end the connection
+// with endConn.
+func mayEndConn(w http.ResponseWriter, r *http.Request) *http.Request {
+	return r.WithContext(context.WithValue(r.Context(), endConnKey{}, w.Header()))
+}
+
+// endConn has the connection of a request end with the answer, which is still to be written, so
+// that the client's next request makes a connection of its own: one whose captures can be bound
+// to a session. It is for the goroutine of the handler.
+//
+// The header ends a connection over HTTP/1.1 and, as a GOAWAY, one over HTTP/2 (net/http) and
+// HTTP/3 (quiccap).
+func endConn(ctx context.Context) {
+	if h, ok := ctx.Value(endConnKey{}).(http.Header); ok {
+		h.Set("Connection", "close")
 	}
 }
 

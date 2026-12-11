@@ -338,6 +338,68 @@ func (p *packets) ReadFrom(b []byte) (int, net.Addr, error) {
 	return copy(b, d.b), net.UDPAddrFromAddrPort(d.from), nil
 }
 
+// A handler ends the connection of its request with the header that does so over HTTP/1.1 and
+// HTTP/2. The answer has no such header, the requests under way are answered, and the client's
+// next one makes a connection of its own.
+func TestAnswerThatEndsItsConnection(t *testing.T) {
+	entered, leave := make(chan struct{}), make(chan struct{})
+	r := run(t, Config{}, func(w http.ResponseWriter, req *http.Request) {
+		id, _ := store.ConnIDFrom(req.Context())
+		switch req.URL.Path {
+		case "/slow":
+			close(entered)
+			<-leave
+		case "/last":
+			w.Header().Set("Connection", "close")
+		case "/last-empty":
+			w.Header().Set("Connection", "close")
+			return
+		}
+		io.WriteString(w, id)
+	})
+	c := r.client(t)
+	get := func(path string) string {
+		t.Helper()
+		resp, err := c.Get("https://" + r.addr + path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		if v := resp.Header.Get("Connection"); v != "" {
+			t.Errorf("%s: Connection: %s", path, v)
+		}
+		b, err := io.ReadAll(resp.Body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	first := get("/")
+	slow := make(chan string, 1)
+	go func() {
+		resp, err := c.Get("https://" + r.addr + "/slow")
+		if err != nil {
+			slow <- err.Error()
+			return
+		}
+		defer resp.Body.Close()
+		b, _ := io.ReadAll(resp.Body)
+		slow <- string(b)
+	}()
+	<-entered
+	if id := get("/last"); id != first {
+		t.Fatalf("/last came on %s, the first request on %s", id, first)
+	}
+	eventually(t, "a request comes on another connection", func() bool { return get("/") != first })
+	close(leave)
+	if id := <-slow; id != first {
+		t.Errorf("the request under way: %q", id)
+	}
+	second := get("/")
+	get("/last-empty")
+	eventually(t, "a request comes on a third connection", func() bool { return get("/") != second })
+}
+
 // A shutdown lets the requests under way end, and does not wait for connections without one.
 func TestShutdown(t *testing.T) {
 	entered := make(chan struct{})
