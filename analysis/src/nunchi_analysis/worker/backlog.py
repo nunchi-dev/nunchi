@@ -122,7 +122,8 @@ class Backlog:
         self._running: dict[str, str] = {}  # sid: the inputs that are being analysed
         self._resting: OrderedDict[str, _Rest] = OrderedDict()
         self._slow: OrderedDict[str, None] = OrderedDict()
-        self._strikes: OrderedDict[str, int] = OrderedDict()
+        self._strikes: OrderedDict[str, float] = OrderedDict()
+        self._cramped: OrderedDict[str, int] = OrderedDict()
         self._forgotten = ("", 0.0)  # when the last of those left alone was sealed, and until when
         self._closed = False
 
@@ -202,6 +203,7 @@ class Backlog:
             self._running.pop(item.sid, None)
             self._resting.pop(item.sid, None)
             self._strikes.pop(item.sid, None)
+            self._cramped.pop(item.sid, None)
             line = self._line_of(item.sid)
             waits = line.get(item.sid)
             if waits is not None and waits.inputs == inputs:  # listed meanwhile
@@ -217,10 +219,10 @@ class Backlog:
                 self._put(item, _NEW)
             self._changed.notify_all()
 
-    def interrupted(self, item: Pending, *, strike: bool) -> bool:
+    def interrupted(self, item: Pending, *, strike: float) -> bool:
         """The server went away: the session is to be tried again. Returns ``True``, and leaves
-        it to ``park``, when that was its ``_STRIKES``-th ``strike``: the server was there
-        before."""
+        it to ``park``, when it has ``_STRIKES`` strikes: one when the server was there before,
+        less when it may be the server's doing."""
         with self._changed:
             strikes = self._strikes.pop(item.sid, 0) + strike
             if strikes >= _STRIKES:
@@ -229,6 +231,19 @@ class Backlog:
                 self._strikes[item.sid] = strikes
                 _trim(self._strikes)
             self.later(item, 1.0)
+            return False
+
+    def no_room(self, item: Pending, delay: float) -> bool:
+        """There is no room for the session's bundle: it is to be tried again, after ``delay``
+        seconds. Returns ``True``, and leaves it to ``park``, from the third time in a row on: it
+        may be the bundle that does not fit."""
+        with self._changed:
+            times = self._cramped.pop(item.sid, 0) + 1
+            self._cramped[item.sid] = times
+            _trim(self._cramped)
+            if times >= _STRIKES:
+                return True
+            self.later(item, delay)
             return False
 
     def slow(self, item: Pending) -> None:
@@ -261,6 +276,7 @@ class Backlog:
     def wait_for_payload(self, item: Pending, seconds: float) -> None:
         """The session's bundle is early: leaves it alone for ``seconds``."""
         with self._changed:
+            self._cramped.pop(item.sid, None)
             until = time.monotonic() + seconds
             self._rest(item, _Rest(item.inputs, item.sealed_at, until, early=True))
 

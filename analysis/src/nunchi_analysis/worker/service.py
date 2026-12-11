@@ -24,7 +24,7 @@ import sqlite3
 import threading
 import time
 import traceback
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
@@ -35,6 +35,7 @@ from nunchi_analysis.worker.backlog import PARK_LONG, PARK_SHORT, Backlog, Lane
 from nunchi_analysis.worker.client import (
     MAX_UPLOAD,
     AdminClient,
+    ExportFailed,
     Interrupted,
     Pending,
     Refused,
@@ -44,7 +45,7 @@ from nunchi_analysis.worker.client import (
     Unwritable,
 )
 from nunchi_analysis.worker.dataset import Dataset
-from nunchi_analysis.worker.population import WINDOW_DAYS, Population, Row
+from nunchi_analysis.worker.population import WINDOW_DAYS, Population
 from nunchi_analysis.worker.result import FINGERPRINTS, UNIQUENESS_PART, Record
 from nunchi_analysis.worker.sandbox import DISK, Early, Failed, Sandbox, Stopped
 from nunchi_analysis.worker.stats import report_statistics
@@ -71,6 +72,8 @@ _SHARE: Final = 8
 _DISK_WAIT: Final = 10.0
 """Seconds to wait when the work directory takes no more."""
 _STATS_PAUSE: Final = 60.0
+_LATE_PAUSE: Final = 600.0
+"""Seconds between two computations of the statistics for sessions that were measured late."""
 _EXPIRY: Final = 60.0
 _SUMMARY: Final = 300.0
 _STOP_TIME: Final = 8.0
@@ -124,10 +127,11 @@ class _NoRoom(Exception):
 
 class _Gate:
     """Leaves the server alone after it could not answer: for as long as it asked, or for a time
-    that doubles."""
+    that doubles. ``what`` is what the log calls the part of it that could not."""
 
-    def __init__(self, stop: threading.Event) -> None:
+    def __init__(self, stop: threading.Event, what: str = "the capture server") -> None:
         self._stop = stop
+        self._what = what
         self._lock = threading.Lock()
         self._until = 0.0
         self._failures = 0
@@ -148,7 +152,7 @@ class _Gate:
             self._until = max(self._until, now + max(delay, 0.25))
             first = self._failures == 1
         if first and not self._stop.is_set():
-            log.warning("the capture server is not available (%s); trying again", error)
+            log.warning("%s is not available (%s); trying again", self._what, error)
 
     def worked(self) -> None:
         with self._lock:
@@ -156,7 +160,7 @@ class _Gate:
                 return
             before, self._failures = self._failures, 0
         if before:
-            log.info("the capture server is available again")
+            log.info("%s is available again", self._what)
 
     def wait(self) -> bool:
         """Waits until the server may be asked again; ``False`` when the worker stops."""
@@ -182,6 +186,7 @@ class Worker:
         self._settings = settings
         self._stop = threading.Event()
         self._gate = _Gate(self._stop)
+        self._exports = _Gate(self._stop, "the export of bundles")
         self._backlog = Backlog()
         self._dataset = Dataset(settings.state_dir, origin=settings.origin, label=settings.label)
         try:
@@ -301,6 +306,13 @@ class Worker:
             log.error("cannot work in the directory %s (%s)", self._work.path.parent, error)
         self._stop.wait(_DISK_WAIT / 2)
 
+    def _failed_with(self, error: Unavailable) -> None:
+        """Leaves the server, or its exports, alone for a while."""
+        if isinstance(error, ExportFailed):
+            self._exports.failed(error)
+        elif not isinstance(error, Interrupted):  # that is one bundle's trouble
+            self._gate.failed(error)
+
     # ── The pending list ────────────────────────────────────────────────────────────────────────
 
     def _poll(self, client: AdminClient) -> None:
@@ -374,7 +386,7 @@ class Worker:
         try:
             if lane is Lane.FAST:
                 sandbox.start()
-            while self._gate.wait():
+            while self._gate.wait() and self._exports.wait():
                 # A visitor's session first, but for one of _SHARE; a contributed one when nobody
                 # waits; and with neither, whatever comes.
                 item = self._backlog.take(lane, 0.0) if served < _SHARE else None
@@ -393,7 +405,7 @@ class Worker:
 
     def _analyse(self, item: Pending, lane: Lane, client: AdminClient, sandbox: Sandbox) -> None:
         """Analyses a session of the pending list, and settles what becomes of it."""
-        was_up, started = self._gate.up, time.monotonic()
+        was_up, started = self._gate.up and self._exports.up, time.monotonic()
         early = self._backlog.has_waited(item)
         try:
             inputs = self._examine(item.sid, lane, client, sandbox, early=early)
@@ -404,10 +416,11 @@ class Worker:
             self._backlog.wait_for_payload(item, self._settings.patience)
             return
         except Unavailable as error:
-            if not isinstance(error, Interrupted):
-                self._gate.failed(error)
-            # A bundle that takes the server down with it must not do so for ever.
-            if self._backlog.interrupted(item, strike=was_up):
+            self._failed_with(error)
+            # A bundle that takes the server down with it must not do so for ever. One whose
+            # export fails like every other has its time, but not for ever either.
+            strike = 1.0 if was_up else 0.25 * isinstance(error, ExportFailed)
+            if self._backlog.interrupted(item, strike=strike):
                 self._given_up(item, "the server fails with it", PARK_SHORT)
             return
         except Refused as error:
@@ -425,7 +438,8 @@ class Worker:
                 self._given_up(item, f"refused, {error}", PARK_LONG if lasting else PARK_SHORT)
             return
         except _NoRoom as error:
-            self._backlog.later(item, _DISK_WAIT)
+            if self._backlog.no_room(item, _DISK_WAIT):
+                self._given_up(item, "no room for its bundle", PARK_SHORT)
             self._has_no_room(error)
             return
         except TooLarge:
@@ -470,9 +484,9 @@ class Worker:
         except Stopped:
             return
         except Unavailable as error:
-            if not isinstance(error, Interrupted):
-                self._gate.failed(error)
-            self._dataset.postpone(sid, _REFUSED_WAIT, strike=was_up)
+            self._failed_with(error)
+            strike = was_up or isinstance(error, ExportFailed)
+            self._dataset.postpone(sid, _REFUSED_WAIT, strike=strike)
         except Refused as error:
             if error.status == 404:
                 self._dataset.forget(sid)
@@ -483,7 +497,8 @@ class Worker:
             else:
                 self._dataset.unmeasured(sid, lasting=error.status in _LASTING)
         except _NoRoom as error:
-            self._dataset.postpone(sid, _DISK_WAIT)
+            if self._dataset.no_room(sid, _DISK_WAIT):
+                log.warning("cannot measure %s: no room for its bundle", sid)
             self._has_no_room(error)
         except TooLarge:
             if lane is Lane.FAST:
@@ -494,7 +509,7 @@ class Worker:
             if lane is Lane.FAST and error.transient:
                 self._dataset.unmeasured(sid, lane=Lane.SLOW)
             else:
-                self._dataset.unmeasured(sid, lasting=not error.transient)
+                self._dataset.unmeasured(sid, own_fault=True, lasting=not error.transient)
         except sqlite3.Error:
             raise
         except Exception as error:
@@ -525,6 +540,7 @@ class Worker:
                 archive = folder / "bundle.tar"
                 with archive.open("xb") as file:
                     export = client.export(sid, file, limit=limit)
+                self._exports.worked()
                 what: dict[str, Any] = {
                     "session_id": sid,
                     "manifest": export.manifest,
@@ -581,46 +597,58 @@ class Worker:
     # ── The statistics ──────────────────────────────────────────────────────────────────────────
 
     def _stats(self, client: AdminClient) -> None:
-        """Uploads the statistics of the last complete window when there is a new one, and again
-        when a session that they count leaves."""
-        expired = next_at = float("-inf")
+        """Uploads the statistics of the last complete window when there is a new one, again when
+        a session that they count leaves, and, less often, when one is measured that they lack."""
+        expired = next_at = late_at = float("-inf")
         of: tuple[date, int] | None = None  # the window's last day, and the index it is of
         wanted: set[str] = set()  # the documents that the server does not have yet
         counted: set[str] = set()  # the sessions in those that it may have
+        late = False  # whether they lack a session that was measured since
         while not self._stop.wait(1.0):
             now = time.monotonic()
             if now - expired >= _EXPIRY:
                 expired = now
                 self._dataset.expire()
+            to = datetime.now(UTC).date() - timedelta(days=1)
+            late |= any(_within(day, to) for day in self._dataset.arrived())
             if not counted.isdisjoint(self._dataset.departed()):
                 wanted = set(FINGERPRINTS)
             if not self._dataset.usable:
                 continue
-            to = datetime.now(UTC).date() - timedelta(days=1)
-            if of != (to, self._dataset.generation):
+            if of != (to, self._dataset.generation) or (late and now >= late_at):
                 of, wanted = (to, self._dataset.generation), set(FINGERPRINTS)
             if not wanted or now < next_at:
                 continue
             if not self._gate.wait():
                 return
+            started = time.monotonic()
             rows = self._dataset.rows()
-            window = {row.observation.session_id for row in rows if _within(row, to)}
+            window = {
+                row.observation.session_id
+                for row in rows
+                if _within(row.observation.observed_at.astimezone(UTC).date(), to)
+            }
             counted |= window  # it is too late for the one that leaves from here
+            documents = report_statistics(Population(rows, to), self._dataset.about)
+            # Computing them must not be all that the worker does. How long the server takes to
+            # store them does not matter.
+            took = time.monotonic() - started
+            next_at = started + max(_STATS_PAUSE, 20 * took)
             whole = wanted == set(FINGERPRINTS)
-            wanted = self._upload_statistics(client, rows, to, wanted)
+            if whole:
+                late, late_at = False, started + _LATE_PAUSE
+            named = dict(zip(FINGERPRINTS, documents, strict=True))
+            wanted = self._upload_statistics(client, named, to, wanted)
             if whole and not wanted:
                 counted = window
-            took = time.monotonic() - now
-            next_at = now + max(_STATS_PAUSE, 20 * took)
 
     def _upload_statistics(
-        self, client: AdminClient, rows: Sequence[Row], to: date, wanted: set[str]
+        self, client: AdminClient, documents: Mapping[str, bytes], to: date, wanted: set[str]
     ) -> set[str]:
         """Uploads the ``wanted`` ones of the statistics of the window that ends with ``to``.
         Returns those that are to be tried again."""
-        documents = report_statistics(Population(rows, to), self._dataset.about)
         left, sent = set(wanted), []
-        for fingerprint, document in zip(FINGERPRINTS, documents, strict=True):
+        for fingerprint, document in documents.items():
             if fingerprint not in wanted:
                 continue
             try:
@@ -640,7 +668,6 @@ class Worker:
         return left
 
 
-def _within(row: Row, to: date) -> bool:
-    """Whether a session was observed in the window that ends with ``to``."""
-    day = row.observation.observed_at.astimezone(UTC).date()
+def _within(day: date, to: date) -> bool:
+    """Whether a day is in the window that ends with ``to``."""
     return to - timedelta(days=WINDOW_DAYS) < day <= to

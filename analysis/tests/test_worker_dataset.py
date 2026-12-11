@@ -60,6 +60,12 @@ def _no_waiting_for_the_disk(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(sqlite3, "connect", hasty)
 
 
+@pytest.fixture(autouse=True)
+def _no_old_count(monkeypatch: pytest.MonkeyPatch) -> None:
+    """How long a count may be kept depends on how long it took, and on the clock."""
+    monkeypatch.setattr(dataset_module, "_STALE_MAX", 0.0)
+
+
 @pytest.fixture
 def dataset() -> Iterator[Dataset]:
     one = Dataset()
@@ -329,11 +335,10 @@ ENDS = {
     "measured": lambda d: d.measured("s_1", ["m1"], "i1", recent()),
     "measured as it was": lambda d: d.measured("s_1", ["m0"], "i1", recent()),
     "of another origin": lambda d: d.measured("s_1", ["m1"], "i1", recent(origin="lab")),
-    "not measured": lambda d: d.unmeasured("s_1"),
+    "its own fault": lambda d: d.unmeasured("s_1", own_fault=True),
     "never to be": lambda d: d.unmeasured("s_1", lasting=True),
     "deleted": lambda d: d.apply([item("s_1", "deleted", None, False)], "c"),
     "not there": lambda d: d.forget("s_1"),
-    "too much for the server": lambda d: [d.postpone("s_1", 1, strike=True) for _ in range(3)],
 }
 
 
@@ -353,6 +358,7 @@ def test_the_index_is_of_use_once_every_session_was_measured(
     assert "contributed sessions to measure first: 1" in caplog.text
     assert dataset.uniqueness("s_visitor", recent()) is None
     dataset.unmeasured("s_1", lane=Lane.SLOW)  # it is still to come
+    dataset.unmeasured("s_1")  # the server's fault, it may be
     dataset.postpone("s_1", 30)
     dataset.postpone("s_1", 30, strike=True)
     dataset.apply([item("s_1", manifest="m1")], "c")
@@ -362,13 +368,80 @@ def test_the_index_is_of_use_once_every_session_was_measured(
     ENDS[end](dataset)
     assert dataset.usable and "the dataset index is whole" in caplog.text
     assert dataset.uniqueness("s_visitor", recent()) is not None
-    dataset.ready.clear()  # the server is away
-    assert not dataset.usable
     dataset.apply([item("s_even_later")], "c")
     dataset.caught_up()
     assert dataset.usable
     dataset.reset()
     assert not dataset.usable
+
+
+@pytest.mark.parametrize("what", ["it cannot be measured", "the server fails", "no room"])
+def test_the_index_waits_half_an_hour_for_a_session_that_may_be_measured_yet(
+    dataset: Dataset, clock: list[float], what: str
+) -> None:
+    """A server that is in trouble for a while is no reason to count without what it has
+    (c81-dataset-r2-1)."""
+    dataset.reset()
+    dataset.apply([item("s_1")], "c")
+    dataset.caught_up()
+    began, tries = clock[0], 0
+    while not dataset.usable:
+        assert clock[0] - began < 3 * 3600
+        clock[0] += 10
+        if dataset.take_due(Lane.FAST):
+            tries += 1
+            if what == "it cannot be measured":
+                dataset.unmeasured("s_1")
+            elif what == "the server fails":
+                dataset.postpone("s_1", 30, strike=True)
+            else:
+                dataset.no_room("s_1", 10)
+    assert tries >= 3 and 1800 <= clock[0] - began < 3600
+    dataset.ready.clear()
+    dataset.caught_up()
+    assert dataset.usable and dataset.waiting() == 1  # it is tried again all the same
+
+
+@pytest.mark.parametrize(("tries", "seconds"), [(3, 600), (2, 4000)])
+def test_neither_tries_nor_time_alone_make_the_index_go_without_a_session(
+    dataset: Dataset, clock: list[float], tries: int, seconds: float
+) -> None:
+    dataset.reset()
+    dataset.apply([item("s_1")], "c")
+    dataset.caught_up()
+    for _ in range(tries):
+        dataset.unmeasured("s_1")
+        clock[0] += seconds / (tries - 1)
+    assert not dataset.usable
+
+
+def test_the_index_waits_for_what_came_while_the_feed_could_not_be_read(
+    dataset: Dataset, clock: list[float]
+) -> None:
+    """(c81-dataset-r2-2)"""
+    filled(dataset, 12)
+    assert dataset.usable
+    dataset.ready.clear()
+    assert not dataset.usable
+    dataset.apply([item("s_1"), item("s_2"), item("s_3")], "c")
+    dataset.unmeasured("s_2", own_fault=True)
+    dataset.unmeasured("s_2")  # and whatever comes after
+    dataset.unmeasured("s_3")
+    dataset.caught_up()
+    assert dataset.ready.is_set() and not dataset.usable
+    assert dataset.uniqueness("s_visitor", recent()) is None
+    dataset.measured("s_1", ["m1"], "i1", recent())
+    assert not dataset.usable
+    dataset.measured("s_3", ["m1"], "i1", recent())
+    assert dataset.usable
+
+
+def test_the_days_of_what_was_measured_are_told(dataset: Dataset) -> None:
+    contributed(dataset, "s_1", recent(days=2))
+    contributed(dataset, "s_2", recent(days=0))
+    contributed(dataset, "s_3", recent(days=1, origin="lab"))
+    assert dataset.arrived() == {TODAY - timedelta(days=2), TODAY}
+    assert not dataset.arrived()
 
 
 @pytest.mark.parametrize("evidence", ["new", "the same"])
@@ -409,6 +482,14 @@ def test_slow_sessions_do_not_hold_up_the_index_for_hours(
         dataset.measured(sid, ["m1"], "i1", recent())
         measured += 1
     assert measured == 20 and dataset.waiting() == 30
+    dataset.ready.clear()  # and not after an outage either
+    dataset.caught_up()
+    while not dataset.usable:
+        sid = dataset.take_due(Lane.SLOW)
+        assert sid is not None
+        dataset.measured(sid, ["m1"], "i1", recent())
+        measured += 1
+    assert measured == 40 and dataset.waiting() == 10
 
 
 # ── Forgetting for real ─────────────────────────────────────────────────────────────────────────
@@ -534,10 +615,7 @@ def filled(dataset: Dataset, count: int, **fields: Any) -> None:
         contributed(dataset, f"s_{fields.get('os', 'windows')}_{number}", recent("a", **fields))
 
 
-def test_uniqueness_is_null_below_ten_other_browsers(
-    dataset: Dataset, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(dataset_module, "_STALE_MAX", 0.0)
+def test_uniqueness_is_null_below_ten_other_browsers(dataset: Dataset) -> None:
     filled(dataset, MIN_COUNT - 1)
     filled(dataset, MIN_COUNT - 1, os="android")  # too few to be named to anyone
     filled(dataset, 30, os="macos")
@@ -563,10 +641,7 @@ def test_uniqueness_is_null_below_ten_other_browsers(
 
 
 @pytest.mark.parametrize("own", ["session", "stored id", "older stored id"])
-def test_the_visitor_is_not_compared_with_itself(
-    dataset: Dataset, own: str, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(dataset_module, "_STALE_MAX", 0.0)
+def test_the_visitor_is_not_compared_with_itself(dataset: Dataset, own: str) -> None:
     filled(dataset, MIN_COUNT - 1)
     ids = {"session": (), "stored id": (VISITOR,), "older stored id": ("v_old", VISITOR)}[own]
     visitor = recent(stored_ids=ids)
@@ -738,7 +813,9 @@ def test_the_statistics_keep_to_ten_browsers() -> None:
     other = next(rule.id for rule in population.RULES if rule.id != "ua-vs-platform")
 
     def one(value: str, **fields: Any) -> Record:
-        return recent(signals={first: sha256(value.encode())[:32], second: None}, **fields)
+        digest = sha256(value.encode())[:32]
+        values = {first: digest, second: digest if value == "rare" else None}
+        return recent(signals=values, **fields)
 
     records = [one("common", rules={"ua-vs-platform": "hit"}) for _ in range(12)]
     records += [one("rare", rules={other: "pass"}) for _ in range(9)]
@@ -751,7 +828,7 @@ def test_the_statistics_keep_to_ten_browsers() -> None:
     assert row["topValues"] == [{"label": sha256(b"common")[:12], "count": 12}]
     assert (row["otherCount"], row["sampleSize"], row["distinctValues"]) == (9, 21, 2)
     assert row["successRate"] == 21 / 25
-    assert second not in {s["signal"] for s in document["signals"]}  # it never gave a value
+    assert second not in {s["signal"] for s in document["signals"]}  # nine gave a value
     assert "linux" not in json.dumps(document)
     (rule,) = document["rules"]  # evaluated on twelve; the others were skipped or fewer
     assert rule["byOs"] == [{"os": "windows", "hits": 12, "evaluated": 12, "sampleSize": 25}]

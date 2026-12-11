@@ -14,7 +14,7 @@ the feed's start, so nothing stays that the server does not know any more.
 The index says nothing of anybody before it is ``usable``. The worker has then read the feed to
 its end, so what was withdrawn while it was down counts for nothing; and every contributed
 session that the feed had named by then was measured, or given up on, so that no figure is of a
-part of the dataset.
+part of the dataset. The same holds when the feed can be read again after it could not.
 
 With a state directory the index is an SQLite file, so that a restart does not analyse every
 contributed bundle again. Without one it lives in memory.
@@ -61,7 +61,12 @@ pending list, too, and its analysis gives the same record."""
 _RETRY: Final = 600.0
 _ATTEMPTS: Final = 4
 _STRIKES: Final = 3
-"""How often a session may take the server down with it before that counts as an attempt."""
+"""How often the server may fail with a session, or the work directory, before that counts as an
+attempt to measure it."""
+_TRIES: Final = 3
+_TRIED_FOR: Final = 1800.0
+"""How often, and for how many seconds, a session is tried in vain before the index waits for it
+no more, when that may be anybody's fault."""
 _SLOW_AWAITED: Final = 20
 """Contributed sessions that the fast lane gives up, and that the index waits for all the same: the
 slow lane may need a minute for each, and anyone may contribute any number of them."""
@@ -94,11 +99,15 @@ class _Session:
 
 @dataclass(slots=True)
 class _Due:
-    """A contributed session that is to be measured."""
+    """A contributed session that is to be measured. ``failed`` is when that went wrong first,
+    and ``given_up`` whether the index waits for it no more."""
 
     at: float
     attempts: int = 0
     strikes: int = 0
+    cramped: int = 0
+    failed: float | None = None
+    given_up: bool = False
     lane: Lane = field(default=Lane.FAST)
 
 
@@ -129,7 +138,7 @@ class Dataset:
         self._queues: dict[Lane, list[tuple[float, str]]] = {lane: [] for lane in Lane}
         # Heaps of when who is due. An entry that is not as ``_due`` has it is out of date.
         self._awaited: set[str] | None = None
-        # The sessions that must be measured before the index is whole: not known at first.
+        # The sessions that must be measured for the index to be whole: not known at first.
         self._slow = 0  # how many of them the fast lane gave up
         self._cursor = ""
         self._key = b""
@@ -137,6 +146,7 @@ class Dataset:
         self._version = 0  # of what is measured
         self._cost = 0.0  # seconds to build a population
         self._departed: set[str] = set()
+        self._arrived: set[date] = set()
         self._written = float("-inf")  # when the cursor was
         self._full = False
         self._db = self._open(directory)
@@ -231,6 +241,7 @@ class Dataset:
             queue.clear()
         self._awaited, self._slow = None, 0
         self._departed.clear()
+        self._arrived.clear()
         self.generation += 1
         self._forgot()
 
@@ -269,13 +280,18 @@ class Dataset:
             self._written = time.monotonic()
 
     def caught_up(self) -> None:
-        """The feed was read to its end. The first time, this says which contributed sessions the
-        index waits for: those that come later are no part of what it lacks."""
+        """The feed was read to its end. After a start, and when it could not be read for a
+        while (``ready`` was cleared), this says which contributed sessions the index waits for:
+        those that come later are no part of what it lacks."""
         with self._lock:
-            if self._awaited is None:
-                self._awaited = {sid for sid, due in self._due.items() if not due.attempts}
-                if self._awaited:
-                    log.info("contributed sessions to measure first: %d", len(self._awaited))
+            if self.ready.is_set():
+                return
+            awaited = [sid for sid, due in self._due.items() if not due.given_up]
+            slow = [sid for sid in awaited if self._due[sid].lane is Lane.SLOW]
+            self._awaited = set(awaited) - set(slow[_SLOW_AWAITED:])
+            self._slow = min(len(slow), _SLOW_AWAITED)
+            if self._awaited:
+                log.info("contributed sessions to measure first: %d", len(self._awaited))
             self.ready.set()
 
     @property
@@ -358,6 +374,12 @@ class Dataset:
             gone, self._departed = self._departed, set()
             return gone
 
+    def arrived(self) -> set[date]:
+        """The days of the sessions that were measured since this was last asked."""
+        with self._lock:
+            days, self._arrived = self._arrived, set()
+            return days
+
     # ── Measuring ───────────────────────────────────────────────────────────────────────────────
 
     def _expect(self, sid: str, due: _Due) -> None:
@@ -387,9 +409,17 @@ class Dataset:
         with self._lock:
             return len(self._due)
 
-    def unmeasured(self, sid: str, *, lane: Lane | None = None, lasting: bool = False) -> None:
-        """The session could not be measured: in another ``lane`` at once, or later, or, when
-        that is ``lasting``, not before it is sealed again."""
+    def unmeasured(
+        self,
+        sid: str,
+        *,
+        lane: Lane | None = None,
+        own_fault: bool = False,
+        lasting: bool = False,
+    ) -> None:
+        """The session could not be measured. It is to be, in another ``lane`` at once, or later,
+        or, when that is ``lasting``, not before it is sealed again. The index waits for it no
+        more when it is its ``own_fault``, or after ``_TRIES`` in ``_TRIED_FOR`` seconds."""
         now = time.monotonic()
         with self._lock:
             due = self._due.get(sid)
@@ -402,12 +432,26 @@ class Dataset:
                     if self._slow > _SLOW_AWAITED:
                         self._await_no_more(sid)
                 return
-            self._await_no_more(sid)
             attempts = due.attempts + 1
-            if lasting or attempts >= _ATTEMPTS:
+            failed = now if due.failed is None else due.failed
+            tried = attempts >= _TRIES and now - failed >= _TRIED_FOR
+            over = lasting or attempts >= _ATTEMPTS
+            given_up = due.given_up or own_fault or tried or over
+            if given_up:
+                self._await_no_more(sid)
+            if over:
                 del self._due[sid]
                 return
-            self._expect(sid, replace(due, attempts=attempts, at=now + _RETRY * 2**attempts))
+            self._expect(
+                sid,
+                replace(
+                    due,
+                    attempts=attempts,
+                    failed=failed,
+                    given_up=given_up,
+                    at=now + _RETRY * 2 ** (attempts - 1),
+                ),
+            )
 
     def postpone(self, sid: str, delay: float, *, strike: bool = False) -> None:
         """Nothing is known of the session: it is to be measured later. The ``_STRIKES``-th
@@ -421,6 +465,20 @@ class Dataset:
                 self.unmeasured(sid)
             else:
                 self._expect(sid, replace(due, strikes=strikes, at=time.monotonic() + delay))
+
+    def no_room(self, sid: str, delay: float) -> bool:
+        """There is no room for the session's bundle: it is to be measured later. From the third
+        time in a row on that counts as an attempt: whether it does."""
+        with self._lock:
+            due = self._due.get(sid)
+            if due is None:
+                return False
+            times = due.cramped + 1
+            self._expect(sid, replace(due, cramped=times, at=time.monotonic() + delay))
+            if times < _STRIKES:
+                return False
+            self.unmeasured(sid)
+            return True
 
     def unchanged(self, sid: str, inputs: str) -> bool:
         """Whether the evidence with the digest ``inputs`` is what was measured of the session."""
@@ -480,6 +538,8 @@ class Dataset:
             self._take(
                 sid, session, manifests if newest else [], record.origin, record.retain_until
             )
+            if session.row is not None:
+                self._arrived.add(observed.date())
 
     def _newest(self, session: _Session, manifests: Sequence[str], since: float | None) -> bool:
         """Whether a bundle that was exported ``since`` then, and has one of these manifests, is

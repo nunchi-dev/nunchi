@@ -8,6 +8,7 @@ import itertools
 import json
 import logging
 import os
+import re
 import tarfile
 import threading
 import time
@@ -24,6 +25,7 @@ from worker_support import (
     bundle,
     eventually,
     manifest_of,
+    problem,
     schema_problems,
     session_files,
     tar_of,
@@ -755,9 +757,7 @@ def test_nothing_is_said_of_a_part_of_the_dataset(
     assert [[c["sampleSize"] for c in d["cohorts"]] for d in api.stats] == [[12]] * 3
 
 
-@pytest.mark.parametrize(
-    ("status", "tar"), [(500, b""), (413, b""), (404, b""), (200, b"no tar at all")]
-)
+@pytest.mark.parametrize(("status", "tar"), [(413, b""), (404, b""), (200, b"no tar at all")])
 def test_a_session_that_cannot_be_measured_holds_up_nobody(
     api: FakeAdmin, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, status: int, tar: bytes
 ) -> None:
@@ -771,6 +771,185 @@ def test_a_session_that_cannot_be_measured_holds_up_nobody(
         eventually(lambda: len(api.stats) == 3)
     assert [[c["sampleSize"] for c in d["cohorts"]] for d in api.stats] == [[11]] * 3
     assert len(api.asked(export("s_in00000000"))) <= 2
+
+
+def test_a_session_that_takes_too_long_to_measure_holds_up_nobody(
+    api: FakeAdmin, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(dataset_module, "_GRACE", 0.0)
+    analyse, lanes = Sandbox.analyse, []
+
+    def analyse_one(box: Sandbox, *arguments: Any, **options: Any) -> Any:
+        if options["session_id"] == "s_in00000000":
+            lanes.append(options["timeout"])
+            raise Failed("timeout", transient=True)
+        return analyse(box, *arguments, **options)
+
+    monkeypatch.setattr(Sandbox, "analyse", analyse_one)
+    for number in range(12):
+        api.seal(bundle(f"s_in{number:08}", **at(2)), contributes=True, pending=False)
+    with working(api.url, tmp_path, fast_timeout=5.5, timeout=55.0) as worker:
+        eventually(lambda: len(api.stats) == 3)
+        assert worker._dataset.waiting() == 1  # it is tried again all the same
+    assert [[c["sampleSize"] for c in d["cohorts"]] for d in api.stats] == [[11]] * 3
+    assert lanes == [5.5, 55.0]
+
+
+@pytest.mark.parametrize("status", [500, 503])
+def test_no_figure_is_of_what_a_failing_server_gives(
+    api: FakeAdmin,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    status: int,
+) -> None:
+    """A server that fails for a while while the index is built (c81-dataset-r2-1)."""
+    caplog.set_level(logging.INFO)
+    monkeypatch.setattr(dataset_module, "_GRACE", 0.0)
+    monkeypatch.setattr(service, "_BACKOFF_MAX", 0.3)
+    monkeypatch.setattr(service, "_REFUSED_WAIT", 0.2)
+    for number in range(12):
+        sid = f"s_in{number:08}"
+        api.seal(bundle(sid, **at(2)), contributes=True, pending=False)
+        if number >= 4:
+            api.answer(export(sid), status, b'{"code":"internal"}')
+    with working(api.url, tmp_path, jobs=2) as worker:
+        eventually(lambda: len(api.stats) == 3)
+        assert worker._dataset.usable
+    assert [[c["sampleSize"] for c in d["cohorts"]] for d in api.stats] == [[12]] * 3
+    what = "the export of bundles" if status == 500 else "the capture server"
+    assert f"{what} is not available ({status} internal)" in caplog.text
+    assert f"{what} is available again" in caplog.text
+
+
+def test_a_server_that_fails_at_exports_for_a_while_gets_its_time(
+    api: FakeAdmin,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """It is not the bundles' fault. Nor is it to be asked all the time."""
+    monkeypatch.setattr(service, "_BACKOFF_MAX", 1.0)
+    fails, answer = [True], api._answer
+
+    def failing(method: str, path: str, *rest: Any) -> Any:
+        if fails and method == "GET" and "/bundles/" in path:
+            return problem(500, "internal")
+        return answer(method, path, *rest)
+
+    monkeypatch.setattr(api, "_answer", failing)
+    items = [bundle(f"s_{number:08}") for number in range(3)]
+    for item in items:
+        api.seal(item)
+
+    def exports() -> list[float]:
+        with api.lock:
+            return sorted(t for item in items for t in api.times.get(export(item.sid), []))
+
+    with working(api.url, tmp_path, jobs=1):
+        eventually(lambda: len(exports()) >= 7)  # all of them of one session, it may be
+        fails.clear()
+        eventually(lambda: len(api.uploads) == 3)
+    assert caplog.text.count("the export of bundles is not available") == 1
+    assert "cannot analyse" not in caplog.text
+    gaps = [b - a for a, b in itertools.pairwise(exports()[:7])]
+    assert gaps[0] > 0.45 and min(gaps[1:]) > 0.95
+
+
+@pytest.mark.parametrize("others", [True, False])
+def test_a_bundle_that_the_server_fails_at_is_left_alone(
+    api: FakeAdmin,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    others: bool,
+) -> None:
+    """It may be damaged there. When there is nothing else to export, that takes a while to find
+    out."""
+    monkeypatch.setattr(service, "_BACKOFF_MAX", 0.3)
+    poison = bundle("s_poison0000")
+    for _ in range(100):
+        api.answer(export(poison.sid), 500)
+    enough = threading.Event()
+
+    def pour() -> None:
+        number = 0
+        while not enough.wait(0.2):
+            number += 1
+            api.seal(bundle(f"s_other{number:05}"))
+
+    api.seal(poison)
+    pouring = threading.Thread(target=pour)
+    with working(api.url, tmp_path, again=0.2, jobs=2):
+        try:
+            if others:
+                pouring.start()
+            eventually(lambda: "s_poison0000 (the server fails with it)" in caplog.text)
+        finally:
+            enough.set()
+            if others:
+                pouring.join()
+        listed = len(api.asked(PENDING))
+        eventually(lambda: len(api.asked(PENDING)) > listed + 8)
+    assert 3 <= len(api.asked(export(poison.sid))) <= 9
+
+
+def test_what_was_contributed_while_the_feed_was_away_is_waited_for(
+    api: FakeAdmin, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """(c81-dataset-r2-2)"""
+    monkeypatch.setattr(dataset_module, "_GRACE", 0.0)
+    monkeypatch.setattr(service, "_BACKOFF_MAX", 0.3)
+    for number in range(12):
+        api.seal(bundle(f"s_in{number:08}", **at(2)), contributes=True, pending=False)
+    hold = api.holds[export("s_late000000")] = threading.Event()
+    with working(api.url, tmp_path, jobs=2) as worker:
+        eventually(lambda: worker._dataset.usable and len(worker._dataset.rows()) == 12)
+        for _ in range(3):
+            api.answer(FEED, 503)
+        eventually(lambda: not worker._dataset.ready.is_set())
+        api.seal(bundle("s_late000000", **at(1)), contributes=True, pending=False)
+        eventually(lambda: worker._dataset.ready.is_set())
+        assert not worker._dataset.usable
+        api.seal(bundle("s_visitor00", **at(0)))
+        eventually(lambda: api.uploaded("s_visitor00"))
+        hold.set()
+        eventually(lambda: worker._dataset.usable)
+        api.seal(bundle("s_visitor01", **at(0)))
+        eventually(lambda: api.uploaded("s_visitor01"))
+    assert api.uploaded("s_visitor00")[0].document("index/uniqueness.json") is None
+    assert api.uploaded("s_visitor01")[0].document("index/uniqueness.json")["sampleSize"] == 13
+
+
+@pytest.mark.parametrize("pause", [0.0, 1e6])
+def test_a_session_that_is_measured_late_comes_into_the_statistics(
+    api: FakeAdmin, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, pause: float
+) -> None:
+    """One from just before midnight, for one, or one that could not be measured at first
+    (c81-dataset-r2-1, -r2-2)."""
+    assert service._LATE_PAUSE == 600
+    monkeypatch.setattr(service, "_LATE_PAUSE", pause)
+    monkeypatch.setattr(service, "_STATS_PAUSE", 0.0)
+    monkeypatch.setattr(dataset_module, "_GRACE", 0.0)
+    for number in range(12):
+        api.seal(bundle(f"s_in{number:08}", **at(2)), contributes=True, pending=False)
+    with working(api.url, tmp_path) as worker:
+        eventually(lambda: len(api.stats) == 3)
+        assert newest(api, 12)
+        time.sleep(2.5)
+        assert len(api.stats) <= 6  # once again at most, for what came in the same second
+        uploaded = len(api.stats)
+        api.seal(bundle("s_today00000", **at(0)), contributes=True, pending=False)
+        eventually(lambda: len(worker._dataset.rows()) == 13)
+        time.sleep(2.5)
+        assert len(api.stats) == uploaded  # it is in none of them
+        api.seal(bundle("s_late000000", **at(1)), contributes=True, pending=False)
+        eventually(lambda: len(worker._dataset.rows()) == 14)
+        if pause:  # not again so soon
+            time.sleep(2.5)
+            assert len(api.stats) == uploaded == 3
+        else:
+            eventually(lambda: newest(api, 13))
 
 
 def test_contributions_are_measured_one_after_the_other(
@@ -874,6 +1053,23 @@ def newest(api: FakeAdmin, size: int) -> dict[str, int] | None:
     with api.lock:
         found = {d["fingerprint"]["id"]: d["cohorts"][0]["sampleSize"] for d in api.stats}
     return found if set(found.values()) == {size} else None
+
+
+def test_statistics_that_took_long_to_store_come_again_soon(
+    api: FakeAdmin, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The pause is for what their computation costs this worker (c81-dataset-r2-3)."""
+    monkeypatch.setattr(service, "_STATS_PAUSE", 0.0)
+    for number in range(12):
+        api.seal(bundle(f"s_in{number:08}", **at(2)), contributes=True)
+    hold = api.holds[STATS] = threading.Event()
+    with working(api.url, tmp_path):
+        eventually(lambda: api.asked(STATS))
+        time.sleep(4.0)  # twenty times that is more than this test waits for
+        hold.set()
+        eventually(lambda: newest(api, 12))
+        api.contribute("s_in00000000", False)
+        eventually(lambda: newest(api, 11))
 
 
 def test_a_session_that_goes_on_after_midnight_leaves_the_statistics_too(
@@ -1008,14 +1204,65 @@ def test_a_directory_of_a_worker_that_was_killed_is_removed(tmp_path: Path) -> N
     (dead / "job-1" / "bundle").mkdir(parents=True)
     (dead / "job-1" / "bundle.tar").write_bytes(b"personal data")
     (tmp_path / "run-0123456789abcdef.lock").write_bytes(b"")
-    other = tmp_path / "not-a-worker"
-    other.mkdir()
     newer = WorkDir(tmp_path)
-    assert not dead.exists() and other.exists()
+    assert not dead.exists()
     assert alive.path.exists() and newer.path.exists() and alive.path != newer.path
     newer.close()
     alive.close()
-    assert sorted(path.name for path in tmp_path.iterdir()) == ["lock", "not-a-worker"]
+    assert [path.name for path in tmp_path.iterdir()] == ["lock"]
+
+
+def long_ago(directory: Path) -> None:
+    """Nothing in the directory was changed in the last hour."""
+    then = time.time() - 3700
+    for path in (*directory.rglob("*"), directory):
+        os.utime(path, (then, then))
+
+
+@pytest.mark.parametrize("lock", [True, False])
+@pytest.mark.parametrize(
+    "name",
+    [
+        "run-2026-12-01",
+        "run-logs",
+        "run-tests.sh",
+        "run-0123456789abcde",
+        "run-0123456789abcdef0",
+        "run-0123456789ABCDEG",
+        "run-0123456789abcdef.old",
+        "not-a-worker",
+    ],
+)
+def test_what_is_no_workers_stays(tmp_path: Path, name: str, lock: bool) -> None:
+    """The directory may be in use for other things (c81-run-r2-1)."""
+    theirs = tmp_path / name
+    (theirs / "sub").mkdir(parents=True)
+    (theirs / "sub" / "results.csv").write_text("1,2,3")
+    long_ago(theirs)
+    if lock:
+        (tmp_path / f"{name}.lock").write_bytes(b"")
+    WorkDir(tmp_path).close()
+    assert (theirs / "sub" / "results.csv").exists()
+    assert (tmp_path / f"{name}.lock").exists() is lock
+
+
+def test_a_directory_whose_lock_is_gone_may_be_in_use(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Somebody may have tidied up the lock of a worker that lives. What it does not touch for an
+    hour is nobody's."""
+    caplog.set_level(logging.INFO)
+    used = tmp_path / "run-0123456789abcdef"
+    (used / "job-1").mkdir(parents=True)
+    (used / "job-1" / "bundle.tar").write_bytes(b"personal data")
+    long_ago(used)
+    os.utime(used / "job-1" / "bundle.tar")  # this alone was changed just now
+    WorkDir(tmp_path).close()
+    assert (used / "job-1" / "bundle.tar").exists() and not caplog.text
+    long_ago(used)
+    WorkDir(tmp_path).close()
+    assert not used.exists()
+    assert caplog.text.count("removed ") == 1 and used.name in caplog.text
 
 
 @pytest.mark.parametrize("how", ["closed", "killed", "without a lock"])
@@ -1040,12 +1287,16 @@ def test_a_directory_that_cannot_be_removed_is_left_to_the_next_worker(
         (left / "bundle.tar").write_bytes(b"personal data")
         if how == "killed":
             (tmp_path / f"{left.name}.lock").write_bytes(b"")
+        long_ago(left)
     WorkDir(tmp_path).close()  # it has no more success
     assert left.exists()
     assert workdir_module._lock_of(left).exists() is (how != "without a lock")
     monkeypatch.setattr(workdir_module.shutil, "rmtree", rmtree)
+    caplog.clear()
+    caplog.set_level(logging.INFO)
     WorkDir(tmp_path).close()
     assert [path.name for path in tmp_path.iterdir()] == ["lock"]
+    assert f"removed {left}" in caplog.text
 
 
 @pytest.mark.skipif(os.name != "nt", reason="elsewhere, an open file can be removed")
@@ -1090,15 +1341,17 @@ def test_a_full_disk_is_no_outage_of_the_server(
     """Nobody blames the server, or the bundle (analysis-worker-hostile-3, -contract-4)."""
     monkeypatch.setattr(service, "_DISK_WAIT", 0.2)
     monkeypatch.setattr(dataset_module, "_GRACE", 0.0)
-    full, opened, analyse = [True], Path.open, Sandbox.analyse
+    full, opened, analyse = [True, True], Path.open, Sandbox.analyse
 
     def open_one(path: Path, *arguments: Any, **options: Any) -> Any:
         if full and where != "child" and path.name == "bundle.tar":
+            full.pop()
             return FullDisk(where == "close")
         return opened(path, *arguments, **options)
 
     def analyse_one(box: Sandbox, *arguments: Any, **options: Any) -> Any:
         if full and where == "child":
+            full.pop()
             raise Failed("disk", transient=True)
         return analyse(box, *arguments, **options)
 
@@ -1108,16 +1361,74 @@ def test_a_full_disk_is_no_outage_of_the_server(
     with working(api.url, tmp_path) as worker:
         eventually(lambda: worker._dataset.ready.is_set())
         api.seal(item, contributes=what == "contribution", pending=what == "visit")
-        eventually(lambda: len(api.asked(export(item.sid))) > 4)
+        eventually(lambda: not full)
         assert worker._gate.up and not worker._backlog._strikes and not worker._backlog._resting
-        full.clear()
         if what == "visit":
             eventually(lambda: api.uploaded(item.sid))
+            assert not worker._backlog._cramped
         else:
             eventually(lambda: worker._dataset.rows())
+    assert len(api.asked(export(item.sid))) == 3
     said = [r.message for r in caplog.records if r.levelname in ("WARNING", "ERROR")]
     assert len(said) == 1 and str(tmp_path / "work") in said[0]
     assert "job-1" not in caplog.text and "not available" not in caplog.text
+
+
+@pytest.mark.parametrize("what", ["visit", "contribution"])
+def test_a_bundle_that_does_not_fit_is_left_alone(
+    api: FakeAdmin,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    what: str,
+) -> None:
+    """Whoever sends it must not fill the disk for ever (c81-run-r2-2)."""
+    monkeypatch.setattr(service, "_DISK_WAIT", 0.2)
+    monkeypatch.setattr(dataset_module, "_GRACE", 0.0)
+    analyse, item = Sandbox.analyse, bundle("s_huge000000")
+
+    def analyse_one(box: Sandbox, *arguments: Any, **options: Any) -> Any:
+        if options["session_id"] == item.sid:
+            raise Failed("disk", transient=True)
+        return analyse(box, *arguments, **options)
+
+    monkeypatch.setattr(Sandbox, "analyse", analyse_one)
+    with working(api.url, tmp_path, again=0.2) as worker:
+        eventually(lambda: worker._dataset.ready.is_set())
+        api.seal(item, contributes=what == "contribution", pending=what == "visit")
+        word = "analyse" if what == "visit" else "measure"
+        eventually(lambda: re.search(f"cannot {word} {item.sid}.*no room", caplog.text))
+        listed = len(api.asked(PENDING))
+        eventually(lambda: len(api.asked(PENDING)) > listed + 8)
+        api.seal(bundle("s_other0000"))
+        eventually(lambda: api.uploaded("s_other0000"))
+    assert len(api.asked(export(item.sid))) == 3
+
+
+def test_a_bundle_that_never_fits_is_left_alone_longer_and_longer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    now = [1000.0]
+    monkeypatch.setattr(backlog_module.time, "monotonic", lambda: now[0])
+    backlog, delays = Backlog(), []
+
+    def take(item: Pending) -> None:
+        assert backlog.offer(item) or len(backlog)
+        assert backlog.take(Lane.FAST, 0) or backlog.take(Lane.SLOW, 0)
+
+    for _ in range(2):
+        take(waits("s_1"))
+        assert not backlog.no_room(waits("s_1"), 10)
+        now[0] += 11
+    for number in range(3):
+        take(waits("s_1", f"i{number}"))
+        assert backlog.no_room(waits("s_1", f"i{number}"), 10)
+        delays.append(backlog.park(waits("s_1", f"i{number}"), PARK_SHORT))
+    assert delays == [600, 1200, 2400]
+    take(waits("s_1", "i9"))
+    backlog.done(waits("s_1", "i9"))  # in a row
+    take(waits("s_1", "i10"))
+    assert not backlog.no_room(waits("s_1", "i10"), 10)
 
 
 # ── What waits ──────────────────────────────────────────────────────────────────────────────────

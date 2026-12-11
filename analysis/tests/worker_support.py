@@ -26,11 +26,13 @@ from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
+from unittest import mock
 from urllib.parse import parse_qs, urlsplit
 
 from synthetic import chrome_windows_session, server_records
 
 from nunchi_analysis.canonical import canonical_bytes
+from nunchi_analysis.worker import dataset as dataset_module
 from nunchi_analysis.worker.bundletar import manifest_root
 from nunchi_analysis.worker.client import Server
 from nunchi_analysis.worker.result import RECORDED_SIGNALS, Record
@@ -496,7 +498,8 @@ def multipart(content_type: str, body: bytes) -> dict[str, bytes]:
 
 @contextlib.contextmanager
 def working(url: str, scratch: Path, **settings: Any) -> Iterator[Worker]:
-    """A worker at work on the admin API at ``url``."""
+    """A worker at work on the admin API at ``url``, which counts the dataset anew for every
+    visitor: how long it may keep a count depends on how long that took, and on the clock."""
     token = settings.pop("token", None)
     defaults = {"jobs": 1, "wait": 1.0, "again": 1.0, "work_dir": scratch / "work"}
     settings = {**defaults, "poll_pause": 0.02, "feed_pause": 0.02, **settings}
@@ -504,7 +507,8 @@ def working(url: str, scratch: Path, **settings: Any) -> Iterator[Worker]:
     thread = threading.Thread(target=worker.run)
     thread.start()
     try:
-        yield worker
+        with mock.patch.object(dataset_module, "_STALE_MAX", 0.0):
+            yield worker
     finally:
         worker.stop()
         thread.join(30)

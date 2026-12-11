@@ -82,21 +82,22 @@ with the same `--state-dir` does not start.
   alone is not looked at again before its time, even so.
 - **One upload** holds all the parts, so that a report has every layer of an analysis or none.
 
-| What happens                                           | What the worker does                                                                                                  |
-| ------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------- |
-| `404`                                                  | Lets the session go, in the index too.                                                                                |
-| `409` on an upload                                     | Exports the bundle again, up to three times at once. The analysis is done again only if the inputs changed.           |
-| A bundle that is malformed, or too large               | Leaves the bundle alone for six hours, or until new evidence changes its inputs.                                      |
-| `400`, `413`, `422` on an upload                       | The same.                                                                                                             |
-| A timeout, too much memory                             | Tries the slow lane; after that, leaves the bundle alone for 10 minutes, then 20, 40 and so on.                       |
-| `500`                                                  | Leaves the bundle alone for 10 minutes, then 20, 40 and so on.                                                        |
-| `429`, `502`, `503`, `504`, no connection              | Leaves the server alone for its `Retry-After`, or for a time that doubles up to ten seconds.                          |
-| The server goes away three times with the same bundle  | Leaves the bundle alone for 10 minutes: it may be what the server falls over.                                         |
-| `401`, `403`, `421`, any other refusal of a list       | Says so in the log and tries again every 30 seconds.                                                                  |
-| `400`, `413`, `422` on one of the statistics           | Does without it, until there are new ones. The others are sent.                                                       |
-| Any other refusal of one of the statistics             | Says so in the log and tries again a minute later. The others are sent.                                               |
-| The work directory takes no more (a full disk)         | Says so in the log and tries again every few seconds. It is neither the server's fault nor the bundle's.              |
-| `410` on the feed (or a cursor that is refused)        | Forgets the whole index and builds it anew from the feed's start.                                                     |
+| What happens                                          | What the worker does                                                                                               |
+| ----------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| `404`                                                 | Lets the session go, in the index too.                                                                             |
+| `409` on an upload                                    | Exports the bundle again, up to three times at once. The analysis is done again only if the inputs changed.        |
+| A bundle that is malformed, or too large              | Leaves the bundle alone for six hours, or until new evidence changes its inputs.                                   |
+| `400`, `413`, `422` on an upload                      | The same.                                                                                                          |
+| A timeout, too much memory                            | Tries the slow lane; after that, leaves the bundle alone for 10 minutes, then 20, 40 and so on.                    |
+| Any other refusal of an upload (`500`)                | Leaves the bundle alone for 10 minutes, then 20, 40 and so on.                                                     |
+| Any other `5xx` on an export                          | Exports nothing for a while, up to ten seconds; after some tries, leaves that bundle alone for 10 minutes.         |
+| `429`, `502`, `503`, `504`, no connection             | Leaves the server alone for its `Retry-After`, or for a time that doubles up to ten seconds.                       |
+| The server goes away three times with the same bundle | Leaves the bundle alone for 10 minutes: it may be what the server falls over.                                      |
+| `401`, `403`, `421`, any other refusal of a list      | Says so in the log and tries again every 30 seconds.                                                               |
+| `400`, `413`, `422` on one of the statistics          | Does without it, until there are new ones. The others are sent.                                                    |
+| Any other refusal of one of the statistics            | Says so in the log and tries again a minute later. The others are sent.                                            |
+| The work directory takes no more (a full disk)        | Says so in the log and tries again soon; after three tries, leaves that bundle alone for 10 minutes, then 20, 40 … |
+| `410` on the feed (or a cursor that is refused)       | Forgets the whole index and builds it anew from the feed's start.                                                  |
 
 ## Bundles are untrusted
 
@@ -111,8 +112,10 @@ Clients decide most of what a bundle holds.
 - The unpacking and the analysis run in a child process, which is killed when a bundle takes too
   long. On Linux its address space is limited, too, and it is the first process that a container out
   of memory loses. A child never gets the token.
-- A bundle lies in a private directory while it is analysed. The directory of a worker that was
-  killed, or could not remove it, is removed by the next one.
+- A bundle lies in a private directory while it is analysed (`run-` and 16 hex digits, in
+  `--work-dir`). The directory of a worker that was killed, or could not remove it, is removed by the
+  next one, which says so in the log. It knows it by its lock, or by its name when nothing in it was
+  changed for an hour; it removes nothing else that is there.
 - The logs name a session by its public id when its bundle cannot be analysed (and at level `debug`).
   They never hold the token, a value from a bundle or a visitor id; exceptions are logged by type and
   place, since a message may quote a value.
@@ -140,13 +143,15 @@ It forgets:
 
 The file is written with SQLite's `secure_delete`, so what is forgotten is overwritten.
 
-After a start, nobody is compared with the index, and no statistics are uploaded, before it is whole:
+After a start, and after the feed could not be read for a while, nobody is compared with the index, and
+no statistics are uploaded, before it is whole:
 
-- the worker has read the feed to its end, so a session that left while it was down counts for
-  nothing;
+- the worker has read the feed to its end, so a session that left meanwhile counts for nothing;
 - every contributed session that the feed had named by then was measured, or could not be. Figures of a
-  part of the dataset would be wrong, and those of the day would stay so. What is contributed later
-  does not hold this up. Of the sessions that are handed to the slow lane, the index waits for 20.
+  part of the dataset would be wrong. What is contributed later does not hold this up. A session is
+  given up when its bundle is gone or cannot be analysed, or when it was tried in vain three times in
+  half an hour or more, since that may be the server's fault. It is tried again all the same. Of the
+  sessions that are handed to the slow lane, the index waits for 20.
 
 With `--state-dir`, that takes seconds. Without it, or after an update that changes what is kept of a
 session, each contributed bundle is analysed again: several in a second, with two jobs.
@@ -157,24 +162,36 @@ The index leaves out the signals that are about a visit or a visitor instead of 
 make browsers look unique that are not:
 
 - those that the registry calls volatile (`stability: V`), and those of storage;
-- those in `PER_VISIT` (`worker/result.py`). The registry has them as stable, but part of their values
-  is another one at each visit by its nature, and the normalizers of the latest suite leave it in:
+- those in `PER_VISIT` (`worker/result.py`). The registry has them as stable, but a count, a time, a
+  sample or a random value of the visit, or of the visitor, is among their values, and the
+  normalizers of the latest suite leave it in:
 
-| Signal          | What changes with each visit                                                                    |
-| --------------- | ----------------------------------------------------------------------------------------------- |
-| `engine.timers` | The time at which the page began to load, the offset of its clock, how long its frames took.    |
-| `env.storage`   | The bytes that the site has stored in the browser (`usage`, and Chromium's `quota` with it).    |
-| `media.sdp`     | The id, the credentials and the key that the browser makes up for each offer of a connection.   |
+| Signal               | What is of the visit, or of the visitor                                                              |
+| -------------------- | ---------------------------------------------------------------------------------------------------- |
+| `audio.live.fft`     | The time until the audio device asked for samples, and the sample of the tone taken then.            |
+| `engine.timers`      | The time at which the page began to load, the offset of its clock, how long its frames took.         |
+| `env.storage`        | The bytes that the site has stored in the browser (`usage`, and Chromium's `quota` with it).         |
+| `hw.device-list`     | The random ids that the browser gives to its devices, others for each site and each private session. |
+| `hw.generic-sensors` | How many readings each sensor gave in 300 ms.                                                        |
+| `hw.motion-sensors`  | How the device was moved, and when.                                                                  |
+| `hw.pointer`         | How often the pointer moved, the pressures and sizes of its contacts, and the times between.         |
+| `media.sdp`          | The id, the credentials and the key that the browser makes up for each offer of a connection.        |
 
-They were found by visiting the capture server with Playwright's Chromium, Firefox and WebKit, 16 times
-each: in fresh contexts, and in one profile that came back. The L1 hash of every signal that was there
-was compared. What else differed is of the browser, or comes back, and is recorded:
+The list comes from reading and from experiments. Every collector that the SDK has, whatever its tier,
+was read for such values; a test fails when a signal comes that nobody has looked at. Then the L1 hashes
+of many visits of one browser were compared: 16 visits to the capture server with each of Playwright's
+Chromium, Firefox and WebKit, in fresh contexts and in one profile that came back; and 8 of a Chromium
+that plays a phone, at the highest tier and with every permission, with other gestures each time,
+which sent every signal that there is. What else differed, or was found, is of the browser, or comes
+back, and is recorded:
 
 - Firefox changes the images of `render.canvas2d` and `render.webgl-image`, and with them its `browserFP`,
   for each private session and each restart. That is how it protects itself from fingerprinting.
 - The order in which a browser lists its features (`env.api-surface` of Firefox, `render.webgpu` of
-  Chromium) and fonts that load late (`render.fonts` of Firefox) vary between a few forms. They
-  make a browser look rarer than it is, until a suite has normalizers for them.
+  Chromium) and fonts that load late (`render.fonts` of Firefox) vary from visit to visit between
+  some forms. They make a browser look rarer than it is, until a suite has normalizers for them.
+- The year and the current offset of the time zone (`env.intl`, `engine.context-consistency`) stay the
+  same for months.
 
 ### Uniqueness
 
@@ -196,7 +213,8 @@ The figures are computed when a session is analysed; they do not follow the data
 When a UTC day is over, and after each start, the worker uploads the statistics of the 30 days that end
 with the last complete day, for each identifier layer, with the k-anonymity threshold of ten
 ([demo API](../../docs/specs/demo-api.md#get-v1stats)). When a session that they count leaves before its
-retention ends, they are computed and uploaded again, within about a minute.
+retention ends, they are computed and uploaded again, within about a minute. When a session of these
+days is measured that they lack, such as one from just before midnight, that takes up to ten minutes.
 
 - `topValues[].label` is the first 12 hex digits of the value's L1 hash (`stats-label-v1`): the index
   holds no raw value for a readable label.

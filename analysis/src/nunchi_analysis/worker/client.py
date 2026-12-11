@@ -29,6 +29,7 @@ __all__ = [
     "AdminClient",
     "ConfigError",
     "Export",
+    "ExportFailed",
     "FeedItem",
     "Interrupted",
     "Page",
@@ -69,6 +70,10 @@ class Unavailable(Exception):
 class Interrupted(Unavailable):
     """The server broke off in the middle of a bundle, as it does when it finds a file of it
     damaged. Whether it is there says the next request."""
+
+
+class ExportFailed(Unavailable):
+    """The server failed at a bundle (a 5xx): its storage is in trouble, or that one bundle."""
 
 
 class Refused(Exception):
@@ -313,7 +318,10 @@ class AdminClient:
                 body = answer.read(_MAX_ANSWER)
                 if answer.status == 413:
                     raise TooLarge(f"a bundle of more than {limit} bytes")
-                raise _problem(answer.status, answer.getheader("Retry-After"), body)
+                problem = _problem(answer.status, answer.getheader("Retry-After"), body)
+                if isinstance(problem, Refused) and problem.status >= 500:
+                    raise ExportFailed(str(problem))
+                raise problem
             manifest = answer.getheader("Nunchi-Manifest") or ""
             inputs = answer.getheader("Nunchi-Analysis-Inputs") or ""
             if not _DIGEST.fullmatch(manifest) or not _DIGEST.fullmatch(inputs):
