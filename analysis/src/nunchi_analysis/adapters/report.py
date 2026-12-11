@@ -220,11 +220,12 @@ def adapter_entries(
 
 
 def _entry(adapter: Adapter, evidence: RawEvidence) -> dict[str, Any]:
-    """The adapter's entry. A value that exhausts the interpreter, past every check, costs that
-    adapter its value and not the session its analysis."""
+    """The adapter's entry. A value past recursion or a number's range, past every check, costs that
+    adapter its value and not the session its analysis. A lack of memory is raised: it depends on
+    the machine, so a gap in its place would seal a document that another machine cannot rebuild."""
     try:
         return report_entry(adapter.compute(evidence))
-    except (MemoryError, RecursionError, OverflowError):
+    except (RecursionError, OverflowError):
         return report_entry(adapter.exhausted())
 
 
