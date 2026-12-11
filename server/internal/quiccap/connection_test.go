@@ -513,13 +513,20 @@ type failingOpen struct{ *probe.MemoryRecorder }
 
 func (failingOpen) OpenConn(context.Context, store.Conn) error { return errors.New("store down") }
 
-// Without its record, nothing that a connection carries could be evidence: it is closed, as over
-// TCP, and its requests do not reach the handler.
+// A connection of which the store takes no record is served all the same, as over TCP: a visitor's
+// deletion may come on it. It has no id, so nothing of it is evidence.
 func TestConnectionThatCannotBeRecorded(t *testing.T) {
 	var handled atomic.Int64
+	rec := probe.NewMemoryRecorder()
 	cert, pool := selfSigned(t)
-	s, err := New(Config{}, failingOpen{probe.NewMemoryRecorder()}, &tls.Config{Certificates: []tls.Certificate{cert}},
-		http.HandlerFunc(func(http.ResponseWriter, *http.Request) { handled.Add(1) }))
+	s, err := New(Config{OnOpen: func(context.Context, string, string) { t.Error("the connection is opened") }}, failingOpen{rec}, &tls.Config{Certificates: []tls.Certificate{cert}},
+		http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+			if id, ok := store.ConnIDFrom(r.Context()); !ok {
+				handled.Add(1)
+			} else {
+				t.Errorf("the connection is %q", id)
+			}
+		}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -533,13 +540,15 @@ func TestConnectionThatCannotBeRecorded(t *testing.T) {
 	defer func() { cancel(); <-done }()
 	tr := &http3.Transport{TLSClientConfig: &tls.Config{RootCAs: pool, ServerName: "localhost"}}
 	defer tr.Close()
-	if resp, err := (&http.Client{Transport: tr, Timeout: 5 * time.Second}).Get("https://" + pc.LocalAddr().String() + "/"); err == nil {
-		resp.Body.Close()
-		if resp.StatusCode != http.StatusServiceUnavailable {
-			t.Errorf("status %d", resp.StatusCode)
-		}
+	resp, err := (&http.Client{Transport: tr, Timeout: 5 * time.Second}).Get("https://" + pc.LocalAddr().String() + "/")
+	if err != nil {
+		t.Fatal(err)
 	}
-	if handled.Load() != 0 {
-		t.Error("the request was handled")
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || handled.Load() != 1 {
+		t.Errorf("status %d, handled %d times", resp.StatusCode, handled.Load())
+	}
+	if len(rec.Conns()) != 0 {
+		t.Errorf("recorded %+v", rec.Conns())
 	}
 }

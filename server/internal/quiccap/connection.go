@@ -35,11 +35,7 @@ type connectionKey struct{}
 // serveConn records a connection, whose handshake is complete, and serves it until it ends.
 func (s *Server) serveConn(conn *quic.Conn) {
 	defer conn.CloseWithError(quic.ApplicationErrorCode(http3.ErrCodeNoError), "")
-	id, ok := s.record(conn)
-	if !ok {
-		_ = conn.CloseWithError(quic.ApplicationErrorCode(http3.ErrCodeInternalError), "")
-		return
-	}
+	id := s.record(conn)
 	c := &connection{conn: conn, idle: s.cfg.IdleTimeout, retireIn: s.cfg.RequestTimeout}
 	c.h3 = &http3.Server{
 		Handler: http.HandlerFunc(s.serveRequest),

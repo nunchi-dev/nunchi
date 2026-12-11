@@ -34,10 +34,11 @@ type TransportParameter struct {
 }
 
 // helloSummary holds what the capture extracts from the ClientHello itself. Everything else
-// (cipher suites, groups, ja4Quic: JA4 with protocol "q") is derived from the capture content by
+// (groups, ja4Quic: JA4 with protocol "q") is derived from the capture content by
 // the code that handles TCP ClientHellos (W3's tlscap and netfp).
 type helloSummary struct {
-	Extensions []uint16 // extension types in wire order
+	Ciphers    []uint16 // cipher suites, and
+	Extensions []uint16 // extension types, in wire order
 	SNI        string
 	ALPN       []string
 	Params     []TransportParameter
@@ -57,13 +58,17 @@ func parseClientHello(msg []byte) (helloSummary, error) {
 		return s, errHello
 	}
 	r := reader{b: body}
-	r.skip(2 + 32)  // legacy_version, random
-	r.skip(r.u8())  // legacy_session_id
-	r.skip(r.u16()) // cipher_suites
-	r.skip(r.u8())  // legacy_compression_methods
+	r.skip(2 + 32) // legacy_version, random
+	r.skip(r.u8()) // legacy_session_id
+	ciphers := r.bytes(r.u16())
+	r.skip(r.u8()) // legacy_compression_methods
 	exts := r.bytes(r.u16())
 	if r.err != nil {
 		return s, errHello
+	}
+	for len(ciphers) >= 2 {
+		s.Ciphers = append(s.Ciphers, uint16(ciphers[0])<<8|uint16(ciphers[1]))
+		ciphers = ciphers[2:]
 	}
 	er := reader{b: exts}
 	for len(er.b) > 0 && er.err == nil {

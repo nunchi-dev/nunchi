@@ -89,7 +89,8 @@ type Initial struct {
 	// DatagramSizes lists the size of every datagram in Datagrams.
 	DatagramSizes []int    `json:"datagramSizes"`
 	Packets       []Packet `json:"packets"`
-	// Complete reports that the whole ClientHello was received.
+	// Complete reports that the whole ClientHello was received, and that it is the one that the
+	// handshake was made with: no byte of it came twice with two values, and crypto/tls saw it.
 	Complete bool `json:"complete"`
 	// TLSExtensions lists the ClientHello's extension types in wire order.
 	TLSExtensions []uint16 `json:"tlsExtensions"`
@@ -217,6 +218,8 @@ type flow struct {
 	datagrams [][]byte      // as received, at most maxFlowDatagrams
 	stream    *cryptoStream // what came of the ClientHello, until that is whole
 	hello     []byte        // the ClientHello, once it is whole
+	conflict  bool          // whether a byte of the ClientHello came twice, with two values
+	seen      *seenHello    // what crypto/tls saw, once it did
 	started   time.Time
 }
 
@@ -298,7 +301,7 @@ func (s *Server) Serve(ctx context.Context, pc net.PacketConn) error {
 		// gets a connection, while a real client proves its address within one round trip.
 		VerifySourceAddress: func(addr net.Addr) bool { return s.cfg.RequireRetry || s.crowded(addr) },
 	}
-	ln, err := tr.Listen(http3.ConfigureTLSConfig(s.tls.Clone()), &quic.Config{
+	ln, err := tr.Listen(http3.ConfigureTLSConfig(watchHello(s.tls)), &quic.Config{
 		MaxIncomingStreams: maxStreams, MaxIncomingUniStreams: maxUniStreams,
 		InitialStreamReceiveWindow: maxUnread, MaxStreamReceiveWindow: maxUnread,
 		InitialConnectionReceiveWindow: maxUnread, MaxConnectionReceiveWindow: maxUnread,
@@ -382,6 +385,7 @@ func (s *Server) pinFlow(ctx context.Context, info *quic.ClientInfo) (context.Co
 	}
 	s.mu.Unlock()
 	if ok {
+		ctx = context.WithValue(ctx, flowKey{}, f)
 		context.AfterFunc(ctx, func() {
 			s.mu.Lock()
 			defer s.mu.Unlock()
@@ -423,9 +427,10 @@ func (s *Server) expire(now time.Time) {
 	})
 }
 
-// record registers an accepted connection and its first flight with the store. It reports whether
-// the connection is served: without its record, nothing that came on it would be evidence.
-func (s *Server) record(conn *quic.Conn) (id string, ok bool) {
+// record registers an accepted connection and its first flight with the store, and returns its id:
+// "" for one that the store takes no record of. It is served all the same, as one over TCP is: a
+// visitor's deletion may come on it, which a full store waits for.
+func (s *Server) record(conn *quic.Conn) (id string) {
 	key := conn.RemoteAddr().String()
 	s.mu.Lock()
 	f, ok := s.pinned.Delete(key)
@@ -436,13 +441,13 @@ func (s *Server) record(conn *quic.Conn) (id string, ok bool) {
 
 	id = store.NewID("c")
 	if s.cfg.Unrecorded != nil && s.cfg.Unrecorded(conn.ConnectionState().TLS.ServerName) {
-		return id, true
+		return id
 	}
 	ctx := context.WithoutCancel(conn.Context())
 	c := store.Conn{ID: id, Transport: "quic", Listener: "quic", Local: conn.LocalAddr().String(), Remote: key, AcceptedAt: time.Now().UTC()}
 	if err := s.rec.OpenConn(ctx, c); err != nil {
 		s.log.Error("quiccap: open connection", "err", err)
-		return "", false
+		return ""
 	}
 	if s.cfg.OnOpen != nil {
 		s.cfg.OnOpen(ctx, id, key)
@@ -451,7 +456,7 @@ func (s *Server) record(conn *quic.Conn) (id string, ok bool) {
 		meta, hello := f.describe(s.cfg.Instance)
 		s.storeFlight(ctx, id, key, hello, meta.bounded())
 	}
-	return id, true
+	return id
 }
 
 func (s *Server) storeFlight(ctx context.Context, id, remote string, hello []byte, meta Initial) {
@@ -560,16 +565,18 @@ func (f *flow) add(datagram []byte) {
 		_ = eachFrame(payload, func(fr frame) { f.stream.add(fr.offset, fr.data) })
 	})
 	if hello, whole := f.stream.hello(); whole {
-		f.hello, f.stream = hello, nil
+		f.hello, f.conflict, f.stream = hello, f.stream.conflict, nil
 	}
 }
 
-// cryptoStream is the start of a flight's CRYPTO stream. Of a byte that comes twice, the first
-// counts, as it does for quic-go.
+// cryptoStream is the start of a flight's CRYPTO stream. A byte that comes twice has to come with
+// the same value (RFC 9000, section 2.2). Of one that does not the first is kept; quic-go may have
+// taken another.
 type cryptoStream struct {
-	b    [maxHello]byte
-	came [maxHello / 8]byte // a bit for each byte of b
-	n    int                // how many bytes of b came, up to the first that did not
+	b        [maxHello]byte
+	came     [maxHello / 8]byte // a bit for each byte of b
+	n        int                // how many bytes of b came, up to the first that did not
+	conflict bool               // whether one came twice, with two values
 }
 
 func (s *cryptoStream) has(i int) bool { return s.came[i/8]&(1<<(i%8)) != 0 }
@@ -583,6 +590,8 @@ func (s *cryptoStream) add(offset uint64, data []byte) {
 		if i += at; !s.has(i) {
 			s.b[i] = b
 			s.came[i/8] |= 1 << (i % 8)
+		} else if s.b[i] != b {
+			s.conflict = true
 		}
 	}
 	for s.n < maxHello && s.has(s.n) {
@@ -646,7 +655,10 @@ func (f *flow) describe(instance string) (Initial, []byte) {
 	hello := slices.Clone(f.hello)
 	switch {
 	case f.complete():
-		if s, err := parseClientHello(hello); err == nil {
+		s, err := parseClientHello(hello)
+		if f.conflict || f.seen != nil && !f.seen.is(s) {
+			m.Complete = false
+		} else if err == nil {
 			m.TLSExtensions = s.Extensions
 			m.ALPN = s.ALPN
 			m.SNI = s.SNI

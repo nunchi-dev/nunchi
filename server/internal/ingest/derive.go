@@ -97,6 +97,13 @@ func deriveConn(ctx context.Context, rec store.ConnRecord, blobs store.Blobs) (C
 		case store.CaptureQUICInitial:
 			// The capture's content is the ClientHello (quiccap), for ja4Quic. The other fields of
 			// net.http3.quic are in its meta, and net.tls.clienthello is of TLS over TCP.
+			var meta struct {
+				Complete *bool `json:"complete"`
+			}
+			if _ = json.Unmarshal(c.Meta, &meta); meta.Complete != nil && !*meta.Complete {
+				d.Errors = append(d.Errors, "quic-initial: the ClientHello is not complete, or not the one of the handshake")
+				continue
+			}
 			ch, err := tlscap.ParseClientHello(content)
 			if err != nil {
 				d.Errors = append(d.Errors, "quic-initial: "+err.Error())

@@ -350,4 +350,22 @@ func TestJA4QuicOfTheInitial(t *testing.T) {
 	if d, err := deriveConn(ctx, rec, h.st.Blobs()); err != nil || len(d.Errors) != 1 || !strings.HasPrefix(d.Errors[0], "quic-initial: ") {
 		t.Errorf("a cut ClientHello: %+v, %v", d, err)
 	}
+	// Neither has one whose ClientHello may be another than the handshake's, whatever it is.
+	other := store.NewID("c")
+	if err := h.st.OpenConn(ctx, store.Conn{ID: other, Transport: "quic", AcceptedAt: h.now}); err != nil {
+		t.Fatal(err)
+	}
+	h.capture(other, store.CaptureQUICInitial, tlstest.ChromeLike(0x0a0a, 0x1a1a, nil).Message(), map[string]any{"complete": false})
+	if rec, _, err = h.st.ConnRecord(ctx, other); err != nil {
+		t.Fatal(err)
+	}
+	d, err := deriveConn(ctx, rec, h.st.Blobs())
+	if err != nil || len(d.Errors) != 1 {
+		t.Errorf("a ClientHello that is not the handshake's: %+v, %v", d, err)
+	}
+	for name, r := range d.Fingerprints {
+		if r.Value != nil && *r.Value != "" {
+			t.Errorf("a ClientHello that is not the handshake's has the %s %s", name, *r.Value)
+		}
+	}
 }
