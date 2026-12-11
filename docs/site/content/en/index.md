@@ -15,14 +15,14 @@ without notice until 1.0.
 
 ## Components
 
-| Component                                 | What it does                                                                                    | Status                                                   |
-| ----------------------------------------- | ----------------------------------------------------------------------------------------------- | -------------------------------------------------------- |
-| [SDK](architecture.md#sdk)                | Collects the browser signals declared in the signal registry                                    | Available                                                |
-| [Capture server](/server/)                | TCP, TLS, HTTP/2, HTTP/3, STUN and DNS capture, ingest and evidence bundles                     | Available; HTTP/3, STUN and DNS in a separate lab server |
-| [Analysis](/analysis/)                    | Normalisation, hash layers, uniqueness (Simpson index, SMR), visitor linking, consistency rules | Available; not yet run on the server's bundles           |
-| [Browser extension](extension.md)         | Shows when the page you are on fingerprints you; observes only                                  | Available                                                |
-| [Radar](radar.md)                         | Crawler that measures fingerprinting across sites, with evidence                                | Available                                                |
-| [Signal registry](/registry/signals.yaml) | The single source of truth for every signal                                                     | Available                                                |
+| Component                                 | What it does                                                                                    | Status                                                               |
+| ----------------------------------------- | ----------------------------------------------------------------------------------------------- | -------------------------------------------------------------------- |
+| [SDK](architecture.md#sdk)                | Collects the browser signals declared in the signal registry                                    | Available                                                            |
+| [Capture server](/server/)                | TCP, TLS, HTTP/2, HTTP/3, STUN and DNS capture, ingest and evidence bundles                     | Available; starts with [Docker Compose](/deploy/README.md)           |
+| [Analysis](/analysis/)                    | Normalisation, hash layers, uniqueness (Simpson index, SMR), visitor linking, consistency rules | Available; its [worker](/analysis/docs/worker.md) is started by hand |
+| [Browser extension](extension.md)         | Shows when the page you are on fingerprints you; observes only                                  | Available                                                            |
+| [Radar](radar.md)                         | Crawler that measures fingerprinting across sites, with evidence                                | Available                                                            |
+| [Signal registry](/registry/signals.yaml) | The single source of truth for every signal                                                     | Available                                                            |
 
 ## Principles
 

@@ -6,16 +6,21 @@
 > **Every client has a tell.**
 > Open-source, every-layer client fingerprinting with raw, reproducible evidence.
 
-**Status: pre-alpha.** Nothing here is production-ready, and the parts do not run end to end yet:
+**Status: pre-alpha.** Nothing here is production-ready. The parts run together on one machine,
+with one of them started by hand:
 
-- **Working on their own:** the browser SDK, the capture server, the analysis package, the
-  reproducibility tools, the CSS-only probe generator, the detector extension and the Radar
-  crawler. The SDK can post to the server, which captures the connection (TCP only on Linux), seals
-  one evidence bundle per session and answers with a report.
-- **Not connected yet:** nothing runs the analysis on the server's bundles, so a report has no
-  verdicts and no uniqueness. The active probes (STUN, DNS, HTTP/3 and the CSS-only endpoints) run
-  in a lab server of their own. The demo does not run the SDK, and it and the research dashboard
-  show generated sample data.
+- **Started with Docker Compose** ([`deploy`](deploy/README.md)): the capture server with the demo
+  page. The page runs the browser SDK. The server captures the connection (TCP SYNs on Linux only),
+  runs the STUN, HTTP/3 and CSS-only probes, seals an evidence bundle of each session and answers
+  with a report.
+- **Started by hand:** the analysis worker ([`analysis/docs/worker.md`](analysis/docs/worker.md)),
+  which analyses the server's bundles. Until it runs, a report has no verdicts and no uniqueness.
+- **Working on their own:** the reproducibility tools, the CSS-only probe generator, the detector
+  extension and the Radar crawler. The research dashboard shows generated sample data by default,
+  and so does the demo without a capture server.
+- **Not in use:** the resolver probe, which is off until it has a DNS zone of its own, and the
+  ClickHouse and PostgreSQL of the plan. The server keeps its evidence in files, and its sessions
+  in Redis or in memory.
 
 _Nunchi_ (눈치) is the Korean knack of reading a room: picking up what people don't say from the
 smallest cues. Nunchi does the same for web clients. It collects every signal a browser and its
