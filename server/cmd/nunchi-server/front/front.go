@@ -263,7 +263,7 @@ func (s *Server) ServeConn(ctx context.Context, c net.Conn, useTLS bool) {
 			}
 		}
 	}()
-	s.recordIPIntel(ctx, id, c)
+	s.RecordIPIntel(ctx, id, c.RemoteAddr().String())
 	s.recordSYN(ctx, id, c)
 
 	c.SetDeadline(time.Now().Add(s.cfg.HandshakeTimeout))
@@ -334,7 +334,7 @@ func (s *Server) ServeConn(ctx context.Context, c net.Conn, useTLS bool) {
 			s.storeCapture(ctx, c, id, store.CaptureHTTP2Preface, raw, captureMeta(string(status), report, dropped))
 		})
 		handedOff = true
-		s.h2.ServeConn(wrapped, &http2.ServeConnOpts{Context: connCtx, BaseConfig: s.h1, Handler: s.cfg.Handler})
+		s.h2.ServeConn(wrapped, &http2.ServeConnOpts{Context: connCtx, BaseConfig: h2BaseConfig(s.h1), Handler: s.cfg.Handler})
 		wrapped.Close()
 		if s.cfg.OnClose != nil {
 			s.cfg.OnClose(id)
@@ -395,16 +395,17 @@ func (s *Server) observe(ctx context.Context, id, kind, signal string, data any)
 	}
 }
 
-// recordIPIntel records what the IP intelligence sources say about the client address.
-func (s *Server) recordIPIntel(ctx context.Context, id string, c net.Conn) {
+// RecordIPIntel records what the IP intelligence sources say about the remote address of a
+// connection: one of this server, or an HTTP/3 one, which is accepted elsewhere (quiccap).
+func (s *Server) RecordIPIntel(ctx context.Context, id, remote string) {
 	if s.cfg.IPIntel == nil {
 		return
 	}
-	remote, err := netip.ParseAddrPort(c.RemoteAddr().String())
+	addr, err := netip.ParseAddrPort(remote)
 	if err != nil {
 		return
 	}
-	res, err := s.cfg.IPIntel.Lookup(remote.Addr())
+	res, err := s.cfg.IPIntel.Lookup(addr.Addr())
 	if err != nil {
 		s.cfg.Logger.Warn("ip intelligence lookup", "conn", id, "err", err)
 	}

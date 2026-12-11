@@ -77,6 +77,15 @@ func start(t *testing.T, opts ...func(*front.Config)) *env {
 	return &env{st: st, svc: svc, addr: tlsLn.Addr().String(), plain: plainLn.Addr().String()}
 }
 
+func selfSigned(t *testing.T) tls.Certificate {
+	t.Helper()
+	cert, err := front.SelfSigned([]string{"127.0.0.1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return cert
+}
+
 func get(t *testing.T, c *http.Client, url string) (*http.Response, []byte) {
 	t.Helper()
 	resp, err := c.Get(url)
@@ -317,6 +326,60 @@ func TestConnectionsAreAdmitted(t *testing.T) {
 	}
 	if recorded.Load() != 5 || done.Load() != 5 {
 		t.Errorf("%d recorded, %d ended after the refusals", recorded.Load(), done.Load())
+	}
+}
+
+// A shutdown ends the connections without a request, over both protocols, and does not wait until
+// they are idle for long enough.
+func TestShutdownEndsIdleConnections(t *testing.T) {
+	srv, err := front.New(front.Config{
+		TLSConfig: &tls.Config{Certificates: []tls.Certificate{selfSigned(t)}},
+		Handler:   http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, r.Proto) }),
+		Recorder:  store.New(store.NewMemoryBackend(nil), store.NewMemoryBlobs(), store.Options{}),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	go srv.ServeTLS(ctx, ln)
+	for i, tr := range []*http.Transport{
+		{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}, ForceAttemptHTTP2: true},
+		{TLSClientConfig: &tls.Config{InsecureSkipVerify: true, NextProtos: []string{"http/1.1"}}, TLSNextProto: map[string]func(string, *tls.Conn) http.RoundTripper{}},
+	} {
+		defer tr.CloseIdleConnections()
+		if resp, _ := get(t, &http.Client{Transport: tr, Timeout: 10 * time.Second}, "https://"+ln.Addr().String()+"/"); resp.ProtoMajor != 2-i {
+			t.Fatalf("protocol %s", resp.Proto)
+		}
+	}
+	cancel()
+	sctx, scancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer scancel()
+	start := time.Now()
+	if err := srv.Shutdown(sctx); err != nil {
+		t.Fatalf("after %v: %v", time.Since(start), err)
+	}
+	t.Logf("shut down in %v", time.Since(start))
+}
+
+// What bounds a request over HTTP/1.1 bounds one over HTTP/2: a head over 64 KiB is refused.
+func TestLimitsHoldOverHTTP2(t *testing.T) {
+	e := start(t)
+	tr := &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}, ForceAttemptHTTP2: true}
+	defer tr.CloseIdleConnections()
+	req, _ := http.NewRequest(http.MethodGet, "https://"+e.addr+"/whoami", nil)
+	for i := range 20 {
+		req.Header.Set("X-Fill-"+string(rune('a'+i)), strings.Repeat("x", 6<<10))
+	}
+	resp, err := (&http.Client{Transport: tr, Timeout: 10 * time.Second}).Do(req)
+	if err == nil {
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusRequestHeaderFieldsTooLarge {
+			t.Errorf("a head of 120 KiB: %d", resp.StatusCode)
+		}
 	}
 }
 

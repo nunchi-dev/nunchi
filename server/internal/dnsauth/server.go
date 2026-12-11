@@ -153,6 +153,18 @@ type Server struct {
 	wg     sync.WaitGroup
 }
 
+// maxProbeName is the longest that a probe name is before its zone: the label of a nonce
+// (probe.MaxNonceLen at most), the probe label and their dots.
+const maxProbeName = 63 + 1 + 63 + 1
+
+// CheckZone reports whether a zone is a domain name that leaves room for the probe names.
+func CheckZone(zone string) error {
+	if _, ok := dns.IsDomainName(zone); !ok || zone == "" || zone == "." || len(zone) > 253-maxProbeName {
+		return fmt.Errorf("dnsauth: invalid zone %q", zone)
+	}
+	return nil
+}
+
 // New validates cfg and returns the module. It binds nothing until Run or Serve; the fetch
 // handler works without the DNS sockets, so a front server can mount it while the name server
 // runs elsewhere.
@@ -160,8 +172,8 @@ func New(cfg Config, rec store.Recorder) (*Server, error) {
 	if rec == nil {
 		return nil, errors.New("dnsauth: nil store.Recorder")
 	}
-	if _, ok := dns.IsDomainName(cfg.Zone); !ok || cfg.Zone == "" || cfg.Zone == "." {
-		return nil, fmt.Errorf("dnsauth: invalid zone %q", cfg.Zone)
+	if err := CheckZone(cfg.Zone); err != nil {
+		return nil, err
 	}
 	if len(cfg.Key) < probe.MinKeyLen {
 		return nil, fmt.Errorf("dnsauth: Config.Key needs at least %d bytes", probe.MinKeyLen)
