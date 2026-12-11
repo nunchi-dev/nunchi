@@ -643,9 +643,9 @@ that a budget refused) retires the analysis:
   Evidence that no bundle holds yet, such as the observations of a nonce still in its probe
   window, goes with the session.
 
-  Each deletion appends one `deleted` item to the bundle feed, once the index entry is gone. Then the
-  session's tokens go, and its place in the list of the visitor cookie: until then the visitor's
-  cookies reach what is left. A deletion that cannot remove the index entry fails (`5xx`), however
+  Each deletion appends one `deleted` item to the bundle feed. When all else is gone, the session's
+  tokens go, and its place in the list of the visitor cookie: until then the visitor's cookies reach
+  what is left. A deletion that cannot remove the index entry fails (`5xx`), however
   often the visitor asks for it, and the sweep tries again: the raw files stay for as long as the
   entry is there. When only the item cannot be appended, as in a server whose memory is full, the
   visit is deleted all the same, and the sweep appends the item later.
@@ -675,7 +675,8 @@ that a budget refused) retires the analysis:
   deleted while it was on its way is not stored (`404 no-session`), and nothing recreates a deleted
   session's bundle. A deletion that fails half-way (a `5xx`) has begun nonetheless: nothing more
   is stored for the session, and the next sweep, `DELETE /v1/report` or `POST /session` with its
-  cookie deletes the rest. The sweep reads a session's retention again just before it deletes, so an
+  cookie deletes the rest. When `POST /session` cannot, it answers with a new session all the same,
+  whose cookie reaches what is left. The sweep reads a session's retention again just before it deletes, so an
   opt-in that lands meanwhile keeps the session.
 
 ## Values without a source yet
