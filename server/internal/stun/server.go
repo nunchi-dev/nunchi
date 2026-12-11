@@ -122,6 +122,8 @@ type Server struct {
 	labels  map[string]string // listener local address -> recorded probe address
 	dropped int
 
+	losses *probe.Losses // what was dropped for lack of a place
+
 	lateSince int       // records lost to a backlog since lateLog
 	lateLog   time.Time // when noteLate last warned
 }
@@ -157,6 +159,9 @@ func New(cfg Config, rec store.Recorder) (*Server, error) {
 	if s.log == nil {
 		s.log = slog.Default()
 	}
+	s.losses = probe.NewLosses(func(n int) {
+		s.log.Warn("stun: requests were dropped: more came than may wait for the store, or for their page's credentials", "instance", s.cfg.Instance, "count", n)
+	})
 	gate, err := probe.NewGate(rec, probe.GateConfig{Module: "stun", Budget: cfg.Budget, Session: cfg.SessionBudget, MaxNonces: cfg.MaxNonces, MaxSessions: cfg.MaxSessions, Logger: s.log, Now: cfg.Now})
 	if err != nil {
 		return nil, fmt.Errorf("stun: %w", err)
@@ -335,6 +340,7 @@ func (s *Server) Serve(ctx context.Context, conns ...net.PacketConn) error {
 	s.release(s.attr.drain())
 	close(stop)
 	<-written
+	s.losses.Flush()
 	if failed != nil {
 		return failed // ts.Close fails as well, on the socket that is closed already
 	}
@@ -417,11 +423,11 @@ func (s *Server) received(label string, b []byte, src net.Addr) {
 }
 
 // emit records the requests that could be attributed to a page, of a client in group, and drops
-// those that were given up.
+// those that had to make room for others.
 func (s *Server) emit(group netip.Prefix, list []emission) {
 	for _, e := range list {
 		if e.nonce == "" {
-			s.drop(1)
+			s.lose()
 			continue
 		}
 		s.record(e.nonce, group, e.at, e.tx)
@@ -437,6 +443,12 @@ func (s *Server) drop(n int) {
 	s.mu.Unlock()
 }
 
+// lose drops a request for lack of a place to wait, and has the log say so.
+func (s *Server) lose() {
+	s.drop(1)
+	s.losses.Add(1)
+}
+
 // record queues an observation for the writers: the STUN loop never waits for the store.
 func (s *Server) record(nonce string, group netip.Prefix, at time.Time, data any) {
 	obs, err := probe.Observe(probe.KindSTUN, probe.SignalICE, at, "", nonce, data)
@@ -445,14 +457,14 @@ func (s *Server) record(nonce string, group netip.Prefix, at time.Time, data any
 		return
 	}
 	if !s.share.Take(group) {
-		s.drop(1)
+		s.lose()
 		return
 	}
 	select {
 	case s.queue <- queuedRecord{nonce: nonce, group: group, obs: obs, queued: s.cfg.Now()}:
 	default:
 		s.share.Release(group)
-		s.drop(1) // the store is behind
+		s.lose() // the store is behind
 	}
 }
 

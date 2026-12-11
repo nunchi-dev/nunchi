@@ -237,10 +237,14 @@ func TestNonProbeNamesAndUnknownNonces(t *testing.T) {
 		{"example.com.", dns.TypeA, dns.RcodeRefused, 0},
 	}
 	for _, tc := range cases {
-		resp := f.query(t, "udp", tc.name, tc.qtype, nil)
+		resp := f.query(t, "tcp", tc.name, tc.qtype, nil)
 		if resp.Rcode != tc.rcode || len(resp.Answer) != tc.n {
 			t.Errorf("%s %s: rcode %d answers %d, want %d %d", tc.name, dns.TypeToString[tc.qtype],
 				resp.Rcode, len(resp.Answer), tc.rcode, tc.n)
+		}
+		// What is longer than its query is asked for over TCP.
+		if resp = f.query(t, "udp", tc.name, tc.qtype, nil); resp.Rcode != tc.rcode || len(resp.Answer) != 0 || resp.Truncated != (tc.n > 0) {
+			t.Errorf("%s %s over UDP: %v", tc.name, dns.TypeToString[tc.qtype], resp)
 		}
 	}
 	if got := f.rec.ByNonce(f.nonce); len(got) != 0 {

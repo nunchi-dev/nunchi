@@ -115,8 +115,9 @@ func TestOneNetworkCannotFloodTheZone(t *testing.T) {
 		m.SetQuestion(zone+".", dns.TypeSOA)
 		if i%2 == 1 {
 			m.SetQuestion(dns.Fqdn(host), dns.TypeA) // a probe name, which costs the store a lookup
-			m.SetEdns0(4096, true)
 			withECS(m)
+		} else {
+			padded(200)(m) // its answer is no longer
 		}
 		sizes[m.Question[0].Qtype] = pc.ask(t, flooder, m)
 	}
@@ -165,6 +166,7 @@ func TestTheShareOfANetworkComesBack(t *testing.T) {
 	_, pc := serveScripted(t, Config{MaxPerNetwork: 2, Now: clock.now}, probe.NewMemoryRecorder())
 	m := new(dns.Msg)
 	m.SetQuestion(zone+".", dns.TypeSOA)
+	padded(200)(m) // its answer is no longer
 	for range 20 {
 		pc.ask(t, "203.0.113.9:5353", m)
 	}
@@ -200,7 +202,7 @@ func (c *shiftedClock) pass(d time.Duration) {
 }
 
 // The server answers for its zone alone and asks nobody else: it refuses any other name, says
-// that recursion is not available, and no answer is much longer than its query.
+// that recursion is not available, and no answer is longer than its query.
 func TestTheServerIsNoOpenResolver(t *testing.T) {
 	rec := probe.NewMemoryRecorder()
 	_, pc := serveScripted(t, Config{Static: map[string][]netip.Addr{"@": {netip.MustParseAddr("10.77.0.10")}}}, rec)
@@ -232,7 +234,7 @@ func TestTheServerIsNoOpenResolver(t *testing.T) {
 			if r.RecursionAvailable {
 				t.Errorf("%s: recursion is available", name)
 			}
-			if n := len(pc.answers(from)[before]); n > 4*size {
+			if n := len(pc.answers(from)[before]); n > size {
 				t.Errorf("%s %s: an answer of %d bytes to a query of %d", name, dns.TypeToString[qtype], n, size)
 			}
 		}

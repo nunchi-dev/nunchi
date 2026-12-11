@@ -53,9 +53,10 @@ const maxOptions = 32
 // DefaultMaxPerNetwork is how many queries of one network (an IPv4 /24 or IPv6 /48) get a whole
 // answer over UDP in a minute. The source of a datagram is not proven, so past it the network gets
 // truncated answers, which are no longer than their queries and send a resolver to TCP, where its
-// address is proven: a flood with a resolver's forged addresses neither makes the server flood it
-// nor keeps it from its answers. Past truncateFactor times as many, datagrams are dropped and TCP
-// connections closed. A resolver asks a few times for each page.
+// address is proven and its queries are counted apart. Past truncateFactor times as many,
+// datagrams are dropped, so a flood with a resolver's forged addresses can keep one that only tries
+// UDP from its answers, but not one that has gone over to TCP. Over TCP a network has truncateFactor
+// times as many answers. A resolver asks a few times for each page.
 const DefaultMaxPerNetwork = 6_000
 
 const truncateFactor = 4
@@ -141,9 +142,11 @@ type Server struct {
 	slots     chan struct{} // TCP connection slots
 	tcpShare  *probe.Share  // of the slots, by network
 	jobShare  *probe.Share  // of the places in the queue of the UDP workers, by network
-	rate      *probe.Rate   // of queries, by network
+	rate      *probe.Rate   // of datagrams, by network, whose addresses may be forged
+	rateTCP   *probe.Rate   // of queries over TCP, by network
 
 	dropped atomic.Uint64 // UDP probe queries dropped because every worker was busy
+	losses  *probe.Losses // the same, for the log
 
 	mu     sync.Mutex
 	closed bool
@@ -221,11 +224,15 @@ func New(cfg Config, rec store.Recorder) (*Server, error) {
 		cfg.MaxPerNetwork = DefaultMaxPerNetwork
 	}
 	s := &Server{cfg: cfg, rec: rec, log: cfg.Logger, static: map[string][]netip.Addr{}, slots: make(chan struct{}, cfg.MaxTCPConns),
-		tcpShare: probe.NewShare(cfg.MaxTCPPerNetwork), jobShare: probe.NewShare(4 * cfg.Workers), rate: probe.NewRate(cfg.Now),
+		tcpShare: probe.NewShare(cfg.MaxTCPPerNetwork), jobShare: probe.NewShare(4 * cfg.Workers),
+		rate: probe.NewRate(cfg.Now), rateTCP: probe.NewRate(cfg.Now),
 		conns: map[net.Conn]struct{}{}}
 	if s.log == nil {
 		s.log = slog.Default()
 	}
+	s.losses = probe.NewLosses(func(n int) {
+		s.log.Warn("dnsauth: queries were dropped: more came than the workers and the store could take", "instance", s.cfg.Instance, "count", n)
+	})
 	// The store numbers the DNS observations of a nonce and counts their resolver networks.
 	if _, ok := rec.(store.SeriesRecorder); !ok {
 		return nil, fmt.Errorf("dnsauth: %w", probe.ErrNoSeries)
@@ -367,11 +374,13 @@ func (s *Server) Serve(ctx context.Context, pc net.PacketConn, ln net.Listener) 
 	case <-ctx.Done():
 	case err = <-errs:
 	}
-	return errors.Join(err, s.shutdown())
+	err = errors.Join(err, s.shutdown())
+	s.losses.Flush()
+	return err
 }
 
 type udpQuery struct {
-	q       *dns.Msg
+	q       query
 	raw     []byte
 	src     net.Addr
 	network netip.Prefix // of src
@@ -429,7 +438,7 @@ func (s *Server) serveUDP(pc net.PacketConn) error {
 			continue
 		}
 		if asked > s.cfg.MaxPerNetwork {
-			s.writeUDP(pc, src, s.truncated(q))
+			s.writeUDP(pc, src, truncated(q))
 			continue
 		}
 		if _, ok := s.queryNonce(q); !ok {
@@ -438,7 +447,7 @@ func (s *Server) serveUDP(pc net.PacketConn) error {
 			continue
 		}
 		if !s.jobShare.Take(network) {
-			s.dropped.Add(1)
+			s.drop()
 			continue
 		}
 		select {
@@ -446,20 +455,25 @@ func (s *Server) serveUDP(pc net.PacketConn) error {
 		default:
 			// Every worker is busy (slow store or flood): drop it; the resolver retries.
 			s.jobShare.Release(network)
-			s.dropped.Add(1)
+			s.drop()
 		}
 	}
 }
 
-// truncated is the answer to a query of a network that has had its share of whole answers: its
-// question alone, so it is no longer than the query, with the bit that tells a resolver to ask
-// again over TCP. It is nil for what no resolver sends.
-func (s *Server) truncated(q *dns.Msg) []byte {
+// drop notes that a query found no worker.
+func (s *Server) drop() {
+	s.dropped.Add(1)
+	s.losses.Add(1)
+}
+
+// truncated is an answer that tells a resolver to ask again over TCP: the question alone, so it is
+// no longer than the query, whose question is not compressed. It is nil for what no resolver sends.
+func truncated(q query) []byte {
 	if q.Opcode != dns.OpcodeQuery || len(q.Question) != 1 {
 		return nil
 	}
 	resp := new(dns.Msg)
-	resp.SetReply(q)
+	resp.SetReply(q.Msg)
 	resp.Truncated = true
 	if q.IsEdns0() != nil {
 		opt := &dns.OPT{Hdr: dns.RR_Header{Name: ".", Rrtype: dns.TypeOPT}}
@@ -588,7 +602,7 @@ func (s *Server) serveConn(c net.Conn) {
 			return
 		}
 		at := s.cfg.Now()
-		if s.rate.Count(network) > truncateFactor*s.cfg.MaxPerNetwork {
+		if s.rateTCP.Count(network) > truncateFactor*s.cfg.MaxPerNetwork {
 			return
 		}
 		q, ok := parseQuery(msg)
@@ -653,17 +667,9 @@ func (s *Server) shutdown() error {
 	return errors.Join(errs...)
 }
 
-func parseQuery(raw []byte) (*dns.Msg, bool) {
-	q := new(dns.Msg)
-	if err := q.Unpack(raw); err != nil || q.Response {
-		return nil, false
-	}
-	return q, true
-}
-
 // queryNonce returns the nonce of a resolver probe query: a single IN query for a name below the
 // probe label with a valid DNS tag. Answering it asks the store; answering others does not.
-func (s *Server) queryNonce(q *dns.Msg) (string, bool) {
+func (s *Server) queryNonce(q query) (string, bool) {
 	if q.Opcode != dns.OpcodeQuery || len(q.Question) != 1 || q.Question[0].Qclass != dns.ClassINET {
 		return "", false
 	}
@@ -676,26 +682,25 @@ func (s *Server) queryNonce(q *dns.Msg) (string, bool) {
 // is slow or fails holds the answer up for no longer than the gate lets a store call take. Callers
 // run mark once the answer is sent: it marks a probe whose query went unrecorded, and otherwise
 // does nothing.
-func (s *Server) respond(qp *dns.Msg, raw []byte, src, dst net.Addr, transport string, at time.Time) (out []byte, mark func()) {
+func (s *Server) respond(q query, raw []byte, src, dst net.Addr, transport string, at time.Time) (out []byte, mark func()) {
 	mark = func() {}
-	q := *qp
 	resp := new(dns.Msg)
-	resp.SetReply(&q)
+	resp.SetReply(q.Msg)
 	resp.Authoritative = true
 	resp.RecursionAvailable = false
 
 	var nonce, unsure string
 	switch {
 	case q.Opcode != dns.OpcodeQuery:
-		resp.SetRcode(&q, dns.RcodeNotImplemented)
+		resp.SetRcode(q.Msg, dns.RcodeNotImplemented)
 		resp.Authoritative = false
 	case len(q.Question) != 1:
-		resp.SetRcode(&q, dns.RcodeFormatError)
+		resp.SetRcode(q.Msg, dns.RcodeFormatError)
 		resp.Authoritative = false
 	default:
-		nonce, unsure = s.answer(&q, resp)
+		nonce, unsure = s.answer(q.Msg, resp)
 	}
-	s.addEDNS(&q, resp)
+	s.addEDNS(q.Msg, resp)
 
 	maxSize := dns.MinMsgSize
 	if opt := q.IsEdns0(); opt != nil {
@@ -705,15 +710,19 @@ func (s *Server) respond(qp *dns.Msg, raw []byte, src, dst net.Addr, transport s
 		maxSize = dns.MaxMsgSize
 	}
 	resp.Truncate(maxSize)
+	resp.Compress = true // Truncate turns it off when it finds room
 	out, err := resp.Pack()
+	if err == nil && transport == "udp" && nonce == "" && len(out) > len(raw) {
+		out, err = shorter(q, resp, len(raw))
+	}
 	if err != nil {
 		s.log.Error("dnsauth: pack response", "err", err)
 		return nil, mark
 	}
 	switch {
 	case nonce != "":
-		query := newQuery(s.cfg.Instance, transport, src, dst, &q, raw, resp.Rcode)
-		switch s.record(context.Background(), s.gate, nonce, at, "", query, querySeries(src)) {
+		record := newQuery(s.cfg.Instance, transport, src, dst, q, raw, resp.Rcode)
+		switch s.record(context.Background(), s.gate, nonce, at, "", record, querySeries(src)) {
 		case probe.Refused, probe.Failed:
 			mark = func() { s.markRefused(nonce, at) }
 		}
@@ -721,6 +730,22 @@ func (s *Server) respond(qp *dns.Msg, raw []byte, src, dst net.Addr, transport s
 		mark = func() { s.markRefused(unsure, at) }
 	}
 	return out, mark
+}
+
+// shorter returns resp in at most max bytes, the length of its query: without what tells a
+// resolver how long there is nothing and what it sent itself, or else truncated. Only the answer for
+// a probe name may be longer, since only a server that issued the name makes one: whoever forges a
+// victim's address then sends as much as the victim gets.
+func shorter(q query, resp *dns.Msg, max int) ([]byte, error) {
+	resp.Ns = nil
+	if opt := resp.IsEdns0(); opt != nil {
+		opt.Option = nil
+	}
+	out, err := resp.Pack()
+	if err == nil && len(out) > max {
+		out = truncated(q)
+	}
+	return out, err
 }
 
 // answer fills resp for the single question. It returns the page nonce when the name is a
@@ -836,8 +861,8 @@ func addressRRs(question dns.Question, addrs []netip.Addr, ttl uint32) []dns.RR 
 	return out
 }
 
-// addEDNS answers EDNS queries with EDNS, echoing ECS with scope 0: the answers do not depend on
-// the client subnet, so resolvers may cache them for everyone (RFC 7871, section 7.2.1).
+// addEDNS answers EDNS queries with EDNS, echoing ECS, once, with scope 0: the answers do not depend
+// on the client subnet, so resolvers may cache them for everyone (RFC 7871, section 7.2.1).
 func (s *Server) addEDNS(q, resp *dns.Msg) {
 	opt := q.IsEdns0()
 	if opt == nil {
@@ -858,6 +883,7 @@ func (s *Server) addEDNS(q, resp *dns.Msg) {
 				SourceScope:   0,
 				Address:       ecs.Address,
 			})
+			break
 		}
 	}
 	resp.Extra = append(resp.Extra, out)
@@ -948,7 +974,7 @@ type ECS struct {
 	Address      string `json:"address"`
 }
 
-func newQuery(instance, transport string, src, dst net.Addr, q *dns.Msg, raw []byte, rcode int) Query {
+func newQuery(instance, transport string, src, dst net.Addr, q query, raw []byte, rcode int) Query {
 	question := q.Question[0]
 	rec := Query{
 		Type:      "query",
@@ -974,11 +1000,10 @@ func newQuery(instance, transport string, src, dst net.Addr, q *dns.Msg, raw []b
 			Options:  []EDNSOption{},
 		}
 		data := optionData(opt)
+		if q.options > maxOptions {
+			e.OptionCount = q.options
+		}
 		for i, o := range opt.Option {
-			if i == maxOptions {
-				e.OptionCount = len(opt.Option)
-				break
-			}
 			eo := EDNSOption{Code: o.Option()}
 			if i < len(data) {
 				eo.Size = len(data[i])

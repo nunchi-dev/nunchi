@@ -68,9 +68,9 @@ session ([capture server API](../docs/specs/server-api.md#nonces)) and what boun
 | STUN datagrams | 12,000 a minute from a network; an answer is at most five times its request | dropped unread |
 | STUN records on their way | 512 of a network, 4,096 in all; 16,384 requests that wait for their page's credentials | dropped, and counted in the log of the module |
 | TURN | every allocation is refused (486): nothing is relayed | |
-| DNS queries over UDP | 6,000 whole answers a minute for a network; 64 queries of it wait for the store at once, of 256 | truncated answers, no longer than their queries, up to 24,000 a minute; then dropped |
-| DNS over TCP | 16 connections of a network, 128 in all, for 30 s and 64 queries each; 24,000 queries a minute of a network, with those over UDP | closed |
-| DNS answers | the zone alone; any other name is refused, and nothing is asked elsewhere | |
+| DNS queries over UDP | 6,000 whole answers a minute for a network; 64 queries of it wait for the store at once, of 256 | truncated answers up to 24,000 a minute; then dropped. The log counts those that the store was too slow for |
+| DNS over TCP | 16 connections of a network, 128 in all, for 30 s and 64 queries each; 24,000 queries a minute of a network, whatever it sends over UDP | closed |
+| DNS answers | the zone alone; any other name is refused, and nothing is asked elsewhere. Over UDP only the answer for a probe name is longer than its query, and that by less than its length | truncated: a resolver asks again over TCP |
 | HTTP/3 connections | a QUIC Retry before anything is done for a client; then those of the network over TCP and QUIC together: 1,536 open, 2,400 a minute | refused; browsers use TCP |
 | HTTP/3 handshakes | 12,000 datagrams a minute from a network | dropped |
 | HTTP/3 requests | as over TCP: 100 at a time on a connection, 64 KiB of header in 10 s, 60 s each, 256 KiB unread; a connection ends after 30 s without one; no 0-RTT | |
@@ -82,4 +82,7 @@ session ([capture server API](../docs/specs/server-api.md#nonces)) and what boun
 
 A UDP source is not proven, so a flood with a network's forged addresses uses up that network's
 share of a probe: its visitors then have no STUN or HTTP/3 evidence for the rest of the minute, and
-its resolvers ask over TCP. It costs them nothing else.
+its resolvers are told to ask over TCP, where forged addresses count for nothing. Past 24,000
+datagrams they are told nothing more, and the visitors of such a resolver, whatever their network,
+have no resolver evidence. Keep the page's own host out of the probe zone: there it would go with
+them.
