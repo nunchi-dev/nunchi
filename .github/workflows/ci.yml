@@ -59,6 +59,9 @@ jobs:
             go:
               - *contracts
               - 'server/**'
+              # A test reads the flags that they start the server with.
+              - 'deploy/docker-compose.yml'
+              - 'deploy/README.md'
               - 'go.work'
               - 'packages/css-probes/generated/**'
               - 'repro/fixtures/**'

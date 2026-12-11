@@ -175,8 +175,10 @@ func (s *probeSettings) parseSTUN() error {
 func (s *probeSettings) parseDNS() error {
 	f := s.flags
 	if f.dnsListen == "" && f.dnsZone == "" {
-		if f.dnsA != "" || f.dnsStatic != "" || f.dnsFetchPort != 0 {
-			return errors.New("the other -dns-* flags need -dns-listen and -dns-zone")
+		// -dns-fetch-port says where the TLS listener is, which is so without the probe too: a
+		// Compose file, which can leave out no flag, always gives it.
+		if f.dnsA != "" || f.dnsStatic != "" {
+			return errors.New("-dns-a and -dns-static need -dns-listen and -dns-zone")
 		}
 		return nil
 	}
