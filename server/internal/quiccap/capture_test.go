@@ -26,7 +26,7 @@ import (
 	"github.com/nunchi-dev/nunchi/server/internal/store"
 )
 
-func selfSigned(t *testing.T) (tls.Certificate, *x509.CertPool) {
+func selfSigned(t testing.TB) (tls.Certificate, *x509.CertPool) {
 	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
@@ -108,7 +108,7 @@ func TestTrackRFCPacket(t *testing.T) {
 	}
 	crypto := readHex(t, "rfc9001-a2-crypto-frame.hex")
 	if string(f.hello) != string(crypto[4:]) { // CRYPTO frame header: type, offset, length
-		t.Fatalf("ClientHello %x", f.hello[:8])
+		t.Fatalf("ClientHello %x", f.hello)
 	}
 	s.expire(time.Now().Add(time.Hour))
 	if s.flows.Len() != 0 {

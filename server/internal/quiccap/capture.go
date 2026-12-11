@@ -30,7 +30,9 @@ import (
 const (
 	minInitialDatagram = 1200 // RFC 9000, section 14.1: smaller client Initials are dropped
 	maxFlowDatagrams   = 8
-	maxCryptoBytes     = 64 << 10
+	// maxHello bounds the ClientHello of a flight: more than its datagrams, of at most 1,452 bytes
+	// each (quic-go's buffer), can carry.
+	maxHello = 12 << 10
 	// maxMetaBytes bounds the JSON form of a connection's Initial meta (see Initial.bounded).
 	maxMetaBytes = 32 << 10
 )
@@ -201,21 +203,21 @@ type Server struct {
 }
 
 // flow is the first flight of a client that has no connection yet, or whose connection is not
-// claimed yet: what came, and no more of what it means than shows when the ClientHello is whole.
-// A client that cannot answer can send a flight whose description takes many times its size, so
-// that is made when a connection claims the flow (describe).
+// claimed yet: the datagrams that came, and the ClientHello in them. A client that cannot answer
+// can send a flight whose frames, or their description, take many times its size, so neither is
+// kept: what the flight means is worked out when a connection claims the flow (describe).
 type flow struct {
 	mu        sync.Mutex
 	keys      *initialKeys
 	version   uint32
 	odcid     []byte
-	datagrams [][]byte // as received, at most maxFlowDatagrams
-	hello     []byte   // the ClientHello, as much of it as came
-	chunks    []cryptoChunk
-	cbytes    int
+	datagrams [][]byte      // as received, at most maxFlowDatagrams
+	stream    *cryptoStream // what came of the ClientHello, until that is whole
+	hello     []byte        // the ClientHello, once it is whole
 	started   time.Time
-	complete  bool // hello is whole: what follows is not the first flight's
 }
+
+func (f *flow) complete() bool { return f.hello != nil }
 
 // New returns the module. tlsConf must hold the front server's certificates; handler serves the
 // same routes as over TCP.
@@ -516,8 +518,9 @@ func startsHandshake(b []byte, h longHeader, keys *initialKeys) bool {
 	if err != nil {
 		return false
 	}
-	_, chunks, _ := parseFrames(payload)
-	return len(chunks) > 0
+	found := false
+	_ = eachFrame(payload, func(fr frame) { found = found || fr.typ == "crypto" })
+	return found
 }
 
 // sameConnection reports whether the Initial packet at the start of b belongs to f. After the
@@ -540,20 +543,54 @@ func (f *flow) sameConnection(b []byte, h longHeader) bool {
 func (f *flow) add(datagram []byte) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if f.complete || len(f.datagrams) >= maxFlowDatagrams {
+	if f.complete() || len(f.datagrams) >= maxFlowDatagrams {
 		return
 	}
 	f.datagrams = append(f.datagrams, slices.Clone(datagram))
+	if f.stream == nil {
+		f.stream = new(cryptoStream)
+	}
 	eachPacket(datagram, f.keys, func(_ longHeader, _ *uint64, _ int, payload []byte) {
-		_, chunks, _ := parseFrames(payload)
-		for _, ch := range chunks {
-			if f.cbytes+len(ch.data) <= maxCryptoBytes {
-				f.chunks = append(f.chunks, cryptoChunk{offset: ch.offset, data: slices.Clone(ch.data)})
-				f.cbytes += len(ch.data)
-			}
-		}
+		_ = eachFrame(payload, func(fr frame) { f.stream.add(fr.offset, fr.data) })
 	})
-	f.assemble()
+	if hello, whole := f.stream.hello(); whole {
+		f.hello, f.stream = hello, nil
+	}
+}
+
+// cryptoStream is the start of a flight's CRYPTO stream. Of a byte that comes twice, the first
+// counts, as it does for quic-go.
+type cryptoStream struct {
+	b    [maxHello]byte
+	came [maxHello / 8]byte // a bit for each byte of b
+	n    int                // how many bytes of b came, up to the first that did not
+}
+
+func (s *cryptoStream) has(i int) bool { return s.came[i/8]&(1<<(i%8)) != 0 }
+
+func (s *cryptoStream) add(offset uint64, data []byte) {
+	if offset >= maxHello {
+		return
+	}
+	at := int(offset)
+	for i, b := range data[:min(len(data), maxHello-at)] {
+		if i += at; !s.has(i) {
+			s.b[i] = b
+			s.came[i/8] |= 1 << (i % 8)
+		}
+	}
+	for s.n < maxHello && s.has(s.n) {
+		s.n++
+	}
+}
+
+// hello returns a copy of the ClientHello, as much of it as came, and whether that is all of it.
+func (s *cryptoStream) hello() ([]byte, bool) {
+	if s.n < 4 {
+		return slices.Clone(s.b[:s.n]), false
+	}
+	need := 4 + (int(s.b[1])<<16 | int(s.b[2])<<8 | int(s.b[3]))
+	return slices.Clone(s.b[:min(s.n, need)]), s.n >= need
 }
 
 // eachPacket calls do with each long-header packet of a datagram, and for an Initial packet that
@@ -581,12 +618,12 @@ func eachPacket(datagram []byte, keys *initialKeys, do func(h longHeader, pn *ui
 func (f *flow) describe(instance string) (Initial, []byte) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	m := Initial{Instance: instance, Version: f.version, DCID: hex.EncodeToString(f.odcid), Complete: f.complete}
+	m := Initial{Instance: instance, Version: f.version, DCID: hex.EncodeToString(f.odcid), Complete: f.complete()}
 	for i, d := range f.datagrams {
 		m.Datagrams = append(m.Datagrams, base64.StdEncoding.EncodeToString(d))
 		m.DatagramSizes = append(m.DatagramSizes, len(d))
 		eachPacket(d, f.keys, func(h longHeader, pn *uint64, pnLen int, payload []byte) {
-			frames, _, _ := parseFrames(payload)
+			frames, _ := parseFrames(payload)
 			m.Packets = append(m.Packets, Packet{
 				Datagram:     i,
 				Type:         h.typ,
@@ -600,50 +637,20 @@ func (f *flow) describe(instance string) (Initial, []byte) {
 			})
 		})
 	}
-	if f.complete {
-		if s, err := parseClientHello(f.hello); err == nil {
+	hello := slices.Clone(f.hello)
+	switch {
+	case f.complete():
+		if s, err := parseClientHello(hello); err == nil {
 			m.TLSExtensions = s.Extensions
 			m.ALPN = s.ALPN
 			m.SNI = s.SNI
 			m.TransportParametersExtension = s.ParamsExt
 			m.TransportParameters = s.Params
 		}
+	case f.stream != nil:
+		hello, _ = f.stream.hello()
 	}
-	return m, slices.Clone(f.hello)
-}
-
-// assemble rebuilds the CRYPTO stream from offset 0 as far as it came.
-func (f *flow) assemble() {
-	slices.SortStableFunc(f.chunks, func(a, b cryptoChunk) int {
-		switch {
-		case a.offset < b.offset:
-			return -1
-		case a.offset > b.offset:
-			return 1
-		}
-		return 0
-	})
-	var stream []byte
-	for _, ch := range f.chunks {
-		if ch.offset > uint64(len(stream)) {
-			break
-		}
-		if end := ch.offset + uint64(len(ch.data)); end > uint64(len(stream)) {
-			stream = append(stream, ch.data[uint64(len(stream))-ch.offset:]...)
-		}
-	}
-	if len(stream) == 0 {
-		return
-	}
-	need := len(stream) + 1
-	if len(stream) >= 4 {
-		need = 4 + (int(stream[1])<<16 | int(stream[2])<<8 | int(stream[3]))
-	}
-	if len(stream) > need {
-		stream = stream[:need]
-	}
-	f.hello = stream
-	f.complete = len(stream) >= need
+	return m, hello
 }
 
 // capturingConn is the PacketConn handed to quic-go.

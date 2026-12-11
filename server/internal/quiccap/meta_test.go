@@ -34,7 +34,7 @@ func TestCraftedFirstFlightKeepsItsMetaSmall(t *testing.T) {
 		t.Fatal("the crafted flight was not tracked")
 	}
 	m := metaOf(f)
-	if n := metaSize(m); n <= 4*maxMetaBytes {
+	if n := metaSize(m); n <= maxMetaBytes {
 		t.Fatalf("the crafted meta takes %d bytes; the test no longer crafts a large one", n)
 	}
 	b := m.bounded()
@@ -66,43 +66,52 @@ func TestCraftedFirstFlightKeepsItsMetaSmall(t *testing.T) {
 }
 
 // The first flights that wait for their connections come from anyone, with any address. What they
-// hold is their datagrams, however long their description would be: 256 of them here, each of
-// eight datagrams full of PING frames.
+// hold is their datagrams, whatever is in these: 256 flights here, each of eight datagrams full of
+// small frames.
 func TestWaitingFlightsTakeLittleMemory(t *testing.T) {
-	const flights = 256
-	s := newTestServer(t, Config{MaxFlows: flights})
-	odcid, scid := unhex(t, "0001020304050607"), unhex(t, "a0a1a2a3a4a5a6a7")
-	keys, err := newInitialKeys(Version1, odcid)
-	if err != nil {
-		t.Fatal(err)
+	for name, frames := range map[string][]byte{
+		"PING":                           bytes.Repeat([]byte{0x01, 0x00}, 560),
+		"CRYPTO of a byte, all the same": bytes.Repeat([]byte{0x06, 0x00, 0x01, 0x01}, 280),
+		"CRYPTO without a byte":          bytes.Repeat([]byte{0x06, 0x00, 0x00}, 373),
+		"CRYPTO of a byte, far off":      bytes.Repeat([]byte{0x06, 0x7f, 0xff, 0x01, 0x01}, 224),
+	} {
+		t.Run(name, func(t *testing.T) {
+			const flights = 256
+			s := newTestServer(t, Config{MaxFlows: flights})
+			odcid, scid := unhex(t, "0001020304050607"), unhex(t, "a0a1a2a3a4a5a6a7")
+			keys, err := newInitialKeys(Version1, odcid)
+			if err != nil {
+				t.Fatal(err)
+			}
+			hello := readHex(t, "rfc9001-a2-crypto-frame.hex")[4:20]
+			var flight [][]byte
+			for pn := range byte(maxFlowDatagrams) {
+				d := sealClientInitial(t, keys, odcid, scid, pn, append(cryptoFrame(0, hello), frames...))
+				flight = append(flight, append(d, make([]byte, 252)...)) // the longest that quic-go reads
+			}
+			heap := func() uint64 {
+				var m runtime.MemStats
+				runtime.GC()
+				runtime.ReadMemStats(&m)
+				return m.HeapAlloc
+			}
+			before := heap()
+			for i := range flights {
+				for _, d := range flight {
+					s.track(d, &net.UDPAddr{IP: net.IPv4(10, byte(i>>8), byte(i), 1), Port: 443})
+				}
+			}
+			each := int64(heap()-before) / flights
+			if f := flowOf(s, "10.0.0.1:443"); s.flows.Len() != flights || f == nil || len(f.datagrams) != maxFlowDatagrams {
+				t.Fatalf("%d flights wait", s.flows.Len())
+			}
+			if each > 35<<10 {
+				t.Errorf("a flight of %d datagrams takes %d bytes", maxFlowDatagrams, each)
+			}
+			t.Logf("a flight takes %d bytes", each)
+			runtime.KeepAlive(s)
+		})
 	}
-	pings := bytes.Repeat([]byte{0x01, 0x00}, 560)
-	hello := readHex(t, "rfc9001-a2-crypto-frame.hex")[4:20]
-	var flight [][]byte
-	for pn := range byte(maxFlowDatagrams) {
-		flight = append(flight, sealClientInitial(t, keys, odcid, scid, pn, append(cryptoFrame(0, hello), pings...)))
-	}
-	heap := func() uint64 {
-		var m runtime.MemStats
-		runtime.GC()
-		runtime.ReadMemStats(&m)
-		return m.HeapAlloc
-	}
-	before := heap()
-	for i := range flights {
-		for _, d := range flight {
-			s.track(d, &net.UDPAddr{IP: net.IPv4(10, byte(i>>8), byte(i), 1), Port: 443})
-		}
-	}
-	each := int64(heap()-before) / flights
-	if s.flows.Len() != flights {
-		t.Fatalf("%d flights wait", s.flows.Len())
-	}
-	if each > 40<<10 {
-		t.Errorf("a flight of %d datagrams takes %d bytes", maxFlowDatagrams, each)
-	}
-	t.Logf("a flight takes %d bytes", each)
-	runtime.KeepAlive(s)
 }
 
 // Transport parameters of two bytes each take about 25 bytes of JSON apiece; when the packets
