@@ -117,7 +117,7 @@ signals:
     catalogRef: N5
     title: QUIC Initial and HTTP/3 settings (transport parameters, ClientHello)
     version: 1
-    status: planned
+    status: implemented
     tier: T0
     category: network
     stability: M
@@ -171,7 +171,7 @@ signals:
     catalogRef: N8
     title: DNS resolver, ECS subnet and DNSSEC validation
     version: 1
-    status: planned
+    status: implemented
     tier: T0
     category: network
     stability: M
@@ -1484,7 +1484,7 @@ signals:
     catalogRef: C6
     title: CSS-only probes exfiltrated by conditional resource loads
     version: 1
-    status: planned
+    status: implemented
     tier: T1
     category: css
     stability: M
@@ -4265,7 +4265,7 @@ signals:
     catalogRef: M6
     title: ICE candidates and NAT behaviour (own STUN/TURN)
     version: 1
-    status: planned
+    status: implemented
     tier: T1
     category: media
     stability: V
@@ -4312,7 +4312,7 @@ signals:
         }
     sideEffects: [network_probe]
     refs: ["plan §4.6 M6"]
-    notes: The client collector (createIceCollector in packages/sdk/src/collectors/network) is ready; the signal becomes implemented with W4's STUN endpoint, which links server-side STUN logs to the srflx candidates. Without iceServers only host candidates (mDNS names) are gathered.
+    notes: The client collector is createIceCollector (packages/sdk/src/collectors/network). It gathers with the ICE servers of the collection plan, which asks for the signal only when the capture server runs its STUN/TURN probe; without iceServers only host candidates (mDNS names) are gathered. The probe's observations, in network/stun.jsonl, are linked to the srflx candidates.
 
   # ── JavaScript engine and runtime ────────────────────────────────────────────────────────────
   - id: engine.math
