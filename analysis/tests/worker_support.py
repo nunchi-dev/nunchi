@@ -49,13 +49,79 @@ def line(value: Any) -> bytes:
     return canonical_bytes(value) + b"\n"
 
 
-def eventually(check: Callable[[], Any], within: float = 20.0, what: str = "") -> Any:
+def eventually(
+    check: Callable[[], Any], within: float = 20.0, what: str = "", every: float = 0.02
+) -> Any:
     """The first true value of ``check``, which is called until it has one."""
     deadline = time.monotonic() + within
     while not (value := check()):
         assert time.monotonic() < deadline, what or "it did not happen in time"
-        time.sleep(0.02)
+        time.sleep(every)
     return value
+
+
+def schema_problems(value: Any, name: str, definition: str = "") -> list[str]:
+    """What the schema ``schemas/<name>.schema.json``, or a definition of it, has against a
+    value. Knows the keywords that these schemas use."""
+    document = json.loads((REPOSITORY / "schemas" / f"{name}.schema.json").read_text("utf-8"))
+    types = {
+        "array": list,
+        "boolean": bool,
+        "integer": int,
+        "null": type(None),
+        "number": (int, float),
+        "object": dict,
+        "string": str,
+    }
+
+    def is_a(value: Any, kind: str) -> bool:
+        if isinstance(value, bool) and kind in ("integer", "number"):
+            return False
+        return isinstance(value, types[kind])
+
+    def check(value: Any, schema: dict[str, Any], at: str) -> list[str]:
+        if "$ref" in schema:
+            return check(value, document["$defs"][schema["$ref"].rpartition("/")[2]], at)
+        kinds = schema.get("type", [])
+        kinds = [kinds] if isinstance(kinds, str) else kinds
+        if kinds and not any(is_a(value, kind) for kind in kinds):
+            return [f"{at}: not a {kinds}"]
+        found: list[str] = []
+        if "const" in schema and value != schema["const"]:
+            found.append(f"{at}: not {schema['const']}")
+        if "enum" in schema and value not in schema["enum"]:
+            found.append(f"{at}: none of {schema['enum']}")
+        for union in ("anyOf", "oneOf"):
+            if union in schema and all(check(value, option, at) for option in schema[union]):
+                found.append(f"{at}: none of {union}")
+        if isinstance(value, str):
+            if not schema.get("minLength", 0) <= len(value) <= schema.get("maxLength", 10**9):
+                found.append(f"{at}: length")
+            if "pattern" in schema and not re.search(schema["pattern"], value):
+                found.append(f"{at}: does not match {schema['pattern']}")
+        elif isinstance(value, (int, float)) and not isinstance(value, bool):
+            low, high = schema.get("minimum", float("-inf")), schema.get("maximum", float("inf"))
+            if not low <= value <= high:
+                found.append(f"{at}: {value} is out of range")
+        elif isinstance(value, list):
+            if not schema.get("minItems", 0) <= len(value) <= schema.get("maxItems", 10**9):
+                found.append(f"{at}: number of items")
+            for index, item in enumerate(value):
+                found += check(item, schema.get("items", {}), f"{at}/{index}")
+        elif isinstance(value, dict):
+            properties = schema.get("properties", {})
+            found += [f"{at}: no {key}" for key in schema.get("required", []) if key not in value]
+            others = schema.get("additionalProperties", {})
+            for key, item in value.items():
+                found += check(key, schema.get("propertyNames", {}), f"{at}/{key}")
+                if key not in properties and others is False:
+                    found.append(f"{at}: unexpected {key}")
+                else:
+                    inner = properties.get(key, others)
+                    found += check(item, inner if isinstance(inner, dict) else {}, f"{at}/{key}")
+        return found
+
+    return check(value, document["$defs"][definition] if definition else document, "")
 
 
 # ── Bundles ─────────────────────────────────────────────────────────────────────────────────────
@@ -200,6 +266,7 @@ class FakeAdmin:
         self.stats: list[dict[str, Any]] = []
         self.requests: list[tuple[str, str, dict[str, str], dict[str, str]]] = []
         self.answers: dict[str, list[tuple[int, dict[str, str], bytes]]] = {}
+        self.times: dict[str, list[float]] = {}
         self.seals = 0
         outer = self
 
@@ -297,6 +364,7 @@ class FakeAdmin:
         method = request.command
         with self.lock:
             self.requests.append((method, url.path, query, headers))
+            self.times.setdefault(f"{method} {url.path}", []).append(time.monotonic())
             planned = self.answers.get(f"{method} {url.path}")
             answer = planned.pop(0) if planned else None
         status, extra, data = answer or self._answer(method, url.path, query, headers, body)

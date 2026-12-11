@@ -88,7 +88,7 @@ def _parser() -> argparse.ArgumentParser:
     work.add_argument(
         "--max-bundle-mib",
         type=int,
-        default=256,
+        default=128,
         metavar="N",
         help="the largest bundle that is analysed (default: %(default)s)",
     )

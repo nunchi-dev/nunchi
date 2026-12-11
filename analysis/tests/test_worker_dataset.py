@@ -1,0 +1,555 @@
+"""The dataset index: who is in it, who is forgotten, and what is counted over it."""
+
+from __future__ import annotations
+
+import json
+import logging
+import random
+import sqlite3
+import time
+from collections.abc import Iterator
+from datetime import UTC, date, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+import pytest
+from worker_support import record, schema_problems, sha256
+
+from nunchi_analysis.metrics import Observation, select_units, visitor_uniqueness
+from nunchi_analysis.worker import dataset as dataset_module
+from nunchi_analysis.worker import population
+from nunchi_analysis.worker.backlog import Lane
+from nunchi_analysis.worker.client import ConfigError, FeedItem
+from nunchi_analysis.worker.dataset import Dataset
+from nunchi_analysis.worker.population import MIN_COUNT, Population, Row, packed
+from nunchi_analysis.worker.result import RECORDED_SIGNALS, Record
+from nunchi_analysis.worker.stats import report_statistics
+
+NOW = datetime.now(UTC)
+TODAY = NOW.date()
+VISITOR = "v_" + "c" * 32
+
+
+def item(sid: str, kind: str = "sealed", manifest: str | None = "m1", contributes: bool = True):
+    return FeedItem(sid=sid, type=kind, manifest=manifest, contributes=contributes)
+
+
+def recent(name: str = "a", days: float = 0, **fields: Any) -> Record:
+    at = (NOW - timedelta(days=days)).isoformat()
+    return record(name, observed_at=at, **fields)
+
+
+def contributed(dataset: Dataset, sid: str, what: Record | None = None) -> None:
+    dataset.apply([item(sid)], f"cursor of {sid}")
+    dataset.measured(sid, ["m1"], "i1", what or recent(sid))
+
+
+@pytest.fixture
+def dataset() -> Iterator[Dataset]:
+    one = Dataset()
+    one.ready.set()
+    yield one
+    one.close()
+
+
+def sessions(dataset: Dataset) -> set[str]:
+    return {row.observation.session_id for row in dataset.rows()}
+
+
+# ── Who is in it ────────────────────────────────────────────────────────────────────────────────
+
+
+def test_contributed_sessions_alone_are_kept(dataset: Dataset) -> None:
+    contributed(dataset, "s_in")
+    dataset.apply([item("s_out", contributes=False)], "c")
+    dataset.measured("s_out", ["m1"], "i1", recent())
+    dataset.measured("s_unknown", ["m1"], "i1", recent())
+    assert sessions(dataset) == {"s_in"} and len(dataset) == 1
+
+
+@pytest.mark.parametrize(
+    "last",
+    [
+        item("s_1", "deleted", None, False),
+        item("s_1", "contribution", "m1", False),
+        item("s_1", "contribution", None, False),
+        item("s_1", "sealed", "m2", False),
+    ],
+)
+def test_who_leaves_is_forgotten(dataset: Dataset, last: FeedItem) -> None:
+    contributed(dataset, "s_1")
+    contributed(dataset, "s_2")
+    dataset.apply([last], "c")
+    assert sessions(dataset) == {"s_2"} and len(dataset) == 1
+    dataset.measured("s_1", ["m1", "m2"], "i1", recent())  # an analysis that ends late
+    assert sessions(dataset) == {"s_2"}
+    assert dataset.take_due(Lane.FAST) is None
+
+
+def test_a_page_of_the_feed_is_read_in_its_order(dataset: Dataset) -> None:
+    dataset.apply([item("s_1"), item("s_1", "deleted", None, False)], "c1")
+    assert len(dataset) == 0
+    dataset.apply([item("s_1", contributes=False), item("s_1", "contribution")], "c2")
+    assert len(dataset) == 1 and dataset.cursor == "c2"
+
+
+def test_sessions_of_another_origin_are_not_counted(dataset: Dataset) -> None:
+    contributed(dataset, "s_1", recent(origin="lab"))
+    contributed(dataset, "s_2", recent(origin="synthetic"))
+    assert not dataset.rows() and dataset.take_due(Lane.FAST) is None
+    with pytest.raises(ConfigError):
+        Dataset(origin="visitor")
+
+
+def test_the_index_is_bounded(caplog: pytest.LogCaptureFixture) -> None:
+    dataset = Dataset(max_sessions=2)
+    dataset.apply([item(f"s_{n}") for n in range(4)], "c")
+    assert len(dataset) == 2 and "full" in caplog.text
+    dataset.apply([item("s_0", "deleted", None, False), item("s_9")], "c")
+    assert len(dataset) == 2
+
+
+# ── Measuring ───────────────────────────────────────────────────────────────────────────────────
+
+
+@pytest.fixture
+def clock(monkeypatch: pytest.MonkeyPatch) -> list[float]:
+    """The clock of ``time.monotonic`` in the dataset."""
+    now = [time.monotonic()]
+
+    class Time:
+        time = staticmethod(time.time)
+
+        @staticmethod
+        def monotonic() -> float:
+            return now[0]
+
+    monkeypatch.setattr(dataset_module, "time", Time)
+    return now
+
+
+def test_a_contributed_session_is_measured_unless_its_analysis_came_first(
+    dataset: Dataset, clock: list[float]
+) -> None:
+    dataset.apply([item("s_1"), item("s_2")], "c")
+    dataset.measured("s_1", ["m1", "m2"], "i1", recent())
+    assert dataset.take_due(Lane.FAST) is None and dataset.waiting() == 1
+    clock[0] += 11
+    assert dataset.take_due(Lane.FAST) == "s_2"
+    assert dataset.take_due(Lane.FAST) is None  # it is being measured
+    dataset.apply([item("s_1", manifest="m2"), item("s_1", manifest="m1")], "c")  # its own seals
+    clock[0] += 11
+    assert dataset.take_due(Lane.FAST) is None
+
+
+def test_a_session_that_was_sealed_again_is_measured_again(
+    dataset: Dataset, clock: list[float]
+) -> None:
+    contributed(dataset, "s_1")
+    dataset.apply([item("s_1", manifest="m3")], "c")
+    assert sessions(dataset) == {"s_1"}  # it counts for what it was meanwhile
+    clock[0] += 11
+    assert dataset.take_due(Lane.FAST) == "s_1"
+    assert not dataset.unchanged("s_1", "m3", "i3")
+    assert dataset.unchanged("s_1", "m3", "i1")  # the same evidence: nothing to do
+    clock[0] += 1000
+    assert dataset.take_due(Lane.FAST) is None
+
+
+def test_an_analysis_of_an_older_bundle_is_not_the_last_word(
+    dataset: Dataset, clock: list[float]
+) -> None:
+    dataset.apply([item("s_1", manifest="m1"), item("s_1", manifest="m2")], "c")
+    dataset.measured("s_1", ["m1"], "i1", recent())
+    assert sessions(dataset) == {"s_1"}
+    clock[0] += 11
+    assert dataset.take_due(Lane.FAST) == "s_1"
+
+
+def test_a_session_that_cannot_be_measured_is_left_alone(
+    dataset: Dataset, clock: list[float]
+) -> None:
+    dataset.apply([item("s_1")], "c")
+    tries = 0
+    for _ in range(2000):
+        clock[0] += 60
+        if dataset.take_due(Lane.FAST):
+            tries += 1
+            dataset.unmeasured("s_1")
+    assert tries == 4
+    dataset.apply([item("s_1", manifest="m2")], "c")
+    clock[0] += 60
+    assert dataset.take_due(Lane.FAST) == "s_1"
+    dataset.unmeasured("s_1", lane=Lane.SLOW)
+    assert dataset.take_due(Lane.FAST) is None
+    assert dataset.take_due(Lane.SLOW) == "s_1"
+    dataset.postpone("s_1", 30)
+    clock[0] += 29
+    assert dataset.take_due(Lane.SLOW) is None
+    clock[0] += 2
+    assert dataset.take_due(Lane.SLOW) == "s_1"
+
+
+# ── Forgetting for real ─────────────────────────────────────────────────────────────────────────
+
+
+def stored(directory: Path) -> bytes:
+    return b"".join(path.read_bytes() for path in directory.iterdir())
+
+
+def test_the_index_outlives_a_restart(tmp_path: Path, clock: list[float]) -> None:
+    first = Dataset(tmp_path)
+    contributed(first, "s_1", recent("one", stored_ids=(VISITOR, "v_old")))
+    first.apply([item("s_2"), item("s_3", manifest=None)], "cursor-2")
+    expected = first.rows()
+    first.close()
+    second = Dataset(tmp_path)
+    assert second.cursor == "cursor-2" and len(second) == 3
+    assert second.rows() == expected
+    assert not second.ready.is_set()
+    assert second.take_due(Lane.FAST) == "s_2"  # not measured yet
+    assert second.take_due(Lane.FAST) is None
+    second.close()
+
+
+@pytest.mark.parametrize("last", [item("s_1", "deleted", None, False), None])
+def test_what_is_forgotten_is_gone_from_the_file(tmp_path: Path, last: FeedItem | None) -> None:
+    """Also what was deleted while the worker was down, and what an expired cursor forgets."""
+    dataset = Dataset(tmp_path)
+    contributed(dataset, "s_1", recent("one", stored_ids=(VISITOR,)))
+    contributed(dataset, "s_2", recent("two"))
+    value = bytes.fromhex(sha256(b"one")[:32])
+    dataset.close()
+    assert b"s_1" in stored(tmp_path) and value in stored(tmp_path)
+    dataset = Dataset(tmp_path)
+    if last is not None:
+        dataset.apply([last], "c")
+        assert sessions(dataset) == {"s_2"}
+    else:
+        dataset.reset()
+        assert not dataset.rows() and dataset.cursor == ""
+    dataset.close()
+    assert b"s_1" not in stored(tmp_path) and value not in stored(tmp_path)
+
+
+def test_first_party_ids_are_not_written_down(tmp_path: Path) -> None:
+    dataset = Dataset(tmp_path)
+    contributed(dataset, "s_1", recent(stored_ids=(VISITOR,)))
+    contributed(dataset, "s_2", recent(stored_ids=(VISITOR,)))
+    one, two = (row.observation.stored_id for row in dataset.rows())
+    assert one == two != VISITOR
+    key = dataset._key
+    dataset.reset()
+    assert dataset._key != key  # so nothing that was kept elsewhere can be told to be of the same
+    dataset.close()
+    assert VISITOR.encode() not in stored(tmp_path) and key.hex().encode() not in stored(tmp_path)
+
+
+def test_a_session_is_forgotten_when_its_retention_ends(dataset: Dataset) -> None:
+    over = (NOW - timedelta(minutes=10)).isoformat()
+    contributed(dataset, "s_old", recent(retain_until=over))
+    contributed(dataset, "s_new", recent(retain_until=(NOW + timedelta(days=1)).isoformat()))
+    contributed(dataset, "s_open", recent())
+    dataset.expire()
+    assert sessions(dataset) == {"s_new", "s_open"}
+    assert dataset.withdrawn() is None
+
+
+def test_withdrawals_are_told_from_the_end_of_the_retention(dataset: Dataset) -> None:
+    ends = (NOW + timedelta(days=20)).isoformat()
+    over = (NOW - timedelta(minutes=1)).isoformat()
+    contributed(dataset, "s_1", recent(days=3, retain_until=ends))
+    contributed(dataset, "s_2", recent(days=5, retain_until=ends))
+    contributed(dataset, "s_3", recent(days=30, retain_until=over))
+    dataset.apply([item(f"s_{n}", "deleted", None, False) for n in (1, 2, 3)], "c")
+    assert dataset.withdrawn() == TODAY - timedelta(days=5)
+    assert dataset.withdrawn() is None
+
+
+@pytest.mark.parametrize("what", ["other layout", "damaged", "not a database"])
+def test_a_file_that_is_no_use_is_begun_anew(
+    tmp_path: Path, what: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    dataset = Dataset(tmp_path)
+    for number in range(50):
+        contributed(dataset, f"s_{number}")
+    dataset.close()
+    file = tmp_path / "dataset.sqlite3"
+    if what == "other layout":
+        monkeypatch.setattr(dataset_module, "LAYOUT", "another")
+    elif what == "damaged":
+        data = bytearray(file.read_bytes())
+        data[4096:12288] = b"\x55" * 8192
+        file.write_bytes(data)
+    else:
+        file.write_bytes(b"x" * 8192)
+    dataset = Dataset(tmp_path)
+    assert len(dataset) == 0 and dataset.cursor == ""
+    contributed(dataset, "s_1")
+    dataset.close()
+
+
+def test_two_workers_do_not_share_an_index(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    connect = sqlite3.connect
+    monkeypatch.setattr(sqlite3, "connect", lambda *a, **k: connect(*a, **{**k, "timeout": 0.1}))
+    first = Dataset(tmp_path)
+    contributed(first, "s_1")
+    with pytest.raises(ConfigError, match="another worker"):
+        Dataset(tmp_path)
+    assert sessions(first) == {"s_1"}
+    first.close()
+
+
+def test_a_state_directory_that_cannot_be_used_is_refused(tmp_path: Path) -> None:
+    (tmp_path / "file").write_text("x")
+    with pytest.raises(ConfigError):
+        Dataset(tmp_path / "file")
+
+
+# ── Uniqueness ──────────────────────────────────────────────────────────────────────────────────
+
+
+def filled(dataset: Dataset, count: int, **fields: Any) -> None:
+    for number in range(count):
+        contributed(dataset, f"s_{fields.get('os', 'windows')}_{number}", recent("a", **fields))
+
+
+def test_uniqueness_is_null_below_ten_other_browsers(dataset: Dataset) -> None:
+    filled(dataset, MIN_COUNT - 1)
+    filled(dataset, 30, os="macos")
+    filled(dataset, 30, os="linux", automation=True)
+    assert dataset.uniqueness("s_visitor", recent()) is None
+    assert dataset.uniqueness("s_visitor", recent(os="linux")) is None
+    assert dataset.uniqueness("s_visitor", recent(os="other")) is None
+    contributed(dataset, "s_tenth", recent("b"))
+    time.sleep(0.05)
+    found = dataset.uniqueness("s_visitor", recent())
+    assert found is not None and (found["sampleSize"], found["matches"]) == (10, 9)
+    assert found["oneIn"] == 11 / 10
+    assert schema_problems(found, "visitor-report", "uniqueness") == []
+    assert [(c["os"], c["sampleSize"]) for c in found["cohorts"]] == [
+        ("macos", 30),
+        ("windows", 10),
+    ]
+    assert found["dataset"]["origin"] == "opt-in"
+    assert found["window"] == {
+        "days": 30,
+        "from": (TODAY - timedelta(days=29)).isoformat(),
+        "to": TODAY.isoformat(),
+    }
+
+
+@pytest.mark.parametrize("own", ["session", "stored id", "older stored id"])
+def test_the_visitor_is_not_compared_with_itself(dataset: Dataset, own: str) -> None:
+    filled(dataset, MIN_COUNT - 1)
+    ids = {"session": (), "stored id": (VISITOR,), "older stored id": ("v_old", VISITOR)}[own]
+    visitor = recent(stored_ids=ids)
+    sid = "s_mine" if own == "session" else "s_visitor"
+    contributed(dataset, "s_mine", recent(stored_ids=ids[-1:]))
+    assert dataset.uniqueness(sid, visitor) is None  # nine others
+    contributed(dataset, "s_tenth", recent("b"))
+    time.sleep(0.05)
+    found = dataset.uniqueness(sid, visitor)
+    assert found is not None and (found["sampleSize"], found["matches"]) == (10, 9)
+    assert dataset.uniqueness("s_another", recent())["sampleSize"] == 11
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"full": False},
+        {"fingerprints": {"browserFP": None, "deviceFP": None, "networkFP": None}},
+        {"origin": "lab"},
+    ],
+)
+def test_what_cannot_be_compared_is_not(dataset: Dataset, fields: dict[str, Any]) -> None:
+    filled(dataset, 20)
+    assert dataset.uniqueness("s_visitor", recent()) is not None
+    assert dataset.uniqueness("s_visitor", recent(**fields)) is None
+
+
+def test_nobody_is_compared_before_the_feed_was_read(tmp_path: Path) -> None:
+    dataset = Dataset(tmp_path)
+    filled(dataset, 20)
+    dataset.close()
+    dataset = Dataset(tmp_path)
+    assert len(dataset) == 20 and dataset.uniqueness("s_visitor", recent()) is None
+    dataset.ready.set()
+    assert dataset.uniqueness("s_visitor", recent()) is not None
+    dataset.reset()
+    assert dataset.uniqueness("s_visitor", recent()) is None
+    dataset.close()
+
+
+def test_who_left_is_counted_no_more(dataset: Dataset, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(dataset_module, "_STALE_MAX", 10**9)
+    filled(dataset, 12)
+    assert dataset.uniqueness("s_visitor", recent())["sampleSize"] == 12
+    dataset._cost = 10**9  # so that the count would be kept for a long time
+    contributed(dataset, "s_new")
+    assert dataset.uniqueness("s_visitor", recent())["sampleSize"] == 12
+    dataset.apply([item("s_windows_0", "deleted", None, False)], "c")
+    assert dataset.uniqueness("s_visitor", recent())["sampleSize"] == 12  # 13 less one
+    dataset.apply([item("s_windows_1", "contribution", "m1", False)], "c")
+    assert dataset.uniqueness("s_visitor", recent())["sampleSize"] == 11
+
+
+def rows_of(observations: list[tuple[Observation, Record]]) -> list[Row]:
+    return [Row(observation, *packed(what)) for observation, what in observations]
+
+
+def test_the_figures_are_those_of_the_metrics() -> None:
+    """``Population.compare`` against ``visitor_uniqueness``, on random datasets."""
+    rng = random.Random(7)
+    signals = RECORDED_SIGNALS[:4]
+    compared = 0
+    for _ in range(60):
+        observed: list[tuple[Observation, Record]] = []
+        for number in range(rng.randrange(5, 60)):
+            ids = tuple(f"v_{rng.randrange(30)}" for _ in range(rng.randrange(3)))
+            values = {
+                signal_id: rng.choice([None, sha256(b"x")[:32], sha256(b"y")[:32]])
+                for signal_id in signals
+                if rng.random() < 0.9
+            }
+            browser = rng.choice([None, *(sha256(bytes([n]))[:32] for n in range(4))])
+            what = record(
+                os=rng.choice(["windows", "windows", "linux"]),
+                full=rng.random() < 0.9,
+                automation=rng.random() < 0.1,
+                stored_ids=ids,
+                signals=values,
+                fingerprints={"browserFP": browser, "deviceFP": None, "networkFP": None},
+            )
+            at = datetime.combine(TODAY, datetime.min.time(), UTC) - timedelta(
+                days=rng.randrange(40), seconds=rng.randrange(1000)
+            )
+            measurements = {**{s: v for s, v in values.items() if v}, "browserFP": browser}
+            observation = Observation(
+                session_id=f"s_{number}",
+                observed_at=at,
+                measurements=measurements,
+                stored_id=ids[0] if ids else None,
+                other_stored_ids=ids[1:],
+                os=what.os,
+                automation=what.automation,
+                full=what.full,
+            )
+            observed.append((observation, what))
+        counted = Population(rows_of(observed), TODAY)
+        selection = select_units([o for o, _ in observed], window_days=30, to=TODAY)
+        for observation, what in observed:
+            found = counted.compare(
+                what, session_id=observation.session_id, stored_ids=what.stored_ids[:1]
+            )
+            own = selection.key_of(
+                stored_id=observation.stored_id, session_id=observation.session_id
+            )
+            expected = visitor_uniqueness(
+                observation.measurements,
+                selection.units,
+                fingerprint="browserFP",
+                os=what.os,
+                signals=[s for s, v in what.signals.items() if v],
+                exclude_unit=own,
+            )
+            if (
+                expected.sample_size < MIN_COUNT
+                or not what.full
+                or not what.fingerprints["browserFP"]
+            ):
+                assert found is None
+                continue
+            compared += 1
+            assert found is not None
+            figures = {
+                k: found[k] for k in ("matches", "oneIn", "os", "rarestSignals", "sampleSize")
+            }
+            assert {**figures, "algo": "visitor-uniqueness-v1"} == expected.as_dict()
+    assert compared > 200
+
+
+# ── The statistics ──────────────────────────────────────────────────────────────────────────────
+
+
+def observed_rows(records: list[Record], at: date) -> list[Row]:
+    noon = datetime(at.year, at.month, at.day, 12, tzinfo=UTC)
+    return rows_of(
+        [
+            (
+                Observation(
+                    session_id=f"s_{number}",
+                    observed_at=noon,
+                    os=what.os,
+                    automation=what.automation,
+                    full=what.full,
+                ),
+                what,
+            )
+            for number, what in enumerate(records)
+        ]
+    )
+
+
+def statistics(records: list[Record]) -> list[dict[str, Any]]:
+    counted = Population(observed_rows(records, TODAY), TODAY)
+    documents = report_statistics(counted, {"label": "Test", "origin": "opt-in"})
+    return [json.loads(document) for document in documents]
+
+
+def test_the_statistics_follow_their_schema() -> None:
+    records = [recent(str(n % 3)) for n in range(40)] + [recent(os="macos") for _ in range(12)]
+    documents = statistics(records)
+    assert [d["fingerprint"]["id"] for d in documents] == ["browserFP", "deviceFP", "networkFP"]
+    for document in documents:
+        assert schema_problems(document, "report-stats") == []
+        assert document["minCount"] == 10 and document["window"]["to"] == TODAY.isoformat()
+        assert [c["os"] for c in document["cohorts"]] == ["windows", "macos"]
+    assert schema_problems(statistics([])[0], "report-stats") == []
+
+
+def test_the_statistics_keep_to_ten_browsers() -> None:
+    first, second = RECORDED_SIGNALS[:2]
+
+    def one(value: str, **fields: Any) -> Record:
+        return recent(signals={first: sha256(value.encode())[:32], second: None}, **fields)
+
+    records = [one("common", rules={"ua-vs-platform": "hit"}) for _ in range(12)]
+    records += [one("rare", rules={}) for _ in range(9)]
+    records += [one("common", os="linux") for _ in range(9)]
+    records += [one("common", automation=True) for _ in range(50)]
+    document = statistics(records)[0]
+    assert [c["sampleSize"] for c in document["cohorts"]] == [21]
+    ((row,),) = [s["byOs"] for s in document["signals"] if s["signal"] == first]
+    assert row["topValues"] == [{"label": sha256(b"common")[:12], "count": 12}]
+    assert (row["otherCount"], row["sampleSize"], row["distinctValues"]) == (9, 21, 2)
+    assert row["successRate"] == 1
+    assert second not in {s["signal"] for s in document["signals"]}  # it never gave a value
+    assert "linux" not in json.dumps(document)
+    (rule,) = document["rules"]  # evaluated on twelve; the others were skipped or fewer
+    assert rule["byOs"] == [{"os": "windows", "hits": 12, "evaluated": 12, "sampleSize": 21}]
+
+
+def test_removal_is_of_the_signals_of_the_fingerprint() -> None:
+    def one(number: int) -> Record:
+        values = {"env.navigator": sha256(bytes([number]))[:32], "env.screen": "0" * 31 + "1"}
+        return recent(
+            signals=values,
+            parts={"browserFP": values},
+            fingerprints={
+                "browserFP": values["env.navigator"],
+                "deviceFP": None,
+                "networkFP": None,
+            },
+        )
+
+    browser, device, _ = statistics([one(n) for n in range(10)])
+    removal = {s["signal"]: s["byOs"][0]["smr"] for s in browser["signals"]}
+    assert removal == {"env.navigator": 1, "env.screen": 0}
+    assert {s["byOs"][0]["smr"] for s in device["signals"]} == {None}
+
+
+def test_a_row_is_as_long_as_its_layout() -> None:
+    values, rules = packed(recent())
+    assert len(values) == 16 * len(population._COLUMNS) and len(rules) == len(population.RULES)
+    assert logging.getLogger("nunchi_analysis.worker.dataset").name  # its logs name no session

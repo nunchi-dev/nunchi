@@ -80,7 +80,7 @@ class Settings:
     memory: int = 2048 * MIB
     """Address space of the slow lane's process, 0 for no limit."""
     fast_memory: int = 1024 * MIB
-    max_bundle: int = 256 * MIB
+    max_bundle: int = 128 * MIB
     fast_bundle: int = 8 * MIB
     timeout: float = 60.0
     """Seconds for one bundle in the slow lane."""
@@ -130,7 +130,9 @@ class _Gate:
 
     def worked(self) -> None:
         with self._lock:
-            before, self._failures, self._until = self._failures, 0, 0.0
+            if time.monotonic() < self._until:  # this was asked before the server failed
+                return
+            before, self._failures = self._failures, 0
         if before:
             log.info("the capture server is available again")
 
@@ -236,7 +238,9 @@ class Worker:
             client.abort()
         deadline = time.monotonic() + _STOP_TIME
         for thread in self._threads:
-            thread.join(max(0.0, deadline - time.monotonic()))
+            # A long poll that cannot be interrupted (Windows) ends with the process.
+            patience = 1.0 if thread.name in ("poll", "feed") else _STOP_TIME
+            thread.join(max(0.0, min(deadline - time.monotonic(), patience)))
         self._dataset.close()
         self._work.close()
         self._summary()
@@ -503,6 +507,8 @@ class Worker:
                 continue
             withdrawn = False
             next_at = now + _STATS_PAUSE
+            if not self._gate.wait():
+                return
             try:
                 for document in report_statistics(
                     Population(self._dataset.rows(), to), self._dataset.about

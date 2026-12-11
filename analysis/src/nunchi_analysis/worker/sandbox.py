@@ -197,15 +197,16 @@ def _child(pipe: Connection, memory: int) -> None:
 
 
 def _run(job: Mapping[str, Any], bundletar: Any, result: Any) -> dict[str, Any]:
-    folder = Path(job["folder"])
+    folder, archive = Path(job["folder"]), Path(job["archive"])
     bundle = folder / "bundle"
     bundletar.unpack(
-        Path(job["archive"]),
+        archive,
         bundle,
         session_id=job["sessionId"],
         manifest_digest=job["manifest"],
         max_bytes=job["maxBytes"],
     )
+    archive.unlink()  # its room may be memory
     analysis = result.analyse(bundle)
     parts: dict[str, str] = {}
     for number, (name, data) in enumerate(sorted(analysis.parts.items())):
