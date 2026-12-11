@@ -47,14 +47,14 @@ else:
 
 def _base(directory: Path | None) -> Path:
     """The directory of every worker's directory, which nobody else can read."""
-    if directory is None:
-        user = os.getuid() if hasattr(os, "getuid") else "user"
-        directory = Path(tempfile.gettempdir()) / f"nunchi-analysis-worker-{user}"
+    user = os.getuid() if hasattr(os, "getuid") else "user"
     try:
+        if directory is None:
+            directory = Path(tempfile.gettempdir()) / f"nunchi-analysis-worker-{user}"
         directory.mkdir(mode=0o700, parents=True, exist_ok=True)
         info = directory.lstat()
     except OSError as error:
-        raise ConfigError(f"the work directory {directory} cannot be used: {error}") from None
+        raise ConfigError(f"the work directory cannot be used: {error}") from None
     if hasattr(os, "getuid") and (
         not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077
     ):  # a name in /tmp can be taken by anyone

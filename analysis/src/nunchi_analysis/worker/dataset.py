@@ -132,7 +132,8 @@ class Dataset:
         try:
             return self._connect(str(file))
         except sqlite3.DatabaseError as error:
-            if error.sqlite_errorcode & 0xFF in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+            code = getattr(error, "sqlite_errorcode", 0) & 0xFF
+            if code in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
                 raise ConfigError(f"another worker uses the state directory {directory}") from None
         log.warning("the dataset index is damaged: building it anew")
         try:
@@ -153,9 +154,7 @@ class Dataset:
             db.execute("BEGIN EXCLUSIVE")
             db.execute("COMMIT")
             if db.execute("PRAGMA quick_check").fetchone() != ("ok",):
-                damaged = sqlite3.DatabaseError("the file is damaged")
-                damaged.sqlite_errorcode = sqlite3.SQLITE_CORRUPT
-                raise damaged
+                raise sqlite3.DatabaseError("the file is damaged")
             db.executescript(_SCHEMA)
         except BaseException:
             db.close()

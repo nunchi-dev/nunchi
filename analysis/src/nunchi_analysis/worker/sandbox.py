@@ -27,7 +27,7 @@ from typing import Any, Final
 
 from nunchi_analysis.worker.result import Record
 
-__all__ = ["BUNDLES_PER_CHILD", "Failed", "Outcome", "Sandbox", "Stopped"]
+__all__ = ["BUNDLES_PER_CHILD", "Early", "Failed", "Outcome", "Sandbox", "Stopped"]
 
 BUNDLES_PER_CHILD: Final = 200
 _START_TIME: Final = 60.0
@@ -48,6 +48,10 @@ class Failed(Exception):
         super().__init__(reason)
         self.reason = reason
         self.transient = transient
+
+
+class Early(Exception):
+    """The bundle holds no payload yet."""
 
 
 class Stopped(Exception):
@@ -99,13 +103,16 @@ class Sandbox:
         manifest: str,
         max_bytes: int,
         timeout: float,
+        early: bool = True,
     ) -> Outcome:
         """Analyses the tar ``archive`` of the session's bundle with that manifest, with files in
-        the existing directory ``folder``. Raises ``Failed`` or ``Stopped``."""
+        the existing directory ``folder``. Raises ``Failed``, ``Stopped``, or ``Early`` for a
+        bundle without a payload, unless ``early`` ones are to be analysed, too."""
         self.start()
         assert self._pipe is not None
         job = {
             "archive": str(archive),
+            "early": early,
             "folder": str(folder),
             "manifest": manifest,
             "maxBytes": max_bytes,
@@ -123,6 +130,8 @@ class Sandbox:
             self.close()
             raise
         self._bundles += 1
+        if answer.get("early"):
+            raise Early
         failure = answer.get("failed")
         if failure is not None or self._bundles >= BUNDLES_PER_CHILD:
             self.close()
@@ -137,12 +146,13 @@ class Sandbox:
     def _answer(self, timeout: float) -> dict[str, Any]:
         assert self._pipe is not None
         deadline = time.monotonic() + timeout
-        while not self._pipe.poll(min(_SLICE, max(0.0, deadline - time.monotonic()))):
-            if self._stopping():
-                raise Stopped
-            if time.monotonic() >= deadline:
+        while not self._stopping():
+            left = deadline - time.monotonic()
+            if self._pipe.poll(min(_SLICE, max(0.0, left))):
+                return json.loads(self._pipe.recv_bytes(_MAX_ANSWER))
+            if left <= 0:
                 raise Failed("timeout", transient=True)
-        return json.loads(self._pipe.recv_bytes(_MAX_ANSWER))
+        raise Stopped
 
     def close(self) -> None:
         """Kills the child, if there is one."""
@@ -207,6 +217,8 @@ def _run(job: Mapping[str, Any], bundletar: Any, result: Any) -> dict[str, Any]:
         max_bytes=job["maxBytes"],
     )
     archive.unlink()  # its room may be memory
+    if not job["early"] and not bundletar.has_payload(bundle):
+        return {"early": True}
     analysis = result.analyse(bundle)
     parts: dict[str, str] = {}
     for number, (name, data) in enumerate(sorted(analysis.parts.items())):

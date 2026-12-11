@@ -5,7 +5,7 @@
 - the fast lane's jobs and the slow lane's one job take sessions from the backlog, analyse their
   bundles and upload the results. With nothing to do, they measure contributed sessions that the
   index does not know yet;
-- ``stats`` uploads the report statistics once a day.
+- ``stats`` uploads the report statistics once a day, and looks after the end of retentions.
 
 Each is a thread with a connection of its own. The analysis itself runs in child processes
 (``sandbox``), so the threads mostly wait.
@@ -42,7 +42,7 @@ from nunchi_analysis.worker.client import (
 from nunchi_analysis.worker.dataset import Dataset
 from nunchi_analysis.worker.population import WINDOW_DAYS, Population
 from nunchi_analysis.worker.result import UNIQUENESS_PART, Record
-from nunchi_analysis.worker.sandbox import Failed, Sandbox, Stopped
+from nunchi_analysis.worker.sandbox import Early, Failed, Sandbox, Stopped
 from nunchi_analysis.worker.stats import report_statistics
 from nunchi_analysis.worker.workdir import WorkDir
 
@@ -51,8 +51,8 @@ __all__ = ["FAST_TIMEOUT", "MIB", "Settings", "Worker"]
 log = logging.getLogger(__name__)
 
 MIB: Final = 1024 * 1024
-FAST_TIMEOUT: Final = 8.0
-_PENDING_PAGE: Final = 200
+FAST_TIMEOUT: Final = 6.0
+_PENDING_PAGE: Final = 1000
 _FEED_PAGE: Final = 1000
 _CONFLICTS: Final = 3
 """How often a bundle that changes under the worker's hands is exported again at once."""
@@ -63,6 +63,7 @@ _REFUSED_WAIT: Final = 30.0
 _SETTLE: Final = 600.0
 """Seconds the statistics wait for the index to be measured, after a start."""
 _STATS_PAUSE: Final = 60.0
+_EXPIRY: Final = 60.0
 _SUMMARY: Final = 300.0
 _STOP_TIME: Final = 8.0
 """Seconds for the threads to end: a container is killed after ten."""
@@ -91,6 +92,8 @@ class Settings:
     """Seconds of a long poll."""
     again: float = 60.0
     """Seconds after which the pending list is read from its start again."""
+    patience: float = 900.0
+    """Seconds that a bundle without a payload is left alone."""
 
 
 def described(error: BaseException) -> str:
@@ -191,15 +194,11 @@ class Worker:
             self._thread(f"job {number}", self._job, Lane.FAST)
         self._thread("slow job", self._job, Lane.SLOW)
         log.info("analysing the bundles of the capture server")
-        summary = expiry = time.monotonic()
+        summary = time.monotonic()
         try:
             while not self._stop.wait(1.0):
-                now = time.monotonic()
-                if now - expiry >= 60:
-                    expiry = now
-                    self._dataset.expire()
-                if now - summary >= _SUMMARY:
-                    summary = now
+                if time.monotonic() - summary >= _SUMMARY:
+                    summary = time.monotonic()
                     self._summary()
         finally:
             self._shut()
@@ -272,34 +271,35 @@ class Worker:
     # ── The pending list ────────────────────────────────────────────────────────────────────────
 
     def _poll(self, client: AdminClient) -> None:
-        cursor, started, wait = "", time.monotonic(), 0.0
+        """Reads the list from its start, then what is sealed after that, and now and then from
+        its start again, for what was passed over."""
         while self._gate.wait():
-            asked = time.monotonic()
             try:
-                page = client.pending(cursor, limit=_PENDING_PAGE, wait=wait)
-            except Unavailable as error:
+                self._read_list(client)
+            except Unavailable as error:  # what was listed may be lost with the server's state
                 self._gate.failed(error)
-                # What was listed may be lost with the server's state, and so may the cursor.
-                cursor, started, wait = "", time.monotonic(), 0.0
-                continue
             except Refused as error:
                 self._was_refused("the pending list", error)
-                cursor, started, wait = "", time.monotonic(), 0.0
                 self._stop.wait(1.0 if error.status == 400 else _REFUSED_WAIT)
-                continue
+
+    def _read_list(self, client: AdminClient) -> None:
+        cursor, wait, began = "", 0.0, time.monotonic()
+        ended, due = False, began + 10 * self._settings.again
+        while self._gate.wait():
+            asked = time.monotonic()
+            page = client.pending(cursor, limit=_PENDING_PAGE, wait=wait)
             self._gate.worked()
             for item in page.items:
                 self._backlog.offer(item)
             now = time.monotonic()
-            idle = not page.items
-            if (idle and now - started >= self._settings.again) or (
-                now - started >= 10 * self._settings.again
-            ):
-                cursor, started, wait = "", now, 0.0
-                continue
-            if (idle and wait and now - asked < 0.5) or (page.items and page.next == cursor):
+            if not page.items and not ended:  # a long list is not read all the time
+                ended, due = True, began + max(self._settings.again, 20 * (now - began))
+            if now >= due:
+                return
+            hasty = not page.items and wait and now - asked < 0.5
+            if hasty or (page.items and page.next == cursor):
                 self._stop.wait(1.0)  # the server does not wait, or does not go on
-            cursor, wait = page.next, self._settings.wait if idle else 0.0
+            cursor, wait = page.next, 0.0 if page.items else self._settings.wait
 
     # ── The feed ────────────────────────────────────────────────────────────────────────────────
 
@@ -353,9 +353,14 @@ class Worker:
     def _analyse(self, item: Pending, lane: Lane, client: AdminClient, sandbox: Sandbox) -> None:
         """Analyses a session of the pending list, and settles what becomes of it."""
         was_up, started = self._gate.up, time.monotonic()
+        early = self._backlog.has_waited(item)
         try:
-            inputs = self._examine(item.sid, lane, client, sandbox, upload=True)
+            inputs = self._examine(item.sid, lane, client, sandbox, early=early)
         except Stopped:
+            return
+        except Early:
+            self._gate.worked()
+            self._backlog.wait_for_payload(item, self._settings.patience)
             return
         except Unavailable as error:
             self._gate.failed(error)
@@ -441,10 +446,18 @@ class Worker:
             self._dataset.unmeasured(sid)
 
     def _examine(
-        self, sid: str, lane: Lane, client: AdminClient, sandbox: Sandbox, *, upload: bool
+        self,
+        sid: str,
+        lane: Lane,
+        client: AdminClient,
+        sandbox: Sandbox,
+        *,
+        upload: bool = True,
+        early: bool = True,
     ) -> str:
         """Exports the session's bundle, analyses it, and uploads the analysis, or only records
-        it. Returns the digest of the inputs it analysed."""
+        it. Returns the digest of the inputs it analysed. ``early`` says whether a bundle without
+        a payload is analysed, too."""
         fast = lane is Lane.FAST
         limit = self._settings.max_bundle
         if fast:
@@ -465,6 +478,7 @@ class Worker:
                         manifest=export.manifest,
                         max_bytes=limit,
                         timeout=self._settings.fast_timeout if fast else self._settings.timeout,
+                        early=early,
                     )
                     inputs, record = export.inputs, outcome.record
                     parts = outcome.read() if upload else {}
@@ -492,9 +506,12 @@ class Worker:
     # ── The statistics ──────────────────────────────────────────────────────────────────────────
 
     def _stats(self, client: AdminClient) -> None:
-        since, next_at, withdrawn = time.monotonic(), 0.0, False
+        since, next_at, withdrawn, expired = time.monotonic(), 0.0, False, 0.0
         while not self._stop.wait(1.0):
             now = time.monotonic()
+            if now - expired >= _EXPIRY:
+                expired = now
+                self._dataset.expire()
             if not self._dataset.ready.is_set():
                 since = now
                 continue

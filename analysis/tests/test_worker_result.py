@@ -296,9 +296,8 @@ def test_a_tar_that_is_none_is_refused(box: Sandbox, tmp_path: Path) -> None:
 
 def test_an_analysis_ends_when_the_worker_stops(tmp_path: Path) -> None:
     box = Sandbox(stopping=lambda: True)
-    big = chrome_windows_session({"env.api-surface": {"windowKeys": ["k"] * 400_000}})
     with pytest.raises(Stopped):
-        run(box, tmp_path, bundle(SID, session_files(big)))
+        run(box, tmp_path, bundle(SID))
     assert box._process is None
 
 

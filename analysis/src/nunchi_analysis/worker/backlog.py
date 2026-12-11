@@ -6,16 +6,28 @@ keep bundles that are slow, by accident or on purpose, away from the others: the
 up early on a bundle that is large or takes long, and hands it to the slow lane, where such
 bundles wait for each other.
 
-A bundle that cannot be analysed is *parked*. The pending list names it on every visit of the
-worker, which passes it over until its time is over, or new evidence changes its inputs. A
-session that was slow or parked once stays in the slow lane, whatever evidence it adds.
+Every visit begins with an *early* bundle, which holds no payload yet. The report shows an
+analysis until the next one, so an analysis of the early bundle would pass for that of the
+payload, which comes seconds later. An early bundle is left alone for a while
+(``wait_for_payload``), and so is one that cannot be analysed (``park``): the pending list goes on
+naming them, and ``offer`` passes them over until their time is over, or until new evidence
+changes their inputs.
+
+That new evidence goes before everything else. It is how a visitor's payload gets past a flood
+of sessions that never send one: the worker has seen the visitor's early bundle before, and
+looking at an early bundle takes milliseconds. Sessions whose time is over come last.
+
+All that is remembered is bounded. What does not fit is forgotten, the oldest first, and comes
+back with the pending list.
 """
 
 from __future__ import annotations
 
+import bisect
 import threading
 import time
 from collections import OrderedDict
+from collections.abc import Iterator
 from dataclasses import dataclass
 from enum import Enum
 from typing import Any, Final
@@ -29,9 +41,14 @@ PARK_SHORT: Final = 600.0
 PARK_LONG: Final = 6 * 3600.0
 """Seconds before a bundle that is malformed is tried again: the same bytes give the same end."""
 _WAITING_MAX: Final = 20_000
-"""Sessions that wait in memory; past that the oldest is left to the pending list."""
-_REMEMBERED_MAX: Final = 20_000
+"""Sessions that wait in one lane."""
+_REMEMBERED_MAX: Final = 50_000
+"""Sessions that are left alone, and those that were slow or interrupted."""
 _STRIKES: Final = 3
+
+_RETRY, _NEW, _EVIDENCE = range(3)
+"""The ranks of what waits: a session whose time is over, one that is seen for the first time,
+and new evidence of one that was seen before."""
 
 
 class Lane(Enum):
@@ -40,10 +57,51 @@ class Lane(Enum):
 
 
 @dataclass(slots=True)
-class _Parked:
+class _Rest:
+    """A session that is left alone until a time, for the evidence it had."""
+
     inputs: str
     until: float
-    strikes: int
+    strikes: int = 0
+    early: bool = False
+
+
+class _Line:
+    """The sessions that wait in one lane, by rank and by when they were sealed."""
+
+    def __init__(self) -> None:
+        self._order: list[tuple[int, str, str]] = []
+        self._items: dict[str, tuple[int, Pending]] = {}
+
+    def __len__(self) -> int:
+        return len(self._items)
+
+    def __iter__(self) -> Iterator[Pending]:
+        """The first to go, then the next."""
+        return (self._items[sid][1] for _, _, sid in reversed(self._order))
+
+    def get(self, sid: str) -> Pending | None:
+        found = self._items.get(sid)
+        return None if found is None else found[1]
+
+    def rank(self, sid: str) -> int:
+        return self._items[sid][0]
+
+    def put(self, item: Pending, rank: int) -> None:
+        self.pop(item.sid)
+        self._items[item.sid] = (rank, item)
+        bisect.insort(self._order, (rank, item.sealed_at, item.sid))
+
+    def pop(self, sid: str) -> Pending | None:
+        found = self._items.pop(sid, None)
+        if found is None:
+            return None
+        rank, item = found
+        del self._order[bisect.bisect_left(self._order, (rank, item.sealed_at, sid))]
+        return item
+
+    def pop_last(self) -> Pending | None:
+        return self.pop(self._order[0][2])
 
 
 def _trim(remembered: OrderedDict[str, Any]) -> None:
@@ -56,60 +114,78 @@ class Backlog:
 
     def __init__(self) -> None:
         self._changed = threading.Condition()
-        self._waiting: dict[Lane, dict[str, Pending]] = {Lane.FAST: {}, Lane.SLOW: {}}
-        self._not_before: dict[str, float] = {}
+        self._lines = {lane: _Line() for lane in Lane}
+        self._not_before: dict[str, float] = {}  # of those that wait
         self._running: dict[str, str] = {}  # sid: the inputs that are being analysed
-        self._parked: OrderedDict[str, _Parked] = OrderedDict()
+        self._resting: OrderedDict[str, _Rest] = OrderedDict()
         self._slow: OrderedDict[str, None] = OrderedDict()
         self._strikes: OrderedDict[str, int] = OrderedDict()
         self._closed = False
 
     def __len__(self) -> int:
         with self._changed:
-            return sum(len(lane) for lane in self._waiting.values())
+            return sum(len(line) for line in self._lines.values())
 
     def offer(self, item: Pending) -> bool:
-        """Takes a session of the pending list, unless it is here already, is being analysed, or
-        is parked."""
+        """Takes a session of the pending list, unless it is here with this evidence already, is
+        being analysed, or is left alone."""
+        sid = item.sid
         with self._changed:
-            parked = self._parked.get(item.sid)
-            if parked and parked.inputs == item.inputs and time.monotonic() < parked.until:
-                return False
-            if self._running.get(item.sid) == item.inputs:
-                return False
-            self._put(Lane.SLOW if item.sid in self._slow else Lane.FAST, item)
+            rank = _NEW
+            rest = self._resting.get(sid)
+            if rest is not None:
+                if rest.inputs != item.inputs:
+                    rank = _EVIDENCE
+                elif time.monotonic() < rest.until:
+                    return False
+                else:
+                    rank = _RETRY
+            running = self._running.get(sid)
+            if running is not None:
+                if running == item.inputs:
+                    return False
+                rank = _EVIDENCE
+            line = self._line_of(sid)
+            waits = line.get(sid)
+            if waits is not None:
+                if waits.inputs == item.inputs:
+                    line.put(item, line.rank(sid))
+                    return False
+                rank = _EVIDENCE
+            self._not_before.pop(sid, None)
+            self._put(item, rank)
             return True
 
-    def _put(self, lane: Lane, item: Pending) -> None:
-        waiting = self._waiting[lane]
-        if item.sid not in waiting and len(waiting) >= _WAITING_MAX:
-            oldest = min(waiting.values(), key=lambda other: other.sealed_at)
-            del waiting[oldest.sid]
-            self._not_before.pop(oldest.sid, None)
-        waiting[item.sid] = item
+    def _line_of(self, sid: str) -> _Line:
+        return self._lines[Lane.SLOW if sid in self._slow else Lane.FAST]
+
+    def _put(self, item: Pending, rank: int) -> None:
+        line = self._line_of(item.sid)
+        line.put(item, rank)
+        if len(line) > _WAITING_MAX:
+            left_out = line.pop_last()
+            if left_out is not None:
+                self._not_before.pop(left_out.sid, None)
         self._changed.notify_all()
 
     def take(self, lane: Lane, wait: float) -> Pending | None:
-        """The session of the lane that was sealed last, or ``None`` after ``wait`` seconds.
-        ``done``, ``later`` or ``park`` gives it back."""
+        """The session that goes first in the lane, or ``None`` after ``wait`` seconds. ``done``
+        or one of the others gives it back."""
         deadline = time.monotonic() + wait
+        line = self._lines[lane]
         with self._changed:
             while not self._closed:
                 now = time.monotonic()
-                ready = [
-                    item
-                    for sid, item in self._waiting[lane].items()
-                    if sid not in self._running and self._not_before.get(sid, 0.0) <= now
-                ]
-                if ready:
-                    item = max(ready, key=lambda other: other.sealed_at)
-                    del self._waiting[lane][item.sid]
+                for item in line:
+                    if item.sid in self._running or self._not_before.get(item.sid, 0.0) > now:
+                        continue
+                    line.pop(item.sid)
                     self._not_before.pop(item.sid, None)
                     self._running[item.sid] = item.inputs
                     return item
                 if now >= deadline:
                     return None
-                # A session that may be tried again later wakes nobody.
+                # A session that may be tried again by now wakes nobody.
                 self._changed.wait(min(deadline - now, 0.5))
         return None
 
@@ -117,22 +193,22 @@ class Backlog:
         """The session was analysed, with the bundle's ``inputs``, or is gone."""
         with self._changed:
             self._running.pop(item.sid, None)
-            self._parked.pop(item.sid, None)
+            self._resting.pop(item.sid, None)
             self._strikes.pop(item.sid, None)
-            for waiting in self._waiting.values():
-                again = waiting.get(item.sid)
-                if again is not None and again.inputs == inputs:  # listed meanwhile
-                    del waiting[item.sid]
+            line = self._line_of(item.sid)
+            waits = line.get(item.sid)
+            if waits is not None and waits.inputs == inputs:  # listed meanwhile
+                line.pop(item.sid)
             self._changed.notify_all()
 
     def later(self, item: Pending, delay: float) -> None:
         """The session is to be tried again, after ``delay`` seconds."""
         with self._changed:
             self._running.pop(item.sid, None)
-            if not any(item.sid in waiting for waiting in self._waiting.values()):
+            if self._line_of(item.sid).get(item.sid) is None:  # else with newer evidence
                 self._not_before[item.sid] = time.monotonic() + delay
-                self._put(Lane.SLOW if item.sid in self._slow else Lane.FAST, item)
-            self._changed.notify_all()  # it was listed again meanwhile, with newer evidence
+                self._put(item, _NEW)
+            self._changed.notify_all()
 
     def interrupted(self, item: Pending, *, strike: bool) -> bool:
         """The server went away: the session is to be tried again. Returns ``True``, and leaves
@@ -152,29 +228,48 @@ class Backlog:
         """The session is for the slow lane."""
         with self._changed:
             self._running.pop(item.sid, None)
-            self._remember_slow(item.sid)
-            self._put(Lane.SLOW, self._waiting[Lane.FAST].pop(item.sid, item))
+            if not self._to_slow(item.sid):
+                self._put(item, _NEW)
 
-    def _remember_slow(self, sid: str) -> None:
+    def _to_slow(self, sid: str) -> bool:
+        """Keeps the session to the slow lane from here. Whether newer evidence of it waits."""
+        waits = self._line_of(sid).pop(sid)
         self._slow[sid] = None
         self._slow.move_to_end(sid)
         _trim(self._slow)
+        if waits is not None:
+            self._put(waits, _NEW)
+        return waits is not None
+
+    def _rest(self, item: Pending, rest: _Rest) -> None:
+        self._running.pop(item.sid, None)
+        self._resting.pop(item.sid, None)
+        self._resting[item.sid] = rest
+        _trim(self._resting)
+        self._changed.notify_all()
+
+    def wait_for_payload(self, item: Pending, seconds: float) -> None:
+        """The session's bundle is early: leaves it alone for ``seconds``."""
+        with self._changed:
+            self._rest(item, _Rest(item.inputs, time.monotonic() + seconds, early=True))
+
+    def has_waited(self, item: Pending) -> bool:
+        """Whether the session's bundle is early, and its time is over."""
+        with self._changed:
+            rest = self._resting.get(item.sid)
+            if rest is None or not rest.early or rest.inputs != item.inputs:
+                return False
+            return time.monotonic() >= rest.until
 
     def park(self, item: Pending, seconds: float) -> float:
         """The session cannot be analysed: leaves it alone for ``seconds``, doubled for every
         time before, up to ``PARK_LONG``. Returns how long."""
         with self._changed:
-            self._running.pop(item.sid, None)
-            self._remember_slow(item.sid)
-            fresh = self._waiting[Lane.FAST].pop(item.sid, None)
-            if fresh is not None:
-                self._put(Lane.SLOW, fresh)
-            before = self._parked.pop(item.sid, None)
+            before = self._resting.get(item.sid)
             strikes = before.strikes + 1 if before else 1
             delay = min(seconds * 2 ** min(strikes - 1, 10), PARK_LONG)
-            self._parked[item.sid] = _Parked(item.inputs, time.monotonic() + delay, strikes)
-            _trim(self._parked)
-            self._changed.notify_all()
+            self._to_slow(item.sid)
+            self._rest(item, _Rest(item.inputs, time.monotonic() + delay, strikes=strikes))
             return delay
 
     def close(self) -> None:

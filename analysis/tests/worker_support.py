@@ -253,8 +253,9 @@ class FakeAdmin:
     """The admin API as docs/specs/server-api.md has it, with its state in plain sight.
 
     ``answers`` are answers that come before those of the API: a list, per ``"METHOD path"``, of
-    ``(status, headers, body)``, each given once, or a function of the request that gives one or
-    ``None``."""
+    ``(status, headers, body)``, each given once. ``holds`` are events, per ``"METHOD path"``: the
+    answer to a GET is ready, and a PUT is not looked at, until its event is set. ``pause`` are the
+    seconds an export takes."""
 
     def __init__(self) -> None:
         self.lock = threading.Condition()
@@ -267,7 +268,9 @@ class FakeAdmin:
         self.requests: list[tuple[str, str, dict[str, str], dict[str, str]]] = []
         self.answers: dict[str, list[tuple[int, dict[str, str], bytes]]] = {}
         self.times: dict[str, list[float]] = {}
+        self.holds: dict[str, threading.Event] = {}
         self.seals = 0
+        self.pause = 0.0
         outer = self
 
         class Handler(http.server.BaseHTTPRequestHandler):
@@ -367,7 +370,14 @@ class FakeAdmin:
             self.times.setdefault(f"{method} {url.path}", []).append(time.monotonic())
             planned = self.answers.get(f"{method} {url.path}")
             answer = planned.pop(0) if planned else None
+            hold = self.holds.get(f"{method} {url.path}")
+        if hold is not None and method == "PUT":
+            hold.wait(30)
         status, extra, data = answer or self._answer(method, url.path, query, headers, body)
+        if hold is not None:
+            hold.wait(30)
+        if "/bundles/" in url.path:
+            time.sleep(self.pause)
         if status == 0:  # the server goes away in the middle of it
             request.close_connection = True
             return

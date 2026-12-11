@@ -100,6 +100,117 @@ def test_a_bundle_is_analysed_and_handed_back(api: FakeAdmin, tmp_path: Path) ->
     assert all(int(query["wait"]) <= 30 for query, _ in api.asked(PENDING))
 
 
+def early(sid: str) -> Bundle:
+    """The seal of ``POST /session``, which every visit begins with."""
+    files = session_files()
+    del files["client/signals.jsonl"]
+    return bundle(sid, files, segments=[])
+
+
+def test_a_bundle_without_a_payload_waits_for_it(api: FakeAdmin, tmp_path: Path) -> None:
+    """The report would show its empty verdicts beside the browser's values, and the page that
+    sees them stop asking."""
+    sid = "s_first0000"
+    api.seal(early(sid))
+    with working(api.url, tmp_path, again=0.2):
+        eventually(lambda: api.asked(export(sid)))
+        time.sleep(1.0)
+        assert not api.uploads
+        api.seal(bundle(sid))
+        eventually(lambda: api.uploaded(sid))
+    assert len(api.asked(export(sid))) == 2 and len(api.uploads) == 1
+    verdicts = api.uploads[0].document("derived/anomalies.json")["verdicts"]
+    assert verdicts["bot"]["outcome"] == "not-detected"
+
+
+def test_a_visit_without_a_payload_is_analysed_in_the_end(api: FakeAdmin, tmp_path: Path) -> None:
+    item = early("s_first0000")
+    api.seal(item)
+    with working(api.url, tmp_path, patience=2.0):
+        eventually(lambda: api.asked(export(item.sid)))
+        seen = time.monotonic()
+        eventually(lambda: api.uploaded(item.sid))
+        assert time.monotonic() - seen > 1.5
+    assert len(api.asked(export(item.sid))) == 2
+
+
+@pytest.mark.parametrize("phase", ["exported", "waiting", "uploaded"])
+def test_a_payload_that_comes_meanwhile_is_analysed_at_once(
+    api: FakeAdmin, tmp_path: Path, phase: str
+) -> None:
+    """Whatever the worker does with the bundle before it: nothing of that one is stored."""
+    old, new = early("s_first0000"), bundle("s_first0000")
+    request = {"exported": export(old.sid), "waiting": export(old.sid), "uploaded": put(old.sid)}
+    hold = threading.Event()
+    if phase != "waiting":
+        api.holds[request[phase]] = hold
+    api.seal(old)
+    patience = 0.0 if phase == "uploaded" else 900.0
+    with working(api.url, tmp_path, patience=patience, again=0.2) as worker:
+        eventually(lambda: api.asked(request[phase]))
+        if phase == "waiting":
+            eventually(lambda: old.sid in worker._backlog._resting)
+        api.seal(new)
+        time.sleep(0.5)  # so that the list has named it
+        assert phase == "waiting" or not api.uploads
+        hold.set()
+        came = time.monotonic()
+        eventually(lambda: api.uploaded(new.sid))
+        assert time.monotonic() - came < 3
+        time.sleep(0.5)
+    assert [upload.based_on for upload in api.uploads] == [new.manifest]
+    assert not api.pending
+    if phase == "uploaded":  # the upload for the old one was refused
+        assert len(api.asked(put(old.sid))) == 2
+
+
+@pytest.mark.parametrize("remembered", [50_000, 100])
+def test_a_flood_of_visits_without_a_payload_holds_up_nobody(
+    api: FakeAdmin, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, remembered: int
+) -> None:
+    """Each costs an export, and here they come faster than they can be exported. Also when there
+    are more of them than the worker remembers."""
+    api.pause = 0.08
+    monkeypatch.setattr(backlog_module, "_REMEMBERED_MAX", remembered)
+    monkeypatch.setattr(backlog_module, "_WAITING_MAX", remembered)
+    files = {"network/dns.jsonl": b""}
+    flood = [bundle(f"s_flood{number:06}", files, segments=[]) for number in range(1500)]
+    visits = [f"s_visit{number:06}" for number in range(3)]
+    waits: list[float] = []
+
+    enough = threading.Event()
+
+    def pour() -> None:
+        for item in flood:
+            api.seal(item)
+            if enough.wait(0.01):
+                break
+
+    with working(api.url, tmp_path) as worker:
+        pouring = threading.Thread(target=pour)
+        pouring.start()
+        for sid in visits:
+            time.sleep(0.5)
+            api.seal(early(sid))
+            time.sleep(0.5)
+            api.seal(bundle(sid))
+            sealed = time.monotonic()
+            eventually(lambda sid=sid: api.uploaded(sid))
+            waits.append(time.monotonic() - sealed)
+        assert pouring.is_alive(), "the flood was over too soon"
+        if remembered > len(flood):
+            assert len(worker._backlog) > 50  # it came faster than it was looked at
+        enough.set()
+        pouring.join()
+        assert len(worker._backlog._resting) <= remembered
+        api.pause = 0.0
+        eventually(lambda: len(worker._backlog) == 0)
+    assert max(waits) < 3, waits
+    assert {upload.sid for upload in api.uploads} == set(visits)
+    if remembered > len(flood):  # one look at each of them
+        assert all(len(api.asked(export(item.sid))) <= 1 for item in flood)
+
+
 def test_a_bundle_that_changes_is_exported_again(api: FakeAdmin, tmp_path: Path) -> None:
     item = bundle("s_first0000")
     api.seal(item)
@@ -576,6 +687,65 @@ def test_a_parked_session_waits_for_its_time_or_for_evidence(
     backlog.park(waits("s_1"), PARK_SHORT)
     assert backlog.offer(waits("s_1", "i2"))  # new evidence, but it stays in the slow lane
     assert backlog.take(Lane.FAST, 0) is None and backlog.take(Lane.SLOW, 0)
+
+
+def test_an_early_bundle_waits_for_its_payload(monkeypatch: pytest.MonkeyPatch) -> None:
+    now = [1000.0]
+    monkeypatch.setattr(backlog_module.time, "monotonic", lambda: now[0])
+    backlog = Backlog()
+    backlog.offer(waits("s_1"))
+    assert backlog.take(Lane.FAST, 0) and not backlog.has_waited(waits("s_1"))
+    backlog.wait_for_payload(waits("s_1"), 900)
+    assert not backlog.offer(waits("s_1"))  # the list goes on naming it
+    now[0] += 899
+    assert not backlog.offer(waits("s_1")) and backlog.take(Lane.FAST, 0) is None
+    now[0] += 2
+    assert backlog.offer(waits("s_1"))
+    assert backlog.take(Lane.FAST, 0) and backlog.has_waited(waits("s_1"))
+    backlog.wait_for_payload(waits("s_1"), 900)
+    assert backlog.offer(waits("s_1", "i2"))  # the payload
+    assert backlog.take(Lane.FAST, 0) == waits("s_1", "i2")
+    assert not backlog.has_waited(waits("s_1", "i2"))
+
+
+def test_what_goes_first(monkeypatch: pytest.MonkeyPatch) -> None:
+    """New evidence of a session that was seen, then new sessions, then those whose time is over;
+    among each other, those that were sealed last."""
+    now = [1000.0]
+    monkeypatch.setattr(backlog_module.time, "monotonic", lambda: now[0])
+    backlog = Backlog()
+    seen = [waits(f"s_{n}", sealed_at=f"2026-12-10T09:00:0{n}.000Z") for n in range(4)]
+    for item in seen:
+        backlog.offer(item)
+        assert backlog.take(Lane.FAST, 0)
+        backlog.wait_for_payload(item, 900)
+    now[0] += 901
+    for item in seen[:2]:
+        assert backlog.offer(item)
+    for n in (5, 4):
+        backlog.offer(waits(f"s_{n}", sealed_at=f"2026-12-10T09:00:0{n}.000Z"))
+    for item in seen[2:]:
+        backlog.offer(waits(item.sid, "i2", item.sealed_at))
+    taken = [backlog.take(Lane.FAST, 0).sid for _ in range(6)]
+    assert taken == ["s_3", "s_2", "s_5", "s_4", "s_1", "s_0"]
+
+
+def test_what_is_remembered_is_bounded(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(backlog_module, "_REMEMBERED_MAX", 3)
+    backlog = Backlog()
+    for number in range(10):
+        for item, leave in (
+            (waits(f"s_early{number}"), lambda i: backlog.wait_for_payload(i, 900)),
+            (waits(f"s_bad{number}"), lambda i: backlog.park(i, 900)),
+            (waits(f"s_gone{number}"), lambda i: backlog.interrupted(i, strike=True)),
+        ):
+            backlog.offer(item)
+            while (taken := backlog.take(Lane.FAST, 0)) != item:
+                backlog.done(taken)
+            leave(item)
+    assert max(len(x) for x in (backlog._resting, backlog._slow, backlog._strikes)) == 3
+    assert backlog.offer(waits("s_early0"))  # it was forgotten
+    assert not backlog._running
 
 
 def test_the_backlog_is_bounded(monkeypatch: pytest.MonkeyPatch) -> None:

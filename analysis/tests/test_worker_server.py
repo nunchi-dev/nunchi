@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -51,9 +52,12 @@ def test_the_report_gets_its_verdicts_adapters_and_uniqueness(
     """From a visitor whom nobody can be compared with, over eleven who contribute, to one who is
     compared with them, and one who comes after two of them left."""
     with working(server.admin_url, tmp_path, state_dir=tmp_path / "state") as worker:
-        first = arrive(server)
-        before = first.report()
-        assert before["browser"] is not None
+        first = Visitor(server)
+        first.open()
+        time.sleep(1.5)  # the server has sealed a bundle by now, without a payload
+        assert first.report()["verdicts"] is None
+        first.collect()
+        assert first.report()["browser"] is not None
         report = analysed(first)
         assert schema_problems(report, "visitor-report") == []
         assert report["algorithms"]["verdicts"] == "verdicts-v1"

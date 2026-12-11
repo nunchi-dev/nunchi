@@ -28,7 +28,14 @@ from typing import IO, Any, BinaryIO, Final
 from nunchi_analysis.canonical import canonical_bytes
 from nunchi_analysis.evidence import MAX_BUNDLE_FILE_BYTES, read_json
 
-__all__ = ["MANIFEST", "BundleRejected", "manifest_root", "merkle_root", "unpack"]
+__all__ = [
+    "MANIFEST",
+    "BundleRejected",
+    "has_payload",
+    "manifest_root",
+    "merkle_root",
+    "unpack",
+]
 
 MANIFEST: Final = "manifest.json"
 MAX_ENTRIES: Final = 20_000
@@ -177,6 +184,11 @@ def _copy(source: IO[bytes], entry: _Entry, target: Path | None) -> None:
             out.close()
     if digest.hexdigest() != entry.sha256:
         raise BundleRejected("file-digest")
+
+
+def has_payload(bundle: Path) -> bool:
+    """Whether the bundle that was unpacked there holds a payload of the browser."""
+    return bool(read_json((bundle / MANIFEST).read_bytes()).get("segments"))
 
 
 def unpack(

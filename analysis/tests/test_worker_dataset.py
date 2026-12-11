@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import random
@@ -42,6 +43,20 @@ def recent(name: str = "a", days: float = 0, **fields: Any) -> Record:
 def contributed(dataset: Dataset, sid: str, what: Record | None = None) -> None:
     dataset.apply([item(sid)], f"cursor of {sid}")
     dataset.measured(sid, ["m1"], "i1", what or recent(sid))
+
+
+@pytest.fixture(autouse=True)
+def _no_waiting_for_the_disk(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The index waits for the disk with every commit, as it should; these tests need not."""
+    connect = sqlite3.connect
+
+    def hasty(*arguments: Any, **options: Any) -> sqlite3.Connection:
+        db = connect(*arguments, **{**options, "timeout": 0.1})
+        with contextlib.suppress(sqlite3.DatabaseError):  # no database, as the index will see
+            db.execute("PRAGMA synchronous = OFF")
+        return db
+
+    monkeypatch.setattr(sqlite3, "connect", hasty)
 
 
 @pytest.fixture
@@ -289,9 +304,7 @@ def test_a_file_that_is_no_use_is_begun_anew(
     dataset.close()
 
 
-def test_two_workers_do_not_share_an_index(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    connect = sqlite3.connect
-    monkeypatch.setattr(sqlite3, "connect", lambda *a, **k: connect(*a, **{**k, "timeout": 0.1}))
+def test_two_workers_do_not_share_an_index(tmp_path: Path) -> None:
     first = Dataset(tmp_path)
     contributed(first, "s_1")
     with pytest.raises(ConfigError, match="another worker"):
