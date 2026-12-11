@@ -206,10 +206,11 @@ jobs:
           fi
       - run: go vet ./...
       - run: go test ./...
-      # Once, with the stable release: the race detector makes the tests several times slower.
+      # Once, with the stable release: the race detector makes the tests several times slower. Those of
+      # internal/ingest took 401 s of the 600 s that a package has by default.
       - name: go test -race
         if: matrix.go == 'stable'
-        run: go test -race ./...
+        run: go test -race -timeout 20m ./...
 
   python:
     name: python (${{ matrix.python }})
