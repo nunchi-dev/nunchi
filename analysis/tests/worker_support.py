@@ -376,14 +376,16 @@ class FakeAdmin:
         body = request.rfile.read(int(headers.get("content-length", "0")))
         method = request.command
         with self.lock:
-            self.requests.append((method, url.path, query, headers))
-            self.times.setdefault(f"{method} {url.path}", []).append(time.monotonic())
             planned = self.answers.get(f"{method} {url.path}")
             answer = planned.pop(0) if planned else None
             trouble = self.trouble.get(f"{method} {url.path}")
             if answer is None and trouble is not None:
                 answer = problem(trouble, "internal")
             hold = self.holds.get(f"{method} {url.path}")
+            if answer is None and hold is not None and method == "GET":  # ready when it is seen
+                answer = self._answer(method, url.path, query, headers, body)
+            self.requests.append((method, url.path, query, headers))
+            self.times.setdefault(f"{method} {url.path}", []).append(time.monotonic())
         if hold is not None and method == "PUT":
             hold.wait(30)
         status, extra, data = answer or self._answer(method, url.path, query, headers, body)
