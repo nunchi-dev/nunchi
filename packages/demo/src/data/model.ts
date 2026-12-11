@@ -1,9 +1,8 @@
 import type { SignalId, Tier } from '@nunchi/sdk';
 
 // The visitor report: the read model the demo renders. It is derived on the server from the
-// session's evidence bundle (network capture, SDK payload, analysis and adapters). Proposed as a
-// shared contract in docs/proposals/W7-contract.md; the JSON Schema draft lives next to this file
-// (visitor-report.schema.json) until it moves to schemas/.
+// session's evidence bundle (network capture, SDK payload, analysis and adapters). The shared
+// contract is schemas/visitor-report.schema.json (docs/specs/visitor-report.md).
 
 /** Operating-system families, as in `os.family` of schemas/env-spec.schema.json. */
 export const OS_FAMILIES = [

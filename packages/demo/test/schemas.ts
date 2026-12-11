@@ -2,9 +2,7 @@ import { readFileSync } from 'node:fs';
 import Ajv2020Module from 'ajv/dist/2020.js';
 import addFormatsModule from 'ajv-formats';
 
-// JSON Schema validators for contract tests: the shared collect payload schema from schemas/ and
-// this package's copy of the visitor-report schema, identical to the one the contract pull request
-// adds to schemas/ (the copy goes once that is on main).
+// JSON Schema validators for contract tests, from the shared schemas in schemas/.
 
 type Interop<T> = T & { readonly default?: T };
 const Ajv2020 = (Ajv2020Module as Interop<typeof Ajv2020Module>).default ?? Ajv2020Module;
@@ -21,7 +19,7 @@ export const validateCollectPayload = ajv.compile(
 );
 
 export const validateVisitorReport = ajv.compile(
-  load(new URL('../src/data/visitor-report.schema.json', import.meta.url)),
+  load(new URL('../../../schemas/visitor-report.schema.json', import.meta.url)),
 );
 
 export const validateRevisitResult = ajv.compile({
