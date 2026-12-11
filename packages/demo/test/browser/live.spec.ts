@@ -323,7 +323,7 @@ test.describe('the probes of a plan', () => {
         await route.fulfill({ headers, contentType: 'text/css', body: stylesheet });
       else await route.fulfill({ headers, contentType: 'image/gif', body: GIF });
     });
-    await page.route(/^https:\/\/[^/]+\.r\.[a-z.]+\.localhost\//, async (route) => {
+    await page.route(/^https:\/\/[^/]+\.r\.[a-z.]+\.localhost(:\d+)?\//, async (route) => {
       answered.push(route.request().url());
       await route.fulfill({ contentType: 'image/gif', body: GIF });
     });
@@ -362,16 +362,22 @@ test.describe('the probes of a plan', () => {
       expect(ice?.raw).toMatchObject({ iceServers: ['stun:127.0.0.1:34781'] });
   });
 
-  test('load from nowhere else', async ({ page }) => {
-    const answered = await withProbes(page, {
-      // Another zone than the page was built for, and a stylesheet outside the API's base.
-      resolverProbeUrl: RESOLVER.replace(PROBE_ZONE, 'elsewhere.localhost'),
-      cssProbeStylesheetUrl: `${API}/cp/n_live-hw5tdx2kcm4pr7nb/1/s.css`,
+  for (const [where, resolverProbeUrl] of [
+    ['another zone', RESOLVER.replace('probe.localhost', 'elsewhere.localhost')],
+    ['another port', RESOLVER.replace(':8443', ':8444')],
+    ['the port of a source without one', RESOLVER.replace(':8443', '')],
+  ] as const) {
+    test(`load from nowhere else: ${where}`, async ({ page }) => {
+      const answered = await withProbes(page, {
+        resolverProbeUrl,
+        // And a stylesheet that is not a path below the API's base.
+        cssProbeStylesheetUrl: `${API}/cp/n_live-hw5tdx2kcm4pr7nb/1/s.css`,
+      });
+      await page.goto('/');
+      await read(page);
+      expect(answered).toEqual(['payload']);
     });
-    await page.goto('/');
-    await read(page);
-    expect(answered).toEqual(['payload']);
-  });
+  }
 });
 
 test.describe('accessibility', () => {

@@ -10,9 +10,9 @@ import { apiLocation, type DemoConfig } from './config.js';
  *   `<API base>/cp/<nonce>/<version>/s.css` and the loads it triggers below the same path, as
  *   background images and `@font-face` fallbacks (`style-src`, `img-src`, `font-src`);
  * - the resolver probe: one host per page, `https://<nonce label>.r.<zone>/r.gif`, which the SDK
- *   loads as an image or a `no-cors` fetch (`img-src`, `connect-src`). Only HTTPS hosts below the
- *   configured zone match, the scheme the probe always uses (docs/specs/dedup.md, "Probe
- *   parameters"); without a zone the policy names no wildcard at all.
+ *   loads as an image or a `no-cors` fetch (`img-src`, `connect-src`). Only hosts below the configured
+ *   zone match, over HTTPS, which the probe always uses (docs/specs/dedup.md, "Probe parameters"),
+ *   and on the port that the zone names, or 443. Without a zone the policy names no wildcard.
  */
 export function contentSecurityPolicy(config: Pick<DemoConfig, 'apiBase' | 'probeZone'>): string {
   const api = apiLocation(config.apiBase);

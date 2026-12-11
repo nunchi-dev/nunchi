@@ -92,6 +92,9 @@ NUNCHI_DEMO_API_BASE=https://localhost:8443 pnpm --filter @nunchi/demo build
 - Verdicts, uniqueness and the fingerprints come from the analysis worker. Until it has run, the
   page says "not analysed yet". Figures of uniqueness also need at least ten other browsers with the
   visitor's operating system in the research dataset.
+- The resolver probe's URL carries the port that browsers reach the server's TLS on. When that is
+  not 443, give it with the zone, for example `NUNCHI_DEMO_PROBE_ZONE=probe.example.net:8443`:
+  otherwise the page's content security policy blocks the probe.
 
 ## Configuration
 
@@ -104,7 +107,7 @@ nothing is hard-coded:
 | `NUNCHI_DEMO_API_BASE`       | Nunchi server API: a URL, `//host/path`, or a path (`/` for the page's own origin); empty means sample data | empty                      |
 | `NUNCHI_DEMO_SOURCE_URL`     | "Read the server code" link                                                                                 | the repository's `server/` |
 | `NUNCHI_DEMO_SAMPLE_PERSONA` | Sample browser shown without an API                                                                         | `windows-chrome`           |
-| `NUNCHI_DEMO_PROBE_ZONE`     | DNS zone of the resolver probe (`-dns-zone`)                                                                | empty: no resolver probe   |
+| `NUNCHI_DEMO_PROBE_ZONE`     | DNS zone of the resolver probe (`-dns-zone`), with its HTTPS port when that is not 443                      | empty: no resolver probe   |
 
 ## Layout
 

@@ -13,5 +13,8 @@ export const ADMIN = `http://localhost:${from + 2}`;
  * capture server's origin, which serves only the API.
  */
 export const SAME_ORIGIN_FILES = `https://localhost:${from + 3}`;
-/** The zone of the resolver probe. No test looks a name of it up: it answers the requests itself. */
-export const PROBE_ZONE = 'probe.localhost';
+/**
+ * The zone of the resolver probe, with the port that browsers reach it on, as the page is built
+ * for it. No test looks a name of it up: it answers the requests itself.
+ */
+export const PROBE_ZONE = 'probe.localhost:8443';
