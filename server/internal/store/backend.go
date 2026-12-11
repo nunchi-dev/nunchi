@@ -25,6 +25,9 @@ type Backend interface {
 	// Append adds values to the end of a list and refreshes its TTL.
 	Append(ctx context.Context, key string, ttl time.Duration, values ...[]byte) error
 	List(ctx context.Context, key string) ([][]byte, error)
+	// ListRange returns up to count items of a list, from the index start on, and how many the
+	// list has.
+	ListRange(ctx context.Context, key string, start, count int) (items [][]byte, length int, err error)
 	// AddMembers adds members to a set and refreshes its TTL.
 	AddMembers(ctx context.Context, key string, ttl time.Duration, members ...string) error
 	Members(ctx context.Context, key string) ([]string, error)

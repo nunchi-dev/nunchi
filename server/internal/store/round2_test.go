@@ -172,18 +172,18 @@ func TestEvidenceOutlivesAFailedExtension(t *testing.T) {
 	})
 }
 
-// countingBackend counts the list reads of a backend that returned items.
+// countingBackend notes the lists of a backend that were read and had items.
 type countingBackend struct {
 	Backend
-	lists int
+	lists map[string]bool
 }
 
-func (b *countingBackend) List(ctx context.Context, key string) ([][]byte, error) {
-	items, err := b.Backend.List(ctx, key)
+func (b *countingBackend) ListRange(ctx context.Context, key string, start, count int) ([][]byte, int, error) {
+	items, n, err := b.Backend.ListRange(ctx, key, start, count)
 	if len(items) > 0 {
-		b.lists++
+		b.lists[key] = true
 	}
-	return items, err
+	return items, n, err
 }
 
 // A page of the feed reads the day lists in order and stops one day after the page filled, instead
@@ -205,7 +205,7 @@ func TestFeedPageStopsEarly(t *testing.T) {
 				advance(24 * time.Hour)
 			}
 		}
-		counter := &countingBackend{Backend: s.b}
+		counter := &countingBackend{Backend: s.b, lists: map[string]bool{}}
 		s.b = counter
 		var got []string
 		cursor := ""
@@ -225,12 +225,12 @@ func TestFeedPageStopsEarly(t *testing.T) {
 		if !slices.Equal(got, sids) {
 			t.Fatalf("pages = %v, want %v", got, sids)
 		}
-		counter.lists = 0
+		clear(counter.lists)
 		if _, _, err := s.Feed(ctx, "", 2); err != nil {
 			t.Fatal(err)
 		}
-		if counter.lists != 2 { // the day that filled the page, and the next one
-			t.Errorf("the first page read %d day lists with items, want 2", counter.lists)
+		if len(counter.lists) != 2 { // the day that filled the page, and the next one
+			t.Errorf("the first page read the day lists %v, want 2", counter.lists)
 		}
 	})
 }

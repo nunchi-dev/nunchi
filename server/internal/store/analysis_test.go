@@ -57,9 +57,9 @@ func TestFeed(t *testing.T) {
 func TestPendingAndAnalysis(t *testing.T) {
 	ctx := context.Background()
 	eachBackend(t, func(t *testing.T, s *Store, advance func(time.Duration)) {
-		at := time.Date(2026, 12, 2, 9, 0, 0, 0, time.UTC)
-		_ = s.MarkPending(ctx, PendingAnalysis{SID: "s_b", Manifest: "m1", Inputs: "i1", SealedAt: at.Add(time.Second)})
-		_ = s.MarkPending(ctx, PendingAnalysis{SID: "s_a", Manifest: "m2", Inputs: "i2", SealedAt: at})
+		_ = s.MarkPending(ctx, PendingAnalysis{SID: "s_a", Manifest: "m2", Inputs: "i2"})
+		advance(time.Second)
+		_ = s.MarkPending(ctx, PendingAnalysis{SID: "s_b", Manifest: "m1", Inputs: "i1"})
 		if p, err := s.PendingAnalyses(ctx); err != nil || len(p) != 2 || p[0].SID != "s_a" || p[1].Manifest != "m1" {
 			t.Fatalf("pending = %+v, %v", p, err)
 		}

@@ -29,8 +29,10 @@ returns it from `GET /v1/report` ([demo API](demo-api.md)). Schema:
   that shows its layers says that they come from before the newest evidence.
 - `uniqueness` stays `null` after analysis when there is too little to compare: the dataset holds
   fewer than 10 other browser instances of the visitor's OS family, or the session has no browser
-  signals. Once `analysis` is `current`, a client therefore shows a `null` as "not enough data yet"
-  instead of waiting for it.
+  signals. It also stays `null` when the session was analysed while the dataset was still being
+  measured, after the analysis pipeline started without one or lost the capture server for a while:
+  figures over a part of it would be wrong. Once `analysis` is `current`, a client therefore shows a
+  `null` as "not enough data yet" instead of waiting for it.
 - The API's JSON need not be canonical. Parts of a report sealed into an evidence bundle follow the
   bundle's canonical JSON (RFC 8785: keys sorted by UTF-16 code units, no insignificant
   whitespace, numbers in ECMAScript `Number#toString` form), like every derived file. Parts that

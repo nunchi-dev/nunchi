@@ -205,6 +205,24 @@ func (b *MemoryBackend) List(_ context.Context, key string) ([][]byte, error) {
 	return out, nil
 }
 
+// ListRange implements Backend.
+func (b *MemoryBackend) ListRange(_ context.Context, key string, start, count int) ([][]byte, int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	e := b.get(key)
+	if e == nil {
+		return nil, 0, nil
+	}
+	if e.kind != memList {
+		return nil, 0, ErrWrongType
+	}
+	var out [][]byte
+	for i := max(start, 0); i < len(e.list) && len(out) < count; i++ {
+		out = append(out, slices.Clone(e.list[i]))
+	}
+	return out, len(e.list), nil
+}
+
 // AddMembers implements Backend.
 func (b *MemoryBackend) AddMembers(_ context.Context, key string, ttl time.Duration, members ...string) error {
 	b.mu.Lock()

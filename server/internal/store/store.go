@@ -78,6 +78,8 @@ func (o Options) withDefaults() Options {
 
 // Store is the capture server's correlation state over a Backend and a Blobs store.
 type Store struct {
+	seals sealTimes // of the pending list
+
 	b     Backend
 	blobs Blobs
 	opt   Options

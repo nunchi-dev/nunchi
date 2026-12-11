@@ -7,6 +7,9 @@ license = "Apache-2.0"
 requires-python = ">=3.11"
 dependencies = []
 
+[project.scripts]
+nunchi-analysis-worker = "nunchi_analysis.worker.cli:main"
+
 [dependency-groups]
 dev = [
     "pytest>=8.4",
