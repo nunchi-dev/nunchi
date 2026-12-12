@@ -79,12 +79,15 @@ func (s *Store) ForgetAnomalySession(ctx context.Context, sid string) error {
 }
 
 // PendingAnalysis is a session whose sealed bundle waits for the analysis worker. MarkPending sets
-// SealedAt.
+// SealedAt. Network is an opaque tag of the network that started the session, or "" for none: the
+// same for the sessions of one network, so that the worker can take the networks in turn. Whoever
+// marks the session makes it, and it must say nothing of the network itself.
 type PendingAnalysis struct {
 	SID      string    `json:"sid"`
 	Manifest string    `json:"manifest"`
 	Inputs   string    `json:"inputs"`
 	SealedAt time.Time `json:"sealedAt"`
+	Network  string    `json:"network,omitempty"`
 }
 
 // Before reports whether p comes before q in the pending list: oldest seal first, then by session.

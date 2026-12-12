@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -222,6 +223,7 @@ type Service struct {
 	derivedCache boundedCache[ConnDerived]
 	views        viewCache // of what the report shows of a session
 	changes      notifier  // wakes long polls of the admin API
+	tagKey       [32]byte  // of the network tags on the pending list (networkTag)
 }
 
 // New returns a Service over st.
@@ -295,6 +297,9 @@ func New(cfg Config, st *store.Store) (*Service, error) {
 		parsing: newGate(parsedValues), networks: newNetworks(cfg.Rates),
 		rebuilds: map[string]*rebuildLock{}, bound: map[string]map[string]binding{}, reserved: map[string]roomUse{},
 		derivedCache: boundedCache[ConnDerived]{max: maxDerivedBytes}, views: viewCache{max: maxViewBytes},
+	}
+	if _, err := rand.Read(s.tagKey[:]); err != nil {
+		return nil, fmt.Errorf("ingest: draw the key of the network tags: %w", err)
 	}
 	st.LimitObservations(s.admitObservation)
 	for _, m := range contract.Signals {

@@ -269,6 +269,7 @@ type pendingItem struct {
 	Manifest string `json:"manifest"`
 	Inputs   string `json:"inputs"`
 	SealedAt string `json:"sealedAt"`
+	Network  string `json:"network,omitempty"` // networkTag
 }
 
 // handlePending lists the sessions whose bundle waits for analysis, oldest seal first, after a
@@ -316,7 +317,7 @@ func (s *Service) handlePending(w http.ResponseWriter, r *http.Request) {
 				}
 				continue
 			}
-			items = append(items, pendingItem{SID: p.SID, Manifest: p.Manifest, Inputs: p.Inputs, SealedAt: formatTime(p.SealedAt)})
+			items = append(items, pendingItem{SID: p.SID, Manifest: p.Manifest, Inputs: p.Inputs, SealedAt: formatTime(p.SealedAt), Network: p.Network})
 			last = p
 		}
 		return len(items) > 0, nil

@@ -51,6 +51,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   bundle before it reads any of its files. It sends one file at a time instead of building the
   archive in memory, and a file that cannot be sent ends the connection. The bundle feed reads only
   what is new to its reader, and the pending list never shows a bundle behind a cursor already given.
+- The admin API's pending list tags each session with its network (`network`: a keyed digest of the
+  client prefix, with a key that the server process draws when it starts and keeps nowhere), and
+  the analysis worker takes the networks in turn. A network that opens many sessions holds up its
+  own, and no longer the visitors of the others.
 - A visitor report's `uniqueness` is also `null` when the session was analysed while the dataset was
   still being measured.
 - Getters replaced by JavaScript are a `verdicts-v1` indicator of their own, `tampered-getters`
