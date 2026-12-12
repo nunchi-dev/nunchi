@@ -107,8 +107,9 @@ class _Due:
     ``given_up`` whether the index waits for it no more.
 
     ``struck`` is when the server failed with it last, and ``alone`` whether it exported another
-    bundle between two such failures. ``cramped`` counts how often there was no room for it, last
-    at ``cramped_at``, and ``cramped_alone`` how often another bundle had found some just before."""
+    bundle between two such failures. ``cramped`` counts how often there was no room for it, and
+    ``cramped_alone`` how often the other bundles had fared better since. ``tally`` is how many
+    bundles had found room, and how many none, when it found none last."""
 
     at: float
     attempts: int = 0
@@ -118,8 +119,8 @@ class _Due:
     struck: float | None = None
     alone: bool = False
     cramped: int = 0
-    cramped_at: float | None = None
     cramped_alone: int = 0
+    tally: tuple[int, int] | None = None
     lane: Lane = field(default=Lane.FAST)
 
 
@@ -154,6 +155,7 @@ class Dataset:
         self._awaited: set[str] | None = None
         # The sessions that must be measured for the index to be whole: not known at first.
         self._slow = 0  # how many of them the fast lane gave up
+        self._crowded: set[str] = set()  # who was given up for want of room
         self._cursor = ""
         self._key = b""
         self._population: tuple[int, date, float, Population] | None = None
@@ -254,6 +256,7 @@ class Dataset:
         for queue in self._queues.values():
             queue.clear()
         self._awaited, self._slow = None, 0
+        self._crowded.clear()
         self._departed.clear()
         self._arrived.clear()
         self.generation += 1
@@ -357,6 +360,7 @@ class Dataset:
     def _forget(self, sid: str) -> None:
         session = self._sessions.pop(sid, None)
         self._due.pop(sid, None)
+        self._crowded.discard(sid)
         self._await_no_more(sid)
         self._db.execute("DELETE FROM session WHERE sid = ?", (sid,))
         if session is None:
@@ -494,33 +498,46 @@ class Dataset:
             if due.strikes >= _STRIKES:
                 self.unmeasured(sid, own_fault=due.alone)
 
-    def no_room(
-        self, sid: str, delay: float, *, found: float, missed: float = float("-inf")
-    ) -> bool:
+    def no_room(self, sid: str, delay: float, *, rooms: int, misses: int) -> bool:
         """There is no room for the session's bundle, which is to be measured later: much later, as
-        the result says, when that happens again and again. ``found`` is when a bundle found room
-        last, and ``missed`` when one found none before this one. A time counts against the session
-        only when the last that happened to any bundle before it was that one found room: when the
-        directory was full for others too, it is nobody's fault. The index waits for the session
-        until ``_STRIKES`` times count."""
+        the result says, when that happens again and again. ``rooms`` counts the bundles that found
+        room so far, and ``misses`` those that found none, this one among them.
+
+        A time counts against the session only when, since it found no room the time before, more
+        of the other bundles found room than did not: that the directory takes them, but not this
+        one. While it is full but for a moment now and then, most of them find none, and that is
+        nobody's fault, however long it goes on and however few sessions there are.
+
+        The index waits for the session until ``_STRIKES`` times count, and longer while it has
+        measured no more sessions than it gave up for want of room: it is not to be whole when it
+        holds next to nothing because the directory had none."""
         with self._lock:
             due = self._due.get(sid)
             if due is None:
                 return False
-            before = float("-inf") if due.cramped_at is None else due.cramped_at
-            now, counts = time.monotonic(), found > max(before, missed)
+            counts = False
+            if due.tally is not None:
+                found, missed = rooms - due.tally[0], misses - due.tally[1] - 1
+                counts = found > missed
+            now = time.monotonic()
             due = replace(
                 due,
                 cramped=due.cramped + 1,
-                cramped_at=now,
                 cramped_alone=due.cramped_alone + counts,
+                tally=(rooms, misses),
             )
-            much_later = not counts and due.cramped >= _STRIKES
+            its_own = due.cramped_alone >= _STRIKES
+            much_later = due.cramped >= _STRIKES and (its_own or not counts)
             self._expect(sid, replace(due, at=now + (_RETRY if much_later else delay)))
-            if due.cramped_alone >= _STRIKES:
+            if its_own and (due.given_up or self._measured_more()):
+                self._crowded.add(sid)
                 self.unmeasured(sid, own_fault=True)
-                return True
             return much_later
+
+    def _measured_more(self) -> bool:
+        """Whether the index measured more sessions than it gave up for want of room."""
+        crowded = sum(sid in self._due and self._due[sid].given_up for sid in self._crowded)
+        return sum(session.row is not None for session in self._sessions.values()) > crowded
 
     def unchanged(self, sid: str, inputs: str) -> bool:
         """Whether the evidence with the digest ``inputs`` is what was measured of the session."""

@@ -171,12 +171,14 @@ no statistics are uploaded, before it is whole:
 - every contributed session that the feed had named by then was measured, or could not be. Figures of a
   part of the dataset would be wrong. What is contributed later does not hold this up. A session is
   given up when its bundle is gone or cannot be analysed, or after a few times that the server fails
-  with it, or the work directory has no room for it, while other bundles fare better. When they do
-  not, that may be anybody's fault: the index waits until the work directory has room, and for exports
-  that all fail until the session was tried in vain three times in half an hour or more. While the
-  server is away, none is tried. What is given up is tried again all the same, after 11 minutes, 22
-  and so on up to six hours, and at each start of the worker, but after the others. Of the sessions
-  that are handed to the slow lane, the index waits for 20.
+  with it, or the work directory has no room for it, while other bundles fare better: most of them
+  find room. When they do not, that may be anybody's fault: the index waits until the work directory
+  has room, however long it stays nearly full, and for exports that all fail until the session was
+  tried in vain three times in half an hour or more. Nor does it give up more sessions for want of
+  room than it measured, so that it is never whole with next to nothing in it. While the server is
+  away, none is tried. What is given up is tried again all the same, after 11 minutes, 22 and so on up
+  to six hours, and at each start of the worker, but after the others. Of the sessions that are handed
+  to the slow lane, the index waits for 20.
 
 With `--state-dir`, that takes seconds. Without it, or after an update that changes what is kept of a
 session, each contributed bundle is analysed again: several in a second, with two jobs.
