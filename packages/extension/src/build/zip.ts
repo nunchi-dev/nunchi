@@ -33,6 +33,8 @@ function checkName(name: string): void {
 }
 
 export function createZip(entries: readonly ZipEntry[]): Uint8Array {
+  // 0xffff entries is the ZIP64 marker in the end record, which this writer does not write.
+  if (entries.length >= 0xffff) throw new Error('too many files for a ZIP without ZIP64');
   const sorted = [...entries].sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
   const encoder = new TextEncoder();
   const locals: Uint8Array[] = [];
@@ -93,7 +95,6 @@ export function createZip(entries: readonly ZipEntry[]): Uint8Array {
     centrals.push(central);
     offset += local.length + body.length;
   }
-  if (sorted.length >= 0xffff) throw new Error('too many files for a ZIP without ZIP64');
   const centralSize = centrals.reduce((sum, c) => sum + c.length, 0);
   // 0xffffffff in either field means "see the ZIP64 record", which this writer does not write.
   if (offset >= 0xffffffff || centralSize >= 0xffffffff) {
