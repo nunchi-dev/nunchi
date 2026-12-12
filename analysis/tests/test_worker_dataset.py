@@ -385,7 +385,7 @@ def test_the_index_is_of_use_once_every_session_was_measured(
     dataset.unmeasured("s_1")  # the server's fault, it may be
     dataset.postpone("s_1", 30)
     dataset.interrupted("s_1", 30, up=True, exported=0)
-    dataset.no_room("s_1", 30, found=0)
+    dataset.no_room("s_1", 30, rooms=1, misses=1)
     dataset.apply([item("s_1", manifest="m1")], "c")
     dataset.apply([item("s_later")], "c")  # it is no part of what is waited for
     dataset.caught_up()
@@ -490,14 +490,15 @@ def test_trouble_that_is_everybodys_costs_no_session(
     names = [f"s_{number:02}" for number in range(50)]
     dataset.apply([item(sid) for sid in names], "c")
     dataset.caught_up()
-    ends = clock[0] + 60 * minutes
+    ends, misses = clock[0] + 60 * minutes, 0
     while clock[0] < ends:
         clock[0] += 5
         sid = dataset.take_due(Lane.FAST)
         if sid is None:
             continue
         if what == "no room":
-            dataset.no_room(sid, 10, found=NEVER)
+            misses += 1
+            dataset.no_room(sid, 10, rooms=0, misses=misses)
             assert not dataset.usable  # there is nothing in it
         else:
             dataset.interrupted(sid, 30, up=False, exported=NEVER)
@@ -510,55 +511,179 @@ def test_trouble_that_is_everybodys_costs_no_session(
     assert sessions(dataset) == set(names) and dataset.usable
 
 
+@pytest.mark.parametrize("others_measured", [True, False])
 def test_a_session_that_alone_finds_no_room_holds_up_nobody(
-    dataset: Dataset, clock: list[float]
+    dataset: Dataset, clock: list[float], others_measured: bool
 ) -> None:
-    dataset.apply([item("s_1")], "c")
+    """Unless the index measured nobody else: it is not to be whole with nothing in it (#90)."""
+    dataset.apply([item("s_1"), item("s_2")], "c")
     dataset.ready.clear()
     dataset.caught_up()
-    delays, much_later, usable = [], [], []
-    for others in [False] * 4 + [True, False, True, True]:
+    dataset.measured("s_2", ["m1"], "i1", recent())
+    if not others_measured:
+        dataset.forget("s_2")
+    delays, much_later, usable, rooms = [], [], [], 0
+    for misses, others in enumerate([False] * 4 + [True, False, True, True], 1):
         clock[0] += 10
-        found = clock[0] - 5 if others else NEVER  # since it had no room last
-        much_later.append(dataset.no_room("s_1", 10, found=found))
+        rooms += others  # another bundle found room since it found none last
+        much_later.append(dataset.no_room("s_1", 10, rooms=rooms, misses=misses))
         delays.append(dataset._due["s_1"].at - clock[0])
         usable.append(dataset.usable)
-    # Only the times right after another bundle found room count: the first is nobody's fault.
+    # Only the times after another bundle found room count: the first is nobody's fault.
     assert delays == [10, 10, 660, 660, 10, 660, 10, 660]
     assert much_later == [False, False, True, True, False, True, False, True]
-    assert usable == [False] * 7 + [True]
+    assert usable == [False] * 7 + [others_measured]
+    assert dataset._due["s_1"].given_up is others_measured
+
+
+EVERY_TEN_MINUTES = [600 * number + 7 for number in range(1, 144)]
 
 
 @pytest.mark.parametrize(
-    "rooms",
+    ("count", "hours", "rooms"),
     [
-        [1800],
-        [1802, 3602],  # off the grid of the tries
-        [600 * number + 7 for number in range(1, 18)],
-        sorted(random.Random(81).uniform(0, 3 * 3600) for _ in range(40)),
+        (50, 3, [1800]),
+        (50, 3, [1802, 3602]),  # off the grid of the tries
+        (50, 3, EVERY_TEN_MINUTES),
+        (50, 3, sorted(random.Random(81).uniform(0, 3 * 3600) for _ in range(40))),
+        (50, 3, [60 * number + 7 for number in range(1, 180)]),
+        (50, 24, EVERY_TEN_MINUTES),
+        (10, 24, EVERY_TEN_MINUTES),
+        (5, 6, EVERY_TEN_MINUTES),
+        (2, 6, EVERY_TEN_MINUTES),
     ],
 )
 def test_bundles_that_find_room_now_and_then_are_not_the_fault_of_the_others(
-    dataset: Dataset, clock: list[float], rooms: list[float]
+    dataset: Dataset, clock: list[float], count: int, hours: int, rooms: list[float]
 ) -> None:
     """The directory is full, but for a moment now and then, when another bundle (a visitor's)
-    finds room (c81-dataset-r3-2)."""
+    finds room (c81-dataset-r3-2, #90). However long that goes on, and however few sessions there
+    are, the index gives none up, and is not whole while it has measured none of them."""
     dataset.reset()
-    dataset.apply([item(f"s_{number:02}") for number in range(50)], "c")
+    names = [f"s_{number:02}" for number in range(count)]
+    dataset.apply([item(sid) for sid in names], "c")
     dataset.caught_up()
-    began, missed = clock[0], NEVER
-    while clock[0] < began + 3 * 3600:
+    began, misses = clock[0], 0
+    while clock[0] < began + hours * 3600:
         clock[0] += 5
         if sid := dataset.take_due(Lane.FAST):
-            found = max((began + at for at in rooms if began + at < clock[0]), default=NEVER)
-            dataset.no_room(sid, 10, found=found, missed=missed)
-            missed = clock[0]
-    # Only the first that finds no room after a moment of room has a time that counts: a session
-    # is given up for three such moments at least, and the index is far from whole.
-    given_up = sum(due.given_up for due in dataset._due.values())
-    assert not dataset.usable and given_up * dataset_module._STRIKES <= len(rooms)
-    if len(rooms) < 3:
-        assert not given_up
+            misses += 1
+            found = sum(began + at < clock[0] for at in rooms)
+            dataset.no_room(sid, 10, rooms=found, misses=misses)
+        assert not dataset.usable
+    assert not any(due.given_up for due in dataset._due.values())
+    # Once there is room, the index is whole within the time that it waits.
+    ends = clock[0] + dataset_module._RETRY + 5
+    while dataset.waiting():
+        assert clock[0] < ends
+        clock[0] += 1
+        if sid := dataset.take_due(Lane.FAST):
+            dataset.measured(sid, ["m1"], "i1", recent())
+    assert sessions(dataset) == set(names) and dataset.usable
+
+
+@pytest.mark.parametrize("count", [5, 10, 50])
+def test_the_index_fills_while_room_comes_now_and_then(
+    dataset: Dataset, clock: list[float], count: int
+) -> None:
+    """The moments of room go to the sessions of the index, too (#90)."""
+    dataset.reset()
+    names = [f"s_{number:02}" for number in range(count)]
+    dataset.apply([item(sid) for sid in names], "c")
+    dataset.caught_up()
+    began, rooms, misses, room = clock[0], 0, 0, False
+    while dataset.waiting():
+        assert clock[0] < began + 24 * 3600
+        clock[0] += 5
+        room = room or (clock[0] - began) % 600 < 5  # a moment of room, for the next bundle
+        if sid := dataset.take_due(Lane.FAST):
+            if room:
+                rooms, room = rooms + 1, False
+                dataset.measured(sid, ["m1"], "i1", recent())
+            else:
+                misses += 1
+                dataset.no_room(sid, 10, rooms=rooms, misses=misses)
+    assert sessions(dataset) == set(names) and dataset.usable
+
+
+@pytest.mark.parametrize("bad", [1, 2, 5])
+def test_sessions_that_alone_find_no_room_hold_up_nobody(
+    dataset: Dataset, clock: list[float], bad: int
+) -> None:
+    """Visits keep finding room, and the other sessions of the index, too: these sessions do not
+    fit (c81-dataset-r3-2). However many of them there are, they cost the index nothing."""
+    dataset.reset()
+    names = [f"s_bad{number}" for number in range(bad)]
+    good = {f"s_good{number:02}" for number in range(10)}
+    dataset.apply([item(sid) for sid in [*names, *sorted(good)]], "c")
+    dataset.caught_up()
+    began, rooms, misses = clock[0], 0, 0
+    while not dataset.usable:
+        assert clock[0] < began + 3600
+        clock[0] += 5
+        rooms += 1  # a visit found room
+        if sid := dataset.take_due(Lane.FAST):
+            if sid in good:
+                rooms += 1
+                dataset.measured(sid, ["m1"], "i1", recent())
+            else:
+                misses += 1
+                dataset.no_room(sid, 10, rooms=rooms, misses=misses)
+    assert sessions(dataset) == good
+    assert all(dataset._due[sid].given_up for sid in names)
+
+
+def starved(dataset: Dataset, clock: list[float], fits: str, steps: int = 2000) -> None:
+    """Visits find room all the time, and so does the session ``fits``; the others never do."""
+    rooms = misses = 0
+    for _ in range(steps):
+        clock[0] += 5
+        rooms += 1  # a visit
+        sid = dataset.take_due(Lane.FAST)
+        if sid == fits:
+            rooms += 1
+            dataset.measured(sid, ["m1"], "i1", recent())
+        elif sid is not None:
+            misses += 1
+            dataset.no_room(sid, 10, rooms=rooms, misses=misses)
+
+
+def test_a_restart_gives_up_no_more_sessions_for_want_of_room(
+    tmp_path: Path, clock: list[float]
+) -> None:
+    """The index remembers who it gave up for want of room: each restart would give up one more
+    (#95 review)."""
+    names = [f"s_{number}" for number in range(5)]
+    for run in range(5):
+        dataset = Dataset(tmp_path)
+        if not run:
+            dataset.apply([item(sid) for sid in names], "c")
+        dataset.caught_up()
+        starved(dataset, clock, "s_4")
+        given_up = {sid for sid, due in dataset._due.items() if due.given_up}
+        assert len(given_up) == 1 and given_up == dataset._crowded
+        assert sessions(dataset) == {"s_4"} and not dataset.usable
+        dataset.close()
+
+
+def test_a_session_given_up_for_another_reason_is_not_counted_as_crowded(
+    tmp_path: Path, clock: list[float]
+) -> None:
+    dataset = Dataset(tmp_path)
+    dataset.apply([item(f"s_{number}") for number in range(3)], "c")
+    dataset.caught_up()
+    starved(dataset, clock, "s_2", steps=400)
+    (crowded,) = dataset._crowded
+    dataset.unmeasured(crowded, own_fault=True)  # the server failed with it, say
+    assert not dataset._crowded
+    dataset.close()
+    dataset = Dataset(tmp_path)
+    assert not dataset._crowded and dataset._due[crowded].given_up
+    dataset.caught_up()
+    starved(dataset, clock, "s_2", steps=400)
+    # The room it no longer took lets another be given up for want of room.
+    assert len(dataset._crowded - {crowded}) == 1
+    dataset.close()
 
 
 @pytest.mark.parametrize("lane", list(Lane))
