@@ -62,15 +62,16 @@ with the same `--state-dir` does not start.
   server seals one at `POST /session`. An analysis of it would be shown until the next one, beside
   the values of the payload that comes seconds later, and the page would take it for its own. So the
   worker looks at it and leaves it alone for 15 minutes; new evidence ends that at once.
-- **The order.** New evidence of a session that the worker has seen before goes first, then new
-  sessions, then those that were left alone and whose time is over. Among each other, the networks
-  take turns: the pending list tags each session with the network that started it, the network
-  whose last turn in the lane is longest ago goes first, and of one network the session sealed
-  last. A visitor waits 15 seconds at most, so in an overload the visits that nobody waits for any
-  more are late instead of all of them, a flood of visits that never send a payload holds up none
-  that does, and a network that opens all the sessions it may holds up its own. The worker keeps a
-  tag in memory only: no document and no log has it. With a server that sends no tags, the session
-  sealed last goes first, whatever its network. Contributed sessions that
+- **The order.** The networks take turns: the pending list tags each session with the network that
+  started it, and the network whose last turn in the lane is longest ago goes first. A turn counts
+  for 15 seconds, as long as a page waits, and a look at a bundle without a payload is none. Among
+  networks that stand alike, new evidence of a session that the worker has seen before goes first,
+  then the session sealed last; of one network, likewise. Sessions that were left alone and whose
+  time is over come after all of these. A visitor waits 15 seconds at most, so in an overload the
+  visits that nobody waits for any more are late instead of all of them, a flood of visits that
+  never send a payload holds up none that does, and a network that opens all the sessions it may
+  holds up its own. The worker keeps a tag in memory only: no document and no log has it. With a
+  server that sends no tags, new evidence goes first, then the session sealed last. Contributed sessions that
   [the index](#the-dataset-index) does not know are measured when no visitor waits, and one for
   every eight visits when there is no end to those.
 - **Two lanes.** The fast lane (`--jobs`) gives a bundle up after 6 seconds or 8 MiB and hands it to
@@ -246,7 +247,10 @@ days is measured that they lack, such as one from just before midnight, that tak
   which is all that two jobs can do. The networks take turns ([the order](#how-it-works)), so such a
   network holds up its own sessions, and the visitors who share its /24 or /48 with them. A flood
   from many networks has a turn for each of them: the more there are, the more of the other
-  visitors get no analysis while their page waits for it. They get it later, and nothing is lost.
+  visitors get no analysis while their page waits for it, as without the turns. A network that had
+  a turn less than 15 seconds before, such as an office whose people visit one after another,
+  waits behind those that had none: in such a flood its visitors are later than without the turns.
+  They get it later, and nothing is lost.
   More `--jobs` help, if there are processors for them. The server's limit of 1 GiB an hour for a
   network ends the flood of one after some minutes.
 - The turns are as good as the tags. A server that starts again gives every network a new tag, and
