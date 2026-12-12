@@ -11,7 +11,8 @@ popup. The build downloads nothing beyond the npm packages pinned in `pnpm-lock.
 
 ## Requirements
 
-- Linux, macOS or Windows (tested on Ubuntu 24.04, x86-64)
+- Linux. Tested on x86-64 with Ubuntu 24.04 and Node 22, and with Debian 12 and Node 24: both gave
+  the same archives. Not tried on ARM64, macOS or Windows.
 - Node.js 22.18 or later, or 24 (the build scripts run as TypeScript directly)
 - pnpm 12.25.1, the version pinned in `package.json`. With Node's Corepack:
   `corepack enable && corepack prepare pnpm@12.25.1 --activate`, or `npm install -g pnpm@12.25.1`.
