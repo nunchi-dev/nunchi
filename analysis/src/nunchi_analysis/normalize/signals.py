@@ -756,9 +756,12 @@ def _storage(raw: Mapping[str, Any]) -> dict[str, Any]:
 _DEVICE_IDS: Final = frozenset({"deviceId", "groupId", "id"})
 
 
-def _without_ids(items: Any) -> Any:
+_USB_IDS: Final = frozenset({"serialNumber"})
+
+
+def _without_ids(items: Any, ids: frozenset[str] = _DEVICE_IDS) -> Any:
     if isinstance(items, list) and all(isinstance(item, Mapping) for item in items):
-        return [{k: v for k, v in item.items() if k not in _DEVICE_IDS} for item in items]
+        return [{k: v for k, v in item.items() if k not in ids} for item in items]
     return items
 
 
@@ -770,11 +773,12 @@ def _without_ids(items: Any) -> Any:
 def _device_list(raw: Mapping[str, Any]) -> dict[str, Any]:
     """The devices, in the order listed, without the ids that the browser makes up for each site
     and each private session (``deviceId`` and ``groupId`` of media devices, ``id`` of Bluetooth
-    devices and MIDI ports), and the errors by name. The lists as reported stay aside in
-    ``…Exact`` fields."""
+    devices and MIDI ports), without the serial numbers of USB devices, which name one device and
+    not the kind, and with the errors by name. The lists as reported stay aside in ``…Exact``
+    fields."""
     out = dict(raw)
-    for name in ("mediaDevices", "bluetooth"):
-        if name in raw and (stripped := _without_ids(raw[name])) != raw[name]:
+    for name, ids in (("mediaDevices", _DEVICE_IDS), ("bluetooth", _DEVICE_IDS), ("usb", _USB_IDS)):
+        if name in raw and (stripped := _without_ids(raw[name], ids)) != raw[name]:
             out[name] = stripped
             out[f"{name}Exact"] = raw[name]
     midi = raw.get("midi")
@@ -789,19 +793,19 @@ def _device_list(raw: Mapping[str, Any]) -> dict[str, Any]:
     return out
 
 
+_SENSOR_VISIT: Final = frozenset({"observedHz", "error"})
+
+
 @register("hw.generic-sensors", 1, hashed=("sensors",))
 def _generic_sensors(raw: Mapping[str, Any]) -> dict[str, Any]:
-    """Per sensor, whether it is there, whether the page's policy allows it and the name of its
-    error. Not hashed: how many readings it gave (``observedHz``, kept in ``sensorsExact``)."""
+    """Per sensor, whether it is there and whether the page's policy allows it. Not hashed: how
+    many readings it gave (``observedHz``) and its error, which the collector keeps only when the
+    error event comes within its 300 ms (both kept in ``sensorsExact``)."""
     out = dict(raw)
     sensors = raw.get("sensors")
     if isinstance(sensors, list) and all(isinstance(item, Mapping) for item in sensors):
         out["sensors"] = [
-            {
-                **{k: v for k, v in item.items() if k != "observedHz"},
-                **({"error": _error_name(item["error"])} if "error" in item else {}),
-            }
-            for item in sensors
+            {k: v for k, v in item.items() if k not in _SENSOR_VISIT} for item in sensors
         ]
         out["sensorsExact"] = sensors
     return out
@@ -811,18 +815,4 @@ def _generic_sensors(raw: Mapping[str, Any]) -> dict[str, Any]:
 def _motion_sensors(raw: Mapping[str, Any]) -> dict[str, Any]:
     """Whether motion needs a permission, whether the page's policy allows it and whether the
     device is one that carries motion sensors. Not hashed: the samples, their counts and columns."""
-    return dict(raw)
-
-
-@register("hw.pointer", 1, hashed=("maxTouchPoints",))
-def _pointer(raw: Mapping[str, Any]) -> dict[str, Any]:
-    """``maxTouchPoints``. Not hashed: which pointers moved, how often, how hard and when."""
-    return dict(raw)
-
-
-@register("audio.live.fft", 1, hashed=("binCount", "sampleRate"))
-def _live_fft(raw: Mapping[str, Any]) -> dict[str, Any]:
-    """The analyser's bin count and the output's sample rate. Not hashed: the bins, which sample the
-    tone at the moment the device first asked for it, the time until then, whether it came in time,
-    the latencies and the states, which follow media engagement."""
     return dict(raw)

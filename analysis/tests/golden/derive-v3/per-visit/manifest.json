@@ -30,9 +30,9 @@
   "files": [
     {
       "path": "client/signals.jsonl",
-      "sha256": "f1c970e37785d921709e427241037d0169d7101c284274e1b218d2ed925ff5d6",
+      "sha256": "1e164fe547812990cb6e930025c30a23b6f71c03f691e829a71be63356688856",
       "mediaType": "application/x-ndjson",
-      "bytes": 19841,
+      "bytes": 19205,
       "role": "client-raw"
     },
     {
@@ -58,9 +58,9 @@
     },
     {
       "path": "client/payloads/p_golden.json",
-      "sha256": "a04e7b8db8e5259d4fcb4f85b6d05e38cf5e5f53047bca6c6ee23f51bf68a156",
+      "sha256": "e769079d1442669c58f20fc0b21cae204e59c6777c004e5599b1094d082d6654",
       "mediaType": "application/json",
-      "bytes": 18941,
+      "bytes": 18372,
       "role": "client-raw"
     }
   ],

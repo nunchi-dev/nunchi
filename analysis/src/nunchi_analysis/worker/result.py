@@ -49,15 +49,19 @@ UNIQUENESS_PART: Final = "index/uniqueness.json"
 FINGERPRINTS: Final = ("browserFP", "deviceFP", "networkFP")
 
 PER_VISIT: Final[Mapping[str, str]] = {
+    "audio.live.fft": "a sample of a tone when it was first heard, and whether it came in time",
     "css.nojs-probes": "which of the loads came before the payload, after which none is taken",
+    "hw.pointer": "how often the pointer moved, how hard it was pressed, and the time between",
     "net.dns.resolver": "whether a lookup came: no more of it is hashed",
     "net.http3.quic": "whether the browser came over HTTP/3, too: no more of it is hashed",
 }
 """Signals that the registry has as stable, though what the latest suite hashes of them depends
-on the visit: which loads came in time, or only that the signal came. Since ``derive-v3``, the
-others that hold a count, a time, a sample or a random value of the visit (or of the visitor) have
-normalizers that leave it out (issue #84). They were found by reading every implemented collector,
-and by experiments (analysis/docs/worker.md, "Signals that are left out")."""
+on the visit: which loads came in time, only that the signal came, or a sample and whether it came
+in time. Since ``derive-v3``, the others that hold a count, a time, a sample or a random value of
+the visit (or of the visitor) have normalizers that leave it out (issue #84); what would be left of
+``audio.live.fft`` and ``hw.pointer`` is recorded already, in ``audio.live.props`` and
+``env.hardware``. They were found by reading every implemented collector, and by experiments
+(analysis/docs/worker.md, "Signals that are left out")."""
 
 RECORDED_SIGNALS: Final = tuple(
     sorted(

@@ -190,17 +190,21 @@ make browsers look unique that are not:
 - those in `PER_VISIT` (`worker/result.py`). The registry has them as stable, but what the latest
   suite hashes of them depends on the visit:
 
-| Signal             | What is of the visit                                                                          |
-| ------------------ | --------------------------------------------------------------------------------------------- |
-| `css.nojs-probes`  | Which of the CSS probes' loads came before the payload: the server takes none after it.       |
-| `net.dns.resolver` | Whether a lookup of the resolver probe came. The suite hashes nothing that it says.           |
-| `net.http3.quic`   | Whether the browser came over HTTP/3, too. The suite hashes nothing that the connection says. |
+| Signal             | What is of the visit                                                                                               |
+| ------------------ | ------------------------------------------------------------------------------------------------------------------ |
+| `audio.live.fft`   | The time until the audio device asked for samples, the sample of the tone taken then, and whether it came in time. |
+| `css.nojs-probes`  | Which of the CSS probes' loads came before the payload: the server takes none after it.                            |
+| `hw.pointer`       | How often the pointer moved, the pressures and sizes of its contacts, and the times between.                       |
+| `net.dns.resolver` | Whether a lookup of the resolver probe came. The suite hashes nothing that it says.                                |
+| `net.http3.quic`   | Whether the browser came over HTTP/3, too. The suite hashes nothing that the connection says.                      |
 
-Until `derive-v3`, the list also held `audio.live.fft`, `engine.timers`, `env.api-surface`,
-`env.storage`, `hw.device-list`, `hw.generic-sensors`, `hw.motion-sensors`, `hw.pointer` and
-`media.sdp`: a count, a time, a sample or a random value of the visit, or of the visitor, is among
+What a normalizer could leave of `audio.live.fft` and `hw.pointer` is recorded already, in
+`audio.live.props` and `env.hardware`, so they keep the generic normalizer.
+
+Until `derive-v3`, the list also held `engine.timers`, `env.api-surface`, `env.storage`,
+`hw.device-list`, `hw.generic-sensors`, `hw.motion-sensors` and `media.sdp`: a count, a time, a sample or a random value of the visit, or of the visitor, is among
 their values (the time at which the page began to load, the bytes the site has stored, the random
-ids of devices and of each offer of a connection, readings and gestures), or, for
+ids of devices and of each offer of a connection, sensor readings), or, for
 `env.api-surface`, the order in which Firefox lists its interfaces. `derive-v3` has normalizers
 that leave these out ([derivations](derivations.md#suite-derive-v3), issue #84), so they are
 recorded again.

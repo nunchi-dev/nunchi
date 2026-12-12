@@ -36,6 +36,7 @@ from nunchi_analysis.normalize import (
 from nunchi_analysis.normalize._registry import register
 from nunchi_analysis.recompute import recompute
 from nunchi_analysis.versioning import get_suite
+from nunchi_analysis.worker import result
 
 
 def l1(signal_id: str, raw: object, *, v: int = 1) -> str:
@@ -576,11 +577,15 @@ def test_device_list_hashes_devices_without_their_ids() -> None:
     assert norm.hashed["mediaDevices"] == [{"kind": "audioinput", "label": "Mic"}]
     assert norm.hashed["midi"] == {"inputs": [{"name": "Keys"}], "outputs": []}
     assert norm.get("bluetoothExact") == raw(1)["bluetooth"]
+    assert norm.hashed["usb"] == [{"vendorId": 1, "productId": 2}]  # not which one it is
+    assert norm.get("usbExact") == raw(1)["usb"]
+    other_one = {**raw(1), "usb": [{"vendorId": 1, "productId": 2, "serialNumber": "S2"}]}
+    assert l1("hw.device-list", raw(1)) == l1("hw.device-list", other_one)
     plugged = {**raw(1), "usb": []}
     assert l1("hw.device-list", raw(1)) != l1("hw.device-list", plugged)
 
 
-def test_sensors_pointer_and_live_audio_hash_their_stable_members() -> None:
+def test_sensors_hash_their_stable_members() -> None:
     sensors = {
         "sensors": [{"sensor": "Gyroscope", "present": True, "policyAllowed": True, "error": None}]
     }
@@ -590,19 +595,26 @@ def test_sensors_pointer_and_live_audio_hash_their_stable_members() -> None:
     )
     absent = {"sensors": [{**readings[0], "present": False}]}
     assert l1("hw.generic-sensors", {"sensors": readings[:1]}) != l1("hw.generic-sensors", absent)
+    # The error is kept only when its event comes within the collector's 300 ms.
+    late = {"sensors": [{**readings[0], "error": {"name": "NotReadableError", "message": "x"}}]}
+    assert l1("hw.generic-sensors", {"sensors": readings[:1]}) == l1("hw.generic-sensors", late)
+    assert normalize_raw("hw.generic-sensors", late).get("sensorsExact") == late["sensors"]
 
     motion = {"permissionRequired": False, "policyAllowed": True, "sampled": True}
     assert l1("hw.motion-sensors", {**motion, "motionSamples": 3, "motion": "a"}) == l1(
         "hw.motion-sensors", {**motion, "motionSamples": 5, "motion": "b"}
     )
-    assert l1("hw.pointer", {"maxTouchPoints": 0, "pointerKinds": {"mouse": 3}}) == l1(
-        "hw.pointer", {"maxTouchPoints": 0, "pointerKinds": {"mouse": 9, "pen": 1}}
-    )
-    fft = {"binCount": 1024, "sampleRate": 48000, "timedOut": False}
-    assert l1("audio.live.fft", {**fft, "binsSha256": "a", "firstCallbackMs": 91.5}) == l1(
-        "audio.live.fft", {**fft, "binsSha256": "b", "firstCallbackMs": 12.0, "timedOut": True}
-    )
-    assert l1("audio.live.fft", fft) != l1("audio.live.fft", {**fft, "sampleRate": 44100})
+
+
+def test_derive_v3_leaves_live_fft_and_pointer_as_in_derive_v2() -> None:
+    """What a normalizer would leave of them is recorded already (``audio.live.props`` and
+    ``env.hardware``), and the bin count of ``audio.live.fft`` is null when the tone came late, so
+    the worker leaves them out instead."""
+    for signal_id in ("audio.live.fft", "hw.pointer"):
+        assert get_suite("derive-v3").normalizer_for(signal_id) == get_suite(
+            "derive-v2"
+        ).normalizer_for(signal_id)
+        assert signal_id in result.PER_VISIT
 
 
 def test_derive_v3_hashes_one_browser_alike_at_each_visit(tmp_path: Path) -> None:

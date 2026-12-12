@@ -1471,6 +1471,14 @@ def per_visit_raws(visit: int = 0) -> dict[str, dict[str, Any]]:
                     "error": None,
                 },
                 {
+                    "sensor": "Gyroscope",
+                    "present": True,
+                    "policyAllowed": True,
+                    "observedHz": None,
+                    # The error event came within the 300 ms at one visit and after it at the next.
+                    "error": {"name": "NotReadableError", "message": "busy"} if visit % 2 else None,
+                },
+                {
                     "sensor": "Magnetometer",
                     "present": False,
                     "policyAllowed": None,
@@ -1489,28 +1497,5 @@ def per_visit_raws(visit: int = 0) -> dict[str, dict[str, Any]]:
             "orientationColumns": ["t", "alpha", "beta", "gamma", "absolute"],
             "orientationSamples": 40 - visit,
             "orientation": None,
-        },
-        "hw.pointer": {
-            "maxTouchPoints": 10,
-            "pointerKinds": {"touch": 12 + 3 * visit},
-            "pressureValues": [0.5, 0.25 * (1 + visit % 3)],
-            "contactWidths": [23.0 + visit],
-            "contactHeights": [23.0],
-            "tiltSeen": bool(visit % 2),
-            "coalescedIntervalsMs": [8.3, 8.4 + visit],
-        },
-        "audio.live.fft": {
-            "timedOut": False,
-            "binsSha256": f"{visit:064x}",
-            "binCount": 1024,
-            "finiteBinSum": -91234.5 - visit,
-            "nonFiniteBins": visit % 2,
-            "sampleRate": 48000,
-            "baseLatency": 0.01,
-            "outputLatency": 0.04 + 0.01 * visit,
-            "stateAtCreate": ("running", "suspended")[visit % 2],
-            "stateAtRead": "running",
-            "firstCallbackMs": 91.5 + visit,
-            "stateAfterClose": "closed",
         },
     }

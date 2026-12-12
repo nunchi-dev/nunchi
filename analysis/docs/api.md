@@ -271,7 +271,7 @@ from nunchi_analysis.versioning import SUITES, LATEST_SUITE, get_suite, Suite, A
 | ----------- | ------------------------------------------------------------------------ |
 | `derive-v1` | normalizers, L1 hashes, registry derivations, L2–L4 layers ([derivations.md](derivations.md)) |
 | `derive-v2` | `derive-v1` with `device-fp-v2`, `norm-env.uach-v2` and `norm-audio.speech-voices-v2`, plus rule set `rules-v1` → `derived/anomalies.json` ([rules.md](rules.md)) and the service adapters → `derived/adapters.json` ([adapters](../../docs/adapters/README.md)) |
-| `derive-v3` | `derive-v2` with the lists of `env.api-surface` and `render.webgpu` as sets, and normalizers that hash only what the browser or the device decides of `engine.timers`, `media.sdp`, `env.storage`, `hw.device-list`, `hw.generic-sensors`, `hw.motion-sensors`, `hw.pointer` and `audio.live.fft` ([derivations.md](derivations.md#suite-derive-v3), issue #84); latest |
+| `derive-v3` | `derive-v2` with the lists of `env.api-surface` and `render.webgpu` as sets, and normalizers that hash only what the browser or the device decides of `engine.timers`, `media.sdp`, `env.storage`, `hw.device-list`, `hw.generic-sensors` and `hw.motion-sensors` ([derivations.md](derivations.md#suite-derive-v3), issue #84); latest |
 
 ### `derived/fingerprints.json` (`derivedVersion` 1)
 

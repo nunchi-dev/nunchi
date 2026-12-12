@@ -225,8 +225,6 @@ _DERIVE_V3: Final = replace(
                 "hw.device-list",
                 "hw.generic-sensors",
                 "hw.motion-sensors",
-                "hw.pointer",
-                "audio.live.fft",
             )
         },
     },
@@ -234,8 +232,7 @@ _DERIVE_V3: Final = replace(
 """derive-v2, with the lists of ``env.api-surface`` and ``render.webgpu`` as sets, and normalizers
 that hash only what the browser or the device decides of signals that also hold a count, a time, a
 sample or a random value of the visit: ``engine.timers``, ``media.sdp``, ``env.storage``,
-``hw.device-list``, ``hw.generic-sensors``, ``hw.motion-sensors``, ``hw.pointer`` and
-``audio.live.fft`` (issue #84)."""
+``hw.device-list``, ``hw.generic-sensors`` and ``hw.motion-sensors`` (issue #84)."""
 
 SUITES: Final[Mapping[str, Suite]] = MappingProxyType(
     {suite.name: suite for suite in (_DERIVE_V1, _DERIVE_V2, _DERIVE_V3)}

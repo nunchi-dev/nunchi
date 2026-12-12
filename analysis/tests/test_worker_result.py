@@ -128,14 +128,12 @@ def visit(number: int) -> list[dict[str, Any]]:
 
 
 SORTED_SINCE_DERIVE_V3 = {
-    "audio.live.fft",
     "engine.timers",
     "env.api-surface",
     "env.storage",
     "hw.device-list",
     "hw.generic-sensors",
     "hw.motion-sensors",
-    "hw.pointer",
     "media.sdp",
     "render.webgpu",
 }
@@ -143,12 +141,12 @@ SORTED_SINCE_DERIVE_V3 = {
 
 
 READ = """
-audio.codecs audio.live.fft audio.live.props audio.offline.compressor audio.offline.variants
+audio.codecs audio.live.props audio.offline.compressor audio.offline.variants
 audio.speech-voices css.layout-defaults css.media-queries css.supports css.system-colors
 css.system-fonts engine.context-consistency engine.errors engine.es-features engine.lie-detection
 engine.math engine.timers engine.wasm env.api-surface env.auth-payment env.device-apis
 env.hardware env.intl env.navigator env.permissions env.privacy-traces env.screen env.storage
-env.uach ext.adblock ext.automation hw.device-list hw.generic-sensors hw.motion-sensors hw.pointer
+env.uach ext.adblock ext.automation hw.device-list hw.generic-sensors hw.motion-sensors
 hw.screen-details media.eme media.rtc-capabilities media.sdp media.video-codecs media.webcodecs
 render.canvas2d render.domrect-svg render.fonts render.mathml render.text-metrics
 render.webgl-image render.webgl-params render.webgpu
