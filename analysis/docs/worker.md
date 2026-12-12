@@ -187,24 +187,23 @@ The index leaves out the signals that are about a visit or a visitor instead of 
 make browsers look unique that are not:
 
 - those that the registry calls volatile (`stability: V`), and those of storage;
-- those in `PER_VISIT` (`worker/result.py`). The registry has them as stable, but a count, a time, a
-  sample or a random value of the visit, or of the visitor, is among their values, and the
-  normalizers of the latest suite leave it in:
+- those in `PER_VISIT` (`worker/result.py`). The registry has them as stable, but what the latest
+  suite hashes of them depends on the visit:
 
-| Signal               | What is of the visit, or of the visitor                                                              |
-| -------------------- | ---------------------------------------------------------------------------------------------------- |
-| `audio.live.fft`     | The time until the audio device asked for samples, and the sample of the tone taken then.            |
-| `css.nojs-probes`    | Which of the CSS probes' loads came before the payload: the server takes none after it.              |
-| `engine.timers`      | The time at which the page began to load, the offset of its clock, how long its frames took.         |
-| `env.api-surface`    | The order in which Firefox lists its interfaces, until the next suite sorts them (issue #84).        |
-| `env.storage`        | The bytes that the site has stored in the browser (`usage`, and Chromium's `quota` with it).         |
-| `hw.device-list`     | The random ids that the browser gives to its devices, others for each site and each private session. |
-| `hw.generic-sensors` | How many readings each sensor gave in 300 ms.                                                        |
-| `hw.motion-sensors`  | How the device was moved, and when.                                                                  |
-| `hw.pointer`         | How often the pointer moved, the pressures and sizes of its contacts, and the times between.         |
-| `media.sdp`          | The id, the credentials and the key that the browser makes up for each offer of a connection.        |
-| `net.dns.resolver`   | Whether a lookup of the resolver probe came. The suite hashes nothing that it says.                  |
-| `net.http3.quic`     | Whether the browser came over HTTP/3, too. The suite hashes nothing that the connection says.        |
+| Signal             | What is of the visit                                                                          |
+| ------------------ | --------------------------------------------------------------------------------------------- |
+| `css.nojs-probes`  | Which of the CSS probes' loads came before the payload: the server takes none after it.       |
+| `net.dns.resolver` | Whether a lookup of the resolver probe came. The suite hashes nothing that it says.           |
+| `net.http3.quic`   | Whether the browser came over HTTP/3, too. The suite hashes nothing that the connection says. |
+
+Until `derive-v3`, the list also held `audio.live.fft`, `engine.timers`, `env.api-surface`,
+`env.storage`, `hw.device-list`, `hw.generic-sensors`, `hw.motion-sensors`, `hw.pointer` and
+`media.sdp`: a count, a time, a sample or a random value of the visit, or of the visitor, is among
+their values (the time at which the page began to load, the bytes the site has stored, the random
+ids of devices and of each offer of a connection, readings and gestures), or, for
+`env.api-surface`, the order in which Firefox lists its interfaces. `derive-v3` has normalizers
+that leave these out ([derivations](derivations.md#suite-derive-v3), issue #84), so they are
+recorded again.
 
 The list comes from reading and from experiments. Every collector that the SDK has, whatever its tier,
 and every probe of the capture server was read for such values; a test fails when a signal comes that
@@ -217,10 +216,10 @@ back, and is recorded:
 
 - Firefox changes the images of `render.canvas2d` and `render.webgl-image`, and with them its `browserFP`,
   for each private session and each restart. That is how it protects itself from fingerprinting.
-- The order in which Chromium lists its features (`render.webgpu`, one of two), fonts that load late
-  (`render.fonts` of Firefox) and a cipher that Firefox draws for each connection
-  (`net.tls.clienthello`, one of two) vary from visit to visit. They make a browser look rarer than it
-  is, until a suite has normalizers for them.
+- Fonts that load late (`render.fonts` of Firefox) and a cipher that Firefox draws for each
+  connection (`net.tls.clienthello`, one of two) vary from visit to visit. They make a browser look
+  rarer than it is, until a suite has normalizers for them. So did the order in which Chromium lists
+  its features (`render.webgpu`, one of two), until `derive-v3` sorted them.
 - The year and the current offset of the time zone (`env.intl`, `engine.context-consistency`) stay the
   same for months.
 

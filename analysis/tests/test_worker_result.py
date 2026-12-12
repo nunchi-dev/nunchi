@@ -111,8 +111,7 @@ def visit(number: int) -> list[dict[str, Any]]:
     offer = (
         f"v=0\r\no=- {7668808786588471078 + number} 2 IN IP4 127.0.0.1\r\na=ice-ufrag:V{number}\r\n"
     )
-    return [
-        *chrome_windows_session(drop=list(result.PER_VISIT)),
+    sent = [
         signal("engine.timers", {"minStepMs": 0.1, "timeOrigin": 1796973467790.1 + number}),
         signal("env.storage", {"quota": 10737418240 + 2157 * number, "usage": 2157 * number}),
         signal("media.sdp", {"offers": [{"name": "datachannel-av", "sdp": offer}]}),
@@ -122,17 +121,35 @@ def visit(number: int) -> list[dict[str, Any]]:
         signal("hw.motion-sensors", {"motionSamples": 88 + number, "motion": f"{number:064}"}),
         signal("hw.pointer", {"pointerKinds": {"mouse": 18 + 3 * number}}),
         signal("env.api-surface", {"globalInterfaces": ["Lock", "Window"][:: 1 - 2 * number]}),
+        signal("render.webgpu", {"adapters": [{"features": ["a", "b"][:: 1 - 2 * number]}]}),
         signal("css.nojs-probes", {"loads": [{"type": "hit", "bit": number}]}, ctx="css"),
     ]
+    return [*chrome_windows_session(drop=[item["id"] for item in sent]), *sent]
+
+
+SORTED_SINCE_DERIVE_V3 = {
+    "audio.live.fft",
+    "engine.timers",
+    "env.api-surface",
+    "env.storage",
+    "hw.device-list",
+    "hw.generic-sensors",
+    "hw.motion-sensors",
+    "hw.pointer",
+    "media.sdp",
+    "render.webgpu",
+}
+"""What changes at each visit in them is left out since derive-v3 (issue #84)."""
 
 
 READ = """
-audio.codecs audio.live.props audio.offline.compressor audio.offline.variants audio.speech-voices
-css.layout-defaults css.media-queries css.supports css.system-colors css.system-fonts
-engine.context-consistency engine.errors engine.es-features engine.lie-detection engine.math
-engine.wasm env.auth-payment env.device-apis env.hardware env.intl env.navigator
-env.permissions env.privacy-traces env.screen env.uach ext.adblock ext.automation
-hw.screen-details media.eme media.rtc-capabilities media.video-codecs media.webcodecs
+audio.codecs audio.live.fft audio.live.props audio.offline.compressor audio.offline.variants
+audio.speech-voices css.layout-defaults css.media-queries css.supports css.system-colors
+css.system-fonts engine.context-consistency engine.errors engine.es-features engine.lie-detection
+engine.math engine.timers engine.wasm env.api-surface env.auth-payment env.device-apis
+env.hardware env.intl env.navigator env.permissions env.privacy-traces env.screen env.storage
+env.uach ext.adblock ext.automation hw.device-list hw.generic-sensors hw.motion-sensors hw.pointer
+hw.screen-details media.eme media.rtc-capabilities media.sdp media.video-codecs media.webcodecs
 render.canvas2d render.domrect-svg render.fonts render.mathml render.text-metrics
 render.webgl-image render.webgl-params render.webgpu
 """
@@ -169,16 +186,20 @@ def test_what_is_of_one_visit_is_not_recorded(tmp_path: Path) -> None:
         folder.mkdir()
         records.append(analysed(folder, visit(number)).record)
         found = recompute(folder / "bundle").fingerprints["signals"]
-        sent = set(result.PER_VISIT) - NOTHING_HASHED
+        sent = (set(result.PER_VISIT) - NOTHING_HASHED) | SORTED_SINCE_DERIVE_V3
         contexts = {name: "css" if name.startswith("css.") else "window" for name in sent}
         hashes.append({name: found[name][ctx]["hash"] for name, ctx in contexts.items()})
-    for name in sent:
+    for name in set(result.PER_VISIT) - NOTHING_HASHED:
         assert hashes[0][name] != hashes[1][name]  # no normalizer leaves it out, or it may stay
+    for name in SORTED_SINCE_DERIVE_V3:
+        assert hashes[0][name] == hashes[1][name], name  # the normalizer leaves it out
+        assert name in result.RECORDED_SIGNALS and name not in result.PER_VISIT
     for name in result.PER_VISIT:
         assert SIGNALS[name]["stability"] != "V"  # else it need not be listed
         assert name not in result.RECORDED_SIGNALS
     assert records[0].signals == records[1].signals and len(records[0].signals) > 10
     assert not set(result.PER_VISIT) & set(records[0].signals)
+    assert set(records[0].signals) >= SORTED_SINCE_DERIVE_V3
 
 
 def test_a_failed_collector_is_told_from_a_missing_one(tmp_path: Path) -> None:

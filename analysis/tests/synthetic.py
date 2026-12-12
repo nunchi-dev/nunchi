@@ -1334,3 +1334,183 @@ def bundle_at_collect_limits(root: Path) -> tuple[Path, str]:
         envelopes=[payload],
     )
     return bundle, agent
+
+
+def per_visit_raws(visit: int = 0) -> dict[str, dict[str, Any]]:
+    """Raw values of the signals that derive-v3 normalizes for issue #84, as one browser sends them
+    at its visit number ``visit``: lists in another order and other counts, times, samples and ids
+    at each visit, the rest the same."""
+    turn = 1 - 2 * (visit % 2)  # 1 or -1: the order of a list at this visit
+    session = 4611686018427387904 + 7919 * visit
+    ufrag, pwd, cname = f"Vq{visit:02}", f"Pw{visit:022}", f"{{c{visit:035}}}"
+    fingerprint = ":".join([f"{(visit * 37) % 256:02X}"] * 32)
+    sdp = (
+        f"v=0\r\no=- {session} 2 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\na=group:BUNDLE 0 1\r\n"
+        "a=extmap-allow-mixed\r\na=msid-semantic: WMS\r\n"
+        "m=audio 9 UDP/TLS/RTP/SAVPF 111 63 9 0 8\r\nc=IN IP4 0.0.0.0\r\n"
+        "a=rtcp:9 IN IP4 0.0.0.0\r\n"
+        f"a=ice-ufrag:{ufrag}\r\na=ice-pwd:{pwd}\r\na=ice-options:trickle\r\n"
+        f"a=fingerprint:sha-256 {fingerprint}\r\na=setup:actpass\r\na=mid:0\r\n"
+        "a=extmap:1 urn:ietf:params:rtp-hdrext:ssrc-audio-level\r\na=recvonly\r\n"
+        f"a=ssrc:{session % 4294967296} cname:{cname}\r\na=rtcp-mux\r\n"
+        "a=rtpmap:111 opus/48000/2\r\na=fmtp:111 minptime=10;useinbandfec=1\r\n"
+        "m=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\nc=IN IP4 0.0.0.0\r\n"
+        f"a=ice-ufrag:{ufrag}\r\na=ice-pwd:{pwd}\r\na=ice-options:trickle\r\n"
+        f"a=fingerprint:sha-256 {fingerprint}\r\na=setup:actpass\r\na=mid:1\r\n"
+        "a=sctp-port:5000\r\na=max-message-size:262144\r\n"
+    )
+    return {
+        "env.api-surface": {
+            "globalInterfaces": ["Window", "Lock", "Event", "GPU", "AbortSignal"][::turn],
+            "navigatorPrototype": ["userAgent", "language", "hardwareConcurrency"][::turn],
+            "elementPrototype": ["id", "after", "attachShadow"],
+            "htmlElementPrototype": ["title", "hidden", "popover"],
+            "documentPrototype": ["body", "URL", "startViewTransition"],
+            "cssProperties": ["accent-color", "align-content", "color", "zoom"][::turn],
+            "probes": {"in:window.safari": False, "in:window.TouchEvent": True},
+        },
+        "render.webgpu": {
+            "preferredCanvasFormat": "bgra8unorm",
+            "wgslLanguageFeatures": ["readonly_and_readwrite_storage_textures", "packed_4x8"][
+                ::turn
+            ],
+            "powerPreferenceProbed": False,
+            "adapters": [
+                {
+                    "request": "default",
+                    "info": {
+                        "vendor": "nvidia",
+                        "architecture": "ampere",
+                        "device": "",
+                        "description": "",
+                        "subgroupMinSize": 32,
+                        "subgroupMaxSize": 32,
+                    },
+                    "isFallbackAdapter": False,
+                    "features": ["texture-compression-bc", "timestamp-query", "shader-f16"][::turn],
+                    "limits": {"maxTextureDimension2D": 16384, "maxBindGroups": 4},
+                    "error": None,
+                }
+            ],
+            "computeBits": [1065353216, 0],
+            "computeError": None,
+        },
+        "engine.timers": {
+            "steps": [0.10000000149011612, 0.09999999962747097, 0.2][: 2 + visit % 2],
+            "minStepMs": (0.10000000149011612, 0.09999999962747097)[visit % 2],
+            "crossOriginIsolated": False,
+            "sharedArrayBuffer": False,
+            "timeOrigin": 1796973467790.1 + 86400000 * visit,
+            "clockOffsetMs": -0.3 + 0.1 * visit,
+            "frameIntervalsMs": [16.7, 16.6, 16.8 + visit],
+        },
+        "media.sdp": {
+            "offers": [{"name": "datachannel-av", "sdp": sdp, "error": None}],
+            "certificates": [
+                {
+                    "label": "ECDSA-P256",
+                    "supported": True,
+                    "error": None,
+                    "fingerprintAlgorithms": ["sha-256"],
+                },
+                {
+                    "label": "RSASSA-PKCS1-v1_5-1024",
+                    "supported": False,
+                    "error": {"name": "NotSupportedError", "message": f"Visit {visit}"},
+                    "fingerprintAlgorithms": None,
+                },
+            ],
+        },
+        "env.storage": {
+            "apis": {
+                "localStorage": "present",
+                "sessionStorage": "present",
+                "indexedDB": "present",
+            },
+            "quota": 296630877388 + 2157 * visit,
+            "quotaError": None,
+            "usage": 2157 * visit,
+            "persisted": False,
+            "cookieEnabled": True,
+            "available": {"caches": True, "storageBuckets": True},
+        },
+        "hw.device-list": {
+            "mediaDevices": [
+                {
+                    "kind": "audioinput",
+                    "label": "Default - Microphone (Realtek(R) Audio)",
+                    "deviceId": "default",
+                    "groupId": f"{visit:064x}",
+                },
+                {
+                    "kind": "videoinput",
+                    "label": "Integrated Camera (04f2:b6dd)",
+                    "deviceId": f"{visit + 1:064x}",
+                    "groupId": f"{visit + 2:064x}",
+                },
+            ],
+            "usb": [],
+            "hid": [{"vendorId": 1133, "productId": 49970, "productName": "USB Receiver"}],
+            "serial": [],
+            "bluetooth": [{"id": f"aB{visit}cD==", "name": "Buds"}],
+            "midi": {
+                "inputs": [],
+                "outputs": [
+                    {"id": f"o{visit}", "name": "Synth", "manufacturer": None, "version": None}
+                ],
+            },
+            "errors": {},
+        },
+        "hw.generic-sensors": {
+            "sensors": [
+                {
+                    "sensor": "Accelerometer",
+                    "present": True,
+                    "policyAllowed": True,
+                    "observedHz": 59.8 + visit,
+                    "error": None,
+                },
+                {
+                    "sensor": "Magnetometer",
+                    "present": False,
+                    "policyAllowed": None,
+                    "observedHz": None,
+                    "error": None,
+                },
+            ]
+        },
+        "hw.motion-sensors": {
+            "permissionRequired": False,
+            "policyAllowed": True,
+            "sampled": True,
+            "motionColumns": ["t", "ax", "ay", "az"],
+            "motionSamples": 88 + visit,
+            "motion": f"{visit:064}",
+            "orientationColumns": ["t", "alpha", "beta", "gamma", "absolute"],
+            "orientationSamples": 40 - visit,
+            "orientation": None,
+        },
+        "hw.pointer": {
+            "maxTouchPoints": 10,
+            "pointerKinds": {"touch": 12 + 3 * visit},
+            "pressureValues": [0.5, 0.25 * (1 + visit % 3)],
+            "contactWidths": [23.0 + visit],
+            "contactHeights": [23.0],
+            "tiltSeen": bool(visit % 2),
+            "coalescedIntervalsMs": [8.3, 8.4 + visit],
+        },
+        "audio.live.fft": {
+            "timedOut": False,
+            "binsSha256": f"{visit:064x}",
+            "binCount": 1024,
+            "finiteBinSum": -91234.5 - visit,
+            "nonFiniteBins": visit % 2,
+            "sampleRate": 48000,
+            "baseLatency": 0.01,
+            "outputLatency": 0.04 + 0.01 * visit,
+            "stateAtCreate": ("running", "suspended")[visit % 2],
+            "stateAtRead": "running",
+            "firstCallbackMs": 91.5 + visit,
+            "stateAfterClose": "closed",
+        },
+    }
