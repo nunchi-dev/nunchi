@@ -182,10 +182,17 @@ func (s *Service) rebuild(ctx context.Context, sid string) (int, string, error) 
 	if err := s.st.SetBundle(ctx, sid, digest); err != nil {
 		return 0, "", err
 	}
-	if !hadPrev || prev != digest {
-		s.announce(ctx, sid, digest, res)
+	// The prefix of the network that started the session names it on the pending list and pays
+	// for what the reseal stored: read once, and only for one of them.
+	changed := !hadPrev || prev != digest
+	var prefix string
+	if (changed && !res.analysed) || written > 0 {
+		prefix = s.prefixOf(ctx, sid)
 	}
-	s.chargeReseal(ctx, sid, written)
+	if changed {
+		s.announce(ctx, sid, digest, res, prefix)
+	}
+	s.chargeReseal(ctx, sid, written, prefix)
 	if err := s.st.ScheduleRetention(ctx, sid, res.retainUntil); err != nil {
 		return 0, "", err
 	}
@@ -198,17 +205,24 @@ func (s *Service) rebuild(ctx context.Context, sid string) (int, string, error) 
 // is taken even past the budget, since the evidence is already accepted: until the window ends,
 // the network's next payloads, uploads and opt-ins get 429, and its sessions' other reseals wait
 // (budgetWait).
-func (s *Service) chargeReseal(ctx context.Context, sid string, n int64) {
-	if n <= 0 {
+func (s *Service) chargeReseal(ctx context.Context, sid string, n int64, prefix string) {
+	if n <= 0 || prefix == "" {
 		return
 	}
-	notes, err := s.st.SessionNotes(ctx, sid)
-	if err == nil && notes[notePrefix] != "" {
-		_, err = s.st.AllowN(ctx, "stored-prefix", notes[notePrefix], n, s.cfg.Rates.StoredPerPrefix, s.cfg.Rates.StoredWindow)
-	}
-	if err != nil {
+	if _, err := s.st.AllowN(ctx, "stored-prefix", prefix, n, s.cfg.Rates.StoredPerPrefix, s.cfg.Rates.StoredWindow); err != nil {
 		s.log.Warn("charge a reseal to the storage budget", "sid", sid, "err", err)
 	}
+}
+
+// prefixOf is the prefix of the network that started a session (notePrefix), or "" for a session
+// without one, or when the notes cannot be read.
+func (s *Service) prefixOf(ctx context.Context, sid string) string {
+	notes, err := s.st.SessionNotes(ctx, sid)
+	if err != nil {
+		s.log.Warn("read the network of a session", "sid", sid, "err", err)
+		return ""
+	}
+	return notes[notePrefix]
 }
 
 // checkNoShrink refuses a reseal that would hold less evidence than the bundle it replaces: a
@@ -261,9 +275,10 @@ func observationFile(path string) bool {
 	return ok && strings.HasSuffix(name, ".jsonl") && name != "signals.jsonl" && name != "connections.jsonl"
 }
 
-// announce records a new seal: a feed item, and the session's place on the pending list. Failures
-// are logged; the bundle itself is stored.
-func (s *Service) announce(ctx context.Context, sid, digest string, res *assembled) {
+// announce records a new seal: a feed item, and the session's place on the pending list, with
+// the tag of the network of the session's prefix. Failures are logged; the bundle itself is
+// stored.
+func (s *Service) announce(ctx context.Context, sid, digest string, res *assembled, prefix string) {
 	d := digest
 	contributes, err := s.st.Contribution(ctx, sid)
 	if err != nil {
@@ -275,7 +290,7 @@ func (s *Service) announce(ctx context.Context, sid, digest string, res *assembl
 	if res.analysed {
 		err = s.st.ClearPending(ctx, sid)
 	} else {
-		err = s.st.MarkPending(ctx, store.PendingAnalysis{SID: sid, Manifest: digest, Inputs: res.inputs, Network: s.networkTag(ctx, sid)})
+		err = s.st.MarkPending(ctx, store.PendingAnalysis{SID: sid, Manifest: digest, Inputs: res.inputs, Network: s.networkTag(prefix)})
 	}
 	if err != nil {
 		s.log.Error("update the pending analysis list", "sid", sid, "err", err)
@@ -283,7 +298,7 @@ func (s *Service) announce(ctx context.Context, sid, digest string, res *assembl
 	s.changes.broadcast()
 }
 
-// networkTag is what the pending list calls the network that started a session (notePrefix): the
+// networkTag is what the pending list calls the network of a prefix (notePrefix): the
 // same 16 hex digits for every session of the network, and "" for a session without one. The
 // worker takes the tags in turn, so that a network which opens many sessions holds up its own and
 // not the visitors of the others.
@@ -293,13 +308,7 @@ func (s *Service) announce(ctx context.Context, sid, digest string, res *assembl
 // another process, or this one after a restart, gives the network another: its sessions that are
 // listed by both then take two turns for a while, which costs the others little. The tag goes
 // into no bundle, document or log.
-func (s *Service) networkTag(ctx context.Context, sid string) string {
-	notes, err := s.st.SessionNotes(ctx, sid)
-	if err != nil {
-		s.log.Warn("read the network of a session for the pending list", "sid", sid, "err", err)
-		return ""
-	}
-	prefix := notes[notePrefix]
+func (s *Service) networkTag(prefix string) string {
 	if prefix == "" {
 		return ""
 	}

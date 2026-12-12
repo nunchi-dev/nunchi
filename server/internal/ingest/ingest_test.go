@@ -50,6 +50,13 @@ func newHarness(t *testing.T, mutate func(*Config)) *harness {
 // and the harness clock; nil keeps the in-memory one.
 func newHarnessOver(t *testing.T, mutate func(*Config), blobs func(*store.MemoryBlobs, func() time.Time) store.Blobs) *harness {
 	t.Helper()
+	return newHarnessOn(t, mutate, blobs, nil)
+}
+
+// newHarnessOn is newHarnessOver over the backend that backend returns, given the in-memory one;
+// nil keeps the in-memory one.
+func newHarnessOn(t *testing.T, mutate func(*Config), blobs func(*store.MemoryBlobs, func() time.Time) store.Blobs, backend func(store.Backend) store.Backend) *harness {
+	t.Helper()
 	h := &harness{t: t, now: time.Date(2026, 12, 2, 9, 0, 0, 0, time.UTC), tokens: map[string]string{}}
 	clock := func() time.Time { return h.now }
 	mem := store.NewMemoryBlobs()
@@ -58,7 +65,11 @@ func newHarnessOver(t *testing.T, mutate func(*Config), blobs func(*store.Memory
 	if blobs != nil {
 		b = blobs(mem, clock)
 	}
-	h.st = store.New(store.NewMemoryBackend(clock), b, store.Options{Now: clock})
+	var back store.Backend = store.NewMemoryBackend(clock)
+	if backend != nil {
+		back = backend(back)
+	}
+	h.st = store.New(back, b, store.Options{Now: clock})
 	_, priv, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
 		t.Fatal(err)

@@ -8,7 +8,9 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/nunchi-dev/nunchi/server/internal/store"
 )
@@ -143,4 +145,63 @@ func TestPendingItemWithoutANetwork(t *testing.T) {
 	if _, has := page.Items[0]["network"]; has {
 		t.Errorf("a session without a network has one on the pending list: %s", rec.Body)
 	}
+}
+
+// A seal reads the session's notes for the tag of its network on the pending list, and the charge
+// of what it stored to that network's storage budget takes the prefix from that read.
+func TestTheChargeOfASealReadsNoNotesOfItsOwn(t *testing.T) {
+	var reads atomic.Int64
+	var fresh atomic.Bool
+	h := newHarnessOn(t, nil, func(mem *store.MemoryBlobs, _ func() time.Time) store.Blobs {
+		return newBlobs{mem, &fresh}
+	}, func(b store.Backend) store.Backend { return countedNotes{b, &reads} })
+	sess := h.sessionFrom("192.0.2.10:51000")
+	tags, _ := pendingNetworks(t, h)
+	ctx := context.Background()
+	seal := func() int64 {
+		t.Helper()
+		if err := h.st.SetBundle(ctx, sess.SID, store.NewID("elsewhere")); err != nil { // a new seal
+			t.Fatal(err)
+		}
+		reads.Store(0)
+		if _, _, err := h.svc.rebuild(ctx, sess.SID); err != nil {
+			t.Fatal(err)
+		}
+		return reads.Load()
+	}
+	free := seal() // it stores nothing new, and nothing is charged
+	fresh.Store(true)
+	charged := seal() // what it stores is new, and charged
+	if free == 0 || charged != free {
+		t.Errorf("a seal read the session's notes %d times, and %d times when it was charged", free, charged)
+	}
+	if after, body := pendingNetworks(t, h); after[sess.SID] == "" || after[sess.SID] != tags[sess.SID] {
+		t.Errorf("after the seals the session has the network %q, not %q: %s", after[sess.SID], tags[sess.SID], body)
+	}
+}
+
+// newBlobs is a blob store that, while fresh holds, holds no content as far as Has answers.
+type newBlobs struct {
+	store.Blobs
+	fresh *atomic.Bool
+}
+
+func (b newBlobs) Has(ctx context.Context, digest string) (bool, error) {
+	if b.fresh.Load() {
+		return false, nil
+	}
+	return b.Blobs.Has(ctx, digest)
+}
+
+// countedNotes is a backend that counts the reads of the sessions' notes.
+type countedNotes struct {
+	store.Backend
+	reads *atomic.Int64
+}
+
+func (b countedNotes) Fields(ctx context.Context, key string) (map[string][]byte, error) {
+	if strings.HasSuffix(key, ":notes") {
+		b.reads.Add(1)
+	}
+	return b.Backend.Fields(ctx, key)
 }
