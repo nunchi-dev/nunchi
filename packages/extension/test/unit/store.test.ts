@@ -99,6 +99,14 @@ describe('createZip', () => {
     ).toThrow(/duplicate/);
   });
 
+  it('refuses as many entries as a ZIP64 archive would need', () => {
+    const empty = new Uint8Array(0);
+    const entries = (count: number) =>
+      Array.from({ length: count }, (_, i) => ({ name: `f${i}`, data: empty }));
+    expect(() => createZip(entries(0xffff))).toThrow('too many files');
+    expect(readZip(createZip(entries(0xfffe)))).toHaveLength(0xfffe);
+  });
+
   it('writes an empty archive', () => {
     expect(readZip(createZip([]))).toEqual([]);
   });

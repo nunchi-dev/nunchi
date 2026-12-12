@@ -316,7 +316,8 @@ jobs:
 
   # Playwright tests of the browser extension, only when it changes: the built Chrome package loaded
   # into Chromium (badge, notification, popup, prerendered pages) and the observer in Chromium and
-  # Firefox. The Firefox package is not tested installed as an add-on.
+  # Firefox. The Firefox package is not tested installed as an add-on, and headless Firefox has no
+  # WebGL here, so its WebGL checks are skipped (the test says so in the log).
   extension-browser:
     name: extension browser tests
     needs: changes

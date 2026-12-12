@@ -49,7 +49,8 @@ Repository work:
       package. Nothing tests the Firefox package installed as an add-on.
 - [x] Draft privacy policy and store text
 - [ ] Load both packages in Chrome, Edge and Firefox and go through the popup, options, badge and a
-      notification.
+      notification. In Firefox, also open a page that reads WebGL: CI's headless Firefox has no
+      WebGL, so its browser tests skip the WebGL checks there.
 - [ ] Screenshots (1280x800 works for all three stores) and the Chrome promotional tile (440x280)
 - [ ] Keep or change the Firefox add-on ID `extension@nunchi-dev` before the first upload: AMO
       ties the listing to it and it cannot be changed afterwards

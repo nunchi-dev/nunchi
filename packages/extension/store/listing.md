@@ -139,7 +139,8 @@ creditworthiness use) are the publisher's to make; the code allows all three. Th
 URL is the published copy of [PRIVACY.md](PRIVACY.md), which carries the Limited Use statement the
 Chrome Web Store asks for.
 
-Edge's form asks the same question more briefly; answer it the same way.
+Edge's Partner Center form was not read for this draft: check its privacy questions when submitting
+and answer them with the same facts.
 
 ## Data collection (AMO)
 
