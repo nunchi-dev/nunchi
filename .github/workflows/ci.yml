@@ -349,6 +349,13 @@ jobs:
         if: steps.browsers.outputs.cache-hit == 'true'
         working-directory: packages/extension
         run: pnpm exec playwright install-deps chromium firefox
+      # Firefox's audio contexts stay suspended without a sound server, and the hidden-audio tests
+      # need them to run.
+      - name: Start a sound server
+        run: |
+          sudo apt-get install -y --no-install-recommends pulseaudio
+          pulseaudio --start --exit-idle-time=-1
+          pactl info
       - run: pnpm --filter @nunchi/extension test:browser
 
   # The demo page against the real capture server in Chromium, Firefox and WebKit, all of it on the

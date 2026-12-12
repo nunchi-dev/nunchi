@@ -1,7 +1,8 @@
 // Test fixture: three contexts that start out like silent-audio.js, read by a meter, as a synth's
-// or a visualizer's may, and are heard once the user plays something, 2.2 s later: a note on nodes
+// or a visualizer's may, and are heard once the user plays something, 4.2 s later: a note on nodes
 // of its own, the gain turned up and down again, and a processor that plays by itself (review
-// findings extension-docs-r7-1 and -r7-2).
+// findings extension-docs-r7-1 and -r7-2). 4.2 s leaves Firefox, whose contexts start running
+// about a second late, time to be judged silent first.
 (() => {
   const quiet = () => {
     const context = new AudioContext();
@@ -41,6 +42,6 @@
   ];
   for (const play of sounds) {
     const made = quiet();
-    setTimeout(() => play(made), 2200);
+    setTimeout(() => play(made), 4200);
   }
 })();

@@ -56,7 +56,10 @@ async function observe(
     const session = await context.newCDPSession(page);
     await session.send('HeapProfiler.collectGarbage');
   }
-  await page.waitForTimeout(options.waitMs ?? 1500);
+  // Firefox on Linux opens each context's output stream about a second later than Chromium, and the
+  // observer judges a hidden graph a second after it is read: give it that time.
+  const slack = browser.browserType().name() === 'firefox' ? FIREFOX_AUDIO_SLACK_MS : 0;
+  await page.waitForTimeout((options.waitMs ?? 1500) + slack);
   const state = await page.evaluate(async () => {
     const w = window as unknown as Record<string, unknown>;
     const fp = w.__fingerprint as Record<string, unknown> | undefined;
@@ -93,6 +96,39 @@ function gainsIn(events: PageEvent[], reason: string): AudioNodeInfo[] {
   return [...gains.values()];
 }
 
+/** Extra time per page in Firefox, whose audio contexts start running later (see observe). */
+const FIREFOX_AUDIO_SLACK_MS = 2000;
+
+/**
+ * Starts the browser's audio output before the tests. Firefox takes a second or more to open its
+ * first output stream, and on a machine without a sound server (a CI runner) its contexts never
+ * leave "suspended", so the hidden-audio tests cannot pass there.
+ */
+async function warmUpAudio(browser: Browser): Promise<void> {
+  const page = await browser.newPage();
+  try {
+    await page.setContent('<p>audio</p>');
+    const started = await page.evaluate(async () => {
+      const context = new AudioContext();
+      const source = context.createConstantSource();
+      const gain = context.createGain();
+      gain.gain.value = 0;
+      source.connect(gain).connect(context.destination);
+      source.start();
+      const until = performance.now() + 10_000;
+      while (context.currentTime < 0.25 && performance.now() < until) {
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+      const ran = context.currentTime >= 0.25;
+      await context.close();
+      return ran;
+    });
+    if (!started) throw new Error('the browser cannot play audio here (no sound server?)');
+  } finally {
+    await page.close();
+  }
+}
+
 const engines: [string, BrowserType, () => Promise<Browser>][] = [
   ['chromium', chromium, () => chromium.launch({ args: CHROMIUM_ARGS, proxy: DEAD_PROXY })],
   [
@@ -106,6 +142,7 @@ describe.each(engines)('observer in %s', (engine, _type, launch) => {
   let browser: Browser;
   beforeAll(async () => {
     browser = await launch();
+    await warmUpAudio(browser);
   });
   afterAll(async () => {
     await browser?.close();
@@ -199,7 +236,7 @@ describe.each(engines)('observer in %s', (engine, _type, launch) => {
     const before = await observe(browser, 'audio-heard-later', { waitMs: 1500 });
     const hidden = byId(before.findings, 'audio.hidden-context');
     expect(hidden?.facts.contexts, JSON.stringify(before.findings)).toBe(3);
-    const after = await observe(browser, 'audio-heard-later', { waitMs: 2800 });
+    const after = await observe(browser, 'audio-heard-later', { waitMs: 4800 });
     const heard = after.events.filter((e) => e.kind === 'audio.output' && e.data.audible === true);
     expect(heard).toHaveLength(3);
     expect(byId(after.findings, 'audio.hidden-context')).toBeUndefined();

@@ -44,9 +44,9 @@ Repository work:
       more lint warning. One warning remains for Firefox for Android (which reads the key from
       142): submit for desktop only, as the add-on is untested on Android.
 - [x] Limited Use statement for the Chrome Web Store User Data Policy in the privacy policy
-- [ ] CI runs the extension's browser tests (`test:browser`) in Chromium and Firefox on every
-      change to the extension; they load the built Chrome package. Nothing tests the Firefox
-      package installed as an add-on.
+- [x] CI runs the extension's browser tests (`test:browser`) in Chromium and Firefox on every
+      change to the extension, with a sound server for Firefox's audio; they load the built Chrome
+      package. Nothing tests the Firefox package installed as an add-on.
 - [x] Draft privacy policy and store text
 - [ ] Load both packages in Chrome, Edge and Firefox and go through the popup, options, badge and a
       notification.
