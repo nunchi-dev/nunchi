@@ -62,12 +62,13 @@ with the same `--state-dir` does not start.
   server seals one at `POST /session`. An analysis of it would be shown until the next one, beside
   the values of the payload that comes seconds later, and the page would take it for its own. So the
   worker looks at it and leaves it alone for 15 minutes; new evidence ends that at once.
-- **The order.** The networks take turns: the pending list tags each session with the network that
-  started it, and the network whose last turn in the lane is longest ago goes first. A turn counts
-  for 15 seconds, as long as a page waits, and a look at a bundle without a payload is none. Among
-  networks that stand alike, new evidence of a session that the worker has seen before goes first,
-  then the session sealed last; of one network, likewise. Sessions that were left alone and whose
-  time is over come after all of these. A visitor waits 15 seconds at most, so in an overload the
+- **The order.** The pending list tags each session with the network that started it. A network is
+  busy when more than 20 of its bundles came to the lane in the last 15 seconds, as long as a page
+  waits; a visit brings two. The networks that are not busy stand alike: new evidence of a session
+  that the worker has seen before goes first, then the session sealed last. The busy ones wait
+  behind them and take turns, the one whose last turn in the lane is longest ago first, and of one
+  network, likewise; a look at a bundle without a payload is no turn. Sessions that were left alone
+  and whose time is over come after all of these. A visitor waits 15 seconds at most, so in an overload the
   visits that nobody waits for any more are late instead of all of them, a flood of visits that
   never send a payload holds up none that does, and a network that opens all the sessions it may
   holds up its own. The worker keeps a tag in memory only: no document and no log has it. With a
@@ -244,18 +245,19 @@ days is measured that they lack, such as one from just before midnight, that tak
 - It does not check the signature of a bundle (see above).
 - It cannot tell a visitor from somebody who sends a flood: they share the `--jobs`, and ordinary
   payloads suffice. One takes a job about 0.2 seconds, and one network may open 600 sessions a minute,
-  which is all that two jobs can do. The networks take turns ([the order](#how-it-works)), so such a
-  network holds up its own sessions, and the visitors who share its /24 or /48 with them. A flood
-  from many networks has a turn for each of them: the more there are, the more of the other
-  visitors get no analysis while their page waits for it, as without the turns. A network that had
-  a turn less than 15 seconds before, such as an office whose people visit one after another,
-  waits behind those that had none: in such a flood its visitors are later than without the turns.
-  They get it later, and nothing is lost.
+  which is all that two jobs can do. Such a network is busy ([the order](#how-it-works)), so it
+  holds up its own sessions, and the visitors who share its /24 or /48 with them; so do many such
+  networks at once. A flood from many networks that each send no more than a visitor does is as
+  many visitors: the more there are, the more of the others get no analysis while their page waits
+  for it, as without the networks. In such a flood, a network whose people visit more often than
+  every second or two, such as a large office or a mobile carrier's, is busy, and its visitors wait
+  behind the others: they are later than without the networks. They get it later, and nothing is
+  lost.
   More `--jobs` help, if there are processors for them. The server's limit of 1 GiB an hour for a
   network ends the flood of one after some minutes.
-- The turns are as good as the tags. A server that starts again gives every network a new tag, and
-  so do two server processes on one backend: the sessions of a network that both list take two
-  turns until the older ones are analysed.
+- The order is as good as the tags. A server that starts again gives every network a new tag, and
+  so do two server processes on one backend: a network that floods is busy under each of its tags,
+  and its sessions take two turns until the older ones are analysed.
 - Statistics of earlier windows, which the server goes on keeping, still count a session that left
   after they were computed. They hold aggregates of at least ten browsers only, and the sessions they
   were computed from are gone, so they cannot be computed again.

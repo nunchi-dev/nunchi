@@ -17,16 +17,17 @@ New evidence goes before new sessions. It is how a visitor's payload gets past a
 sessions that never send one: the worker has seen the visitor's early bundle before, and looking at
 an early bundle takes milliseconds. Sessions whose time is over come last.
 
-Among the others, the networks take turns (issue #82). The pending list tags each session with
-the network that started it, and one network may open as many sessions as the jobs can analyse,
-each with an ordinary payload. Were the session sealed last the first of them all, the visitors of
-the other networks would be passed over while their pages wait. So the network whose last turn is
-longest ago goes first, and the session sealed last is the first of its network only. New evidence
-and new sessions share the turns: a visitor whose payload is there before the worker first lists
-the session is a new session, and is not to wait behind a flood of payloads. A look at an early
-bundle is no turn, and a turn counts for as long as a page waits: a network that had one before is
-not to wait behind every network that the worker never saw. A server that gives no tags has one
-network, and the order of the seals.
+Among the others, a network that floods waits behind the rest (issue #82). The pending list tags
+each session with the network that started it, and one network may open as many sessions as the
+jobs can analyse, each with an ordinary payload. Were the session sealed last the first of them
+all, the visitors of the other networks would be passed over while their pages wait. So a network
+that sent more bundles in the time that a page waits than visitors send is busy: the others go
+first, and the busy ones take turns. New evidence and new sessions are alike to it: a visitor whose
+payload is there before the worker first lists the session is a new session, and is not to wait
+behind a flood of payloads. What a network sends makes it busy, and not how often it was served or
+how long its visitors waited: an office whose visitors come every few seconds is not to wait
+behind every network that the worker never saw. A server that gives no tags has one network, and
+the order of the seals.
 
 All that is remembered is bounded. What does not fit in a lane is dropped and comes back with the
 pending list: the oldest session of the network with the most that wait, which is the one that
@@ -62,10 +63,13 @@ _INTERRUPTED: Final = 1.0
 """Seconds before a session is tried again with which the server went away."""
 _STRIKES: Final = 3
 
-_TURN_KEPT: Final = 15.0
-"""Seconds that a network's last turn counts: as long as a page waits for its report. A network
-that floods has a turn all the time; the visitors of one that had a turn before are not to wait
-behind every network that had none."""
+_KEPT: Final = 15.0
+"""Seconds that a bundle counts toward its network's being busy: as long as a page waits for its
+report."""
+_BUSY: Final = 20
+"""A network is busy when more of its bundles came in ``_KEPT`` seconds: a visit brings two, so an
+office whose visitors come every second or two is not, and a network that floods is within
+seconds."""
 
 _RANKS: Final = range(3)
 _RETRY, _NEW, _EVIDENCE = _RANKS
@@ -99,14 +103,17 @@ class _Rest:
 
 class _Line:
     """The sessions that wait in one lane: those whose time is over last, and before them the
-    networks in turn; of one network, new evidence first, then new sessions, each the one sealed
-    last first.
+    networks; of one network, new evidence first, then new sessions, each the one sealed last
+    first.
 
-    A network has had its turn when a session of it is taken (``served``). The one whose last
-    turn is longest ago goes first, and before it those that had none for ``_TURN_KEPT`` seconds:
-    among them, the one with new evidence, then the one with the session sealed last. New
-    evidence and new sessions share the turns, so a visitor whose payload is there before the
-    worker first sees the session is not left behind a network that floods with payloads."""
+    A network is busy when more than ``_BUSY`` of its bundles came to the lane in the last
+    ``_KEPT`` seconds (``arrived``). The networks that are not stand alike, as without networks:
+    the one with new evidence goes first, then the one with the session sealed last. The busy ones
+    wait behind them and take turns: one has had its turn when a session of it is taken
+    (``served``), and the one whose last turn is longest ago goes first. What a network sends
+    makes it busy, and not how long its visitors waited: an office whose visitors come every few
+    seconds stands with a crowd of networks that are new, and a network that floods waits behind
+    the visitors of the others, with its payloads as with its new sessions."""
 
     def __init__(self) -> None:
         self._items: dict[str, tuple[int, Pending]] = {}
@@ -114,15 +121,16 @@ class _Line:
         # they were sealed.
         self._groups: dict[tuple[int, str], list[tuple[int, str, str]]] = {}
         # One key for each of these groups (``_key``). The last one is the first to go.
-        self._order: list[tuple[int, int, int, str, str]] = []
+        self._order: list[tuple[int, int, int, int, str, str]] = []
         # One key for each group by its size (``_size``). The first one loses a session when the
         # lane is full.
         self._sizes: list[tuple[int, int, int, str, str]] = []
-        # network: the number of its last turn, and when it was.
-        self._served: dict[str, tuple[int, float]] = {}
-        # The turns in the order they were taken, to forget them (``forget``): when, the number,
-        # and the network. An entry whose network has had another turn since counts for nothing.
-        self._turned: deque[tuple[float, int, str]] = deque()
+        # network: how many of its bundles came in the last _KEPT seconds.
+        self._arrived: dict[str, int] = {}
+        # Those bundles in the order they came, to forget them (``forget``): when, and the network.
+        self._arrivals: deque[tuple[float, str]] = deque()
+        # network: the number of its last turn, the one longest ago first.
+        self._served: OrderedDict[str, int] = OrderedDict()
         self._turns = 0
 
     def __len__(self) -> int:
@@ -130,7 +138,7 @@ class _Line:
 
     def __iter__(self) -> Iterator[Pending]:
         """The first to go, then what goes when that one cannot."""
-        for tier, _, _, _, network in reversed(self._order):
+        for tier, *_, network in reversed(self._order):
             for _, _, sid in reversed(self._groups[tier, network]):
                 yield self._items[sid][1]
 
@@ -146,12 +154,16 @@ class _Line:
         """The number of the last turn."""
         return self._turns
 
-    def _key(self, tier: int, network: str) -> tuple[int, int, int, str, str]:
-        """Where a group stands: by its tier, then by the last turn of its network, then by its
-        first session (new evidence, then the one sealed last)."""
-        turn, _ = self._served.get(network, (0, 0.0))
+    def busy(self, network: str) -> bool:
+        return self._arrived.get(network, 0) > _BUSY
+
+    def _key(self, tier: int, network: str) -> tuple[int, int, int, int, str, str]:
+        """Where a group stands: by its tier, then behind if its network is busy, and then by the
+        last turn of it, then by its first session (new evidence, then the one sealed last)."""
         rank, sealed_at, _ = self._groups[tier, network][-1]
-        return (tier, -turn, rank, sealed_at, network)
+        if self.busy(network):
+            return (tier, 0, -self._served.get(network, 0), rank, sealed_at, network)
+        return (tier, 1, 0, rank, sealed_at, network)
 
     def _size(self, tier: int, network: str) -> tuple[int, int, int, str, str]:
         """Which group loses a session first when the lane is full: of the lowest tier, the one
@@ -202,47 +214,66 @@ class _Line:
         tier, _, _, _, network = self._sizes[0]
         return self.pop(self._groups[tier, network][0][2])
 
-    def served(self, network: str, now: float) -> tuple[int, float] | None:
+    def arrived(self, network: str, now: float) -> None:
+        """A bundle of the network came: a new session, or new evidence of one."""
+        self._count(network, 1)
+        self._arrivals.append((now, network))
+        while len(self._arrivals) > _REMEMBERED_MAX:  # then it is as if it came long ago
+            self._count(self._arrivals.popleft()[1], -1)
+
+    def served(self, network: str) -> int | None:
         """The network has had its turn: a session of it was taken. Returns the turn it had
         before, for ``give_back``."""
         before = self._served.get(network)
         self._turns += 1
-        self._renumber(network, (self._turns, now))
-        self._turned.append((now, self._turns, network))
+        self._renumber(network, self._turns)
         while len(self._served) > _REMEMBERED_MAX:  # then it is as one that had no turn
-            self._drop_oldest()
+            self._renumber(next(iter(self._served)), None)
         return before
 
-    def give_back(self, network: str, before: tuple[int, float] | None, turn: int) -> None:
+    def give_back(self, network: str, before: int | None, turn: int) -> None:
         """The session that the network's turn ``turn`` took was early: looking at it took
         moments, so the network has the turn ``before`` again, unless it had another since."""
-        now = self._served.get(network)
-        if now is None or now[0] != turn:
-            return
-        self._renumber(network, before)
-        if before is not None:  # forgotten in its time, or later if turns came in between
-            self._turned.append((before[1], before[0], network))
+        if self._served.get(network) == turn:
+            self._renumber(network, before)
 
     def forget(self, now: float) -> None:
-        """Forgets the turns that are older than ``_TURN_KEPT`` seconds."""
-        while self._turned and now - self._turned[0][0] > _TURN_KEPT:
-            self._drop_oldest()
+        """Forgets the bundles that came more than ``_KEPT`` seconds ago."""
+        while self._arrivals and now - self._arrivals[0][0] > _KEPT:
+            self._count(self._arrivals.popleft()[1], -1)
 
-    def _drop_oldest(self) -> None:
-        at, turn, network = self._turned.popleft()
-        if self._served.get(network) == (turn, at):
-            self._renumber(network, None)
-
-    def _renumber(self, network: str, turn: tuple[int, float] | None) -> None:
-        waiting = [tier for tier in _TIERS if (tier, network) in self._groups]
+    def _count(self, network: str, change: int) -> None:
+        was = self.busy(network)
+        count = self._arrived.get(network, 0) + change
+        if was == (count > _BUSY):
+            self._set_count(network, count)
+            return
+        waiting = self._waiting(network)
         for tier in waiting:
             self._leave(tier, network)
-        if turn is None:
-            self._served.pop(network, None)
+        self._set_count(network, count)
+        for tier in waiting:
+            self._stand(tier, network)
+
+    def _set_count(self, network: str, count: int) -> None:
+        if count > 0:
+            self._arrived[network] = count
         else:
+            self._arrived.pop(network, None)
+
+    def _renumber(self, network: str, turn: int | None) -> None:
+        """Only a busy network's groups stand by its turns."""
+        waiting = self._waiting(network) if self.busy(network) else []
+        for tier in waiting:
+            self._leave(tier, network)
+        self._served.pop(network, None)
+        if turn is not None:  # one given back is forgotten a little later than its time
             self._served[network] = turn
         for tier in waiting:
             self._stand(tier, network)
+
+    def _waiting(self, network: str) -> list[int]:
+        return [tier for tier in _TIERS if (tier, network) in self._groups]
 
 
 def _tier(rank: int) -> int:
@@ -267,7 +298,7 @@ class Backlog:
         self._ranks: dict[str, int] = {}  # sid: the rank that a session being analysed had
         # sid: of a session being analysed, its lane, the turn that its network had before, and
         # its own.
-        self._turns: dict[str, tuple[Lane, tuple[int, float] | None, int]] = {}
+        self._turns: dict[str, tuple[Lane, int | None, int]] = {}
         self._resting: OrderedDict[str, _Rest] = OrderedDict()
         self._slow: OrderedDict[str, None] = OrderedDict()
         self._strikes: OrderedDict[str, tuple[float, float]] = OrderedDict()
@@ -310,6 +341,7 @@ class Backlog:
             if rank == _NEW and item.sealed_at <= sealed_at and time.monotonic() < until:
                 return False
             self._not_before.pop(sid, None)
+            line.arrived(item.network, time.monotonic())
             self._put(item, rank)
             return True
 
@@ -342,7 +374,7 @@ class Backlog:
                         continue
                     self._ranks[item.sid] = line.rank(item.sid)
                     line.pop(item.sid)
-                    before = line.served(item.network, now)
+                    before = line.served(item.network)
                     self._turns[item.sid] = (lane, before, line.turns)
                     self._not_before.pop(item.sid, None)
                     self._running[item.sid] = item.inputs
