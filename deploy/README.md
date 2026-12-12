@@ -65,13 +65,14 @@ deploy/docker-compose.yml down` stops all of it, and `down -v` deletes what it k
   has none. What the worker is given to analyse comes from visitors
   ([how it treats that](../analysis/docs/worker.md#bundles-are-untrusted)).
 - **The worker's network** is that of the server's container, since the admin listener answers
-  nowhere else, and it is gone once that container stops. A worker that has not reached the server
-  for a minute ends, and Docker starts it again, in the network that the server has then. It cannot
-  while the server is down, nor after `up -d server` replaced the server's container alone. When the
-  machine boots, or Docker itself starts again, Docker starts the containers in no order and without
-  `depends_on`: the server then waits up to two minutes for Redis (`-redis-wait`), rather than end
-  and leave the worker no network to start in. A Redis that reads its data for longer ends it all
-  the same. The worker then stays stopped until you start everything:
+  nowhere else, and it is gone once that container stops. A worker that could not connect to the
+  server for a minute ends, and Docker starts it again, in the network that the server has then. It
+  cannot while the server is down, nor after `up -d server` replaced the server's container alone.
+  When the machine boots, or Docker itself starts again, Docker starts the containers in no order
+  and without `depends_on`: the server then waits up to two minutes for Redis (`-redis-wait`),
+  rather than end and leave the worker no network to start in. Its admin listener tells the worker
+  to come again meanwhile, so the worker waits as well. A Redis that reads its data for longer ends
+  it all the same. The worker then stays stopped until you start everything:
   `docker compose -f deploy/docker-compose.yml up -d --wait`.
 - **Settings.** These variables change the service without a copy of the file:
 

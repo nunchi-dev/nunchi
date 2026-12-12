@@ -522,6 +522,9 @@ The analysis worker and the operator use a separate listener, which is off by de
   mutual TLS, or a bearer token. The token is compared in constant time and comes from a file or
   the environment, never from the repository.
 - The public listener never serves these routes.
+- The listener is there before the server is ready. While the server waits for Redis at its start
+  (`-redis-wait`), every request that the rules above let through gets `503 starting` with
+  `Retry-After: 1`: the analysis worker finds the server at its address, and asks again.
 
 | Method and path                                                 | Answer                                                                                                                                                                                                                |
 | --------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

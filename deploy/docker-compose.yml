@@ -71,9 +71,9 @@ services:
   #
   # It loses its network when the server's container starts again, and gets the new one by starting
   # again itself. Compose sees to that when it restarts the server. When Docker does, the worker ends
-  # once it has not reached the server for a minute, and Docker restarts it as well. At a boot, the
-  # server waits for Redis rather than end, so that the worker has a network to start in (README.md,
-  # "The worker's network").
+  # once it could not connect to the server for a minute, and Docker restarts it as well. At a boot,
+  # the server waits for Redis rather than end, so that the worker has a network to start in, and
+  # tells the worker to come again meanwhile (README.md, "The worker's network").
   worker:
     build: ../analysis
     image: nunchi-analysis-worker:local

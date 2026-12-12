@@ -34,6 +34,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 	"unicode"
@@ -253,6 +254,22 @@ func run(ctx context.Context, f *serveFlags, log *slog.Logger, ready func(*insta
 		}
 	}
 
+	// The admin listener answers from here on, and says that the server is starting until it is
+	// ready. While the server waits for Redis, the worker in its network finds it so: a worker that
+	// can connect to nobody for long takes that network for gone and ends
+	// (analysis/docs/worker.md, --give-up-after).
+	parts := newGroup(ctx, log)
+	listeners := &listeners{}
+	defer listeners.close()
+	var adminSrv *adminServer
+	if admin != nil {
+		if err := listeners.bindAdmin(f.adminListen, admin); err != nil {
+			return err
+		}
+		adminSrv = serveAdmin(ctx, listeners.admin, ingest.AdminStarting(admin.token, admin.loopback), parts, log)
+		defer adminSrv.srv.Close()
+	}
+
 	st, closeStore, err := openStore(ctx, *f, log)
 	if err != nil {
 		if ctx.Err() != nil {
@@ -262,13 +279,11 @@ func run(ctx context.Context, f *serveFlags, log *slog.Logger, ready func(*insta
 	}
 	defer closeStore()
 
-	// Every socket is bound before anything is served, so that a server that cannot have one of
-	// them does not start.
-	listeners, err := bind(f, admin)
-	if err != nil {
+	// Every socket of the visitors is bound before anything is served on one of them, so that a
+	// server that cannot have one of them does not start.
+	if err := listeners.bind(f); err != nil {
 		return err
 	}
-	defer listeners.close()
 	prb, err := openProbes(probeSet, st, listeners.tls.Addr().(*net.TCPAddr).Port, log)
 	if err != nil {
 		return err
@@ -361,7 +376,6 @@ func run(ctx context.Context, f *serveFlags, log *slog.Logger, ready func(*insta
 		return err
 	}
 
-	parts := newGroup(ctx, log)
 	ln := listeners.tls
 	log.Info("serving", "tls", ln.Addr().String(), "version", version, "registry", contract.RegistryVersion)
 	prb.logStart()
@@ -373,21 +387,10 @@ func run(ctx context.Context, f *serveFlags, log *slog.Logger, ready func(*insta
 	for _, m := range prb.modules() {
 		parts.start(m)
 	}
-	var adminSrv *http.Server
-	if aln := listeners.admin; aln != nil {
-		adminSrv = &http.Server{
-			Handler: svc.AdminHandler(admin.token, admin.loopback), ReadHeaderTimeout: 10 * time.Second,
-			BaseContext: func(net.Listener) context.Context { return ctx }, // ends long polls at shutdown
-			ErrorLog:    slog.NewLogLogger(log.Handler(), slog.LevelDebug),
-		}
-		log.Info("admin listener", "addr", aln.Addr().String(), "tls", admin.tls != nil,
+	if adminSrv != nil {
+		adminSrv.answer(svc.AdminHandler(admin.token, admin.loopback))
+		log.Info("admin listener", "addr", listeners.admin.Addr().String(), "tls", admin.tls != nil,
 			"clientCertificates", admin.tls != nil && admin.tls.ClientCAs != nil, "token", admin.token != "")
-		parts.start(module{"admin listener", func(context.Context) error {
-			if err := adminSrv.Serve(aln); !errors.Is(err, http.ErrServerClosed) {
-				return err
-			}
-			return nil
-		}})
 	}
 	if ready != nil {
 		ready(&instance{listeners, prb, st, svc})
@@ -402,7 +405,7 @@ func run(ctx context.Context, f *serveFlags, log *slog.Logger, ready func(*insta
 	defer scancel()
 	err = errors.Join(err, srv.Shutdown(sctx))
 	if adminSrv != nil {
-		err = errors.Join(err, adminSrv.Shutdown(sctx))
+		err = errors.Join(err, adminSrv.srv.Shutdown(sctx))
 	}
 	// The probes write what they still hold to the store, which closes after them.
 	return errors.Join(err, parts.wait(sctx))
@@ -435,30 +438,26 @@ func isASCII(s string) bool {
 // listeners are the TCP sockets of the server.
 type listeners struct{ tls, plain, admin net.Listener }
 
-func bind(f *serveFlags, admin *adminConfig) (l *listeners, err error) {
-	l = &listeners{}
-	defer func() {
-		if err != nil {
-			l.close()
-		}
-	}()
+// bind binds the sockets that visitors reach.
+func (l *listeners) bind(f *serveFlags) (err error) {
 	if l.tls, err = net.Listen("tcp", f.listen); err != nil {
-		return l, err
+		return err
 	}
 	if f.listenPlain != "" {
-		if l.plain, err = net.Listen("tcp", f.listenPlain); err != nil {
-			return l, err
-		}
+		l.plain, err = net.Listen("tcp", f.listenPlain)
 	}
-	if admin != nil {
-		if l.admin, err = net.Listen("tcp", f.adminListen); err != nil {
-			return l, err
-		}
-		if admin.tls != nil {
-			l.admin = tls.NewListener(l.admin, admin.tls)
-		}
+	return err
+}
+
+// bindAdmin binds the socket of the admin listener.
+func (l *listeners) bindAdmin(addr string, admin *adminConfig) (err error) {
+	if l.admin, err = net.Listen("tcp", addr); err != nil {
+		return err
 	}
-	return l, nil
+	if admin.tls != nil {
+		l.admin = tls.NewListener(l.admin, admin.tls)
+	}
+	return nil
 }
 
 func (l *listeners) close() {
@@ -467,6 +466,38 @@ func (l *listeners) close() {
 			_ = ln.Close()
 		}
 	}
+}
+
+// adminServer is the admin listener at work. What it answers can change while it works.
+type adminServer struct {
+	srv     *http.Server
+	handler atomic.Pointer[http.Handler]
+}
+
+// serveAdmin serves the admin listener as a module of parts, with first until answer names another
+// handler.
+func serveAdmin(ctx context.Context, ln net.Listener, first http.Handler, parts *group, log *slog.Logger) *adminServer {
+	a := &adminServer{}
+	a.answer(first)
+	a.srv = &http.Server{
+		Handler: a, ReadHeaderTimeout: 10 * time.Second,
+		BaseContext: func(net.Listener) context.Context { return ctx }, // ends long polls at shutdown
+		ErrorLog:    slog.NewLogLogger(log.Handler(), slog.LevelDebug),
+	}
+	parts.start(module{"admin listener", func(context.Context) error {
+		if err := a.srv.Serve(ln); !errors.Is(err, http.ErrServerClosed) {
+			return err
+		}
+		return nil
+	}})
+	return a
+}
+
+// answer has the listener answer with h from now on.
+func (a *adminServer) answer(h http.Handler) { a.handler.Store(&h) }
+
+func (a *adminServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	(*a.handler.Load()).ServeHTTP(w, r)
 }
 
 // adminTokenEnv names the environment variable that may hold the admin bearer token, so that it

@@ -2,8 +2,10 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"log/slog"
 	"net"
+	"net/http"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -65,6 +67,71 @@ func TestServerWaitsForRedis(t *testing.T) {
 				t.Errorf("Redis has nothing of the visit %s: %v", sid, mr.Keys())
 			}
 		})
+	}
+}
+
+// While the server waits for Redis, the worker in its network must find it: one that can connect to
+// nobody for a minute takes that network for gone and ends (analysis/docs/worker.md). So the admin
+// listener is there from the start, and tells whom it would answer to come again.
+func TestAdminListenerAnswersWhileTheServerWaitsForRedis(t *testing.T) {
+	type answer struct {
+		status            int
+		retryAfter, ctype string
+		code              string
+	}
+	redisAddr, adminAddr, mr := freeAddr(t), freeAddr(t), miniredis.NewMiniRedis()
+	t.Cleanup(mr.Close)
+	client := &http.Client{Timeout: 5 * time.Second}
+	t.Cleanup(client.CloseIdleConnections)
+	ask := func(host string) (answer, error) {
+		req, err := http.NewRequest(http.MethodGet, "http://"+adminAddr+"/admin/v1/analysis/pending?limit=1&wait=0", nil)
+		if err != nil {
+			return answer{}, err
+		}
+		if host != "" {
+			req.Host = host
+		}
+		resp, err := client.Do(req)
+		if err != nil {
+			return answer{}, err
+		}
+		defer resp.Body.Close()
+		var problem struct{ Code string }
+		_ = json.NewDecoder(resp.Body).Decode(&problem)
+		return answer{resp.StatusCode, resp.Header.Get("Retry-After"), resp.Header.Get("Content-Type"), problem.Code}, nil
+	}
+
+	// Redis starts once the admin listener has answered, so the server is waiting when it does.
+	waiting := make(chan [2]answer, 1)
+	go func() {
+		var got [2]answer
+		var err error
+		for end := time.Now().Add(15 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+			if got[0], err = ask(""); err == nil || time.Now().After(end) {
+				break
+			}
+		}
+		if err == nil {
+			got[1], err = ask("page.example") // a page that rebinds its name is refused as ever
+		}
+		if err != nil {
+			t.Errorf("the admin listener does not answer while the server waits: %v", err)
+		}
+		waiting <- got
+		if err := mr.StartAddr(redisAddr); err != nil {
+			t.Error(err)
+		}
+	}()
+	startServer(t, nil, "-redis", "redis://"+redisAddr+"/0", "-redis-wait", "30s", "-admin-listen", adminAddr)
+	got := <-waiting
+	if want := (answer{http.StatusServiceUnavailable, "1", "application/problem+json", "starting"}); got[0] != want {
+		t.Errorf("while it waited, the admin listener answered %+v, want %+v", got[0], want)
+	}
+	if got[1].status != http.StatusMisdirectedRequest || got[1].code != "not-loopback" {
+		t.Errorf("while it waited, a request for another host got %+v, want 421 not-loopback", got[1])
+	}
+	if after, err := ask(""); err != nil || after.status != http.StatusOK {
+		t.Errorf("once it has started, the admin listener answered %+v, %v, want 200", after, err)
 	}
 }
 

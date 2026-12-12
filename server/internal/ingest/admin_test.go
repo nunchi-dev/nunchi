@@ -359,6 +359,39 @@ func TestAdminToken(t *testing.T) {
 	}
 }
 
+// Until there is a Service, the admin listener says so to whom it would answer, and to nobody else.
+func TestAdminStarting(t *testing.T) {
+	token := strings.Repeat("t", 40)
+	for _, c := range []struct {
+		name            string
+		admin           http.Handler
+		host, bearer    string
+		status          int
+		code, comeAgain string
+	}{
+		{"on a loopback listener", AdminStarting("", true), "127.0.0.1:9443", "", http.StatusServiceUnavailable, "starting", "1"},
+		{"for another host", AdminStarting("", true), "page.example", "", http.StatusMisdirectedRequest, "not-loopback", ""},
+		{"with the token", AdminStarting(token, false), "admin.example", token, http.StatusServiceUnavailable, "starting", "1"},
+		{"without the token", AdminStarting(token, false), "admin.example", "", http.StatusUnauthorized, "unauthorized", ""},
+	} {
+		for _, path := range []string{"/admin/v1/analysis/pending", "/admin/v1/stats", "/nothing"} {
+			req := httptest.NewRequest(http.MethodGet, path, nil)
+			req.Host = c.host
+			if c.bearer != "" {
+				req.Header.Set("Authorization", "Bearer "+c.bearer)
+			}
+			rec := httptest.NewRecorder()
+			c.admin.ServeHTTP(rec, req)
+			var problem struct{ Code string }
+			_ = json.Unmarshal(rec.Body.Bytes(), &problem)
+			if rec.Code != c.status || problem.Code != c.code || rec.Header().Get("Retry-After") != c.comeAgain {
+				t.Errorf("%s, GET %s = %d %q, Retry-After %q, want %d %q, %q", c.name, path,
+					rec.Code, problem.Code, rec.Header().Get("Retry-After"), c.status, c.code, c.comeAgain)
+			}
+		}
+	}
+}
+
 func TestPendingLongPoll(t *testing.T) {
 	h := newHarness(t, nil)
 	admin := h.svc.AdminHandler("", false)
