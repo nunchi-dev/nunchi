@@ -52,6 +52,7 @@ _EXPORT_TIME: Final = 120.0
 _CHUNK: Final = 64 * 1024
 _CODE: Final = re.compile(r"[a-z0-9-]{1,64}")
 _DIGEST: Final = re.compile(r"[a-f0-9]{64}")
+_TAG: Final = re.compile(r"[!-~]{1,64}")
 _LOST: Final = (BrokenPipeError, ConnectionResetError, ConnectionAbortedError)
 
 
@@ -204,12 +205,15 @@ class _LoopbackConnection(_Connection):
 
 @dataclass(frozen=True, slots=True)
 class Pending:
-    """A session on the pending list."""
+    """A session on the pending list. ``network`` is the server's tag of the network that started
+    it, the same for all the sessions of that network, or empty when the server gives none. It is
+    for taking the networks in turn, and for nothing else: no log and no document holds it."""
 
     sid: str
     manifest: str
     inputs: str
     sealed_at: str
+    network: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -292,7 +296,18 @@ def _pending(item: Any) -> Pending:
         manifest=_text(item, "manifest"),
         inputs=_text(item, "inputs"),
         sealed_at=_text(item, "sealedAt"),
+        network=_tag(item),
     )
+
+
+def _tag(item: dict[str, Any]) -> str:
+    """The network tag of an item of the pending list, which need not have one."""
+    if "network" not in item:
+        return ""
+    tag = item["network"]
+    if not isinstance(tag, str) or not _TAG.fullmatch(tag):
+        raise Unavailable("the server's answer has a malformed network tag")
+    return tag
 
 
 def _feed_item(item: Any) -> FeedItem:

@@ -3,9 +3,10 @@
 Browser SDK that collects raw, reproducible fingerprinting signals declared in
 [`registry/signals.yaml`](../../registry/signals.yaml).
 
-**Status: pre-alpha.** Not published to npm, and the server that receives its payloads is not in the
-repository yet; the tests use a mock one. The runner, the scheduler, the transport and
-duplicate-collection prevention are in place, with collectors for every category below. Two limits:
+**Status: pre-alpha.** Not published to npm. Its payloads go to the capture server in
+[`server`](../../server), as the [demo](../demo) sends them; the tests here use a mock one. The
+runner, the scheduler, the transport and duplicate-collection prevention are in place, with
+collectors for every category below. Two limits:
 
 - `networkCollectors` (`media.ice`) is not part of the default `collectors`; pass it yourself.
 - Browser signals that the registry marks `planned` have no collector yet, and neither do some of
