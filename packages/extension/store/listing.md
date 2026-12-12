@@ -34,8 +34,8 @@ Fingerprinting identifies your browser from how it draws, plays sound and connec
 cookies. Nunchi watches the browser features that fingerprinting scripts use and reports what it
 saw on each page:
 
-• Hidden audio: a sound the page generated, sent to the speakers at zero volume and read back (the
-  pattern found on AliExpress in 2026, which can also keep Bluetooth headsets from switching)
+• Hidden audio: a sound the page generated, sent to the speakers at zero volume and read back (a
+  pattern reported on a large shopping site in 2026)
 • Canvas and WebGL readback: drawings read back as pixels, often off-screen and with text
 • Graphics card details: the GPU vendor and model, or bulk capability queries
 • Font probing: many fonts measured to learn which ones are installed
@@ -65,8 +65,8 @@ Nunchi는 지금 보고 있는 페이지가 브라우저 지문을 수집하는�
 기법입니다. Nunchi는 지문 수집 스크립트가 쓰는 브라우저 기능을 지켜보고, 페이지마다 본 것을
 알려 줍니다.
 
-• 숨은 오디오: 페이지가 만든 소리를 볼륨 0으로 스피커에 보내고 다시 읽는 것(2026년 AliExpress에서
-  발견된 방식으로, 블루투스 헤드셋 전환을 막기도 합니다)
+• 숨은 오디오: 페이지가 만든 소리를 볼륨 0으로 스피커에 보내고 다시 읽는 것(2026년 큰 쇼핑
+  사이트에서 보고된 방식)
 • 캔버스·WebGL 읽기: 그린 그림을 픽셀로 다시 읽는 것(주로 화면 밖, 글자 포함)
 • 그래픽 카드 정보: GPU 제조사와 모델, 또는 기능을 한꺼번에 묻는 것
 • 글꼴 탐지: 글꼴을 많이 재서 어떤 글꼴이 깔려 있는지 알아내는 것
@@ -121,13 +121,25 @@ calls.
 
 ## Data usage (Chrome Web Store, Edge)
 
-Tick none of the data types: the extension collects no user data in the sense of the forms, since
-nothing leaves the device. The certifications at the end of the form (no sale, no unrelated use,
-no creditworthiness use) are the publisher's to make. The privacy policy URL is the published copy
-of [PRIVACY.md](PRIVACY.md).
+The Chrome Web Store asks extensions to disclose the user data they handle even when it is
+processed or stored only on the device and never sent anywhere (its user data FAQ). So tick what
+the extension reads, and say in the form that it stays on the device:
 
-The Chrome Web Store counts reading the pages a user visits as handling web browsing activity even
-when it stays on the device, which is why a privacy policy URL is given although nothing is sent.
+- **Web history** (the form's name for web browsing activity): the addresses of the pages and
+  frames the user visits, and of the requests and scripts on them.
+- **Website content:** the facts the extension records from the page, such as which scripts call
+  which browser features and with what values (a canvas size, a font name, a request's address).
+
+Leave the other types unticked: the extension reads no personal details, authentication data,
+personal communications, location, health, financial data or user activity such as keystrokes.
+Check the names against the form, which may word them differently.
+
+The certifications at the end of the form (no sale, no use unrelated to the single purpose, no
+creditworthiness use) are the publisher's to make; the code allows all three. The privacy policy
+URL is the published copy of [PRIVACY.md](PRIVACY.md), which carries the Limited Use statement the
+Chrome Web Store asks for.
+
+Edge's form asks the same question more briefly; answer it the same way.
 
 ## Data collection (AMO)
 

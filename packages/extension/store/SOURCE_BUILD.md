@@ -46,4 +46,6 @@ byte-identical to the upload, and the command prints its SHA-256. To build witho
 - `packages/extension/src/build/`: the manifest, the icon renderer and the archive writer.
 - `packages/extension/src/main-world/`: the observer injected into pages.
 - `packages/extension/src/extension/`: the relay, background, popup and options.
-- `packages/extension/README.md`: what the extension does, its permissions and its privacy.
+- `packages/extension/README.md`: what the extension does, its permissions and its privacy. Its
+  links to `docs/` point outside this package; those pages are in the public repository,
+  https://github.com/nunchi-dev/nunchi, at the commit named in `SOURCE_COMMIT`.

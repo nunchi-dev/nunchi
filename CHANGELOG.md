@@ -82,8 +82,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `current`.
 - A page of another origin than the collection API links the CSS probe stylesheet with CORS, so
   that the browser lists its loads. The probe URLs answer with `Access-Control-Allow-Origin: *`.
-- The Firefox build of the browser extension needs Firefox 140 (was 128), the first version that
-  reads its `data_collection_permissions` declaration.
+- The Firefox build of the browser extension needs Firefox 140 (was 128), the first desktop
+  version that reads its `data_collection_permissions` declaration. This is a choice, which clears
+  a `web-ext lint` warning; 128 also accepts the declaration.
 
 ### Added
 

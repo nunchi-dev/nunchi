@@ -26,6 +26,7 @@ jobs:
       cssprobes: ${{ steps.filter.outputs.cssprobes }}
       cssprobesmac: ${{ steps.filter.outputs.cssprobesmac }}
       demo: ${{ steps.filter.outputs.demo }}
+      extension: ${{ steps.filter.outputs.extension }}
       deploy: ${{ steps.filter.outputs.deploy }}
     steps:
       - uses: actions/checkout@v7
@@ -82,6 +83,10 @@ jobs:
               - '.github/workflows/ci.yml'
             cssprobes:
               - 'packages/css-probes/**'
+              - '.github/workflows/ci.yml'
+            extension:
+              - 'packages/extension/**'
+              - 'pnpm-lock.yaml'
               - '.github/workflows/ci.yml'
             # The demo runs the SDK against the capture server.
             demo:
@@ -309,6 +314,43 @@ jobs:
           retention-days: 7
           if-no-files-found: ignore
 
+  # Playwright tests of the browser extension, only when it changes: the built Chrome package loaded
+  # into Chromium (badge, notification, popup, prerendered pages) and the observer in Chromium and
+  # Firefox. The Firefox package is not tested installed as an add-on.
+  extension-browser:
+    name: extension browser tests
+    needs: changes
+    if: needs.changes.outputs.extension == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Read the Playwright version
+        id: playwright
+        working-directory: packages/extension
+        run: echo "version=$(pnpm exec playwright --version | awk '{print $2}')" >> "$GITHUB_OUTPUT"
+      - name: Cache Playwright browsers
+        id: browsers
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-extension-${{ runner.os }}-${{ steps.playwright.outputs.version }}-chromium-firefox
+      - name: Install Chromium and Firefox with their system libraries
+        if: steps.browsers.outputs.cache-hit != 'true'
+        working-directory: packages/extension
+        run: pnpm exec playwright install --with-deps chromium firefox
+      - name: Install the browsers' system libraries
+        if: steps.browsers.outputs.cache-hit == 'true'
+        working-directory: packages/extension
+        run: pnpm exec playwright install-deps chromium firefox
+      - run: pnpm --filter @nunchi/extension test:browser
+
   # The demo page against the real capture server in Chromium, Firefox and WebKit, all of it on the
   # runner's loopback interface (packages/demo/test/browser/stack.mjs builds and starts both), and
   # with the real analysis worker behind that (packages/demo/test/browser/chain.ts).
@@ -535,6 +577,7 @@ jobs:
         go,
         python,
         sdk-browser,
+        extension-browser,
         demo-browser,
         css-probes-browser,
         css-probes-macos,

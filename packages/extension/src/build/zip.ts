@@ -49,7 +49,7 @@ export function createZip(entries: readonly ZipEntry[]): Uint8Array {
     const method = deflated.length < entry.data.length ? 8 : 0;
     const body = method === 8 ? deflated : entry.data;
     const crc = crc32(entry.data);
-    if (offset > 0xffffffff || entry.data.length > 0xffffffff) {
+    if (offset >= 0xffffffff || entry.data.length >= 0xffffffff || body.length >= 0xffffffff) {
       throw new Error('archive too large for a ZIP without ZIP64');
     }
 
@@ -93,8 +93,12 @@ export function createZip(entries: readonly ZipEntry[]): Uint8Array {
     centrals.push(central);
     offset += local.length + body.length;
   }
-  if (sorted.length > 0xffff) throw new Error('too many files for a ZIP without ZIP64');
+  if (sorted.length >= 0xffff) throw new Error('too many files for a ZIP without ZIP64');
   const centralSize = centrals.reduce((sum, c) => sum + c.length, 0);
+  // 0xffffffff in either field means "see the ZIP64 record", which this writer does not write.
+  if (offset >= 0xffffffff || centralSize >= 0xffffffff) {
+    throw new Error('archive too large for a ZIP without ZIP64');
+  }
   const end = new Uint8Array(22);
   const ev = new DataView(end.buffer);
   ev.setUint32(0, 0x06054b50, true);

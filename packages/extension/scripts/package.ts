@@ -56,11 +56,15 @@ async function filesUnder(dir: string): Promise<ZipEntry[]> {
   return entries;
 }
 
+/** Room for any one file or listing from git (the default of 1 MiB would stop at a larger file). */
+const MAX_GIT_OUTPUT = 256 * 1024 * 1024;
+
 function git(...args: string[]): string {
   return execFileSync('git', args, {
     cwd: repoRoot,
     encoding: 'utf8',
     stdio: ['ignore', 'pipe', 'pipe'],
+    maxBuffer: MAX_GIT_OUTPUT,
   });
 }
 
@@ -87,7 +91,10 @@ async function sourceEntries(allowDirty: boolean): Promise<ZipEntry[]> {
   const entries: ZipEntry[] = [];
   for (const path of paths) {
     // The committed content, so that the package is the commit even in a dirty checkout.
-    const data = execFileSync('git', ['show', `HEAD:${path}`], { cwd: repoRoot });
+    const data = execFileSync('git', ['show', `HEAD:${path}`], {
+      cwd: repoRoot,
+      maxBuffer: MAX_GIT_OUTPUT,
+    });
     entries.push({ name: path, data });
   }
   const steps = await readFile(join(root, 'store', 'SOURCE_BUILD.md'));

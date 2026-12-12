@@ -11,9 +11,11 @@ export const TARGETS: readonly Target[] = ['chrome', 'firefox'];
 export const ICON_SIZES = [16, 32, 48, 128] as const;
 
 /**
- * First versions with MAIN-world content scripts declared in the manifest and the APIs used. In
- * Firefox, 140 is also the first desktop version that reads `data_collection_permissions` (its
- * built-in consent screen), which addons.mozilla.org requires of new add-ons.
+ * First versions with MAIN-world content scripts declared in the manifest and the APIs used.
+ * addons.mozilla.org requires new add-ons to declare `data_collection_permissions`; Firefox 127 and
+ * earlier refuse the key and 128 to 139 accept it without reading it. Firefox 140 is a choice, not
+ * a requirement: it is the first desktop version that reads the key (its built-in consent screen),
+ * so `web-ext lint` gives no desktop warning, at the cost of Firefox 128 to 139. 128 would also do.
  */
 export const MINIMUM_VERSIONS = { chrome: '119', firefox: '140.0' } as const;
 

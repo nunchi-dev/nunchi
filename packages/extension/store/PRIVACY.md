@@ -23,8 +23,10 @@ To show you which fingerprinting techniques a page used, the extension reads, on
 - the address of the page and of its frames;
 - the calls that page scripts make to the browser features used for fingerprinting (canvas, WebGL,
   Web Audio, fonts, WebRTC and network requests), with the values needed to recognise them, such as
-  a canvas size or the address a request goes to (of a request, it records the address, the
-  method and the size of what is sent, never its content);
+  a canvas size or the address a request goes to (of a request, it records the full address,
+  including any query string, up to 2,048 characters, the method and the size of what is sent,
+  never its content; data a page puts into the address itself is therefore part of what is
+  recorded);
 - which script made each call (its address, line and column);
 - requests from the page to addresses on your computer or local network.
 
@@ -45,6 +47,11 @@ Nothing. The extension makes no network requests: its own pages are not allowed 
 connections, and its code contains no network calls. It does not use analytics, advertising or
 crash reporting. Nothing is sold or shared, and nothing is used for any purpose other than showing
 you the findings.
+
+The extension's use of the information it reads complies with the Chrome Web Store User Data
+Policy, including the Limited Use requirements: it is used only to show you the findings, which is
+the extension's single purpose; it is not transferred to anyone, not used for advertising or to
+determine creditworthiness, and not read by any person.
 
 You can copy a page's findings as JSON with the button in the popup. The copy goes to your
 clipboard only, and what you do with it is up to you.
@@ -94,8 +101,9 @@ Nunchi 브라우저 확장(이하 "확장")에 적용됩니다. 확장은 지금
 
 - 페이지와 그 안 프레임의 주소
 - 페이지 스크립트가 지문 수집에 쓰이는 브라우저 기능(캔버스, WebGL, Web Audio, 글꼴, WebRTC, 네트워크
-  요청)을 부른 기록과, 이를 알아보는 데 필요한 값(캔버스 크기, 요청이 가는 주소 등). 요청은 주소,
-  방식, 보내는 데이터의 크기만 적고 내용은 적지 않습니다.
+  요청)을 부른 기록과, 이를 알아보는 데 필요한 값(캔버스 크기, 요청이 가는 주소 등). 요청은 주소
+  전체(쿼리 문자열 포함, 2,048자까지), 방식, 보내는 데이터의 크기만 적고 내용은 적지 않습니다.
+  그래서 페이지가 주소 자체에 넣은 데이터는 기록에 들어갑니다.
 - 각 호출을 한 스크립트(주소, 줄과 열)
 - 페이지가 내 컴퓨터나 로컬 네트워크의 주소로 보내는 요청
 
@@ -114,6 +122,10 @@ Nunchi 브라우저 확장(이하 "확장")에 적용됩니다. 확장은 지금
 없습니다. 확장은 네트워크 요청을 하지 않습니다. 확장의 페이지는 네트워크 연결을 열 수 없게 막혀
 있고, 코드에 네트워크 호출이 없습니다. 분석, 광고, 오류 보고 도구를 쓰지 않습니다. 어떤 정보도
 팔거나 공유하지 않으며, 결과를 보여 주는 것 말고 다른 목적에 쓰지 않습니다.
+
+확장이 읽은 정보의 사용은 제한적 사용(Limited Use) 요건을 포함한 Chrome 웹 스토어 사용자 데이터
+정책을 따릅니다. 정보는 결과를 보여 주는 데만 쓰며(확장의 단일 목적), 누구에게도 넘기지 않고, 광고나
+신용 평가에 쓰지 않으며, 어떤 사람도 읽지 않습니다.
 
 팝업의 버튼으로 페이지 결과를 JSON으로 복사할 수 있습니다. 복사본은 클립보드로만 가고, 그 뒤
 어떻게 쓸지는 사용자가 정합니다.
