@@ -1580,6 +1580,88 @@
           99999
         ]
       }
+    },
+    {
+      "name": "cut-off",
+      "hits": [
+        0,
+        1,
+        5,
+        22,
+        24,
+        25
+      ],
+      "cutOff": true,
+      "result": {
+        "algo": "css-probe-bits-v1",
+        "catalog": "nunchi-css",
+        "version": 1,
+        "bits": "110001000000000000000010110000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+        "loaded": 6,
+        "controlsLoaded": false,
+        "canaryHits": [],
+        "allBits": false,
+        "preload": false,
+        "cutOff": true,
+        "values": {
+          "media.prefers-color-scheme.light": true,
+          "media.pointer.fine": true,
+          "media.pointer.any-fine": true,
+          "media.hover.hover": true
+        }
+      }
+    },
+    {
+      "name": "cut-off-frame-missing",
+      "hits": [
+        0,
+        1,
+        5,
+        22,
+        24,
+        25,
+        27,
+        33,
+        34,
+        15,
+        47,
+        64,
+        65,
+        120,
+        126,
+        130,
+        135
+      ],
+      "cutOff": true,
+      "result": {
+        "algo": "css-probe-bits-v1",
+        "catalog": "nunchi-css",
+        "version": 1,
+        "bits": "110001000000000100000010110100000110000000000001000000000000000011000000000000000000000000000000000000000000000000000000100000100010000100000000000000000000000000000000000000000000000000000000000000000000000",
+        "loaded": 17,
+        "controlsLoaded": false,
+        "canaryHits": [],
+        "allBits": false,
+        "preload": false,
+        "cutOff": true,
+        "values": {
+          "media.prefers-color-scheme.light": true,
+          "media.color-gamut.srgb": true,
+          "media.pointer.fine": true,
+          "media.pointer.any-fine": true,
+          "media.hover.hover": true,
+          "media.hover.any-hover": true,
+          "media.scripting.enabled": true,
+          "media.display-mode.browser": true,
+          "media.resolution.1-1.25": true,
+          "supports.has": true,
+          "supports.container-queries": true,
+          "font.local.ubuntu": false,
+          "image-set.resolution.1x": true,
+          "image-set.type.avif": true,
+          "measure.serif-ch.790-810": true
+        }
+      }
     }
   ]
 }

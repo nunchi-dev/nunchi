@@ -90,7 +90,7 @@ describe('committed catalog', () => {
         .filter((b) => b.id === 'control.frame' || b.control === 'control.frame')
         .map((b) => b.bit),
     );
-    const cases: { name: string; hits: number[] }[] = [
+    const cases: { name: string; hits: number[]; cutOff?: true }[] = [
       { name: 'desktop-chromium-like', hits: desktop },
       // The probe frame did not load (review round 3, css-probes-3): its measurement is left out.
       {
@@ -129,8 +129,17 @@ describe('committed catalog', () => {
       { name: 'nothing-loaded', hits: [] },
       { name: 'preload-everything', hits: doc.bits.map((b) => b.bit) },
       { name: 'unknown-bits', hits: [0, 0, 99999] },
+      // The page cut the loads off after its time limit (issue #83) when only the first had
+      // arrived: the bits that did not load are left out instead of reading false.
+      { name: 'cut-off', hits: desktop.slice(0, 6), cutOff: true },
+      // Cut off before the frame loaded: its measurement is left out as without a cut.
+      {
+        name: 'cut-off-frame-missing',
+        hits: desktop.filter((bit) => !frameBits.has(bit)),
+        cutOff: true,
+      },
     ];
-    const vectors = cases.map((c) => ({ ...c, result: decode(doc, c.hits) }));
+    const vectors = cases.map((c) => ({ ...c, result: decode(doc, c.hits, { cutOff: c.cutOff }) }));
     checkFile(vectorsFile, json({ catalog: doc.catalog, version: doc.version, vectors }));
   });
 });

@@ -12,13 +12,26 @@ import type { Collector } from './types.js';
 // - `resolverProbeUrl` is loaded once, as an image: only the visitor's DNS resolver sees its name;
 // - `cssProbeStylesheetUrl` is linked together with the markup it measures, which the page gives.
 
-/** The probes hold the payload back no longer than this. */
+/**
+ * The probes hold the payload back no longer than this, and then the CSS probes' cut URL, when
+ * their loads were cut off, at most `CSS_CUT_MAX_MS` more.
+ */
 export const PROBE_LIMIT_MS = 5000;
 /** The CSS probes' loads count as over once none has ended for this long, at least. */
 const CSS_QUIET_MS = 400;
 /** A load takes about a round trip, as the stylesheet did: the quiet time leaves room for more. */
 const CSS_QUIET_ROUNDS = 2;
 const CSS_POLL_MS = 50;
+/**
+ * The path, below the stylesheet's, that marks loads cut off: when the limit takes the CSS probes
+ * off the page before their loads are over, the SDK loads it once (issue #83). Its server records
+ * it, and the decoder then leaves the bits that did not load out instead of reading them as
+ * false (`CUT_OFF_PATH` of `@nunchi/css-probes`).
+ */
+const CSS_CUT_OFF_PATH = 'cutoff';
+/** How long the cut URL may take, at least and at most; in between, two stylesheet round trips. */
+const CSS_CUT_MIN_MS = 400;
+const CSS_CUT_MAX_MS = 2000;
 /** How long after a failed image its policy violation may be reported. */
 const VIOLATION_MS = 50;
 
@@ -37,7 +50,8 @@ export interface ProbeReport {
   /**
    * The URLs that the CSS probes loaded, the stylesheet's first. Each tells the probe servers one
    * thing about the browser. They are those that the browser lists (Resource Timing), which
-   * may not be all: Firefox leaves out images of another origin, and WebKit at times a font.
+   * may not be all: Firefox leaves out images of another origin, and WebKit at times a font. When
+   * the limit cut their loads off, the last is the URL that tells the servers so (`…/cutoff`).
    */
   readonly cssProbeUrls: readonly string[];
 }
@@ -125,6 +139,7 @@ export async function runPlanProbes(
 class Limit {
   readonly over: Promise<void>;
   #reached = false;
+  #timedOut = false;
   #end: () => void = () => undefined;
 
   constructor(ms: number, signal: AbortSignal | undefined) {
@@ -132,7 +147,10 @@ class Limit {
       this.#end = resolve;
     });
     const end = () => this.end();
-    const timer = setTimeout(end, ms);
+    const timer = setTimeout(() => {
+      this.#timedOut = true;
+      end();
+    }, ms);
     signal?.addEventListener('abort', end, { once: true });
     void this.over.then(() => {
       clearTimeout(timer);
@@ -142,6 +160,11 @@ class Limit {
 
   get reached(): boolean {
     return this.#reached;
+  }
+
+  /** The time ran out: the probes neither ended nor were stopped before it did. */
+  get timedOut(): boolean {
+    return this.#timedOut;
   }
 
   end(): void {
@@ -256,7 +279,7 @@ const FOCUSABLE = 'a,button,input,select,textarea,iframe,[tabindex]';
 
 /**
  * Links the stylesheet, with the markup it measures, until the loads that it triggers are over,
- * and takes both off the page again.
+ * and takes both off the page again. When the limit takes them off first, it loads the cut URL.
  */
 async function loadCssProbes(
   scope: object,
@@ -311,6 +334,9 @@ async function loadCssProbes(
         ({ status, family }) =>
           status === 'loading' && familyNames(String(family)).some((name) => families.has(name)),
       );
+  /** The limit took the probes off while their loads were not over. */
+  let cut = false;
+  let took = 0;
   try {
     const started = Date.now();
     const start = () => {
@@ -320,7 +346,7 @@ async function loadCssProbes(
       pageFamilies = familiesOf(scope, host);
     };
     if (!(await request(document, url, link, limit, start, () => requested(url)))) return;
-    const took = Date.now() - started;
+    took = Date.now() - started;
     // The frame loads the stylesheet again, in some engines only after the page has it, and only
     // its own Resource Timing lists its loads: it is a `srcdoc` document of the page's origin.
     await limit.race(framed, undefined);
@@ -344,10 +370,42 @@ async function loadCssProbes(
       !loadingFonts() &&
       Date.now() - quietSince >= quiet;
     while (!limit.reached && !over()) await pause(CSS_POLL_MS);
+    // When the time ran out, the loads count as cut off unless what the browser lists of them is
+    // over. That leaves out the images where it lists none of them: Firefox lists no image of
+    // another origin, whose page would otherwise always be cut, and where an engine that lists
+    // them has none, the background control is missing too, and the decoder reads none of its
+    // probes anyway.
+    const settled = () =>
+      listed.size > 0 &&
+      (images.every((image) => listed.has(image)) || !images.some((image) => listed.has(image))) &&
+      !loadingFonts() &&
+      Date.now() - quietSince >= quiet;
+    cut = limit.timedOut && !settled();
   } finally {
     for (const stop of watching) stop();
     link.remove();
     host.remove();
+  }
+  // After the probes are off the page, which ends the loads still under way and frees the
+  // connections they held. The payload waits for it: once the payload uses the nonce up, the
+  // probe server takes no more of its loads.
+  if (cut && !options.signal?.aborted) {
+    const marker = below + CSS_CUT_OFF_PATH;
+    const ms = Math.min(CSS_CUT_MAX_MS, Math.max(CSS_CUT_MIN_MS, took * CSS_QUIET_ROUNDS));
+    const image = document.createElement('img');
+    const start = () => {
+      image.referrerPolicy = 'no-referrer';
+      image.src = marker;
+    };
+    const within = new Limit(ms, options.signal);
+    try {
+      const outcome = await request(document, marker, image, within, start, () =>
+        requested(marker),
+      );
+      if (outcome === null) image.removeAttribute('src'); // cancels the request
+    } finally {
+      within.end();
+    }
   }
 }
 

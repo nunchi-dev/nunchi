@@ -135,6 +135,7 @@ const RESOLVER =
   'https://n-3b7e19c25d4f8a60-qbz3kfm7xw2pdj4a.r.probe.example.com/r.gif?t=h5ry2nw7kd3mq6vb';
 const CSS = 'cp/n_3b7e19c25d4f8a60-hw5tdx2kcm4pr7nb/1/s.css';
 const CSS_URL = `https://api.example/base/${CSS}`;
+const CUT_URL = CSS_URL.replace('s.css', 'cutoff');
 
 function run(
   scope: object,
@@ -300,7 +301,8 @@ describe('the CSS probes', () => {
     end(CSS_URL);
     await turn(700);
     expect(done()).toBe(false);
-    expect((await promise).cssProbeUrls).toEqual([CSS_URL]);
+    // With nothing listed, the loads may have been cut off: the cut URL tells the servers so.
+    expect((await promise).cssProbeUrls).toEqual([CSS_URL, CUT_URL]);
     expect(left()).toEqual([]);
   });
 
@@ -439,6 +441,126 @@ describe('the CSS probes', () => {
     expect(head.children).toHaveLength(1);
     await promise;
     expect(left()).toEqual([]);
+  });
+
+  // Issue #83: loads that the limit cut off read as false conditions unless the servers learn of
+  // the cut.
+  describe('cut off by the limit', () => {
+    it('load the cut URL once off the page, and hold the run back until it answers', async () => {
+      const { scope, links, images, left, end } = page();
+      const { promise, done } = run(
+        scope,
+        { cssProbeStylesheetUrl: CSS },
+        withMarkup({ limitMs: 300 }),
+      );
+      await turn();
+      links()[0]?.fire('load');
+      // A load ends now and then, so they are never quiet before the time is over.
+      for (let bit = 0; bit < 3; bit++) {
+        end(hit(bit));
+        await turn(100);
+      }
+      await turn(100);
+      expect(images()).toHaveLength(1);
+      const [cut] = images();
+      expect(cut).toMatchObject({ src: CUT_URL, referrerPolicy: 'no-referrer' });
+      // The probes are off the page before it, and the cut image is never on it.
+      expect(left()).toEqual([]);
+      await turn(100);
+      expect(done()).toBe(false);
+      cut?.fire('error'); // the probe server answers 204
+      expect((await promise).cssProbeUrls).toEqual([CSS_URL, hit(0), hit(1), hit(2), CUT_URL]);
+    });
+
+    it('wait for the cut URL no longer than two round trips of the stylesheet', async () => {
+      const { scope, links, images } = page();
+      const { promise } = run(scope, { cssProbeStylesheetUrl: CSS }, withMarkup({ limitMs: 900 }));
+      await turn(300);
+      links()[0]?.fire('load');
+      // Nothing is listed: the loads may have been cut off.
+      const timedOut = Date.now() + 600;
+      await promise;
+      const waited = Date.now() - timedOut;
+      // The stylesheet took about 300 ms, so the cut URL gets about 600 ms, and is then cancelled.
+      expect(waited).toBeGreaterThan(450);
+      expect(waited).toBeLessThan(1200);
+      expect(images()[0]?.src).toBe('');
+    });
+
+    it('are not when the loads were over', async () => {
+      const { scope, links, images, end } = page();
+      const { promise } = run(scope, { cssProbeStylesheetUrl: CSS }, withMarkup({ limitMs: 2000 }));
+      await turn();
+      links()[0]?.fire('load');
+      end(hit(0));
+      expect((await promise).cssProbeUrls).toEqual([CSS_URL, hit(0)]);
+      expect(images()).toEqual([]);
+    });
+
+    it('are not when the browser lists no image of the markup, and the rest is over', async () => {
+      // Firefox lists the fonts of a stylesheet of another origin, and none of its images: the
+      // probes take all the time there is, but nothing shows that a load was cut off.
+      const { scope, links, images, end } = page(() => [new FakeNode('a')]);
+      Object.assign(scope, {
+        getComputedStyle: () => ({ backgroundImage: `url("${hit(0)}")` }),
+      });
+      const { promise, done } = run(
+        scope,
+        { cssProbeStylesheetUrl: CSS },
+        withMarkup({ limitMs: 900 }),
+      );
+      await turn();
+      links()[0]?.fire('load');
+      end(hit(1)); // a font
+      await turn(600);
+      expect(done()).toBe(false);
+      expect((await promise).cssProbeUrls).toEqual([CSS_URL, hit(1)]);
+      expect(images()).toEqual([]);
+    });
+
+    it('are when the browser lists some of the images and not all', async () => {
+      const { scope, links, images, end } = page(() => [new FakeNode('a'), new FakeNode('b')]);
+      const image = { a: `url("${hit(0)}")`, b: `url("${hit(1)}")` };
+      Object.assign(scope, {
+        getComputedStyle: ({ tag }: FakeNode) => ({
+          backgroundImage: image[tag as keyof typeof image] ?? 'none',
+        }),
+      });
+      const { promise } = run(scope, { cssProbeStylesheetUrl: CSS }, withMarkup({ limitMs: 600 }));
+      await turn();
+      links()[0]?.fire('load');
+      end(hit(0));
+      await turn(650);
+      images()[0]?.fire('error');
+      expect((await promise).cssProbeUrls).toEqual([CSS_URL, hit(0), CUT_URL]);
+    });
+
+    it('are not when the run is stopped', async () => {
+      const { scope, links, images, end } = page();
+      const controller = new AbortController();
+      const { promise } = run(
+        scope,
+        { cssProbeStylesheetUrl: CSS },
+        withMarkup({ signal: controller.signal, limitMs: 60_000 }),
+      );
+      await turn();
+      links()[0]?.fire('load');
+      end(hit(0));
+      controller.abort();
+      expect((await promise).cssProbeUrls).toEqual([CSS_URL, hit(0)]);
+      expect(images()).toEqual([]);
+    });
+
+    it("are not told as requested when the page's policy blocks the cut URL", async () => {
+      const { scope, links, images, violate } = page();
+      const { promise } = run(scope, { cssProbeStylesheetUrl: CSS }, withMarkup({ limitMs: 200 }));
+      await turn();
+      links()[0]?.fire('load');
+      await turn(250);
+      images()[0]?.fire('error');
+      violate(CUT_URL);
+      expect((await promise).cssProbeUrls).toEqual([CSS_URL]);
+    });
   });
 
   // docs/specs/dedup.md, "Probe parameters": a plan cannot load a stylesheet from anywhere else.

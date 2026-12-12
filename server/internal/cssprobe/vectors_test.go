@@ -38,6 +38,7 @@ func TestDecodeMatchesTypeScriptVectors(t *testing.T) {
 		Vectors []struct {
 			Name   string          `json:"name"`
 			Hits   []int           `json:"hits"`
+			CutOff bool            `json:"cutOff"`
 			Result json.RawMessage `json:"result"`
 		} `json:"vectors"`
 	}
@@ -48,7 +49,7 @@ func TestDecodeMatchesTypeScriptVectors(t *testing.T) {
 		t.Fatalf("vectors for %s v%d, catalog %s v%d", file.Catalog, file.Version, c.Name, c.Version)
 	}
 	for _, v := range file.Vectors {
-		got, err := json.Marshal(Decode(c, v.Hits))
+		got, err := json.Marshal(DecodeCutOff(c, v.Hits, v.CutOff))
 		if err != nil {
 			t.Fatal(err)
 		}
