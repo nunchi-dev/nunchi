@@ -111,15 +111,20 @@ server.on('exit', (code) => {
 });
 for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(signal, () => stop(0));
 
-// Until the capture server answers, the page is not served: Playwright waits for the page.
+// Until the capture server is ready, the page is not served: Playwright waits for the page. Its
+// admin listener answers before it is, with 503 "starting" (docs/specs/server-api.md).
 for (let tries = 0; ; tries++) {
-  try {
-    await fetch(`${ADMIN}/admin/v1/bundles`);
-    break;
-  } catch (error) {
-    if (tries === 100) throw error;
-    await new Promise((resolve) => setTimeout(resolve, 100));
+  const answer = await fetch(`${ADMIN}/admin/v1/bundles`).catch((error) => error);
+  if (answer instanceof Response) {
+    await answer.arrayBuffer();
+    if (answer.ok) break;
   }
+  if (tries === 100) {
+    throw answer instanceof Response
+      ? new Error(`the capture server answers ${answer.status}`)
+      : answer;
+  }
+  await new Promise((resolve) => setTimeout(resolve, 100));
 }
 serve(sameOrigin, SAME_ORIGIN_FILES);
 serve(crossOrigin, DEMO);
