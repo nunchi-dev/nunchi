@@ -6,17 +6,10 @@
 > **Every client has a tell.**
 > Open-source, every-layer client fingerprinting with raw, reproducible evidence.
 
-**Status: pre-alpha.** Nothing here is production-ready, and the parts do not run end to end yet:
-
-- **Working on their own:** the browser SDK, the CSS-only probe generator, the detector extension
-  and the Radar crawler. The demo and the research dashboard run on generated sample data.
-- **Partly there:** the analysis package normalizes and hashes signals, measures uniqueness and
-  computes service fingerprints. Visitor linking and the consistency rules are in open pull
-  requests.
-- **Not running yet:** the capture server. The code that captures TLS ClientHellos, HTTP/2 prefaces
-  and HTTP/1.1 request heads is in place. TCP, HTTP/3, STUN and DNS capture, the CSS probe
-  endpoints, ingest and evidence bundles are in open pull requests, and so are the replay harness
-  and the cohort simulator.
+**Status: pre-alpha.** You can try it on your own machine today: one
+[Docker Compose command](deploy/README.md) starts the capture server with the demo page, which shows
+what a site sees of your browser. You cannot build on it yet: nothing is released or published, and
+interfaces can change without notice until 1.0. [Status](#status) lists each feature.
 
 _Nunchi_ (눈치) is the Korean knack of reading a room: picking up what people don't say from the
 smallest cues. Nunchi does the same for web clients. It collects every signal a browser and its
@@ -37,6 +30,36 @@ consistency verdicts.
   automation.
 - **Privacy by design.** Signals are tiered from T0 (passive, server-side) to T4 (research only).
   Permission-gated and research signals stay off unless the visitor consents.
+
+## Status
+
+Each feature is at one of three stages:
+
+- **Works**: runs today.
+- **Partial**: runs, with the limit that the note names.
+- **Not yet**: not built, or not released.
+
+| Feature                                                       | Stage   | Note                                                                                        |
+| ------------------------------------------------------------- | ------- | ------------------------------------------------------------------------------------------- |
+| Demo page that shows what a site sees of your browser         | Works   | Starts with [Docker Compose](deploy/README.md), on one machine                              |
+| Browser signal collection ([SDK](packages/sdk))               | Works   | Collectors for every browser signal that the registry marks implemented                     |
+| CSS-only probes, for clients without JavaScript               | Works   |                                                                                             |
+| TLS, HTTP/2 and HTTP header fingerprints                      | Works   | The server must end TLS itself, with no proxy in front                                      |
+| TCP SYN fingerprint and round-trip times                      | Partial | Linux only                                                                                  |
+| HTTP/3 (QUIC) fingerprint                                     | Partial | Browsers use HTTP/3 only with a certificate that they trust                                 |
+| Addresses seen through WebRTC (STUN)                          | Works   |                                                                                             |
+| DNS resolver probe                                            | Partial | Off until it has a DNS zone of its own and a trusted certificate                            |
+| IP provider lookup                                            | Partial | Needs an ASN data file that you supply                                                      |
+| Evidence bundle of each session                               | Works   |                                                                                             |
+| Visitor report                                                | Works   | Without the analysis worker it has no verdicts and no uniqueness                            |
+| Analysis: verdicts, uniqueness, other libraries' fingerprints | Partial | The [worker](analysis/docs/worker.md) is started by hand                                    |
+| Visitor linking                                               | Partial | The re-visit test compares identifier layers; score-based matching is not in the server yet |
+| Reproducibility tools: verify, recompute, replay              | Works   | One pinned browser environment (Chromium)                                                   |
+| Research dashboard                                            | Partial | Shows generated sample data unless it is built for a server's statistics                    |
+| Detector extension (Chrome, Edge, Firefox)                    | Works   | Load it unpacked                                                                            |
+| Radar crawler                                                 | Works   | Verified on a synthetic web of 100 sites; public crawls need the maintainers' agreement     |
+| Releases: npm, extension stores, versions                     | Not yet |                                                                                             |
+| ClickHouse and PostgreSQL storage                             | Not yet | The server keeps evidence in files, and sessions in Redis or in memory                      |
 
 ## Repository map
 
@@ -66,8 +89,8 @@ pnpm install
 pnpm registry:validate   # schema, coverage and consistency checks for registry/signals.yaml
 pnpm codegen             # regenerate signal constants for TypeScript, Go and Python
 pnpm lint && pnpm typecheck && pnpm test
-cd server && go test ./...
-cd analysis && uv sync && uv run pytest
+(cd server && go test ./...)
+(cd analysis && uv sync && uv run pytest)
 ```
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for conventions and [docs/](docs/README.md) for the

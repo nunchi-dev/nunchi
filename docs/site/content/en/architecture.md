@@ -1,9 +1,8 @@
 # Architecture
 
-This page describes the planned data flow, not all of which exists yet: the capture server does not
-run, and visitor linking, the consistency rules, the pinned browser images and the replay tooling are in
-development.
-The [overview](index.md#components) shows the status of each component.
+This page describes the planned data flow. Most of it runs today, but ClickHouse and PostgreSQL are
+not used yet: the server keeps its evidence in files and its sessions in Redis or in memory. The
+[status table](/README.md#status) lists each feature with its stage.
 
 ```text
 browser                     capture server (Go)               storage and analysis
