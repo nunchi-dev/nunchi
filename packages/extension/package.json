@@ -12,6 +12,7 @@
   },
   "scripts": {
     "build": "node scripts/build.ts",
+    "package": "node scripts/package.ts",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run",
     "test:browser": "node scripts/build.ts && vitest run --config vitest.e2e.config.ts"
