@@ -1,7 +1,7 @@
 import { readFileSync, writeFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { CATALOG_V1 } from '../src/catalog-v1.js';
-import { decode } from '../src/decode.js';
+import { CUT_OFF_PATH, decode } from '../src/decode.js';
 import { catalogDocument, intervals } from '../src/generate.js';
 
 // The catalog document is committed so that the Go server (server/internal/cssprobe) can load
@@ -140,6 +140,9 @@ describe('committed catalog', () => {
       },
     ];
     const vectors = cases.map((c) => ({ ...c, result: decode(doc, c.hits, { cutOff: c.cutOff }) }));
-    checkFile(vectorsFile, json({ catalog: doc.catalog, version: doc.version, vectors }));
+    checkFile(
+      vectorsFile,
+      json({ catalog: doc.catalog, version: doc.version, cutOffPath: CUT_OFF_PATH, vectors }),
+    );
   });
 });

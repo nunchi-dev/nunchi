@@ -1,6 +1,7 @@
 {
   "catalog": "nunchi-css",
   "version": 1,
+  "cutOffPath": "cutoff",
   "vectors": [
     {
       "name": "desktop-chromium-like",

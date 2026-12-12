@@ -9,6 +9,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- CSS probes that the SDK cut off (issue #83): when its 5 second limit removes the probes before
+  their loads are over, the SDK requests the catalog version's `cutoff` URL, the capture server
+  records it as a `cutoff` load, and both decoders (`decode(…, { cutOff: true })`, Go
+  `DecodeCutOff`) give values only for the probes that loaded instead of reading the rest as false.
+  The normalizer `norm-css.nojs-probes-v2` hashes a cut-off set as its catalog, version and
+  `cutOff`; it is in no derivation suite yet.
+
 - Collect payload and SDK contract: the `sharedworker` execution context (payload `ctx` and
   registry `contexts`), `skipped[].ctx` for skips outside the window, the tagged form of JavaScript
   values JSON cannot carry (`$js`, schema `$defs/jsTagged`, including strings with unpaired

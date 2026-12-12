@@ -33,9 +33,10 @@ func TestDecodeMatchesTypeScriptVectors(t *testing.T) {
 		t.Fatal(err)
 	}
 	var file struct {
-		Catalog string `json:"catalog"`
-		Version int    `json:"version"`
-		Vectors []struct {
+		Catalog    string `json:"catalog"`
+		Version    int    `json:"version"`
+		CutOffPath string `json:"cutOffPath"`
+		Vectors    []struct {
 			Name   string          `json:"name"`
 			Hits   []int           `json:"hits"`
 			CutOff bool            `json:"cutOff"`
@@ -47,6 +48,10 @@ func TestDecodeMatchesTypeScriptVectors(t *testing.T) {
 	}
 	if file.Catalog != c.Name || file.Version != c.Version || len(file.Vectors) == 0 {
 		t.Fatalf("vectors for %s v%d, catalog %s v%d", file.Catalog, file.Version, c.Name, c.Version)
+	}
+	// The SDK loads the cut-off URL that the TypeScript package names; the handler must answer it.
+	if file.CutOffPath != CutOffPath {
+		t.Errorf("the TypeScript package names the cut-off path %q, the handler answers %q", file.CutOffPath, CutOffPath)
 	}
 	for _, v := range file.Vectors {
 		got, err := json.Marshal(DecodeCutOff(c, v.Hits, v.CutOff))

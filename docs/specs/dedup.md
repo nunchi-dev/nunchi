@@ -136,6 +136,15 @@ which only the frame document's Resource Timing shows: the frame is a `srcdoc` d
 page's origin, so the SDK reads them through `iframe.contentWindow.performance`. Evidence that
 arrives after the payload was accepted may be dropped.
 
+The probes get 5 seconds. When that time runs out while the CSS probe loads are not over, the SDK
+takes the probes off the page and requests the version's cut-off URL
+(`<prefix><nonce>-<tag>/<version>/cutoff`, issue #83) before it sends the payload, waiting at most
+two round trips of the stylesheet (0.4 to 2 seconds) for its answer. The server records it, and the
+decoders then leave out the probes that did not load instead of reading them as false. A cut-off
+request that is cancelled or comes after the payload is not recorded, and that set decodes as one
+that was not cut off. Firefox lists no image that a stylesheet of another origin loads, so its
+cut-off images are not detected and still read false.
+
 A page that sets a Content Security Policy has to allow the probes, or they fail as the policy's
 own console errors:
 

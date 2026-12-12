@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { describe, expect, it, vi } from 'vitest';
 import { iceCollector } from '../../src/collectors/network/index.js';
 import { collect } from '../../src/core/client.js';
@@ -135,7 +136,14 @@ const RESOLVER =
   'https://n-3b7e19c25d4f8a60-qbz3kfm7xw2pdj4a.r.probe.example.com/r.gif?t=h5ry2nw7kd3mq6vb';
 const CSS = 'cp/n_3b7e19c25d4f8a60-hw5tdx2kcm4pr7nb/1/s.css';
 const CSS_URL = `https://api.example/base/${CSS}`;
-const CUT_URL = CSS_URL.replace('s.css', 'cutoff');
+// The cut-off path that @nunchi/css-probes names (CUT_OFF_PATH) and the probe server answers.
+const { cutOffPath } = JSON.parse(
+  readFileSync(
+    new URL('../../../css-probes/generated/nunchi-css.v1.vectors.json', import.meta.url),
+    'utf8',
+  ),
+) as { cutOffPath: string };
+const CUT_URL = CSS_URL.replace('s.css', cutOffPath);
 
 function run(
   scope: object,
@@ -447,7 +455,11 @@ describe('the CSS probes', () => {
   // the cut.
   describe('cut off by the limit', () => {
     it('load the cut URL once off the page, and hold the run back until it answers', async () => {
-      const { scope, links, images, left, end } = page();
+      // An image-set() loads an image that no list names beforehand: only quiet tells it came.
+      const { scope, links, images, left, end } = page(() => [new FakeNode('a')]);
+      Object.assign(scope, {
+        getComputedStyle: () => ({ backgroundImage: `image-set(url("${hit(9)}") 1x)` }),
+      });
       const { promise, done } = run(
         scope,
         { cssProbeStylesheetUrl: CSS },
@@ -485,6 +497,37 @@ describe('the CSS probes', () => {
       expect(waited).toBeGreaterThan(450);
       expect(waited).toBeLessThan(1200);
       expect(images()[0]?.src).toBe('');
+    });
+
+    it('are not when every listed load had arrived, though it was not quiet yet', async () => {
+      // Review of #94: the last load came 200 ms before the limit, and it was the only image.
+      const { scope, links, images, end } = page(() => [new FakeNode('a')]);
+      Object.assign(scope, { getComputedStyle: () => ({ backgroundImage: `url("${hit(0)}")` }) });
+      const { promise } = run(scope, { cssProbeStylesheetUrl: CSS }, withMarkup({ limitMs: 900 }));
+      await turn();
+      links()[0]?.fire('load');
+      await turn(700);
+      end(hit(0));
+      expect((await promise).cssProbeUrls).toEqual([CSS_URL, hit(0)]);
+      expect(images()).toEqual([]);
+    });
+
+    it('are when an image-set() is among the probes and it was not quiet yet', async () => {
+      const { scope, links, images, end } = page(() => [new FakeNode('a'), new FakeNode('b')]);
+      const image = { a: `url("${hit(0)}")`, b: `image-set(url("${hit(1)}") 1x)` };
+      Object.assign(scope, {
+        getComputedStyle: ({ tag }: FakeNode) => ({
+          backgroundImage: image[tag as keyof typeof image] ?? 'none',
+        }),
+      });
+      const { promise } = run(scope, { cssProbeStylesheetUrl: CSS }, withMarkup({ limitMs: 900 }));
+      await turn();
+      links()[0]?.fire('load');
+      await turn(700);
+      end(hit(0));
+      await turn(300);
+      images()[0]?.fire('error');
+      expect((await promise).cssProbeUrls).toEqual([CSS_URL, hit(0), CUT_URL]);
     });
 
     it('are not when the loads were over', async () => {

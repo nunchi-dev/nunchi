@@ -118,6 +118,12 @@ load has no value instead of reading false, so a slow link does not turn into a 
 The other fields are unchanged, and the result of a set that was not cut off has no `cutOff`
 field.
 
+What it does not catch: Firefox lists no image that a stylesheet of another origin loads, so the
+SDK cannot tell that image loads were cut off there, and those probes (most of them are background
+images) still read false on a slow link. A cut-off request that the SDK cancels after two round
+trips of the stylesheet, or that arrives after the payload, is not recorded either; such a set
+decodes as before.
+
 ## Generated files
 
 `generated/nunchi-css.v1.json` is the catalog document the server loads (bit table, stylesheet,

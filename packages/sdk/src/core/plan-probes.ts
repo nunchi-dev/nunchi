@@ -351,6 +351,7 @@ async function loadCssProbes(
     // its own Resource Timing lists its loads: it is a `srcdoc` document of the page's origin.
     await limit.race(framed, undefined);
     const images = imagesOf(scope, host, below);
+    let imageSets = hasImageSets(scope, host, below);
     for (const name of familiesOf(scope, host)) families.add(name);
     for (const name of pageFamilies) families.delete(name);
     for (const frame of frames) {
@@ -358,6 +359,7 @@ async function loadCssProbes(
       if (!window) continue;
       watching.push(watchLoads(window, onLoad));
       images.push(...imagesOf(window, window.document, below));
+      imageSets ||= hasImageSets(window, window.document, below);
       for (const name of familiesOf(window, window.document)) families.add(name);
     }
     const quiet = Math.max(CSS_QUIET_MS, took * CSS_QUIET_ROUNDS);
@@ -371,15 +373,19 @@ async function loadCssProbes(
       Date.now() - quietSince >= quiet;
     while (!limit.reached && !over()) await pause(CSS_POLL_MS);
     // When the time ran out, the loads count as cut off unless what the browser lists of them is
-    // over. That leaves out the images where it lists none of them: Firefox lists no image of
-    // another origin, whose page would otherwise always be cut, and where an engine that lists
-    // them has none, the background control is missing too, and the decoder reads none of its
-    // probes anyway.
+    // over: every image the probes ask for listed and no font of theirs loading. That leaves out
+    // the images where it lists none of them: Firefox lists no image of another origin, whose page
+    // would otherwise always be cut, so a Firefox page whose images were cut off is not marked, and
+    // their probes still read false. Where an engine that lists images has none, the background
+    // control is missing too, and the decoder reads none of its probes anyway. The quiet time is
+    // asked for only when the probes have an image-set(): the image it loads is one that no list
+    // names beforehand, and only quiet tells that it came. Without one, a load that every list
+    // shows has arrived, and waiting for quiet would mark loads that were over as cut off.
     const settled = () =>
       listed.size > 0 &&
       (images.every((image) => listed.has(image)) || !images.some((image) => listed.has(image))) &&
       !loadingFonts() &&
-      Date.now() - quietSince >= quiet;
+      (!imageSets || Date.now() - quietSince >= quiet);
     cut = limit.timedOut && !settled();
   } finally {
     for (const stop of watching) stop();
@@ -431,6 +437,14 @@ function imagesOf(window: object, root: ParentNode | undefined, below: string): 
     // Of an image-set() the browser loads one that it does not tell.
     const image = /^url\((["']?)(.*)\1\)$/.exec(backgroundImage)?.[2];
     return image?.startsWith(below) ? [image] : [];
+  });
+}
+
+/** Whether a probe's background is an image-set(), whose load no list names beforehand. */
+function hasImageSets(window: object, root: ParentNode | undefined, below: string): boolean {
+  return stylesOf(window, root).some(({ backgroundImage }) => {
+    const value = backgroundImage ?? '';
+    return /image-set\(/i.test(value) && value.includes(below);
   });
 }
 
