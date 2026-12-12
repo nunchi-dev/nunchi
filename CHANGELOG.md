@@ -18,6 +18,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   registry side effects `writes_storage` and `starts_sensor`, and the collection plan's `probes`
   (ICE servers with TURN credentials, resolver probe URL and CSS probe stylesheet for the page
   nonce), with TypeScript, Go and Python types.
+- Browser extension store packaging: `pnpm --filter @nunchi/extension package` writes deterministic
+  Chrome/Edge and Firefox archives, the source archive that addons.mozilla.org asks for, and the
+  store icons; every build carries the project's LICENSE and NOTICE and the licences of the
+  libraries bundled into it. Draft privacy policy and store text in `packages/extension/store/`.
 
 ### Changed
 
@@ -78,6 +82,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `current`.
 - A page of another origin than the collection API links the CSS probe stylesheet with CORS, so
   that the browser lists its loads. The probe URLs answer with `Access-Control-Allow-Origin: *`.
+- The Firefox build of the browser extension needs Firefox 140 (was 128), the first version that
+  reads its `data_collection_permissions` declaration.
 
 ### Added
 
