@@ -338,7 +338,7 @@ signals:
       - {
           name: complete,
           type: boolean,
-          description: "False when the capture ended before the end of the head, or when headers were left out",
+          description: "False when the capture ended before the end of the head, or when headers were left out or the end of a Cookie value was cut",
         }
       - {
           name: headersOmitted,
