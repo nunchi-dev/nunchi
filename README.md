@@ -7,9 +7,10 @@
 > Open-source, every-layer client fingerprinting with raw, reproducible evidence.
 
 **Status: pre-alpha.** You can try it on your own machine today: one
-[Docker Compose command](deploy/README.md) starts the capture server with the demo page, which shows
-what a site sees of your browser. You cannot build on it yet: nothing is released or published, and
-interfaces can change without notice until 1.0. [Status](#status) lists each feature.
+[Docker Compose command](deploy/README.md) starts the capture server, the analysis worker and the
+demo page, which shows what a site sees of your browser. You cannot build on it yet: nothing is
+released or published, and interfaces can change without notice until 1.0. [Status](#status) lists
+each feature.
 
 _Nunchi_ (눈치) is the Korean knack of reading a room: picking up what people don't say from the
 smallest cues. Nunchi does the same for web clients. It collects every signal a browser and its
@@ -51,8 +52,8 @@ Each feature is at one of three stages:
 | DNS resolver probe                                            | Partial | Off until it has a DNS zone of its own and a trusted certificate                            |
 | IP provider lookup                                            | Partial | Needs an ASN data file that you supply                                                      |
 | Evidence bundle of each session                               | Works   |                                                                                             |
-| Visitor report                                                | Works   | Without the analysis worker it has no verdicts and no uniqueness                            |
-| Analysis: verdicts, uniqueness, other libraries' fingerprints | Partial | The [worker](analysis/docs/worker.md) is started by hand                                    |
+| Visitor report                                                | Works   |                                                                                             |
+| Analysis: verdicts, uniqueness, other libraries' fingerprints | Works   | The [worker](analysis/docs/worker.md) starts with Docker Compose too                        |
 | Visitor linking                                               | Partial | The re-visit test compares identifier layers; score-based matching is not in the server yet |
 | Reproducibility tools: verify, recompute, replay              | Works   | One pinned browser environment (Chromium)                                                   |
 | Research dashboard                                            | Partial | Shows generated sample data unless it is built for a server's statistics                    |
