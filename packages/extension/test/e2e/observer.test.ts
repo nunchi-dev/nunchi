@@ -31,9 +31,20 @@ beforeAll(async () => {
 
 interface Observation {
   events: PageEvent[];
+  /** The findings at the end of the observation. */
   findings: Finding[];
+  /**
+   * Every finding shown at any point of the observation (analysed after each batch, as the badge
+   * is), so that a test can see one that came and went before the end.
+   */
+  shown: Finding[];
   page: Record<string, unknown>;
   aborted: string[];
+}
+
+/** Ids of the findings in `shown` that `keep` keeps. */
+function shownIds(shown: Finding[], keep: (f: Finding) => boolean = () => true): string[] {
+  return [...new Set(shown.filter(keep).map((f) => f.id))].sort();
 }
 
 async function observe(
@@ -44,9 +55,14 @@ async function observe(
   const context = await browser.newContext();
   const log = await routeFixtureSite(context);
   const events: PageEvent[] = [];
+  const shown = new Map<string, Finding>();
   await context.exposeBinding(RADAR_BINDING_NAME, (_source, json: unknown) => {
     const batch = parseBatch(json);
-    if (batch) for (const event of batch.events) events.push({ ...event, doc: batch.doc });
+    if (!batch) return;
+    for (const event of batch.events) events.push({ ...event, doc: batch.doc });
+    for (const finding of analyze({ pageUrl: pageUrl(name), events })) {
+      shown.set(`${finding.id} ${finding.confidence}`, finding);
+    }
   });
   if (options.instrument !== false) await context.addInitScript({ content: observer });
   const page = await context.newPage();
@@ -56,7 +72,11 @@ async function observe(
     const session = await context.newCDPSession(page);
     await session.send('HeapProfiler.collectGarbage');
   }
-  await page.waitForTimeout(options.waitMs ?? 1500);
+  // Firefox on Linux opens each context's output stream about a second later than Chromium, and the
+  // observer judges a hidden graph a second after it is read: give it that time. A test that
+  // expects no finding also checks `shown`, so a wrong finding withdrawn in that time still fails.
+  const slack = browser.browserType().name() === 'firefox' ? FIREFOX_AUDIO_SLACK_MS : 0;
+  await page.waitForTimeout((options.waitMs ?? 1500) + slack);
   const state = await page.evaluate(async () => {
     const w = window as unknown as Record<string, unknown>;
     const fp = w.__fingerprint as Record<string, unknown> | undefined;
@@ -74,6 +94,7 @@ async function observe(
   return {
     events,
     findings: analyze({ pageUrl: pageUrl(name), events }),
+    shown: [...shown.values()],
     page: state as Record<string, unknown>,
     aborted: log.aborted,
   };
@@ -93,6 +114,39 @@ function gainsIn(events: PageEvent[], reason: string): AudioNodeInfo[] {
   return [...gains.values()];
 }
 
+/** Extra time per page in Firefox, whose audio contexts start running later (see observe). */
+const FIREFOX_AUDIO_SLACK_MS = 2000;
+
+/**
+ * Starts the browser's audio output before the tests. Firefox takes a second or more to open its
+ * first output stream, and on a machine without a sound server (a CI runner) its contexts never
+ * leave "suspended", so the hidden-audio tests cannot pass there.
+ */
+async function warmUpAudio(browser: Browser): Promise<void> {
+  const page = await browser.newPage();
+  try {
+    await page.setContent('<p>audio</p>');
+    const started = await page.evaluate(async () => {
+      const context = new AudioContext();
+      const source = context.createConstantSource();
+      const gain = context.createGain();
+      gain.gain.value = 0;
+      source.connect(gain).connect(context.destination);
+      source.start();
+      const until = performance.now() + 10_000;
+      while (context.currentTime < 0.25 && performance.now() < until) {
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+      const ran = context.currentTime >= 0.25;
+      await context.close();
+      return ran;
+    });
+    if (!started) throw new Error('the browser cannot play audio here (no sound server?)');
+  } finally {
+    await page.close();
+  }
+}
+
 const engines: [string, BrowserType, () => Promise<Browser>][] = [
   ['chromium', chromium, () => chromium.launch({ args: CHROMIUM_ARGS, proxy: DEAD_PROXY })],
   [
@@ -106,6 +160,7 @@ describe.each(engines)('observer in %s', (engine, _type, launch) => {
   let browser: Browser;
   beforeAll(async () => {
     browser = await launch();
+    await warmUpAudio(browser);
   });
   afterAll(async () => {
     await browser?.close();
@@ -148,15 +203,16 @@ describe.each(engines)('observer in %s', (engine, _type, launch) => {
 
   // Review finding extension-docs-4: short sounds.
   it('does not report short sounds', async () => {
-    const { events, findings } = await observe(browser, 'audio-sounds', { waitMs: 1800 });
+    const { events, findings, shown } = await observe(browser, 'audio-sounds', { waitMs: 1800 });
     expect(byId(findings, 'audio.hidden-context'), JSON.stringify(findings)).toBeUndefined();
+    expect(shownIds(shown)).not.toContain('audio.hidden-context');
     expect(gainsIn(events, 'connect-destination')).toHaveLength(3);
   });
 
   // Main session decision on the microphone pattern: a recorder mutes its processor with a zero
   // gain, which is not a hidden audio context.
   it('does not report a recording graph', async () => {
-    const { events, findings } = await observe(browser, 'audio-recorder', { waitMs: 1800 });
+    const { events, findings, shown } = await observe(browser, 'audio-recorder', { waitMs: 1800 });
     const types = events
       .filter((e) => e.kind === 'audio.graph')
       .flatMap((e) => ((e.data as Partial<AudioGraphData>).nodes ?? []).map((n) => n.type));
@@ -164,6 +220,7 @@ describe.each(engines)('observer in %s', (engine, _type, launch) => {
     expect(events.some((e) => e.kind === 'audio.handler')).toBe(true);
     expect(events.some((e) => e.kind === 'audio.readback')).toBe(true);
     expect(findings.filter((f) => f.technique === 'audio')).toEqual([]);
+    expect(shownIds(shown, (f) => f.technique === 'audio')).toEqual([]);
   });
 
   // Review finding radar-r5-1: what a graph carried counts after its source is disconnected.
@@ -199,10 +256,13 @@ describe.each(engines)('observer in %s', (engine, _type, launch) => {
     const before = await observe(browser, 'audio-heard-later', { waitMs: 1500 });
     const hidden = byId(before.findings, 'audio.hidden-context');
     expect(hidden?.facts.contexts, JSON.stringify(before.findings)).toBe(3);
-    const after = await observe(browser, 'audio-heard-later', { waitMs: 2800 });
+    const after = await observe(browser, 'audio-heard-later', { waitMs: 4800 });
     const heard = after.events.filter((e) => e.kind === 'audio.output' && e.data.audible === true);
     expect(heard).toHaveLength(3);
     expect(byId(after.findings, 'audio.hidden-context')).toBeUndefined();
+    // The finding was shown before the sounds withdrew it: what the tests that expect no finding
+    // rely on to see one that comes and goes.
+    expect(shownIds(after.shown)).toContain('audio.hidden-context');
   });
 
   // Review finding extension-docs-r8-1.
@@ -221,9 +281,10 @@ describe.each(engines)('observer in %s', (engine, _type, launch) => {
 
   // Review finding extension-docs-r8-2.
   it('does not report short beeps that a meter reads', async () => {
-    const { events, findings } = await observe(browser, 'audio-beeps', { waitMs: 2800 });
+    const { events, findings, shown } = await observe(browser, 'audio-beeps', { waitMs: 2800 });
     expect(events.some((e) => e.kind === 'audio.readback')).toBe(true);
     expect(byId(findings, 'audio.hidden-context'), JSON.stringify(events)).toBeUndefined();
+    expect(shownIds(shown)).not.toContain('audio.hidden-context');
   });
 
   // Review finding extension-docs-r8-4.
@@ -234,9 +295,10 @@ describe.each(engines)('observer in %s', (engine, _type, launch) => {
 
   // Review finding extension-docs-r9-1.
   it('does not report short clicks that the user mutes', async () => {
-    const { events, findings } = await observe(browser, 'audio-clicks', { waitMs: 3200 });
+    const { events, findings, shown } = await observe(browser, 'audio-clicks', { waitMs: 3200 });
     expect(events.some((e) => e.kind === 'audio.readback')).toBe(true);
     expect(byId(findings, 'audio.hidden-context'), JSON.stringify(events)).toBeUndefined();
+    expect(shownIds(shown)).not.toContain('audio.hidden-context');
   });
 
   // Review findings extension-docs-r9-2 and -r9-3.
@@ -252,11 +314,12 @@ describe.each(engines)('observer in %s', (engine, _type, launch) => {
 
   it('does not report a context that is only kept alive', async () => {
     const collectAfterMs = engine === 'chromium' ? 1500 : undefined;
-    const { findings } = await observe(browser, 'audio-keepalive', {
+    const { findings, shown } = await observe(browser, 'audio-keepalive', {
       ...(collectAfterMs === undefined ? {} : { collectAfterMs }),
       waitMs: 1800,
     });
     expect(findings.filter((f) => f.technique === 'audio')).toEqual([]);
+    expect(shownIds(shown, (f) => f.technique === 'audio')).toEqual([]);
   });
 
   // Review finding extension-docs-r6-1.
@@ -274,9 +337,12 @@ describe.each(engines)('observer in %s', (engine, _type, launch) => {
   });
 
   it('does not report a recorder that is paused or waits for the microphone', async () => {
-    const { events, findings } = await observe(browser, 'audio-recorder-idle', { waitMs: 1800 });
+    const { events, findings, shown } = await observe(browser, 'audio-recorder-idle', {
+      waitMs: 1800,
+    });
     expect(events.filter((e) => e.kind === 'audio.graph').length).toBeGreaterThan(3);
     expect(findings.filter((f) => f.technique === 'audio')).toEqual([]);
+    expect(shownIds(shown, (f) => f.technique === 'audio')).toEqual([]);
   });
 
   // Review finding radar-r5-3: Playwright's binding serializes its calls in the page.
@@ -288,7 +354,7 @@ describe.each(engines)('observer in %s', (engine, _type, launch) => {
   // Review finding extension-docs-4, third round: an envelope that drives the gain through its
   // parameter (Tone.js) leaves every value the page writes to the gain at 0.
   it('does not take a gain driven through its parameter for a silent one', async () => {
-    const { events, findings } = await observe(browser, 'audio-envelope', { waitMs: 1800 });
+    const { events, findings, shown } = await observe(browser, 'audio-envelope', { waitMs: 1800 });
     const gains = events
       .filter((e) => e.kind === 'audio.graph')
       .flatMap((e) => (e.data as Partial<AudioGraphData>).nodes ?? [])
@@ -296,6 +362,7 @@ describe.each(engines)('observer in %s', (engine, _type, launch) => {
     expect(gains.length).toBeGreaterThan(0);
     expect(gains.every((g) => g.gainModulated === true)).toBe(true);
     expect(byId(findings, 'audio.hidden-context')).toBeUndefined();
+    expect(shownIds(shown)).not.toContain('audio.hidden-context');
   });
 
   it('detects canvas, WebGL, font, offline audio, WebRTC and upload behaviour', async () => {
@@ -385,9 +452,10 @@ describe.each(engines)('observer in %s', (engine, _type, launch) => {
   });
 
   it('reports nothing for everyday API use', async () => {
-    const { findings, page } = await observe(browser, 'benign');
+    const { findings, shown, page } = await observe(browser, 'benign');
     expect(page.benign).toBe(true);
     expect(findings.filter((f) => f.confidence !== 'low')).toEqual([]);
+    expect(shownIds(shown, (f) => f.confidence !== 'low')).toEqual([]);
   });
 
   it('does not change what the page computes', async () => {
