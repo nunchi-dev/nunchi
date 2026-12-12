@@ -43,6 +43,9 @@ async function buildTarget(target: Target, version: string): Promise<void> {
   for (const [name, entry] of Object.entries(ENTRIES)) {
     const result = await build({
       input: join(root, entry),
+      // The bundles name each module by its path from here, so the output does not depend on the
+      // directory the build is started from.
+      cwd: root,
       platform: 'browser',
       logLevel: 'warn',
       transform: {
