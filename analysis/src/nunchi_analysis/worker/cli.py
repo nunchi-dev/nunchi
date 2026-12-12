@@ -56,7 +56,7 @@ def _parser() -> argparse.ArgumentParser:
         "--give-up-after",
         type=float,
         metavar="SECONDS",
-        help="end with status 1 when the server has been away for so long (default: never)",
+        help="end with status 1 after so long without a connection to the server (default: never)",
     )
     work = parser.add_argument_group("the work")
     work.add_argument(

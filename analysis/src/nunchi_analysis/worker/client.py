@@ -38,6 +38,7 @@ __all__ = [
     "Server",
     "TooLarge",
     "Unavailable",
+    "Unreachable",
     "Unwritable",
 ]
 
@@ -65,6 +66,11 @@ class Unavailable(Exception):
     def __init__(self, reason: str, retry_after: float | None = None) -> None:
         super().__init__(reason)
         self.retry_after = retry_after
+
+
+class Unreachable(Unavailable):
+    """No connection to the server could be made: nothing listens at its address, or nothing leads
+    there. Every other ``Unavailable`` is the failure of something that took a connection."""
 
 
 class Interrupted(Unavailable):
@@ -168,7 +174,24 @@ class Server:
         )
 
 
-class _LoopbackConnection(http.client.HTTPConnection):
+class _Connection(http.client.HTTPConnection):
+    """A connection that tells a server it cannot reach (``Unreachable``) from one that it
+    reached, and that fails at something later."""
+
+    def connect(self) -> None:
+        try:
+            super().connect()
+        except OSError as error:
+            raise Unreachable(f"no connection ({type(error).__name__})") from None
+
+
+class _SecureConnection(http.client.HTTPSConnection, _Connection):
+    """``HTTPSConnection.connect`` connects through ``_Connection.connect``, which comes after it
+    in the order of the classes, and starts TLS itself: a handshake that fails is the failure of a
+    server that was reached."""
+
+
+class _LoopbackConnection(_Connection):
     """A cleartext connection that says nothing unless its peer is on the loopback interface,
     whatever the server's name resolved to."""
 
@@ -176,7 +199,7 @@ class _LoopbackConnection(http.client.HTTPConnection):
         super().connect()
         if not _loopback(self.sock.getpeername()[0]):
             self.close()
-            raise OSError("the server's name does not resolve to a loopback address")
+            raise Unreachable("the server's name does not resolve to a loopback address")
 
 
 @dataclass(frozen=True, slots=True)
@@ -483,7 +506,7 @@ class AdminClient:
     def _connect(self) -> http.client.HTTPConnection:
         host, port = self._server.host, self._server.port
         if self._server.tls is not None:
-            return http.client.HTTPSConnection(host, port, context=self._server.tls)
+            return _SecureConnection(host, port, context=self._server.tls)
         return _LoopbackConnection(host, port)
 
     def _drop(self) -> None:
