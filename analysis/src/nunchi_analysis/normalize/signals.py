@@ -16,6 +16,7 @@ and returns normalized fields. They follow plan §5.2:
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable, Mapping
 from typing import Any, Final
 
@@ -583,3 +584,235 @@ def _css_probes(raw: Mapping[str, Any]) -> dict[str, Any]:
         numbers = sorted({bit for bit in hits if _integer(bit)})
         out["bits"] = [*numbers, *sorted_strings({bit for bit in hits if isinstance(bit, str)})]
     return out
+
+
+# ── Suite derive-v3 (issue #84) ─────────────────────────────────────────────────────────────────
+#
+# Lists that are sets, in an order that changes from visit to visit of one browser, and signals
+# whose values hold a count, a time, a sample or a random value of the visit (or of the visitor)
+# next to members that the browser or the device decides. The client normalizers below hash an
+# allowlist (``hashed=``) of those members, so that a member a collector adds later is never
+# hashed by accident; everything else stays aux.
+
+
+def _error_name(value: Any) -> Any:
+    """The ``name`` of a collector's ``SignalError``: its ``message`` can name a duration or a
+    value of the visit. Anything else is copied unchanged."""
+    if isinstance(value, Mapping) and isinstance(value.get("name"), str):
+        return value["name"]
+    return value
+
+
+_API_SURFACE_LISTS: Final = (
+    "globalInterfaces",
+    "navigatorPrototype",
+    "elementPrototype",
+    "htmlElementPrototype",
+    "documentPrototype",
+    "cssProperties",
+)
+
+
+@register("env.api-surface", 1, aux=tuple(f"{name}Order" for name in _API_SURFACE_LISTS))
+def _api_surface(raw: Mapping[str, Any]) -> dict[str, Any]:
+    """The name lists as sets: Firefox lists its global interfaces in another order at nearly every
+    visit (13 orders in 24 visits). The reported orders are kept aside; ``probes`` is an object."""
+    out = dict(raw)
+    for name in _API_SURFACE_LISTS:
+        _sort_set(out, raw, name)
+    return out
+
+
+@register("render.webgpu", 1, aux=("wgslLanguageFeaturesOrder", "adapterFeaturesOrder"))
+def _webgpu(raw: Mapping[str, Any]) -> dict[str, Any]:
+    """``wgslLanguageFeatures`` and each adapter's ``features`` as sets: Chromium lists its features
+    in one of two orders. ``adapterFeaturesOrder`` holds each adapter's reported order, ``null`` for
+    an adapter without a list of strings."""
+    out = dict(raw)
+    _sort_set(out, raw, "wgslLanguageFeatures")
+    adapters = raw.get("adapters")
+    if isinstance(adapters, list):
+        sorted_adapters: list[Any] = []
+        orders: list[list[str] | None] = []
+        for adapter in adapters:
+            features = adapter.get("features") if isinstance(adapter, Mapping) else None
+            if _string_list(features):
+                sorted_adapters.append({**adapter, "features": sorted_strings(features)})
+                orders.append(list(features))
+            else:
+                sorted_adapters.append(adapter)
+                orders.append(None)
+        if any(order is not None for order in orders):
+            out["adapters"] = sorted_adapters
+            out["adapterFeaturesOrder"] = orders
+    return out
+
+
+@register(
+    "engine.timers",
+    1,
+    hashed=("minStepMs", "crossOriginIsolated", "sharedArrayBuffer"),
+)
+def _timers(raw: Mapping[str, Any]) -> dict[str, Any]:
+    """The timer's resolution, as 3-decimal text (Chromium's 100 µs steps arrive as doubles such as
+    0.09999999962747097), and whether the page is isolated and has ``SharedArrayBuffer``. Not
+    hashed: when the page began to load (``timeOrigin``), the offset between the clocks, every
+    step, the frame intervals and ``minStepMsExact``."""
+    out = dict(raw)
+    value = raw.get("minStepMs")
+    if _number(value):
+        out["minStepMs"] = round_decimal(float(value), 3)
+        out["minStepMsExact"] = value
+    return out
+
+
+_SDP_ORIGIN: Final = re.compile(r"o=(\S+) \S+ \S+ (.*)")
+_SDP_FINGERPRINT: Final = re.compile(r"a=fingerprint:(\S+) .*")
+_SDP_SSRC: Final = re.compile(r"a=ssrc:\d+ ([^:\s]+)(?::.*)?")
+_SDP_SSRC_GROUP: Final = re.compile(r"a=ssrc-group:(\S+)((?: \d+)*)")
+_SDP_MSID_SEMANTIC: Final = re.compile(r"a=msid-semantic:( ?)(\S+)((?: \S+)*)")
+_SDP_RANDOM_PREFIXES: Final = ("a=ice-ufrag:", "a=ice-pwd:", "a=msid:", "a=candidate:")
+
+
+def _sdp_line(line: str) -> str:
+    if match := _SDP_ORIGIN.fullmatch(line):
+        return f"o={match[1]} <id> <version> {match[2]}"
+    for prefix in _SDP_RANDOM_PREFIXES:
+        if line.startswith(prefix):
+            return f"{prefix}<{prefix[2:-1]}>"
+    if match := _SDP_FINGERPRINT.fullmatch(line):
+        return f"a=fingerprint:{match[1]} <fingerprint>"
+    if match := _SDP_SSRC.fullmatch(line):
+        return f"a=ssrc:<ssrc> {match[1]}"
+    if match := _SDP_SSRC_GROUP.fullmatch(line):
+        return f"a=ssrc-group:{match[1]}" + " <ssrc>" * len(match[2].split())
+    if match := _SDP_MSID_SEMANTIC.fullmatch(line):
+        streams = " ".join(s if s == "*" else "<stream>" for s in match[3].split())
+        return f"a=msid-semantic:{match[1]}{match[2]}" + (f" {streams}" if streams else "")
+    return line
+
+
+def sdp_without_ids(sdp: str) -> str:
+    """An offer SDP with the values that the browser makes up for each connection replaced by
+    placeholders: the session id and version of ``o=``, the ICE credentials, the DTLS certificate's
+    fingerprint (its algorithm stays), SSRCs, CNAMEs and other ``a=ssrc`` values (the attribute name
+    stays), media stream and track ids, and candidates. Every other line, the order of the lines
+    and the line endings stay as created: codecs, fmtp, extmap ids, ICE options."""
+    lines = sdp.split("\n")
+    return "\n".join(
+        _sdp_line(line[:-1]) + "\r" if line.endswith("\r") else _sdp_line(line) for line in lines
+    )
+
+
+@register("media.sdp", 1, hashed=("offers", "certificates"))
+def _sdp(raw: Mapping[str, Any]) -> dict[str, Any]:
+    """Each offer with ``sdp_without_ids`` applied and its error by name, and the certificates
+    (algorithm, support, error name, fingerprint algorithms). The offers as created stay aside in
+    ``offersExact``."""
+    out = dict(raw)
+    offers = raw.get("offers")
+    if isinstance(offers, list):
+        out["offers"] = [
+            {
+                **offer,
+                **(
+                    {"sdp": sdp_without_ids(offer["sdp"])}
+                    if isinstance(offer.get("sdp"), str)
+                    else {}
+                ),
+                **({"error": _error_name(offer["error"])} if "error" in offer else {}),
+            }
+            if isinstance(offer, Mapping)
+            else offer
+            for offer in offers
+        ]
+        out["offersExact"] = offers
+    certificates = raw.get("certificates")
+    if isinstance(certificates, list):
+        out["certificates"] = [
+            {**item, "error": _error_name(item["error"])}
+            if isinstance(item, Mapping) and "error" in item
+            else item
+            for item in certificates
+        ]
+    return out
+
+
+@register(
+    "env.storage",
+    1,
+    hashed=("apis", "persisted", "cookieEnabled", "available", "quotaError"),
+)
+def _storage(raw: Mapping[str, Any]) -> dict[str, Any]:
+    """Which storage APIs are there and reachable, whether storage is persisted, cookies and the
+    name of the error that ``estimate()`` threw. Not hashed: ``usage``, the bytes that the site has
+    stored, and ``quota``, which Chromium grows with them."""
+    out = dict(raw)
+    if "quotaError" in raw:
+        out["quotaError"] = _error_name(raw["quotaError"])
+    return out
+
+
+_DEVICE_IDS: Final = frozenset({"deviceId", "groupId", "id"})
+
+
+_USB_IDS: Final = frozenset({"serialNumber"})
+
+
+def _without_ids(items: Any, ids: frozenset[str] = _DEVICE_IDS) -> Any:
+    if isinstance(items, list) and all(isinstance(item, Mapping) for item in items):
+        return [{k: v for k, v in item.items() if k not in ids} for item in items]
+    return items
+
+
+@register(
+    "hw.device-list",
+    1,
+    hashed=("mediaDevices", "usb", "hid", "serial", "bluetooth", "midi", "errors"),
+)
+def _device_list(raw: Mapping[str, Any]) -> dict[str, Any]:
+    """The devices, in the order listed, without the ids that the browser makes up for each site
+    and each private session (``deviceId`` and ``groupId`` of media devices, ``id`` of Bluetooth
+    devices and MIDI ports), without the serial numbers of USB devices, which name one device and
+    not the kind, and with the errors by name. The lists as reported stay aside in ``…Exact``
+    fields."""
+    out = dict(raw)
+    for name, ids in (("mediaDevices", _DEVICE_IDS), ("bluetooth", _DEVICE_IDS), ("usb", _USB_IDS)):
+        if name in raw and (stripped := _without_ids(raw[name], ids)) != raw[name]:
+            out[name] = stripped
+            out[f"{name}Exact"] = raw[name]
+    midi = raw.get("midi")
+    if isinstance(midi, Mapping):
+        stripped_midi = {key: _without_ids(ports) for key, ports in midi.items()}
+        if stripped_midi != midi:
+            out["midi"] = stripped_midi
+            out["midiExact"] = midi
+    errors = raw.get("errors")
+    if isinstance(errors, Mapping):
+        out["errors"] = {api: _error_name(error) for api, error in errors.items()}
+    return out
+
+
+_SENSOR_VISIT: Final = frozenset({"observedHz", "error"})
+
+
+@register("hw.generic-sensors", 1, hashed=("sensors",))
+def _generic_sensors(raw: Mapping[str, Any]) -> dict[str, Any]:
+    """Per sensor, whether it is there and whether the page's policy allows it. Not hashed: how
+    many readings it gave (``observedHz``) and its error, which the collector keeps only when the
+    error event comes within its 300 ms (both kept in ``sensorsExact``)."""
+    out = dict(raw)
+    sensors = raw.get("sensors")
+    if isinstance(sensors, list) and all(isinstance(item, Mapping) for item in sensors):
+        out["sensors"] = [
+            {k: v for k, v in item.items() if k not in _SENSOR_VISIT} for item in sensors
+        ]
+        out["sensorsExact"] = sensors
+    return out
+
+
+@register("hw.motion-sensors", 1, hashed=("permissionRequired", "policyAllowed", "sampled"))
+def _motion_sensors(raw: Mapping[str, Any]) -> dict[str, Any]:
+    """Whether motion needs a permission, whether the page's policy allows it and whether the
+    device is one that carries motion sensors. Not hashed: the samples, their counts and columns."""
+    return dict(raw)

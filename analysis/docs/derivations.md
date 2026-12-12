@@ -3,7 +3,8 @@
 Every value below is a pure function of the raw records of one session. Ids are frozen once on
 `main` ([versioning rules](api.md#versioning-rules)); the golden bundle
 `tests/golden/derive-v1/chrome-windows` pins the whole suite byte for byte. Suite `derive-v2` runs
-the same derivations plus the consistency rules ([rules.md](rules.md)).
+the same derivations plus the consistency rules ([rules.md](rules.md)). Suite `derive-v3` adds the
+normalizers of [suite `derive-v3`](#suite-derive-v3) (issue #84).
 
 ## Canonical JSON (`canonical-json-v1`)
 
@@ -98,6 +99,46 @@ connection and visit.
 | `norm-net.ip.intel-v1`                                                                                         | `asn`, `asnType`, `country`, `tor`, `vpn`, `proxy`, `hosting`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          | the address, `ipVersion`, `prefix`, `asOrg`, `asNetwork`, city, coordinates, accuracy, `sources` (refreshed files), bookkeeping                                                                                                       |
 | `norm-css.nojs-probes-v1`                                                                                      | `catalog`, `version`, `bits` (the bits of the probe loads that hit, sorted)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            | `loads` (paths with the page's nonce, client addresses, request headers)                                                                                                                                                              |
 | `norm-net.rtt-v1`, `norm-net.dns.resolver-v1`, `norm-net.http3.quic-v1`, `norm-storage.session-correlation-v1`, `norm-media.ice-v1` | nothing: per-visit observations hash their presence until stable members are declared (QUIC is fingerprinted by `ja4Quic` in `derived/network.json`)                                                                                                                                                                                                                                                                                                                                                                                                                                   | everything                                                                                                                                                                                                                            |
+
+### Suite `derive-v3`
+
+`derive-v3` is `derive-v2` with these client normalizers (issue #84). Two signals list sets in an
+order that changes between visits of one browser; the others hold a count, a time, a sample or a
+random value of the visit (or of the visitor) next to what the browser or the device decides. Like
+the server records', the last six hash an allowlist of their top-level fields, and every other
+top-level field, including one a collector adds later, is aux. Inside the items of a hashed list
+(an offer, a device, a sensor), only the fields named below are left out, and the rest is hashed;
+a collector that adds one changes the raw shape, which takes a new registry version and so the
+generic normalizer until a normalizer for it is written. An error hashes by its `name`: its
+`message` can name a duration or a value of the visit.
+
+| Id                           | Hashed                                                                                                                                                                                                                                                              | Not hashed (aux)                                                                                                             |
+| ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| `norm-env.api-surface-v1`    | everything, with `globalInterfaces`, `navigatorPrototype`, `elementPrototype`, `htmlElementPrototype`, `documentPrototype` and `cssProperties` sorted (Firefox lists its global interfaces in another order at nearly every visit)                                  | the reported orders (`globalInterfacesOrder`…)                                                                               |
+| `norm-render.webgpu-v1`      | everything, with `wgslLanguageFeatures` and each adapter's `features` sorted (Chromium lists its features in one of two orders)                                                                                                                                     | `wgslLanguageFeaturesOrder`, `adapterFeaturesOrder` (one per adapter, `null` without a list)                                 |
+| `norm-engine.timers-v1`      | `minStepMs` as 3-decimal text (the timer's resolution), `crossOriginIsolated`, `sharedArrayBuffer`                                                                                                                                                                  | `minStepMsExact`, `steps`, `timeOrigin`, `clockOffsetMs`, `frameIntervalsMs`                                                 |
+| `norm-media.sdp-v1`          | `offers`, each SDP with the values made up for each connection replaced by placeholders (`sdp_without_ids`); `certificates`                                                                                                                                         | `offersExact` (the offers as created)                                                                                        |
+| `norm-env.storage-v1`        | `apis`, `persisted`, `cookieEnabled`, `available`, `quotaError`                                                                                                                                                                                                     | `usage` (the bytes the site has stored) and `quota` (Chromium grows it with them)                                            |
+| `norm-hw.device-list-v1`     | the devices in the order listed, without `deviceId` and `groupId` of media devices and `id` of Bluetooth devices and MIDI ports (made up for each site and private session) and without `serialNumber` of USB devices (it names one device, not its kind); `errors` | `mediaDevicesExact`, `bluetoothExact`, `midiExact`, `usbExact`                                                               |
+| `norm-hw.generic-sensors-v1` | per sensor, every field but `observedHz` and `error`: `sensor`, `present`, `policyAllowed`                                                                                                                                                                          | `sensorsExact` (with `observedHz`, how many readings came in 300 ms, and `error`, kept only when its event came within them) |
+| `norm-hw.motion-sensors-v1`  | `permissionRequired`, `policyAllowed`, `sampled`                                                                                                                                                                                                                    | the samples, their counts and columns                                                                                        |
+
+`sdp_without_ids(sdp)` replaces the session id and version of `o=`, `a=ice-ufrag`, `a=ice-pwd`, the
+DTLS fingerprint of `a=fingerprint` (its hash algorithm stays), the SSRCs and values of `a=ssrc`
+(the attribute name stays) and `a=ssrc-group`, `a=msid`, the stream ids of `a=msid-semantic` (`*`
+stays) and `a=candidate`. Every other line, the order of the lines and the line endings stay:
+codecs, fmtp, extmap ids, ICE options. `tests/golden/derive-v3/per-visit` pins the suite.
+
+`audio.live.fft` and `hw.pointer` keep the generic normalizer: what a normalizer could leave of
+them, the sample rate and `maxTouchPoints`, is in `audio.live.props` and `env.hardware` already,
+and the bin count is `null` when the tone came after the collector stopped waiting. The worker
+leaves both out (`PER_VISIT`).
+
+Some hashed values are decided by the page rather than the browser: `crossOriginIsolated` and with
+it `minStepMs` follow the page's COOP and COEP headers, and `policyAllowed` its Permissions-Policy.
+One browser hashes alike on pages that send the same headers. With Firefox's fingerprinting
+protection the timer steps are coarse enough that `minStepMs` can be `null` (no step within the
+collector's 25 ms) at one visit and a number at the next. Neither was measured on real browsers.
 
 ## L1 signal hash (`signal-hash-v1`)
 

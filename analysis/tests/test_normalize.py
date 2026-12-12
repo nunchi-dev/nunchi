@@ -1,3 +1,4 @@
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -5,13 +6,16 @@ from synthetic import (
     audio_raw,
     canvas_raw,
     chrome_windows_session,
+    consistent_session,
     evidence,
     navigator_raw,
+    per_visit_raws,
     screen_raw,
     server_records,
     signal,
     uach_raw,
     webgl_raw,
+    write_bundle,
 )
 
 from nunchi_analysis.canonical import canonical_json
@@ -31,6 +35,8 @@ from nunchi_analysis.normalize import (
 )
 from nunchi_analysis.normalize._registry import register
 from nunchi_analysis.recompute import recompute
+from nunchi_analysis.versioning import get_suite
+from nunchi_analysis.worker import result
 
 
 def l1(signal_id: str, raw: object, *, v: int = 1) -> str:
@@ -366,3 +372,269 @@ def test_tagged_values_count_as_absent_for_layers() -> None:
     device = recompute(evidence(records)).fingerprints["layers"]["deviceFP"]
     assert device["components"]["cores"] is None
     assert "cores" in device["missing"]
+
+
+# ── derive-v3 (issue #84) ───────────────────────────────────────────────────────────────────────
+
+
+def test_api_surface_lists_are_sets() -> None:
+    """Firefox lists its global interfaces in another order at nearly every visit."""
+    first = {
+        "globalInterfaces": ["Window", "Lock", "Event"],
+        "navigatorPrototype": ["userAgent", "language"],
+        "elementPrototype": ["id", "after"],
+        "htmlElementPrototype": ["title", "hidden"],
+        "documentPrototype": ["body", "URL"],
+        "cssProperties": ["color", "align-content"],
+        "probes": {"in:window.safari": False, "css:display:grid": True},
+    }
+    second = {
+        name: list(reversed(value)) if isinstance(value, list) else value
+        for name, value in first.items()
+    }
+    assert l1("env.api-surface", first) == l1("env.api-surface", second)
+    norm = normalize_raw("env.api-surface", first, algo="norm-env.api-surface-v1")
+    assert norm.get("globalInterfaces") == ["Event", "Lock", "Window"]
+    assert norm.get("globalInterfacesOrder") == first["globalInterfaces"]
+    assert "globalInterfacesOrder" not in norm.hashed and "probes" in norm.hashed
+    # Membership still counts: an interface that is missing is another browser.
+    assert l1("env.api-surface", first) != l1(
+        "env.api-surface", {**first, "globalInterfaces": ["Window", "Lock"]}
+    )
+    assert (
+        normalize_raw("env.api-surface", {"globalInterfaces": None}).get("globalInterfaces") is None
+    )
+
+
+def test_webgpu_features_are_sets() -> None:
+    """Chromium lists its adapter features in one of two orders."""
+    adapter = {"request": "default", "features": ["timestamp-query", "bgra8unorm-storage"]}
+    first = {
+        "wgslLanguageFeatures": ["packed_4x8_integer_dot_product", "pointer_composite_access"],
+        "adapters": [adapter, {"request": "low-power", "features": None, "info": None}],
+        "computeBits": [1, 2],
+    }
+    second = {
+        **first,
+        "wgslLanguageFeatures": first["wgslLanguageFeatures"][::-1],
+        "adapters": [{**adapter, "features": adapter["features"][::-1]}, first["adapters"][1]],
+    }
+    assert l1("render.webgpu", first) == l1("render.webgpu", second)
+    norm = normalize_raw("render.webgpu", second)
+    assert norm.get("adapters")[0]["features"] == ["bgra8unorm-storage", "timestamp-query"]
+    assert norm.get("adapterFeaturesOrder") == [["bgra8unorm-storage", "timestamp-query"], None]
+    assert set(norm.aux) == {"wgslLanguageFeaturesOrder", "adapterFeaturesOrder"}
+    assert l1("render.webgpu", first) != l1("render.webgpu", {**first, "computeBits": [1, 3]})
+    without = {"adapters": [{"features": None}]}
+    assert normalize_raw("render.webgpu", without).fields == without
+
+
+def test_timers_hash_the_resolution_not_the_visit() -> None:
+    first = {
+        "steps": [0.10000000149011612, 0.2],
+        "minStepMs": 0.10000000149011612,
+        "crossOriginIsolated": False,
+        "sharedArrayBuffer": False,
+        "timeOrigin": 1796973467790.1,
+        "clockOffsetMs": -0.4,
+        "frameIntervalsMs": [16.7, 16.6],
+    }
+    second = {
+        **first,
+        "steps": [0.09999999962747097],
+        "minStepMs": 0.09999999962747097,
+        "timeOrigin": 1796973999999.5,
+        "clockOffsetMs": 0.3,
+        "frameIntervalsMs": None,
+    }
+    assert l1("engine.timers", first) == l1("engine.timers", second)
+    norm = normalize_raw("engine.timers", second)
+    assert norm.hashed == {
+        "minStepMs": "0.100",
+        "crossOriginIsolated": False,
+        "sharedArrayBuffer": False,
+    }
+    assert norm.get("minStepMsExact") == 0.09999999962747097
+    assert l1("engine.timers", first) != l1("engine.timers", {**first, "minStepMs": 1})
+    assert l1("engine.timers", first) != l1("engine.timers", {**first, "crossOriginIsolated": True})
+
+
+CHROME_OFFER = (
+    "v=0\r\no=- {session} 2 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\na=group:BUNDLE 0 1\r\n"
+    "a=extmap-allow-mixed\r\na=msid-semantic: WMS\r\n"
+    "m=audio 9 UDP/TLS/RTP/SAVPF 111 63\r\nc=IN IP4 0.0.0.0\r\na=ice-ufrag:{ufrag}\r\n"
+    "a=ice-pwd:{pwd}\r\na=ice-options:trickle\r\na=fingerprint:sha-256 {fingerprint}\r\n"
+    "a=setup:actpass\r\na=mid:0\r\na=rtpmap:111 opus/48000/2\r\n"
+)
+FIREFOX_OFFER = (
+    "v=0\r\no=mozilla...THIS_IS_SDPARTA-99.0 {session} 0 IN IP4 0.0.0.0\r\ns=-\r\nt=0 0\r\n"
+    "a=fingerprint:sha-256 {fingerprint}\r\na=msid-semantic:WMS *\r\n"
+    "m=audio 9 UDP/TLS/RTP/SAVPF 109\r\na=ice-pwd:{pwd}\r\na=ice-ufrag:{ufrag}\r\n"
+    "a=msid:{{{ufrag}}} {{{pwd}}}\r\na=ssrc:{session} cname:{{{ufrag}}}\r\n"
+    "a=ssrc-group:FID {session} 12\r\na=candidate:0 1 UDP 2122252543 {ufrag}.local 9 typ host\r\n"
+)
+
+
+def offer(template: str, number: int) -> str:
+    return template.format(
+        session=7668808786588471078 + number,
+        ufrag=f"u{number}x",
+        pwd=f"p{number}" * 8,
+        fingerprint=":".join([f"{number:02X}"] * 32),
+    )
+
+
+@pytest.mark.parametrize("template", [CHROME_OFFER, FIREFOX_OFFER])
+def test_sdp_offers_hash_without_the_ids_of_each_connection(template: str) -> None:
+    def raw(number: int) -> dict[str, Any]:
+        return {
+            "offers": [{"name": "datachannel-av", "sdp": offer(template, number), "error": None}],
+            "certificates": [
+                {
+                    "label": "ECDSA-P256",
+                    "supported": True,
+                    "error": None,
+                    "fingerprintAlgorithms": ["sha-256"],
+                }
+            ],
+        }
+
+    assert l1("media.sdp", raw(1)) == l1("media.sdp", raw(2))
+    norm = normalize_raw("media.sdp", raw(1))
+    sdp = norm.get("offers")[0]["sdp"]
+    for made_up in ("7668808786588471079", "u1x", "p1p1", "01:01"):
+        assert made_up not in sdp
+    assert sdp.endswith("\r\n") and sdp.count("\r\n") == offer(template, 1).count("\r\n")
+    assert "a=fingerprint:sha-256 <fingerprint>" in sdp
+    assert norm.get("offersExact") == raw(1)["offers"] and "offersExact" in norm.aux
+    # What the browser decides still counts: its codecs, and their order.
+    other = raw(1)
+    other["offers"][0]["sdp"] = other["offers"][0]["sdp"].replace("UDP/TLS/RTP/SAVPF", "RTP/AVP")
+    assert l1("media.sdp", raw(1)) != l1("media.sdp", other)
+
+
+def test_sdp_lines_that_hold_no_ids_stay() -> None:
+    from nunchi_analysis.normalize.signals import sdp_without_ids
+
+    kept = "v=0\na=msid-semantic:WMS\na=extmap:1 urn:ietf:params:rtp-hdrext:ssrc-audio-level\nx"
+    assert sdp_without_ids(kept) == kept
+    assert sdp_without_ids("a=msid-semantic: WMS s1 *\r\n") == "a=msid-semantic: WMS <stream> *\r\n"
+    assert sdp_without_ids("a=ssrc:42 msid:s t") == "a=ssrc:<ssrc> msid"
+
+
+def test_errors_hash_by_name() -> None:
+    first = {
+        "offers": [{"name": "x", "sdp": None, "error": {"name": "TimeoutError", "message": "a"}}]
+    }
+    second = {
+        "offers": [{"name": "x", "sdp": None, "error": {"name": "TimeoutError", "message": "b"}}]
+    }
+    assert l1("media.sdp", first) == l1("media.sdp", second)
+    storage = {"apis": {"localStorage": "present"}, "quota": None, "usage": None}
+    errors = [{"name": "SecurityError", "message": m} for m in ("a", "b")]
+    assert l1("env.storage", {**storage, "quotaError": errors[0]}) == l1(
+        "env.storage", {**storage, "quotaError": errors[1]}
+    )
+
+
+def test_storage_hashes_what_is_there_not_what_is_stored() -> None:
+    first = {
+        "apis": {"localStorage": "present", "indexedDB": "present"},
+        "quota": 10737418240,
+        "quotaError": None,
+        "usage": 0,
+        "persisted": False,
+        "cookieEnabled": True,
+        "available": {"caches": True},
+    }
+    second = {**first, "quota": 10737420397, "usage": 2157}
+    assert l1("env.storage", first) == l1("env.storage", second)
+    blocked = {**first, "apis": {"localStorage": "SecurityError", "indexedDB": "present"}}
+    assert l1("env.storage", first) != l1("env.storage", blocked)
+
+
+def test_device_list_hashes_devices_without_their_ids() -> None:
+    def raw(number: int) -> dict[str, Any]:
+        return {
+            "mediaDevices": [
+                {
+                    "kind": "audioinput",
+                    "label": "Mic",
+                    "deviceId": f"d{number}",
+                    "groupId": f"g{number}",
+                }
+            ],
+            "usb": [{"vendorId": 1, "productId": 2, "serialNumber": "S1"}],
+            "hid": [],
+            "serial": None,
+            "bluetooth": [{"id": f"b{number}", "name": "Pods"}],
+            "midi": {"inputs": [{"id": f"m{number}", "name": "Keys"}], "outputs": []},
+            "errors": {"serial.getPorts": {"name": "TimeoutError", "message": f"{number} ms"}},
+        }
+
+    assert l1("hw.device-list", raw(1)) == l1("hw.device-list", raw(2))
+    norm = normalize_raw("hw.device-list", raw(1))
+    assert norm.hashed["mediaDevices"] == [{"kind": "audioinput", "label": "Mic"}]
+    assert norm.hashed["midi"] == {"inputs": [{"name": "Keys"}], "outputs": []}
+    assert norm.get("bluetoothExact") == raw(1)["bluetooth"]
+    assert norm.hashed["usb"] == [{"vendorId": 1, "productId": 2}]  # not which one it is
+    assert norm.get("usbExact") == raw(1)["usb"]
+    other_one = {**raw(1), "usb": [{"vendorId": 1, "productId": 2, "serialNumber": "S2"}]}
+    assert l1("hw.device-list", raw(1)) == l1("hw.device-list", other_one)
+    plugged = {**raw(1), "usb": []}
+    assert l1("hw.device-list", raw(1)) != l1("hw.device-list", plugged)
+
+
+def test_sensors_hash_their_stable_members() -> None:
+    sensors = {
+        "sensors": [{"sensor": "Gyroscope", "present": True, "policyAllowed": True, "error": None}]
+    }
+    readings = [{**sensors["sensors"][0], "observedHz": hz} for hz in (59.5, 60.2)]
+    assert l1("hw.generic-sensors", {"sensors": readings[:1]}) == l1(
+        "hw.generic-sensors", {"sensors": readings[1:]}
+    )
+    absent = {"sensors": [{**readings[0], "present": False}]}
+    assert l1("hw.generic-sensors", {"sensors": readings[:1]}) != l1("hw.generic-sensors", absent)
+    # The error is kept only when its event comes within the collector's 300 ms.
+    late = {"sensors": [{**readings[0], "error": {"name": "NotReadableError", "message": "x"}}]}
+    assert l1("hw.generic-sensors", {"sensors": readings[:1]}) == l1("hw.generic-sensors", late)
+    assert normalize_raw("hw.generic-sensors", late).get("sensorsExact") == late["sensors"]
+
+    motion = {"permissionRequired": False, "policyAllowed": True, "sampled": True}
+    assert l1("hw.motion-sensors", {**motion, "motionSamples": 3, "motion": "a"}) == l1(
+        "hw.motion-sensors", {**motion, "motionSamples": 5, "motion": "b"}
+    )
+
+
+def test_derive_v3_leaves_live_fft_and_pointer_as_in_derive_v2() -> None:
+    """What a normalizer would leave of them is recorded already (``audio.live.props`` and
+    ``env.hardware``), and the bin count of ``audio.live.fft`` is null when the tone came late, so
+    the worker leaves them out instead."""
+    for signal_id in ("audio.live.fft", "hw.pointer"):
+        assert get_suite("derive-v3").normalizer_for(signal_id) == get_suite(
+            "derive-v2"
+        ).normalizer_for(signal_id)
+        assert signal_id in result.PER_VISIT
+
+
+def test_derive_v3_hashes_one_browser_alike_at_each_visit(tmp_path: Path) -> None:
+    """Issue #84: what derive-v2 hashes of these signals changes between visits of one browser
+    (the order of a list, a time, a count, an id of the visit); what derive-v3 hashes does not."""
+    names = sorted(per_visit_raws())
+    hashes: dict[tuple[str, int], dict[str, str]] = {}
+    for visit in range(2):
+        client, _ = consistent_session(client=per_visit_raws(visit))
+        root = write_bundle(tmp_path / str(visit), client, session_id=f"s_visit_{visit}")
+        for suite in ("derive-v2", "derive-v3"):
+            found = recompute(root, suite=suite).fingerprints["signals"]
+            hashes[suite, visit] = {name: found[name]["window"]["hash"] for name in names}
+    assert hashes["derive-v3", 0] == hashes["derive-v3", 1]
+    for name in names:
+        assert hashes["derive-v2", 0][name] != hashes["derive-v2", 1][name], name
+    for name in names:
+        assert (
+            get_normalizer(get_suite("derive-v3").normalizer_for(name)).algo != GENERIC_NORMALIZER
+        )
+    # Every other signal hashes as in derive-v2.
+    v2, v3 = get_suite("derive-v2").normalizers, get_suite("derive-v3").normalizers
+    assert {name: algo for name, algo in v3.items() if name not in names} == dict(v2)

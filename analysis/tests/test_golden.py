@@ -21,6 +21,7 @@ from synthetic import (
     css_probe,
     fonts_raw,
     page_payload,
+    per_visit_raws,
     resolver_network,
     server_records,
     signal,
@@ -99,11 +100,18 @@ def build_spoofed(root: Path) -> None:
     write_one_page(root, client, server, "s_golden_spoofed")
 
 
+def build_per_visit(root: Path) -> None:
+    """The signals that derive-v3 normalizes (issue #84), as one browser sends them at a visit."""
+    client, server = consistent_session(client=per_visit_raws(0))
+    write_one_page(root, client, server, "s_golden_per_visit")
+
+
 BUNDLES = {
     "derive-v1/chrome-windows": ("derive-v1", build_chrome_windows),
     "derive-v1/digest-record": ("derive-v1", build_digest_record),
     "derive-v2/consistent": ("derive-v2", build_consistent),
     "derive-v2/spoofed": ("derive-v2", build_spoofed),
+    "derive-v3/per-visit": ("derive-v3", build_per_visit),
 }
 
 
