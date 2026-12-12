@@ -42,6 +42,7 @@ from nunchi_analysis.worker.client import (
     Server,
     TooLarge,
     Unavailable,
+    Unreachable,
     Unwritable,
 )
 from nunchi_analysis.worker.dataset import Dataset
@@ -113,6 +114,8 @@ class Settings:
     """Seconds between two requests for the pending list, which the server reads as a whole."""
     feed_pause: float = 5.0
     """Seconds between two requests for the feed: nobody waits for it."""
+    give_up: float = float("inf")
+    """Seconds for which the server may be away (``_Gate.silence``) before the worker ends."""
 
 
 def described(error: BaseException) -> str:
@@ -145,6 +148,19 @@ class _Gate:
         self._failures = 0  # in a row
         self._count = 0  # of all of them
         self._ask_at = 0.0
+        self._silent_since = 0.0  # when it closed, or when the server was last heard of since
+
+    @property
+    def silence(self) -> float:
+        """For how many seconds the gate has been closed without a sign of the server: 0 while it
+        is open, and so for a server that answers the asking and fails at everything else. The time
+        for which the server asks to be left alone does not count. Whatever comes of a connection
+        is a sign, also a refusal, an overload and no answer in time: only a server that cannot be
+        connected to (``Unreachable``) gives none."""
+        with self._changed:
+            if not self._closed:
+                return 0.0
+            return max(0.0, time.monotonic() - self._silent_since)
 
     @property
     def open(self) -> bool:
@@ -165,8 +181,9 @@ class _Gate:
             if self._closed:  # another thread found out before
                 if error.retry_after is not None:
                     self._ask_at = max(self._ask_at, time.monotonic() + error.retry_after)
+                self._sign(error)
             else:
-                self._closed = True
+                self._closed, self._silent_since = True, time.monotonic()
                 first = self._failures == 0
                 self._pause(error)
                 self._changed.notify_all()
@@ -180,6 +197,15 @@ class _Gate:
             delay = min(0.5 * 2 ** min(self._failures - 1, 10), _BACKOFF_MAX)
         # A Retry-After that another request got stands, whatever the asking got.
         self._ask_at = max(self._ask_at, time.monotonic() + max(delay, 0.25))
+        self._sign(error)
+
+    def _sign(self, error: Unavailable) -> None:
+        """Counts the silence anew from a failure that is a sign of the server: any but the one
+        to connect to it."""
+        if error.retry_after is not None:  # it is there, and is silent because it said so
+            self._silent_since = self._ask_at
+        elif not isinstance(error, Unreachable):  # something took the connection
+            self._silent_since = max(self._silent_since, time.monotonic())
 
     def check(self) -> None:
         """Has the server asked at once whether it is there, as after a failure, but without
@@ -188,6 +214,7 @@ class _Gate:
         with self._changed:
             if not self._closed:
                 self._closed, self._ask_at = True, time.monotonic()
+                self._silent_since = self._ask_at
                 self._count += 1
                 self._changed.notify_all()
 
@@ -231,9 +258,12 @@ class _Gate:
             if error is not None:
                 first = self._failures == 0  # it was closed by ``check``
                 self._pause(error)
-            elif count == self._count:
-                self._closed = False
-                self._changed.notify_all()
+            else:
+                # It is there, also when it has failed again meanwhile.
+                self._silent_since = max(self._silent_since, time.monotonic())
+                if count == self._count:
+                    self._closed = False
+                    self._changed.notify_all()
         if first and not self._stop.is_set():
             log.warning("the capture server is not available (%s); trying again", error)
 
@@ -349,6 +379,11 @@ class Worker:
                 if now - touched >= _TOUCH:
                     touched = now
                     self._work.touch()
+                silence = self._gate.silence
+                if silence > self._settings.give_up:
+                    log.error("no connection to the capture server for %.0f seconds", silence)
+                    self._failed = True
+                    break
         finally:
             self._shut()
         return 1 if self._failed else 0
@@ -462,7 +497,7 @@ class Worker:
             client.pending("", limit=1, wait=0)
         except Unavailable as unavailable:
             error = unavailable
-        except Refused as refused:  # it does not let the worker in, for one
+        except Refused as refused:  # it does not let the worker in, for one: it is there
             self._was_refused("the pending list", refused)
             error = Unavailable(str(refused))
         self._gate.asked(count, error)

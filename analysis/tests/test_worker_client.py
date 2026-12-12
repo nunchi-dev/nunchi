@@ -26,6 +26,7 @@ from nunchi_analysis.worker.client import (
     Server,
     TooLarge,
     Unavailable,
+    Unreachable,
     Unwritable,
 )
 
@@ -84,7 +85,7 @@ def test_a_name_that_is_not_loopback_after_all_hears_nothing(
     api: FakeAdmin, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(client_module, "_loopback", lambda host: host == "localhost")
-    with pytest.raises(Unavailable):
+    with pytest.raises(Unreachable):
         AdminClient(Server.at(f"http://localhost:{api.port}", token=TOKEN)).feed(
             "", limit=1, wait=0
         )
@@ -224,6 +225,7 @@ def test_an_overload_says_when_to_come_again(
     with pytest.raises(Unavailable) as caught:
         AdminClient(Server.at(api.url)).feed("", limit=1, wait=0)
     assert caught.value.retry_after == seconds
+    assert not isinstance(caught.value, Unreachable)
 
 
 def test_an_overload_may_give_a_date(api: FakeAdmin) -> None:
@@ -277,11 +279,37 @@ def test_a_connection_that_the_server_closed_is_replaced(api: FakeAdmin) -> None
     assert len(api.asked("GET /admin/v1/bundles")) == 3
 
 
-def test_a_server_that_is_not_there_is_unavailable(api: FakeAdmin) -> None:
-    api.close()
-    with pytest.raises(Unavailable) as caught:
-        AdminClient(Server.at(api.url)).feed("", limit=1, wait=0)
-    assert caught.value.retry_after is None
+def test_a_server_that_is_not_there_is_unreachable(api: FakeAdmin) -> None:
+    client = AdminClient(Server.at(api.url))
+    client.feed("", limit=1, wait=0)
+    api.leave()  # also for the connection that was kept
+    for _ in range(2):
+        with pytest.raises(Unreachable) as caught:
+            client.feed("", limit=1, wait=0)
+        assert caught.value.retry_after is None
+        assert str(caught.value) == "no connection (ConnectionRefusedError)"
+    api.back()
+    assert client.feed("", limit=1, wait=0).items == ()
+
+
+@pytest.mark.parametrize("does", ["closes the connection", "does not answer in time"])
+def test_a_server_that_took_the_connection_was_reached(
+    api: FakeAdmin, monkeypatch: pytest.MonkeyPatch, does: str
+) -> None:
+    """Whatever it does then: ``Unreachable`` is for the server that is away."""
+    late = threading.Event()
+    if does == "closes the connection":
+        api.down = 0, {}, b""
+    else:
+        monkeypatch.setattr(client_module, "_TIMEOUT", 0.3)
+        api.holds = {"GET /admin/v1/bundles": late}
+    try:
+        with pytest.raises(Unavailable) as caught:
+            AdminClient(Server.at(api.url)).feed("", limit=1, wait=0)
+    finally:
+        late.set()
+    assert not isinstance(caught.value, Unreachable)
+    assert str(caught.value).startswith("no answer (")
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="Windows does not end it")
@@ -389,9 +417,13 @@ def test_certificates_are_checked(
     if mutual:
         refused.append(Server.at(fake.url, token=TOKEN, ca_file=certificates.file("ca.pem")))
     for server in refused:
-        with pytest.raises(Unavailable):
+        with pytest.raises(Unavailable) as caught:
             AdminClient(server).feed("", limit=1, wait=0)
+        assert not isinstance(caught.value, Unreachable)  # the handshake failed: it is there
     assert len(fake.requests) == 1
+    fake.close()
+    with pytest.raises(Unreachable):
+        AdminClient(good).feed("", limit=1, wait=0)
 
 
 def test_certificates_that_cannot_be_read_are_refused(tmp_path: Path) -> None:

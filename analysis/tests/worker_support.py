@@ -16,6 +16,7 @@ import json
 import os
 import re
 import shutil
+import socket
 import socketserver
 import subprocess
 import tarfile
@@ -263,7 +264,8 @@ class FakeAdmin:
     middle. ``holds`` are events, per ``"METHOD path"``: the
     answer to a GET is ready, and a PUT is not looked at, until its event is set. ``trouble`` are
     statuses, per ``"METHOD path"``: what every such request gets while it is there. ``down`` is
-    what every request gets while there is something. ``pause`` are the seconds an export takes."""
+    what every request gets while there is something. ``pause`` are the seconds an export takes.
+    Between ``leave`` and ``back``, nothing listens at its address."""
 
     def __init__(self) -> None:
         self.lock = threading.Condition()
@@ -281,6 +283,7 @@ class FakeAdmin:
         self.trouble: dict[str, int] = {}
         self.down: tuple[int, dict[str, str], bytes] | None = None
         self.closed = False
+        self.away = False
         self.seals = 0
         self.exported: dict[str, int] = {}
         self.pause = 0.0
@@ -304,17 +307,45 @@ class FakeAdmin:
             def handle_error(self, *_: Any) -> None:
                 pass
 
-        self._server = HTTPServer(("127.0.0.1", 0), Handler)
+        self._listen = lambda port: HTTPServer(("127.0.0.1", port), Handler)
+        self._server = self._listen(0)
         self.port = self._server.server_address[1]
         self.url = f"http://127.0.0.1:{self.port}"
+        self._kept: socket.socket | None = None
         threading.Thread(target=self._server.serve_forever, args=(0.02,), daemon=True).start()
 
     def close(self) -> None:
         with self.lock:
             self.closed = True
             self.lock.notify_all()  # nobody is left in a long poll
+        if self._kept is not None:
+            self._kept.close()
+            return
         self._server.shutdown()
         self._server.server_close()
+
+    def leave(self) -> None:
+        """The server goes, as with its container: nothing listens at its address, and what was
+        connected to it gets no answer."""
+        with self.lock:
+            self.away = True
+            self.lock.notify_all()
+        self._server.shutdown()
+        self._server.server_close()
+        # The port stays this server's: a socket that is bound and does not listen refuses too.
+        self._kept = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        self._kept.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        self._kept.bind(("127.0.0.1", self.port))
+
+    def back(self) -> None:
+        """The server is at its address again."""
+        assert self._kept is not None
+        self._kept.close()
+        self._kept = None
+        self._server = self._listen(self.port)
+        with self.lock:
+            self.away = False
+        threading.Thread(target=self._server.serve_forever, args=(0.02,), daemon=True).start()
 
     def __enter__(self) -> FakeAdmin:
         return self
@@ -402,7 +433,7 @@ class FakeAdmin:
             hold.wait(30)
         if "/bundles/" in url.path:
             time.sleep(self.pause)
-        if status == 0:  # the server goes away in the middle of it
+        if status == 0 or self.away:  # the server goes away in the middle of it
             request.close_connection = True
             return
         cut = "Cut" in extra  # an answer that the server breaks off, as it does in chunks
@@ -472,7 +503,7 @@ class FakeAdmin:
                 if status != 200:
                     return problem(status, "cursor-expired")
                 left = deadline - time.monotonic()
-                if items or left <= 0 or self.closed:
+                if items or left <= 0 or self.closed or self.away:
                     return 200, {}, line({"items": items, "next": following})
                 self.lock.wait(left)
 

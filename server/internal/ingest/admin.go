@@ -65,7 +65,22 @@ var (
 func (s *Service) AdminHandler(token string, loopback bool) http.Handler {
 	mux := http.NewServeMux()
 	s.RegisterAdmin(mux)
-	var h http.Handler = mux
+	return adminGuard(mux, token, loopback)
+}
+
+// AdminStarting returns what the admin listener answers while there is no Service yet, to whom
+// AdminHandler would answer: 503 "starting", and to come again in a second. The server waits for
+// its store then. The analysis worker must find it at its address all the same: a worker that can
+// connect to nobody there for long takes its network for gone, and ends.
+func AdminStarting(token string, loopback bool) http.Handler {
+	return adminGuard(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Retry-After", "1")
+		writeProblem(w, http.StatusServiceUnavailable, "starting", "the server is starting: come again")
+	}), token, loopback)
+}
+
+// adminGuard lets the requests through to h that the admin listener answers (AdminHandler).
+func adminGuard(h http.Handler, token string, loopback bool) http.Handler {
 	if token != "" {
 		want := []byte("Bearer " + token)
 		next := h

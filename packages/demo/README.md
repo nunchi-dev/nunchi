@@ -63,11 +63,13 @@ pnpm --filter "@nunchi/demo^..." build  # the packages that the demo imports, on
 pnpm --filter @nunchi/demo dev    # http://localhost:5173, sample data
 pnpm --filter @nunchi/demo test
 pnpm --filter @nunchi/demo build  # dist/: the page, share pages and Open Graph images
-pnpm --filter @nunchi/demo test:browser  # the live page in Chromium, Firefox and WebKit; needs Go
+pnpm --filter @nunchi/demo test:browser  # the live page in Chromium, Firefox and WebKit; needs Go and uv
 ```
 
 `test:browser` builds the capture server and the demo, starts both on localhost
-(`test/browser/stack.mjs`) and opens the page. Install the browsers once with
+(`test/browser/stack.mjs`) and opens the page. The tests of `test/browser/chain.spec.ts` start the
+[analysis worker](../../analysis/docs/worker.md) as well; the others hand in analyses of their own.
+Install the browsers once with
 `pnpm --filter @nunchi/demo exec playwright install`.
 
 `?persona=` picks a sample browser (`windows-chrome`, `macos-safari`, `linux-firefox`,
@@ -124,7 +126,7 @@ nothing is hard-coded:
 
 | Path                          | Content                                                                                      |
 | ----------------------------- | -------------------------------------------------------------------------------------------- |
-| `src/data/model.ts`           | Visitor report types; JSON Schema in `src/data/visitor-report.schema.json`                   |
+| `src/data/model.ts`           | Visitor report types; JSON Schema in `schemas/visitor-report.schema.json`                    |
 | `src/data/source.ts`          | `DemoDataSource`, the only interface the UI depends on                                       |
 | `src/data/sample-source.ts`   | Generated data that behaves like the API (layers arrive one by one, storage, re-visit tests) |
 | `src/data/live-source.ts`     | Client for the API (`/session`, `/v1/report`, contribution, deletion, re-visit tests)        |

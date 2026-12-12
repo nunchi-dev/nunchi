@@ -34,6 +34,7 @@ from worker_support import (
 )
 
 from nunchi_analysis.worker import backlog as backlog_module
+from nunchi_analysis.worker import client as client_module
 from nunchi_analysis.worker import dataset as dataset_module
 from nunchi_analysis.worker import service
 from nunchi_analysis.worker import workdir as workdir_module
@@ -45,10 +46,11 @@ from nunchi_analysis.worker.client import (
     Pending,
     Server,
     Unavailable,
+    Unreachable,
 )
 from nunchi_analysis.worker.dataset import Dataset
 from nunchi_analysis.worker.sandbox import Failed, Sandbox
-from nunchi_analysis.worker.service import Settings, _Gate
+from nunchi_analysis.worker.service import Settings, Worker, _Gate
 from nunchi_analysis.worker.workdir import WorkDir
 
 PENDING = "GET /admin/v1/analysis/pending"
@@ -580,6 +582,170 @@ def test_a_page_of_a_proxy_is_no_answer(
         api.seal(bundle("s_first0000"))
         eventually(lambda: api.uploaded("s_first0000"))
         eventually(lambda: caplog.text.count("is available again") == 1)
+
+
+def test_a_worker_may_give_up_a_server_that_is_gone(
+    api: FakeAdmin, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """In the network of a container that was started anew, the server never comes back."""
+    api.close()
+    settings = Settings(server=Server.at(api.url), work_dir=tmp_path / "work", give_up=0.5)
+    assert Worker(settings).run() == 1
+    assert "no connection to the capture server for" in caplog.text
+
+
+def test_a_worker_gives_up_a_server_that_went(
+    api: FakeAdmin,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """From when it went, however long it was there before."""
+    monkeypatch.setattr(service, "_BACKOFF_MAX", 0.5)
+    api.seal(bundle("s_first0000"))
+    with working(api.url, tmp_path, give_up=2.0) as worker:
+        eventually(lambda: api.uploaded("s_first0000"))
+        time.sleep(2.5)
+        assert not worker._failed
+        api.leave()
+        went = time.monotonic()
+        eventually(lambda: worker._failed)
+        assert 2.0 <= time.monotonic() - went < 5.0
+    assert "no connection to the capture server for" in caplog.text
+
+
+@pytest.mark.parametrize(
+    "answers",
+    [
+        "the list alone",
+        "with a refusal",
+        "with a refusal, after a time away",
+        "with a request",
+        "with an overload",
+        "with nothing",
+        "with nothing in time",
+    ],
+)
+def test_a_server_that_takes_connections_is_not_gone(
+    api: FakeAdmin,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    answers: str,
+) -> None:
+    """It is in the worker's network, and to start the worker again changes nothing."""
+    monkeypatch.setattr(service, "_BACKOFF_MAX", 0.5)
+    refusal = problem(401, "unauthorized")
+    late = threading.Event()
+    if answers == "the list alone":
+        api.trouble = {FEED: 0, STATS: 0}
+    elif answers == "with a refusal":
+        api.down = refusal
+    elif answers == "with a request":  # for patience
+        api.down = 503, {"Content-Type": "application/problem+json", "Retry-After": "1"}, b"{}"
+    elif answers == "with an overload":  # as a proxy says it, which asks for no patience
+        api.down = problem(503, "")
+    elif answers == "with nothing":  # it closes every connection
+        api.down = problem(0, "")
+    elif answers == "with nothing in time":
+        monkeypatch.setattr(client_module, "_TIMEOUT", 0.3)
+        api.holds = {PENDING: late}
+    else:
+        api.leave()
+    try:
+        with working(api.url, tmp_path, give_up=2.0) as worker:
+            if answers == "with a refusal, after a time away":
+                eventually(lambda: not worker._gate.open)
+                api.down = refusal
+                api.back()
+            time.sleep(5.0)
+            assert not worker._failed and not worker._stop.is_set()
+            assert worker._gate.silence < 2.0
+            if answers in ("with an overload", "with nothing", "with nothing in time"):
+                assert not worker._gate.open  # nobody but who asks whether it is there gets by
+    finally:
+        late.set()
+    assert "no connection to the capture server for" not in caplog.text
+
+
+def test_the_silence_is_that_behind_a_closed_gate(gate: tuple[_Gate, list[float]]) -> None:
+    gate, now = gate
+    now[0] += 100
+    assert gate.silence == 0  # nothing was asked for, and nothing has failed
+    gate.failed(Unreachable("no connection"))
+    now[0] += 5
+    assert gate.silence == 5
+    gate.failed(Unavailable("503", retry_after=100))  # it is there, and asks for patience
+    assert gate.silence == 0
+    now[0] += 103
+    assert gate.silence == 3
+    count = gate.to_ask()
+    assert count is not None
+    gate.failed(Unreachable("no connection"))  # to a request of before the asking
+    gate.asked(count, None)  # it answered, and what failed meanwhile keeps the gate closed
+    assert not gate.open and gate.silence == 0
+    now[0] += 2
+    assert gate.silence == 2
+    gate.asked(gate.to_ask(), Unavailable("401 unauthorized"))  # it is there, and lets nobody in
+    assert not gate.open and gate.silence == 0
+    now[0] += 1
+    count = gate.to_ask()
+    assert count is not None
+    gate.asked(count, None)
+    now[0] += 50
+    assert gate.open and gate.silence == 0
+    gate.check()  # a request broke off
+    now[0] += 4
+    assert gate.silence == 4
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        Unavailable("no answer (TimeoutError)"),
+        Unavailable("no answer (RemoteDisconnected)"),
+        Unavailable("502"),
+        Unavailable("the server's answer is not JSON"),
+        ExportFailed("500 internal"),
+    ],
+    ids=str,
+)
+def test_only_a_server_that_cannot_be_connected_to_is_silent(
+    gate: tuple[_Gate, list[float]], failure: Unavailable
+) -> None:
+    """Whatever else fails, something took the connection: the server's address is there."""
+    gate, now = gate
+    gate.failed(Unreachable("no connection"))
+    for _ in range(8):
+        now[0] += 10
+        gate.asked(gate.to_ask(), Unreachable("no connection"))
+    assert not gate.open and gate.silence == 80
+    gate.failed(failure)  # to a request of another thread
+    assert gate.silence == 0
+    now[0] += 10
+    gate.asked(gate.to_ask(), Unreachable("no connection"))
+    assert gate.silence == 10
+    now[0] += 10
+    gate.asked(gate.to_ask(), failure)
+    assert not gate.open and gate.silence == 0
+    now[0] += 10
+    assert gate.silence == 10
+
+
+def test_a_request_for_patience_stands_when_the_server_answers_the_asking(
+    gate: tuple[_Gate, list[float]],
+) -> None:
+    gate, now = gate
+    gate.failed(Unavailable("no answer"))
+    now[0] += 0.5
+    count = gate.to_ask()
+    assert count is not None
+    gate.failed(Unavailable("503", retry_after=60.0))  # to a request of before the asking
+    gate.asked(count, None)
+    now[0] += 59
+    assert not gate.open and gate.silence == 0
+    now[0] += 3
+    assert gate.silence == 2
 
 
 def test_a_server_that_answers_the_list_alone_is_tried_ever_more_slowly(

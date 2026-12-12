@@ -20,6 +20,9 @@ __all__ = ["main"]
 
 TOKEN_ENV: Final = "NUNCHI_ADMIN_TOKEN"
 URL_ENV: Final = "NUNCHI_ADMIN_URL"
+MIN_GIVE_UP: Final = 60.0
+"""The least that ``--give-up-after`` may be: a server that is there again is asked up to ten
+seconds later, and may take half a minute for its answer."""
 
 log = logging.getLogger(__name__)
 
@@ -48,6 +51,12 @@ def _parser() -> argparse.ArgumentParser:
     )
     server.add_argument(
         "--client-key", type=Path, metavar="FILE", help="PEM private key of --client-cert"
+    )
+    server.add_argument(
+        "--give-up-after",
+        type=float,
+        metavar="SECONDS",
+        help="end with status 1 after so long without a connection to the server (default: never)",
     )
     work = parser.add_argument_group("the work")
     work.add_argument(
@@ -136,6 +145,9 @@ def _settings(arguments: argparse.Namespace) -> Settings:
             raise ConfigError(f"--{name.replace('_', '-')} must be positive")
     if arguments.memory_mib < 0:
         raise ConfigError("--memory-mib must not be negative")
+    give_up = float("inf") if arguments.give_up_after is None else arguments.give_up_after
+    if not give_up >= MIN_GIVE_UP:
+        raise ConfigError(f"--give-up-after must be at least {MIN_GIVE_UP:.0f} seconds")
     server = Server.at(
         arguments.admin_url,
         token=token,
@@ -154,6 +166,7 @@ def _settings(arguments: argparse.Namespace) -> Settings:
         fast_timeout=min(arguments.timeout, FAST_TIMEOUT),
         label=arguments.dataset_label,
         origin=arguments.dataset_origin,
+        give_up=give_up,
     )
 
 

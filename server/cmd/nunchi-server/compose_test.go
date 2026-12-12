@@ -17,8 +17,9 @@ func composeFlags(t *testing.T, env map[string]string) (args []string) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	service := regexp.MustCompile(`(?ms)^  server:$.*?^  \w`).Find(file)
 	variable := regexp.MustCompile(`\$\{(\w+):-([^}]*)\}`)
-	for _, m := range regexp.MustCompile(`(?m)^      - (-[a-z0-9-]+=\S*)`).FindAllStringSubmatch(string(file), -1) {
+	for _, m := range regexp.MustCompile(`(?m)^      - (-[a-z0-9-]+=\S*)`).FindAllStringSubmatch(string(service), -1) {
 		args = append(args, variable.ReplaceAllStringFunc(m[1], func(v string) string {
 			name := variable.FindStringSubmatch(v)
 			if set := env[name[1]]; set != "" {

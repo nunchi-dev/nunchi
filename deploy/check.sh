@@ -1,7 +1,9 @@
 #!/bin/sh
-# Checks, with the real Redis, what the server does about data that is deleted. It starts both in a
-# Compose project of its own, nunchi-check, on a port that is free, so it can run beside the server
-# that README.md starts. When it ends, however it does, nothing is left of the project.
+# Checks, with the real Redis, what the server does about data that is deleted, and that the worker
+# analyses visits, whoever restarts the server, and in whatever order Docker starts the three. It
+# starts all three in a Compose project of its own, nunchi-check, on a port that is free, so it can
+# run beside the server that README.md starts. When it ends, however it does, nothing is left of the
+# project.
 #
 #   sh deploy/check.sh
 set -eu
@@ -18,6 +20,8 @@ services:
     image: nunchi-check:local
     ports: !override
       - "127.0.0.1::8443/tcp"
+  worker:
+    image: nunchi-check-worker:local
 EOF
 compose() {
   docker compose -p nunchi-check --env-file "$dir/env" \
@@ -25,11 +29,13 @@ compose() {
 }
 redis() { compose exec -T redis redis-cli "$@" | tr -d '\r'; }
 persistence() { redis INFO persistence | sed -n "s/^$1://p"; }
-# visit NAME METHOD PATH: the status of a request of a visitor.
+# visit NAME METHOD PATH [BODY]: the status of a request of a visitor.
 visit() {
-  curl -ks -o "$dir/answer" -w '%{http_code}' -b "$dir/$1" -c "$dir/$1" -X "$2" \
+  curl -ks -o "$dir/answer" -w '%{http_code}' -b "$dir/$1" -c "$dir/$1" -X "$2" ${4:+-d "$4"} \
     -H "Origin: $page" -H 'Content-Type: application/json' "https://$(compose port server 8443)$3"
 }
+# answered NAME: a text of the last answer.
+answered() { sed "s/.*\"$1\":\"\([^\"]*\)\".*/\1/" "$dir/answer"; }
 expect() {
   if [ "$2" = "$3" ]; then echo "ok   $1"; else
     echo "FAIL $1: $2, want $3"
@@ -55,7 +61,7 @@ remove() {
   for _ in 1 2 3; do
     if compose down -v --remove-orphans >/dev/null 2>&1; then break; fi
   done
-  docker image rm nunchi-check:local >/dev/null 2>&1 || true
+  docker image rm nunchi-check:local nunchi-check-worker:local >/dev/null 2>&1 || true
 }
 end() {
   status=$?
@@ -70,7 +76,7 @@ end() {
 trap end EXIT
 trap 'exit 1' HUP INT TERM
 
-echo "--- the server"
+echo "--- the server and the worker"
 remove # what is left of a run that was killed
 compose up -d --build --wait
 
@@ -83,7 +89,7 @@ expect "which went well" "$(persistence aof_last_bgrewrite_status)" ok
 echo "--- a Redis without memory"
 memory="$(redis CONFIG GET maxmemory | sed -n 2p)"
 expect "a visit" "$(visit one POST /session)" 200
-sid="$(sed 's/.*"sid":"\([^"]*\)".*/\1/' "$dir/answer")"
+sid="$(answered sid)"
 left() { redis --scan --pattern "nunchi:sess:{$sid}*" | sed 's/.*://' | sort | tr '\n' ' '; }
 redis CONFIG SET maxmemory 1 # byte
 expect "a new visit then" "$(visit two POST /session)" 500
@@ -106,3 +112,43 @@ compose up -d --wait
 expect "its files are gone" "$(compose exec -T redis sh -c 'ls /data | grep temp- || true')" ""
 expect "the visits are there" "$(visit two GET /v1/report)" 200
 expect "Redis runs as its own user" "$(compose exec -T redis stat -c %U /proc/1 | tr -d '\r')" redis
+
+echo "--- the worker"
+expect "it runs as its own user" "$(compose exec -T worker id -u | tr -d '\r')" 65532
+# What a browser sends that reads nothing of itself, once POST /session is answered.
+payload() {
+  cat <<EOF
+{"payloadVersion": 1, "sid": "$(answered sid)", "nonce": "$(answered nonce)", "mode": "full",
+ "payloadId": "00000000-0000-4000-8000-000000000000", "envDigest": "$(printf %064d 0)",
+ "sdk": {"version": "0.0.0", "buildHash": "check"}, "registryVersion": "0.3.0",
+ "startedAt": "2026-01-01T00:00:00Z", "signals": []}
+EOF
+}
+analysed() { visit "$1" GET /v1/report && grep '"analysis":"current"' "$dir/answer"; }
+# analyses NAME WHEN: the worker analyses a visit.
+analyses() {
+  expect "a visit $2" "$(visit "$1" POST /session)" 200
+  expect "what its browser sends" "$(visit "$1" POST /collect "$(payload)")" 200
+  eventually "the worker analyses it" analysed "$1"
+}
+analyses three "to the server"
+compose restart server
+analyses four "after Compose restarted the server"
+docker restart "$(compose ps -q server)"
+compose up -d --wait server
+analyses five "after Docker restarted the server"
+
+echo "--- a start in no order, as at a boot"
+# A machine that boots, or a Docker that starts again, starts the containers in no order and without
+# depends_on. A server that starts before Redis listens waits for it: one that ended would leave the
+# worker, which starts in the server's network, none to start in.
+docker stop "$(compose ps -q worker)" "$(compose ps -q server)" "$(compose ps -q redis)" >/dev/null
+started() { docker inspect -f '{{.State.StartedAt}}' "$(compose ps -aq server)"; }
+docker start "$(compose ps -aq server)" >/dev/null
+first="$(started)"
+docker start "$(compose ps -aq worker)" >/dev/null
+sleep 3
+docker start "$(compose ps -aq redis)" >/dev/null
+eventually "the server answers once Redis does" visit six GET /healthz
+expect "it waited for Redis, and did not end" "$(started)" "$first"
+analyses six "after Docker started all three in its own order"
