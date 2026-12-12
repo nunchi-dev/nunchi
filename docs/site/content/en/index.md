@@ -10,19 +10,22 @@ and consistency verdicts.
 _Nunchi_ (눈치) is the Korean knack of reading a room: picking up what people don't say from the
 smallest cues.
 
-**Status: pre-alpha.** Components are being built in parallel tracks and interfaces can change
-without notice until 1.0.
+**Status: pre-alpha.** You can try it on your own machine today: one
+[Docker Compose command](/deploy/README.md) starts the capture server with the demo page, which
+shows what a site sees of your browser. You cannot build on it yet: nothing is released or
+published, and interfaces can change without notice until 1.0. The
+[status table](/README.md#status) lists each feature with its stage.
 
 ## Components
 
-| Component                                 | What it does                                                                                    | Status                                                               |
-| ----------------------------------------- | ----------------------------------------------------------------------------------------------- | -------------------------------------------------------------------- |
-| [SDK](architecture.md#sdk)                | Collects the browser signals declared in the signal registry                                    | Available                                                            |
-| [Capture server](/server/)                | TCP, TLS, HTTP/2, HTTP/3, STUN and DNS capture, ingest and evidence bundles                     | Available; starts with [Docker Compose](/deploy/README.md)           |
-| [Analysis](/analysis/)                    | Normalisation, hash layers, uniqueness (Simpson index, SMR), visitor linking, consistency rules | Available; its [worker](/analysis/docs/worker.md) is started by hand |
-| [Browser extension](extension.md)         | Shows when the page you are on fingerprints you; observes only                                  | Available                                                            |
-| [Radar](radar.md)                         | Crawler that measures fingerprinting across sites, with evidence                                | Available                                                            |
-| [Signal registry](/registry/signals.yaml) | The single source of truth for every signal                                                     | Available                                                            |
+| Component                                 | What it does                                                                                    | Status                                                             |
+| ----------------------------------------- | ----------------------------------------------------------------------------------------------- | ------------------------------------------------------------------ |
+| [SDK](architecture.md#sdk)                | Collects the browser signals declared in the signal registry                                    | Works; not on npm                                                  |
+| [Capture server](/server/)                | TCP, TLS, HTTP/2, HTTP/3, STUN and DNS capture, ingest and evidence bundles                     | Works; starts with [Docker Compose](/deploy/README.md)             |
+| [Analysis](/analysis/)                    | Normalisation, hash layers, uniqueness (Simpson index, SMR), visitor linking, consistency rules | Partial; its [worker](/analysis/docs/worker.md) is started by hand |
+| [Browser extension](extension.md)         | Shows when the page you are on fingerprints you; observes only                                  | Works; in no extension store                                       |
+| [Radar](radar.md)                         | Crawler that measures fingerprinting across sites, with evidence                                | Works; verified on a synthetic web of 100 sites                    |
+| [Signal registry](/registry/signals.yaml) | The single source of truth for every signal                                                     | Works                                                              |
 
 ## Principles
 

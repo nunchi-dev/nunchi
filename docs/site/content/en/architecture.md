@@ -1,10 +1,8 @@
 # Architecture
 
-This page describes the planned data flow. Most of it runs: the capture server seals the evidence
-bundles, and the analysis worker reads them from it and gives the reports their verdicts and
-uniqueness. The server keeps its evidence in files and its sessions in Redis or in memory;
-ClickHouse and PostgreSQL are not used. The research dashboard shows generated sample data by
-default. The [overview](index.md#components) shows the status of each component.
+This page describes the planned data flow. Most of it runs today, but ClickHouse and PostgreSQL are
+not used yet: the server keeps its evidence in files and its sessions in Redis or in memory. The
+[status table](/README.md#status) lists each feature with its stage.
 
 ```text
 browser                     capture server (Go)               storage and analysis
