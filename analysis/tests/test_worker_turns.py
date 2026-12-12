@@ -188,22 +188,25 @@ def test_a_visitor_whose_payload_comes_soon_is_not_behind_the_flood(
 ) -> None:
     """A visitor whose payload is sealed before the worker looks at the early bundle has it
     analysed as a new session, and the flood's payloads are new evidence: the visitor takes its
-    turn among the networks all the same."""
+    turn among the networks all the same. The flood's share of the turns holds it up for a second
+    or two; behind the flood, it would wait for minutes."""
     waited = at_work(monkeypatch, hurried(Random(82), payload), POLL)
     others = [time for sid, time in waited.items() if sid.startswith("s_visit")]
     assert len(waited) == 960 and len(others) == 60
-    assert max(others) < 2.0
+    assert max(others) < 3.0
 
 
-@pytest.mark.parametrize(("offices", "again"), [(12, 20.0), (5, 5.0)])
+@pytest.mark.parametrize(("offices", "again"), [(12, 20.0), (5, 5.0), (1, 1.0)])
 def test_visitors_of_known_networks_are_no_later_than_without_turns(
     monkeypatch: pytest.MonkeyPatch, offices: int, again: float
 ) -> None:
     """When networks that the worker never saw are more than it analyses, the offices that had a
     turn before wait about as long as they would without the turns, also one whose visitors come
-    every five seconds: what a network sends makes it busy, and not its turns. When a turn counted
-    for as long as the worker remembers, a third more of them were late; when a network that had
-    one in the last 15 seconds waited behind all that had none, half again more of the latter."""
+    every five seconds: what a network sends makes it busy, and not its turns. So does a large
+    office whose visitors come every second: it is busy, but alone it has turns enough. When a
+    turn counted for as long as the worker remembers, a third more of them were late; when a
+    network that had one in the last 15 seconds waited behind all that had none, half again more
+    of the latter; when a busy network waited behind all others, most of the large office's."""
     for seed in (82, 83):
         late = []
         for tagged in (True, False):
@@ -221,7 +224,8 @@ def test_the_worker_takes_a_session_from_each_network_in_turn(
 ) -> None:
     """From the pending list to the uploads: three visitors who came before the flood are not the
     last to get their analysis, as the sessions sealed first were, and not even after the
-    flood's last session: the flood's network is busy."""
+    flood's last session once the flood's network has had its share of the turns (none here)."""
+    monkeypatch.setattr(backlog_module, "_ALLOWED", 0)
     caplog.set_level(logging.DEBUG)
     for number in range(3):
         api.seal(bundle(f"s_visit{number:05}"), network=tag(number + 1))
@@ -254,8 +258,10 @@ def test_the_worker_takes_a_session_from_each_network_in_turn(
 
 @pytest.fixture
 def all_busy(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Every network that sends a bundle is busy: the networks take turns from the first."""
+    """Every network that sends a bundle is busy and has no share of turns before it waits behind
+    the others: the networks take turns from the first."""
     monkeypatch.setattr(backlog_module, "_BUSY", 0)
+    monkeypatch.setattr(backlog_module, "_ALLOWED", 0)
 
 
 def test_networks_that_are_not_busy_stand_as_without_networks() -> None:
@@ -269,15 +275,33 @@ def test_networks_that_are_not_busy_stand_as_without_networks() -> None:
     assert taken(backlog) == ["s_a4", "s_a2", "s_b1"]
 
 
-def test_a_busy_network_waits_behind_the_others_before_its_first_turn() -> None:
-    """A network that sent more than ``_BUSY`` bundles in 15 seconds waits behind those that did
-    not, even a visitor's that was sealed before all of them."""
+def test_a_busy_network_waits_behind_the_others_once_it_had_its_share(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A network that sent more than ``_BUSY`` bundles in 15 seconds stands with the others for
+    ``_ALLOWED`` turns, and then waits behind those that are not busy, even a visitor's that was
+    sealed before all of them."""
+    monkeypatch.setattr(backlog_module, "_ALLOWED", 2)
     backlog = Backlog()
     backlog.offer(listed("s_visit", "v", second=0))
     for number in range(backlog_module._BUSY + 1):
         backlog.offer(listed(f"s_flood{number:02}", FLOOD, second=1 + number))
-    assert backlog._lines[Lane.FAST].busy(FLOOD) and not backlog._lines[Lane.FAST].busy("v")
-    assert taken(backlog, 2) == ["s_visit", f"s_flood{backlog_module._BUSY:02}"]
+    line = backlog._lines[Lane.FAST]
+    assert line.busy(FLOOD) and not line.busy("v")
+    assert taken(backlog, 4) == ["s_flood20", "s_flood19", "s_visit", "s_flood18"]
+
+
+def test_the_busy_networks_share_their_turns(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Two networks that flood have half the turns each before they wait behind the others: many
+    that flood at once do not take all the jobs between them."""
+    monkeypatch.setattr(backlog_module, "_BUSY", 2)
+    monkeypatch.setattr(backlog_module, "_ALLOWED", 4)
+    backlog = Backlog()
+    backlog.offer(listed("s_visit", "v", second=0))
+    for number in range(1, 7):
+        backlog.offer(listed(f"s_a{number}", "a", second=number))
+        backlog.offer(listed(f"s_b{number}", "b", second=number + 0.5))
+    assert taken(backlog, 6) == ["s_b6", "s_a6", "s_b5", "s_a5", "s_visit", "s_b4"]
 
 
 def test_a_network_is_busy_by_what_it_sends_and_not_by_its_turns() -> None:
@@ -370,6 +394,7 @@ def test_a_network_is_busy_for_as_long_as_a_page_waits(monkeypatch: pytest.Monke
     now = [1000.0]
     monkeypatch.setattr(backlog_module.time, "monotonic", lambda: now[0])
     monkeypatch.setattr(backlog_module, "_BUSY", 2)
+    monkeypatch.setattr(backlog_module, "_ALLOWED", 0)
     backlog = Backlog()
     for number in range(3):
         backlog.offer(listed(f"s_known{number}", "known", second=number))
