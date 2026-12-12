@@ -10,8 +10,12 @@ export const TARGETS: readonly Target[] = ['chrome', 'firefox'];
 
 export const ICON_SIZES = [16, 32, 48, 128] as const;
 
-/** First versions with MAIN-world content scripts declared in the manifest and the APIs used. */
-export const MINIMUM_VERSIONS = { chrome: '119', firefox: '128.0' } as const;
+/**
+ * First versions with MAIN-world content scripts declared in the manifest and the APIs used. In
+ * Firefox, 140 is also the first desktop version that reads `data_collection_permissions` (its
+ * built-in consent screen), which addons.mozilla.org requires of new add-ons.
+ */
+export const MINIMUM_VERSIONS = { chrome: '119', firefox: '140.0' } as const;
 
 /** Extension pages and workers may not open network connections. */
 export const EXTENSION_PAGES_CSP = "script-src 'self'; object-src 'self'; connect-src 'none'";

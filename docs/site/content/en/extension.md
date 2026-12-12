@@ -48,7 +48,7 @@ Build it with `pnpm --filter @nunchi/extension build`, then:
 
 - **Chrome or Edge 119+**: open `chrome://extensions`, turn on developer mode, choose **Load
   unpacked** and select `packages/extension/dist/chrome`.
-- **Firefox 128+**: open `about:debugging#/runtime/this-firefox`, choose **Load Temporary
+- **Firefox 140+**: open `about:debugging#/runtime/this-firefox`, choose **Load Temporary
   Add-on** and select `packages/extension/dist/firefox/manifest.json`. Grant the site access it
   asks for.
 
