@@ -21,19 +21,65 @@ signals:
     catalogRef: N1
     title: IP address, ASN, connection type and geolocation
     version: 1
-    status: planned
+    status: implemented
     tier: T0
     category: network
     stability: V
     repro: raw
     cost: cheap
     contexts: [server]
+    raw:
+      - {
+          name: ip,
+          type: string,
+          description: "The client address without zone, IPv4-mapped IPv6 addresses unmapped",
+        }
+      - { name: ipVersion, type: integer, description: "4 or 6" }
+      - {
+          name: prefix,
+          type: string,
+          description: "The /24 (IPv4) or /48 (IPv6) network of ip, in CIDR notation",
+        }
+      - { name: asn, type: integer, nullable: true, description: "From the ASN source" }
+      - { name: asOrg, type: string, nullable: true, description: "From the ASN source" }
+      - {
+          name: asNetwork,
+          type: string,
+          nullable: true,
+          description: "The network of the matching record (MMDB), or the largest CIDR block of the matching range that holds ip (IPtoASN)",
+        }
+      - {
+          name: asnType,
+          type: string,
+          nullable: true,
+          description: "The type of the first ASN list, in configuration order, that holds asn: a free-form lower-case word (residential, mobile, hosting, education, business, government)",
+        }
+      - { name: country, type: string, nullable: true, description: "From the geolocation source" }
+      - { name: city, type: string, nullable: true, description: "From the geolocation source" }
+      - { name: latitude, type: number, nullable: true }
+      - { name: longitude, type: number, nullable: true }
+      - { name: accuracyRadiusKm, type: integer, nullable: true, unit: km }
+      - {
+          name: tor,
+          type: boolean,
+          nullable: true,
+          description: "True when an address list configured for the field holds ip; null when none is configured",
+        }
+      - { name: vpn, type: boolean, nullable: true, description: "As tor" }
+      - { name: proxy, type: boolean, nullable: true, description: "As tor" }
+      - { name: hosting, type: boolean, nullable: true, description: "As tor" }
+      - {
+          name: sources,
+          type: "object[]",
+          description: "Every source configured at lookup time, in configuration order: {field, value?, name, format, sha256, bytes, entries?, databaseType?, updatedAt}",
+        }
+    notes: "Looked up when the connection is accepted, in files that the operator configures (-ip-asn, -ip-geo, -ip-asn-type, -ip-list) and never commits; without them only ip, ipVersion and prefix have values. rDNS is not collected. Per-connection record: docs/specs/evidence-bundle.md, Primary connection."
 
   - id: net.tcp.syn
     catalogRef: N2
     title: TCP SYN fingerprint (p0f signature, JA4T)
     version: 1
-    status: planned
+    status: implemented
     tier: T0
     category: network
     stability: S
@@ -47,13 +93,35 @@ signals:
           algo: ja4t-v1,
           description: "JA4T (JA4+, FoxIO License 1.1); computed only when JA4+ is enabled",
         }
-    notes: Requires raw capture (eBPF or AF_PACKET); unavailable behind TLS-terminating CDNs.
+    raw:
+      - { name: ipVersion, type: integer }
+      - { name: ttl, type: integer }
+      - { name: df, type: boolean, description: "IPv4 don't-fragment flag" }
+      - { name: ipId, type: integer }
+      - { name: tos, type: integer, description: "IPv4 type of service, IPv6 traffic class" }
+      - { name: flowLabel, type: integer, description: "IPv6 flow label; 0 for IPv4" }
+      - { name: ipOptionsLength, type: integer }
+      - { name: window, type: integer }
+      - { name: windowScale, type: integer, nullable: true }
+      - { name: mss, type: integer, nullable: true }
+      - { name: optionKinds, type: "integer[]", description: "TCP option kinds in wire order" }
+      - { name: timestampValue, type: integer, nullable: true }
+      - { name: timestampEcho, type: integer, nullable: true }
+      - { name: flags, type: integer, description: "TCP flags byte" }
+      - { name: seq, type: integer }
+      - { name: payloadLength, type: integer }
+      - {
+          name: synCount,
+          type: integer,
+          description: "SYNs captured for the connection, retransmissions included; the fields are those of the first",
+        }
+    notes: "Read from an AF_PACKET socket, on Linux only and with CAP_NET_RAW; unavailable behind TLS-terminating CDNs. The packets are network/syn.pcapng. JA4T is not computed (FoxIO License 1.1); its inputs are kept."
 
   - id: net.tls.clienthello
     catalogRef: N3
     title: TLS ClientHello
     version: 1
-    status: planned
+    status: implemented
     tier: T0
     category: network
     stability: M
@@ -85,6 +153,61 @@ signals:
       - { name: ecPointFormats, type: "integer[]" }
       - { name: sniPresent, type: boolean }
       - { name: paddingLength, type: integer, nullable: true }
+      - {
+          name: keyShares,
+          type: "object[]",
+          description: "key_share entries in wire order: {group, length}",
+        }
+      - { name: signatureAlgorithmsCert, type: "integer[]" }
+      - { name: pskKeyExchangeModes, type: "integer[]" }
+      - { name: compressCertificate, type: "integer[]" }
+      - {
+          name: applicationSettings,
+          type: "string[]",
+          description: "ALPS protocols, from either code point",
+        }
+      - { name: delegatedCredentials, type: "integer[]" }
+      - { name: recordSizeLimit, type: integer, nullable: true }
+      - {
+          name: ech,
+          type: object,
+          nullable: true,
+          description: "encrypted_client_hello header: {type, kdf?, aead?, configId?, encLength?, payloadLength?}; a GREASE extension looks the same",
+        }
+      - { name: compressionMethods, type: "integer[]" }
+      - { name: sessionIdLength, type: integer }
+      - {
+          name: sessionTicketLength,
+          type: integer,
+          description: "Length of the session_ticket extension; 0 when empty or absent",
+        }
+      - {
+          name: pskIdentities,
+          type: "object[]",
+          description: "pre_shared_key identities: {length, obfuscatedTicketAge}",
+        }
+      - { name: earlyData, type: boolean }
+      - {
+          name: malformedExtensions,
+          type: "integer[]",
+          description: "Extension types whose contents did not decode",
+        }
+      - { name: trailingData, type: integer, description: "Bytes after the extensions block" }
+      - {
+          name: sessionIdTooLong,
+          type: boolean,
+          description: "Present, as true, only when the session id is longer than 32 bytes",
+        }
+      - {
+          name: records,
+          type: "object[]",
+          description: "The TLS record layout of the ClientHello: {contentType?, version, length, count?}, as in the capture meta",
+        }
+      - {
+          name: recordsOmitted,
+          type: integer,
+          description: "Present when the layout has more than 64 entries: the records past them",
+        }
     blobs:
       - {
           name: clientHello,
@@ -98,12 +221,13 @@ signals:
       - { name: peetprint, algo: peetprint-v1 }
     defenses: [chrome-110-tls-extension-shuffle]
     refs: ["plan §4.1 N3", "https://github.com/FoxIO-LLC/ja4"]
+    notes: "The server reads the ClientHello only when it ends TLS itself, with no proxy in front. The raw handshake message is the capture network/tls-clienthello.bin, not a blob of the record. Per-connection record: docs/specs/evidence-bundle.md, Primary connection."
 
   - id: net.http2.frames
     catalogRef: N4
     title: HTTP/2 connection preface (SETTINGS, WINDOW_UPDATE, PRIORITY, pseudo-header order)
     version: 1
-    status: planned
+    status: implemented
     tier: T0
     category: network
     stability: M
@@ -112,6 +236,39 @@ signals:
     contexts: [server]
     derived:
       - { name: akamaiH2, algo: akamai-h2-v1, description: Akamai HTTP/2 fingerprint string }
+    raw:
+      - {
+          name: frames,
+          type: "object[]",
+          description: "Every captured frame header in order: {type, flags, streamId, length}",
+        }
+      - {
+          name: settings,
+          type: "object[]",
+          description: "SETTINGS frames in order: {ack, settings: [{id, value}] in wire order}",
+        }
+      - {
+          name: windowUpdates,
+          type: "object[]",
+          description: "WINDOW_UPDATE frames: {streamId, increment}",
+        }
+      - {
+          name: priorities,
+          type: "object[]",
+          description: "PRIORITY frames: {streamId, exclusive, dependsOn, weight}, weight as on the wire (weight minus one)",
+        }
+      - {
+          name: headers,
+          type: object,
+          nullable: true,
+          description: "The first request's header block: {streamId, endStream, priority, fields: [{name, value}] in wire order, fieldsOmitted?, representations: [{kind, index, nameHuffman?, valueHuffman?}], representationsOmitted?, pseudoHeaderOrder, complete}. Credential values are replaced as in the capture, keeping their length; the last cookie fields are left out first when the record would pass 16 KiB",
+        }
+      - { name: trailingBytes, type: integer, description: "Bytes after the last whole frame" }
+      - {
+          name: errors,
+          type: "string[]",
+          description: "Decoding problems that did not stop the parse",
+        }
 
   - id: net.http3.quic
     catalogRef: N5
@@ -141,7 +298,7 @@ signals:
     catalogRef: N6
     title: HTTP request headers, order and client hints
     version: 1
-    status: planned
+    status: implemented
     tier: T0
     category: network
     stability: M
@@ -154,18 +311,72 @@ signals:
           algo: ja4h-abc-v1,
           description: "JA4H sections a–c (JA4+, FoxIO License 1.1); section d hashes cookie values, which are not kept",
         }
+    raw:
+      - {
+          name: protocol,
+          type: string,
+          description: "The request line's version as received (HTTP/1.1, HTTP/1.0), or h2",
+        }
+      - { name: method, type: string, nullable: true }
+      - {
+          name: target,
+          type: string,
+          nullable: true,
+          description: "The request target, or the :path pseudo-header over HTTP/2",
+        }
+      - {
+          name: headers,
+          type: "object[]",
+          description: "[name, value] pairs in wire order, names as received, HTTP/2 pseudo-headers included. Credential values are replaced as in the capture, keeping their length",
+        }
+      - {
+          name: lineEnding,
+          type: string,
+          nullable: true,
+          description: "crlf, lf or mixed over HTTP/1.x; null over HTTP/2",
+        }
+      - {
+          name: complete,
+          type: boolean,
+          description: "False when the capture ended before the end of the head, or when headers were left out or the end of a Cookie value was cut",
+        }
+      - {
+          name: headersOmitted,
+          type: integer,
+          description: "Present when headers were left out to keep the record within 16 KiB, cookies first",
+        }
+      - {
+          name: cookieBytesOmitted,
+          type: integer,
+          description: "Present when the end of an HTTP/1.1 Cookie value was cut for the same reason",
+        }
+    notes: "JA4H is not computed (FoxIO License 1.1); its inputs are kept, apart from cookie values. Per-connection record: docs/specs/evidence-bundle.md, Primary connection."
 
   - id: net.rtt
     catalogRef: N7
     title: Round-trip times (TCP_INFO, TLS, WebSocket, multi-region vector)
     version: 1
-    status: planned
+    status: implemented
     tier: T0
     category: network
     stability: V
     repro: statistical
     cost: cheap
-    contexts: [server, window]
+    contexts: [server]
+    raw:
+      - {
+          name: tcpInfo,
+          type: "object[]",
+          description: "The kernel's TCP_INFO, read once the TLS handshake, if any, is over: {source, state, rttUs, rttVarUs, minRttUs, rcvRttUs, sndMss, rcvMss, advMss, pmtu, options, retransmits, totalRetrans, segsIn, segsOut, reordering}, times in microseconds. Empty off Linux",
+        }
+      - {
+          name: handshakeUs,
+          type: integer,
+          nullable: true,
+          unit: us,
+          description: "How long the server's TLS handshake took; null over cleartext",
+        }
+    notes: "Only the server side is built: TCP_INFO (Linux only) and the TLS handshake time. The WebSocket round trip and the multi-region vector are not, and the window context comes back with the WebSocket collector, since collection plans ask browsers for every implemented signal with a client context."
 
   - id: net.dns.resolver
     catalogRef: N8
@@ -200,13 +411,46 @@ signals:
     catalogRef: N9
     title: TLS session resumption (ticket / PSK identity reuse)
     version: 1
-    status: planned
+    status: implemented
     tier: T0
     category: network
     stability: V
     repro: raw
     cost: cheap
     contexts: [server]
+    raw:
+      - { name: sessionIdLength, type: integer }
+      - { name: sessionTicketLength, type: integer }
+      - {
+          name: pskIdentities,
+          type: "object[]",
+          description: "pre_shared_key identities of the ClientHello: {length, obfuscatedTicketAge}",
+        }
+      - { name: earlyData, type: boolean }
+      - {
+          name: resumed,
+          type: boolean,
+          nullable: true,
+          description: "Whether the handshake resumed a session; null when it failed",
+        }
+      - {
+          name: tlsVersion,
+          type: integer,
+          nullable: true,
+          description: "The negotiated version; null when the handshake failed",
+        }
+      - {
+          name: cipherSuite,
+          type: integer,
+          nullable: true,
+          description: "The negotiated cipher suite; null when the handshake failed",
+        }
+      - {
+          name: alpn,
+          type: string,
+          nullable: true,
+          description: "The negotiated ALPN protocol, empty when none; null when the handshake failed",
+        }
 
   # ── Browser and environment properties ───────────────────────────────────────────────────────
   - id: env.navigator
@@ -5112,13 +5356,24 @@ signals:
     catalogRef: S2
     title: Session to connection correlation keys
     version: 1
-    status: planned
+    status: implemented
     tier: T0
     category: storage
     stability: V
     repro: raw
     cost: cheap
     contexts: [server]
+    raw:
+      - {
+          name: connections,
+          type: "object[]",
+          description: "Every connection bound to the session, in network/connections.jsonl order: {connId, transport, listener, local, remote, acceptedAt, sessions, sessionsOmitted?}",
+        }
+      - {
+          name: nonces,
+          type: "string[]",
+          description: "The page nonces that the session's evidence uses, sorted; nonces issued but never used are left out",
+        }
 
   - id: storage.legacy-supercookies
     catalogRef: S3

@@ -130,18 +130,18 @@ READ = """
 audio.codecs audio.live.props audio.offline.compressor audio.offline.variants audio.speech-voices
 css.layout-defaults css.media-queries css.supports css.system-colors css.system-fonts
 engine.context-consistency engine.errors engine.es-features engine.lie-detection engine.math
-engine.wasm env.auth-payment env.device-apis env.hardware env.intl env.navigator
-env.permissions env.privacy-traces env.screen env.uach ext.adblock ext.automation
-hw.screen-details media.eme media.rtc-capabilities media.video-codecs media.webcodecs
-render.canvas2d render.domrect-svg render.fonts render.mathml render.text-metrics
-render.webgl-image render.webgl-params render.webgpu
+engine.wasm env.auth-payment env.device-apis env.hardware env.intl env.navigator env.permissions
+env.privacy-traces env.screen env.uach ext.adblock ext.automation hw.screen-details media.eme
+media.rtc-capabilities media.video-codecs media.webcodecs net.http.headers net.http2.frames
+net.tcp.syn net.tls.clienthello render.canvas2d render.domrect-svg render.fonts render.mathml
+render.text-metrics render.webgl-image render.webgl-params render.webgpu
 """
 
 
 def test_every_signal_that_is_recorded_was_looked_at() -> None:
-    """For each one that a collector sends, somebody must have read whether a count, a time, a
-    sample or a random value of the visit is among its values. It is listed in ``PER_VISIT`` then,
-    unless its normalizer leaves that out, and above otherwise."""
+    """For each one that a collector or the capture server sends, somebody must have read whether a
+    count, a time, a sample or a random value of the visit is among its values. It is listed in
+    ``PER_VISIT`` then, unless its normalizer leaves that out, and above otherwise."""
     implemented = {name for name, meta in SIGNALS.items() if meta["status"] == "implemented"}
     assert implemented & set(result.RECORDED_SIGNALS) == set(READ.split())
     assert set(result.PER_VISIT) <= implemented

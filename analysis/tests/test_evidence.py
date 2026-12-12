@@ -89,12 +89,12 @@ def test_client_files_cannot_claim_the_server_context(tmp_path: Path) -> None:
 
 
 def test_signals_the_client_may_also_send_keep_both_contexts_server_first() -> None:
-    client = signal("net.rtt", {"rttMs": 40}, ctx="window")  # registry contexts: server, window
-    server = signal("net.rtt", {"tcpInfo": []}, ctx="server")
+    client = signal("media.ice", {"candidates": []}, ctx="window")  # contexts: window, server
+    server = signal("media.ice", {"observations": []}, ctx="server")
     payload = json.loads((EXAMPLES / "collect-payload.example.json").read_text(encoding="utf-8"))
     payload["signals"] = [client]
     evidence = evidence_from_payloads([payload], server_signals=[server])
-    assert list(evidence.records("net.rtt")) == ["server", "window"]
+    assert list(evidence.records("media.ice")) == ["server", "window"]
     assert evidence.set_aside == ()
 
 
