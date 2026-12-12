@@ -172,11 +172,13 @@ no statistics are uploaded, before it is whole:
   part of the dataset would be wrong. What is contributed later does not hold this up. A session is
   given up when its bundle is gone or cannot be analysed, or after a few times that the server fails
   with it, or the work directory has no room for it, while other bundles fare better: most of them
-  find room. When they do not, that may be anybody's fault: the index waits until the work directory
-  has room, however long it stays nearly full, and for exports that all fail until the session was
-  tried in vain three times in half an hour or more. Nor does it give up more sessions for want of
-  room than it measured, so that it is never whole with next to nothing in it. While the server is
-  away, none is tried. What is given up is tried again all the same, after 11 minutes, 22 and so on up
+  find room. The first time a bundle finds no room never counts. When the others do not fare better,
+  that may be anybody's fault: the index waits until the work directory has room, however long it
+  stays nearly full, and for exports that all fail until the session was tried in vain three times in
+  half an hour or more. Nor does it give up more sessions for want of room than it measured, also
+  across restarts, so that it is never whole with next to nothing in it: when only bundles too big for
+  the work directory are left, it waits for room, uploads no statistics meanwhile, and the log says
+  that it cannot measure them for want of room. While the server is away, none is tried. What is given up is tried again all the same, after 11 minutes, 22 and so on up
   to six hours, and at each start of the worker, but after the others. Of the sessions that are handed
   to the slow lane, the index waits for 20.
 

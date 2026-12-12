@@ -26,6 +26,7 @@ import contextlib
 import hashlib
 import heapq
 import hmac
+import itertools
 import json
 import logging
 import os
@@ -75,8 +76,9 @@ slow lane may need a minute for each, and anyone may contribute any number of th
 _STALE_MAX: Final = 60.0
 _CURSOR_PAUSE: Final = 60.0
 
-_DUE, _GIVEN_UP = 1, 2
-"""What the file has in ``stale`` for a session that is to be measured; 0 for the others."""
+_DUE, _GIVEN_UP, _CROWDED = 1, 2, 3
+"""What the file has in ``stale`` for a session that is to be measured: not given up, given up, or
+given up for want of room. 0 for the others."""
 _SCHEMA: Final = """
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS session (
@@ -155,7 +157,7 @@ class Dataset:
         self._awaited: set[str] | None = None
         # The sessions that must be measured for the index to be whole: not known at first.
         self._slow = 0  # how many of them the fast lane gave up
-        self._crowded: set[str] = set()  # who was given up for want of room
+        self._crowded: set[str] = set()  # who was given up for want of room, and is still due
         self._cursor = ""
         self._key = b""
         self._population: tuple[int, date, float, Population] | None = None
@@ -239,7 +241,9 @@ class Dataset:
                 session.row = _row(sid, observed, *rest)
                 session.same = frozenset() if stale else frozenset({manifest})
             if stale:
-                self._expect(sid, _Due(now, given_up=stale == _GIVEN_UP))
+                self._expect(sid, _Due(now, given_up=stale in (_GIVEN_UP, _CROWDED)))
+                if stale == _CROWDED:
+                    self._crowded.add(sid)
 
     def _start(self, about: str) -> None:
         """Begins an empty index, with a key of its own."""
@@ -348,6 +352,7 @@ class Dataset:
         due = self._due.get(sid)
         # Whoever is sealed again and again is measured all the same.
         self._expect(sid, _Due(now + _GRACE if due is None else min(due.at, now + _GRACE)))
+        self._crowded.discard(sid)
         self._save(sid, session)
 
     def forget(self, sid: str) -> None:
@@ -442,6 +447,19 @@ class Dataset:
         or, when that is ``lasting``, not before it is sealed again or the worker starts anew. The
         index waits for it no more when it is its ``own_fault``, or after ``_TRIES`` in
         ``_TRIED_FOR`` seconds."""
+        with self._lock:
+            self._unmeasured(sid, lane=lane, own_fault=own_fault, lasting=lasting)
+
+    def _unmeasured(
+        self,
+        sid: str,
+        *,
+        lane: Lane | None = None,
+        own_fault: bool = False,
+        lasting: bool = False,
+        crowded: bool = False,
+    ) -> None:
+        """As ``unmeasured``. A session given up is ``crowded`` when that was for want of room."""
         now = time.monotonic()
         with self._lock:
             due = self._due.get(sid)
@@ -463,13 +481,20 @@ class Dataset:
                 sid,
                 replace(due, attempts=attempts, failed=failed, given_up=given_up, at=now + delay),
             )
+            was_crowded = sid in self._crowded
+            if given_up and crowded:
+                self._crowded.add(sid)
+            else:
+                self._crowded.discard(sid)
             if given_up:
                 self._await_no_more(sid)
-                if not due.given_up:  # a restart is not to wait for it either
+                if not due.given_up or was_crowded != crowded:
+                    # A restart is not to wait for it either, nor to forget why it was given up.
                     with self._transaction():
                         self._save(sid, self._sessions[sid])
             if lasting:
                 del self._due[sid]
+                self._crowded.discard(sid)
 
     def postpone(self, sid: str, delay: float) -> None:
         """Nothing is known of the session: it is to be measured later."""
@@ -503,10 +528,11 @@ class Dataset:
         the result says, when that happens again and again. ``rooms`` counts the bundles that found
         room so far, and ``misses`` those that found none, this one among them.
 
-        A time counts against the session only when, since it found no room the time before, more
-        of the other bundles found room than did not: that the directory takes them, but not this
-        one. While it is full but for a moment now and then, most of them find none, and that is
-        nobody's fault, however long it goes on and however few sessions there are.
+        The first time never counts. Another counts against the session only when, since it found
+        no room the time before, more of the other bundles found room than did not: that the
+        directory takes them, but not this one. While it is full but for a moment now and then, most
+        of them find none, and that is nobody's fault, however long it goes on and however few
+        sessions there are.
 
         The index waits for the session until ``_STRIKES`` times count, and longer while it has
         measured no more sessions than it gave up for want of room: it is not to be whole when it
@@ -530,14 +556,13 @@ class Dataset:
             much_later = due.cramped >= _STRIKES and (its_own or not counts)
             self._expect(sid, replace(due, at=now + (_RETRY if much_later else delay)))
             if its_own and (due.given_up or self._measured_more()):
-                self._crowded.add(sid)
-                self.unmeasured(sid, own_fault=True)
+                self._unmeasured(sid, own_fault=True, crowded=True)
             return much_later
 
     def _measured_more(self) -> bool:
         """Whether the index measured more sessions than it gave up for want of room."""
-        crowded = sum(sid in self._due and self._due[sid].given_up for sid in self._crowded)
-        return sum(session.row is not None for session in self._sessions.values()) > crowded
+        rows = (session for session in self._sessions.values() if session.row is not None)
+        return next(itertools.islice(rows, len(self._crowded), None), None) is not None
 
     def unchanged(self, sid: str, inputs: str) -> bool:
         """Whether the evidence with the digest ``inputs`` is what was measured of the session."""
@@ -624,16 +649,20 @@ class Dataset:
             session.manifest, session.same = manifests[-1], frozenset(manifests)
             session.known = time.monotonic()
             self._due.pop(sid, None)
+            self._crowded.discard(sid)
         if ORIGINS[self.about["origin"]] != origin:  # it is no part of this dataset
             session.row = None
             self._due.pop(sid, None)
+            self._crowded.discard(sid)
             self._forgot()
         with self._transaction():
             self._save(sid, session)
 
     def _save(self, sid: str, session: _Session) -> None:
         due = self._due.get(sid)
-        stale = 0 if due is None else _GIVEN_UP if due.given_up else _DUE
+        stale = 0 if due is None else _DUE if not due.given_up else _GIVEN_UP
+        if stale == _GIVEN_UP and sid in self._crowded:
+            stale = _CROWDED
         values: list[Any] = [sid, session.manifest, session.inputs, stale]
         values.append(session.retain)
         row = session.row

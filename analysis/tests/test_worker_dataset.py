@@ -633,6 +633,59 @@ def test_sessions_that_alone_find_no_room_hold_up_nobody(
     assert all(dataset._due[sid].given_up for sid in names)
 
 
+def starved(dataset: Dataset, clock: list[float], fits: str, steps: int = 2000) -> None:
+    """Visits find room all the time, and so does the session ``fits``; the others never do."""
+    rooms = misses = 0
+    for _ in range(steps):
+        clock[0] += 5
+        rooms += 1  # a visit
+        sid = dataset.take_due(Lane.FAST)
+        if sid == fits:
+            rooms += 1
+            dataset.measured(sid, ["m1"], "i1", recent())
+        elif sid is not None:
+            misses += 1
+            dataset.no_room(sid, 10, rooms=rooms, misses=misses)
+
+
+def test_a_restart_gives_up_no_more_sessions_for_want_of_room(
+    tmp_path: Path, clock: list[float]
+) -> None:
+    """The index remembers who it gave up for want of room: each restart would give up one more
+    (#95 review)."""
+    names = [f"s_{number}" for number in range(5)]
+    for run in range(5):
+        dataset = Dataset(tmp_path)
+        if not run:
+            dataset.apply([item(sid) for sid in names], "c")
+        dataset.caught_up()
+        starved(dataset, clock, "s_4")
+        given_up = {sid for sid, due in dataset._due.items() if due.given_up}
+        assert len(given_up) == 1 and given_up == dataset._crowded
+        assert sessions(dataset) == {"s_4"} and not dataset.usable
+        dataset.close()
+
+
+def test_a_session_given_up_for_another_reason_is_not_counted_as_crowded(
+    tmp_path: Path, clock: list[float]
+) -> None:
+    dataset = Dataset(tmp_path)
+    dataset.apply([item(f"s_{number}") for number in range(3)], "c")
+    dataset.caught_up()
+    starved(dataset, clock, "s_2", steps=400)
+    (crowded,) = dataset._crowded
+    dataset.unmeasured(crowded, own_fault=True)  # the server failed with it, say
+    assert not dataset._crowded
+    dataset.close()
+    dataset = Dataset(tmp_path)
+    assert not dataset._crowded and dataset._due[crowded].given_up
+    dataset.caught_up()
+    starved(dataset, clock, "s_2", steps=400)
+    # The room it no longer took lets another be given up for want of room.
+    assert len(dataset._crowded - {crowded}) == 1
+    dataset.close()
+
+
 @pytest.mark.parametrize("lane", list(Lane))
 def test_a_session_that_was_given_up_comes_after_those_that_are_waited_for(
     tmp_path: Path, clock: list[float], lane: Lane
