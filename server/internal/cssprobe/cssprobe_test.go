@@ -165,6 +165,50 @@ func TestHandlerServesStylesheetAndRecordsHits(t *testing.T) {
 	}
 }
 
+// Issue #83: a page that cut the loads off loads the version's cut-off URL, and the decoder then reads
+// only the bits that loaded.
+func TestHandlerRecordsACutOffAndDecodeLeavesOutWhatDidNotLoad(t *testing.T) {
+	f := newFixture(t)
+	base := "/cp/" + f.h.token(f.nonce) + "/3/"
+	for _, path := range []string{"s.css", "h/0", "h/2", CutOffPath} {
+		if rec := f.get(t, base+path, nil); rec.Code/100 != 2 || rec.Header().Get("Access-Control-Allow-Origin") != "*" {
+			t.Fatalf("%s: %d %v", path, rec.Code, rec.Header())
+		}
+	}
+	obs := f.rec.ByNonce(f.nonce)
+	if len(obs) != 4 {
+		t.Fatalf("%d records", len(obs))
+	}
+	if cut := record(t, obs[3]); cut.Type != TypeCutOff || cut.Bit != nil || cut.Catalog != "test-css" || cut.Version != 3 ||
+		cut.Path != base+CutOffPath {
+		t.Fatalf("cut record: %+v", cut)
+	}
+	var jsonl bytes.Buffer
+	for _, o := range obs {
+		line, _ := json.Marshal(o)
+		jsonl.Write(line)
+		jsonl.WriteByte('\n')
+	}
+	c := loadCatalog(t)
+	hits := HitsFromRecords(jsonl.Bytes(), "test-css", 3)
+	if !CutOffFromRecords(jsonl.Bytes(), "test-css", 3) || CutOffFromRecords(jsonl.Bytes(), "test-css", 1) ||
+		CutOffFromRecords(jsonl.Bytes(), "other-css", 3) || CutOffFromRecords(nil, "test-css", 3) {
+		t.Fatal("CutOffFromRecords does not tell the cut version alone")
+	}
+	r := DecodeCutOff(c, hits, true)
+	if !r.CutOff || r.Bits != "10100" || !r.ControlsLoaded || len(r.Values) != 1 || !r.Values["media.prefers-color-scheme.dark"] {
+		t.Fatalf("cut decode: %+v", r)
+	}
+	// Without the cut, the bits that did not load read: supports.has as false, calibri as installed.
+	whole := Decode(c, hits)
+	if whole.CutOff || len(whole.Values) != 3 || whole.Values["supports.has"] || !whole.Values["font.local.calibri"] {
+		t.Fatalf("decode: %+v", whole)
+	}
+	if b, _ := json.Marshal(whole); bytes.Contains(b, []byte(`"cutOff"`)) {
+		t.Fatalf("a whole set names a cut: %s", b)
+	}
+}
+
 func TestHandlerRejectsForeignRequests(t *testing.T) {
 	f := newFixture(t)
 	for _, path := range []string{
@@ -178,6 +222,10 @@ func TestHandlerRejectsForeignRequests(t *testing.T) {
 		"/cp/" + f.h.token(f.nonce) + "/3/h/-1",
 		"/cp/" + f.h.token(f.nonce) + "/3/h/02",
 		"/cp/" + f.h.token(f.nonce) + "/3/x",
+		"/cp/" + f.h.token(f.nonce) + "/3/cutoff/1",
+		"/cp/" + f.h.token(f.nonce) + "/3/h/cutoff",
+		"/cp/" + f.h.token(f.nonce) + "/9/cutoff", // unknown version
+		"/cp/" + f.nonce + "/3/cutoff",            // nonce without its channel tag
 		"/cp/" + f.h.token(f.nonce),
 		"/other/" + f.h.token(f.nonce) + "/3/s.css",
 	} {

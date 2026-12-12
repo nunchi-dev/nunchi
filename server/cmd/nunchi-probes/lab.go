@@ -273,7 +273,7 @@ func (l *lab) result(sid, expectNAT string, wantH3 bool) labResult {
 	eachData(cssLines, func(m map[string]any) { stylesheet = stylesheet || m["type"] == cssprobe.TypeStylesheet })
 	for _, path := range l.p.cfg.cssCatalogs {
 		if c, err := readCatalog(path); err == nil {
-			res.CSS = append(res.CSS, cssprobe.Decode(c, cssprobe.HitsFromRecords(cssLines, c.Name, c.Version)))
+			res.CSS = append(res.CSS, cssprobe.DecodeCutOff(c, cssprobe.HitsFromRecords(cssLines, c.Name, c.Version), cssprobe.CutOffFromRecords(cssLines, c.Name, c.Version)))
 		}
 	}
 

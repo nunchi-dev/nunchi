@@ -583,3 +583,39 @@ def _css_probes(raw: Mapping[str, Any]) -> dict[str, Any]:
         numbers = sorted({bit for bit in hits if _integer(bit)})
         out["bits"] = [*numbers, *sorted_strings({bit for bit in hits if isinstance(bit, str)})]
     return out
+
+
+_CSS_CUT_OFF: Final = "cutoff"
+"""The ``type`` of the load that tells that the page cut the probe loads off (issue #83): the
+SDK requests the version's ``cutoff`` URL when its time limit removed the probes before their
+loads were over, and the capture server records it (``cssprobe.TypeCutOff``)."""
+
+
+def _cut_off(raw: Mapping[str, Any]) -> bool:
+    """Whether a load of the record's catalog and version is the cut-off load. A load that names
+    no catalog or version is taken as the record's."""
+    loads = raw.get("loads")
+    if not isinstance(loads, list):
+        return False
+    return any(
+        isinstance(load, Mapping)
+        and load.get("type") == _CSS_CUT_OFF
+        and load.get("catalog", raw.get("catalog")) == raw.get("catalog")
+        and load.get("version", raw.get("version")) == raw.get("version")
+        for load in loads
+    )
+
+
+@register("css.nojs-probes", 2, hashed=("catalog", "version", "bits", "cutOff"))
+def _css_probes_cut_off(raw: Mapping[str, Any]) -> dict[str, Any]:
+    """As version 1, unless the page cut the loads off: then ``cutOff`` is true and the bits that
+    hit move to ``bitsLoaded``, which is not hashed. How many loads came before the cut depends on
+    the link, not on the browser, so a cut-off set hashes as its catalog, version and ``cutOff``
+    alone: alike on every cut-off visit, and apart from every complete set. A set that was not cut
+    off hashes as in version 1."""
+    out = _css_probes(raw)
+    if _cut_off(raw):
+        out["cutOff"] = True
+        if "bits" in out:
+            out["bitsLoaded"] = out.pop("bits")
+    return out

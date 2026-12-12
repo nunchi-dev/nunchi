@@ -110,6 +110,20 @@ the frame does not load (its token left in place, or frames removed or blocked),
 false and only the scrollbar measurement is missing from `values`. The Go server
 (`server/internal/cssprobe`) implements the same algorithm (`css-probe-bits-v1`).
 
+A page that cuts the loads off before they are over (the SDK stops waiting after its time limit,
+issue #83) then loads the version's cut-off URL, `<version>/cutoff` (`CUT_OFF_PATH`), and the
+server records that request as a `cutoff` observation. `decode(catalog, hits, { cutOff: true })`
+then reports `cutOff: true` and gives values only for the probes that loaded: a probe that did not
+load has no value instead of reading false, so a slow link does not turn into a different set.
+The other fields are unchanged, and the result of a set that was not cut off has no `cutOff`
+field.
+
+What it does not catch: Firefox lists no image that a stylesheet of another origin loads, so the
+SDK cannot tell that image loads were cut off there, and those probes (most of them are background
+images) still read false on a slow link. A cut-off request that the SDK cancels after two round
+trips of the stylesheet, or that arrives after the payload, is not recorded either; such a set
+decodes as before.
+
 ## Generated files
 
 `generated/nunchi-css.v1.json` is the catalog document the server loads (bit table, stylesheet,

@@ -251,6 +251,46 @@ def test_css_probes_hash_the_bits_that_hit() -> None:
     assert l1("css.nojs-probes", fewer) != l1("css.nojs-probes", raw)
 
 
+def _cut_off_load(catalog: str = "nunchi-css", version: int = 1) -> dict[str, Any]:
+    return {"type": "cutoff", "catalog": catalog, "version": version, "path": "/api/cp/n/1/cutoff"}
+
+
+def _css_v2(raw: object) -> tuple[Any, str]:
+    norm = normalize_raw("css.nojs-probes", raw, ctx="server", algo="norm-css.nojs-probes-v2")
+    return norm, signal_hash("signal-hash-v1", "css.nojs-probes", 1, norm.algo, norm.hashed)
+
+
+def test_css_probes_v2_hash_a_cut_off_set_without_the_bits_that_came() -> None:
+    # Issue #83: how far the loads got before the page cut them off depends on the link.
+    raw = _server()["css.nojs-probes"]
+    cut = {**raw, "loads": [*raw["loads"], _cut_off_load()]}
+    norm, digest = _css_v2(cut)
+    assert norm.hashed == {"catalog": "nunchi-css", "version": 1, "cutOff": True}
+    assert norm.get("bitsLoaded") == [2, 7]
+    fewer = {**cut, "loads": [load for load in cut["loads"] if load.get("bit") != 7]}
+    assert _css_v2(fewer)[1] == digest
+    assert _css_v2(raw)[1] != digest
+
+
+def test_css_probes_v2_hash_a_whole_set_as_v1() -> None:
+    raw = _server()["css.nojs-probes"]
+    v1 = normalize_raw("css.nojs-probes", raw, ctx="server", algo="norm-css.nojs-probes-v1")
+    assert _css_v2(raw)[0].hashed == v1.hashed
+    # A cut-off load of another catalog version says nothing of this one.
+    other = {**raw, "loads": [*raw["loads"], _cut_off_load(version=2)]}
+    assert _css_v2(other)[0].hashed == v1.hashed
+
+
+def test_css_probes_v1_still_read_a_cut_off_load_as_nothing() -> None:
+    # derive-v1 and derive-v2 are frozen: the cut-off load is not a hit there.
+    raw = _server()["css.nojs-probes"]
+    cut = {**raw, "loads": [*raw["loads"], _cut_off_load()]}
+    v1 = "norm-css.nojs-probes-v1"
+    assert normalize_raw("css.nojs-probes", cut, ctx="server", algo=v1).hashed == (
+        normalize_raw("css.nojs-probes", raw, ctx="server", algo=v1).hashed
+    )
+
+
 def test_per_visit_server_observations_hash_presence_only() -> None:
     records = _server()
     for signal_id in ("net.rtt", "net.dns.resolver", "storage.session-correlation"):
