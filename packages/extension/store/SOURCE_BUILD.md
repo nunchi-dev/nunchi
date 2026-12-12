@@ -24,11 +24,11 @@ From the directory this file is in:
 
 ```sh
 pnpm install --frozen-lockfile
-pnpm --filter @nunchi/extension package --allow-dirty
+pnpm --filter @nunchi/extension package
 ```
 
-`--allow-dirty` is needed because the archive is not a git checkout. The command builds both
-targets and writes, under `packages/extension/dist/store/`:
+The command builds both targets and writes, under `packages/extension/dist/store/` (it makes no
+source package here, since this is not a git checkout):
 
 - `nunchi-extension-<version>-firefox.zip`: the add-on as uploaded. Its files are also unpacked in
   `packages/extension/dist/firefox/`.

@@ -4,6 +4,9 @@
  *   node scripts/package.ts                # needs a clean checkout of the packaged files
  *   node scripts/package.ts --allow-dirty  # also with uncommitted changes (not for upload)
  *
+ * Outside a git checkout of the repository (in an unpacked source package, say) there is nothing to
+ * take a source package from, so only the uploads and the images are written.
+ *
  * - nunchi-extension-<version>-chrome.zip: the Chrome Web Store and Edge Add-ons upload.
  * - nunchi-extension-<version>-firefox.zip: the addons.mozilla.org upload.
  * - nunchi-extension-<version>-source.zip: the source code that addons.mozilla.org asks for with a
@@ -20,6 +23,7 @@
 
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import { realpathSync } from 'node:fs';
 import { mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { dirname, join, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -53,7 +57,20 @@ async function filesUnder(dir: string): Promise<ZipEntry[]> {
 }
 
 function git(...args: string[]): string {
-  return execFileSync('git', args, { cwd: repoRoot, encoding: 'utf8' });
+  return execFileSync('git', args, {
+    cwd: repoRoot,
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+}
+
+/** Whether the repository root is the top of a git checkout (not a folder inside another one). */
+function inCheckout(): boolean {
+  try {
+    return realpathSync(git('rev-parse', '--show-toplevel').trim()) === realpathSync(repoRoot);
+  } catch {
+    return false;
+  }
 }
 
 async function sourceEntries(allowDirty: boolean): Promise<ZipEntry[]> {
@@ -83,7 +100,7 @@ const allowDirty = process.argv.includes('--allow-dirty');
 const pkg = JSON.parse(await readFile(join(root, 'package.json'), 'utf8')) as { version: string };
 
 // Check the checkout first: a dirty one should fail before the build takes its time.
-const source = await sourceEntries(allowDirty);
+const source = inCheckout() ? await sourceEntries(allowDirty) : undefined;
 execFileSync(process.execPath, [join(root, 'scripts', 'build.ts')], { stdio: 'inherit' });
 
 await rm(out, { recursive: true, force: true });
@@ -94,7 +111,7 @@ for (const target of TARGETS) {
     await filesUnder(join(root, 'dist', target)),
   );
 }
-written[`nunchi-extension-${pkg.version}-source.zip`] = createZip(source);
+if (source) written[`nunchi-extension-${pkg.version}-source.zip`] = createZip(source);
 written['assets/icon-128.png'] = renderIconPng(128, 16 / 128);
 written['assets/logo-300.png'] = renderIconPng(300);
 
@@ -103,4 +120,5 @@ for (const [name, data] of Object.entries(written)) {
   const sha256 = createHash('sha256').update(data).digest('hex');
   console.log(`${sha256}  dist/store/${name}`);
 }
-if (allowDirty) console.log('(--allow-dirty: the source package holds the last commit only)');
+if (!source) console.log('(not a git checkout: no source package)');
+else if (allowDirty) console.log('(--allow-dirty: the source package holds the last commit only)');

@@ -37,8 +37,9 @@ Repository work:
 
 - [x] Packaging script, deterministic archives, source package and build steps
 - [x] Third-party licence notices in every build
-- [x] Firefox minimum version 140, the first that reads `data_collection_permissions` (this clears
-      the two `web-ext lint` warnings)
+- [x] Firefox minimum version 140, the first desktop version that reads
+      `data_collection_permissions`. `web-ext lint` keeps one warning, for Firefox for Android
+      (which reads it from 142): submit for desktop only, as the add-on is untested on Android.
 - [x] Draft privacy policy and store text
 - [ ] Load both packages in Chrome, Edge and Firefox and go through the popup, options, badge and a
       notification. The Firefox build has no automated test as an installed add-on.
