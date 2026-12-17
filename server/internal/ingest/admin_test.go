@@ -269,18 +269,27 @@ func TestAnalysisHandOff(t *testing.T) {
 		t.Errorf("stale anomalies listed: %+v", page)
 	}
 
-	// 7. The feed lists every seal once, and continues from its cursor.
+	// 7. The feed lists every seal once since the visitor opted in (the store's contribution was set
+	// above), none before, and continues from its cursor.
+	if status, _, raw := h.collect(payload(sess.SID, h.nonce(sess.SID), payloadOpts{payloadID: uuid(3), signals: []string{"env.navigator"}}), nil); status != http.StatusOK {
+		t.Fatalf("third collect = %d %s", status, raw)
+	}
 	var feed struct {
 		Items []feedItem `json:"items"`
 		Next  string     `json:"next"`
 	}
 	decodeBody(t, adminCall(t, admin, http.MethodGet, "/admin/v1/bundles?limit=1000", nil, ""), &feed)
-	if len(feed.Items) < 3 || feed.Items[0].Type != "sealed" || feed.Items[0].SID != sess.SID || feed.Next == "" {
+	if len(feed.Items) < 2 || feed.Items[0].Type != "sealed" || feed.Items[0].SID != sess.SID || feed.Next == "" {
 		t.Fatalf("feed = %+v", feed)
 	}
 	for i := 1; i < len(feed.Items); i++ {
 		if feed.Items[i].Seq <= feed.Items[i-1].Seq || *feed.Items[i].Manifest == *feed.Items[i-1].Manifest {
 			t.Errorf("feed items %d and %d: %+v %+v", i-1, i, feed.Items[i-1], feed.Items[i])
+		}
+	}
+	for _, it := range feed.Items {
+		if *it.Manifest == sealed || !it.Contributes {
+			t.Errorf("a seal from before the opt-in: %+v", it)
 		}
 	}
 	decodeBody(t, adminCall(t, admin, http.MethodGet, "/admin/v1/bundles?after="+feed.Next, nil, ""), &feed)

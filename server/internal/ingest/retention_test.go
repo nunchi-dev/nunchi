@@ -35,6 +35,11 @@ func TestRetentionSweep(t *testing.T) {
 	if err := h.st.SetContribution(ctx, kept, true); err != nil {
 		t.Fatal(err)
 	}
+	// The visitor of the brief visit opted in and out, so that the feed names it (AppendFeed): its
+	// retention is the visit's hour all the same.
+	if err := h.st.SetContribution(ctx, brief, false); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := h.svc.RebuildBundle(ctx, kept); err != nil {
 		t.Fatal(err)
 	}

@@ -280,14 +280,21 @@ func observationFile(path string) bool {
 // announce records a new seal: a feed item, and the session's place on the pending list, with
 // the tag of the network of the session's prefix. Failures are logged; the bundle itself is
 // stored.
+//
+// The feed names only sessions whose visitor opted in, now or before (store.AppendFeed): the seal of
+// a visit that never did gets no item. When the state cannot be read, the item is written, which
+// changes nothing for the feed's readers.
 func (s *Service) announce(ctx context.Context, sid, digest string, res *assembled, prefix string) {
 	d := digest
-	contributes, err := s.st.Contribution(ctx, sid)
+	contributes, chosen, err := s.st.ContributionState(ctx, sid)
 	if err != nil {
 		s.log.Error("read the contribution state", "sid", sid, "err", err)
+		chosen = true
 	}
-	if err := s.st.AppendFeed(ctx, store.FeedItem{SID: sid, Type: store.FeedSealed, Manifest: &d, Contributes: contributes}); err != nil {
-		s.log.Error("append to the bundle feed", "sid", sid, "err", err)
+	if chosen {
+		if err := s.st.AppendFeed(ctx, store.FeedItem{SID: sid, Type: store.FeedSealed, Manifest: &d, Contributes: contributes}); err != nil {
+			s.log.Error("append to the bundle feed", "sid", sid, "err", err)
+		}
 	}
 	if res.analysed {
 		err = s.st.ClearPending(ctx, sid)
