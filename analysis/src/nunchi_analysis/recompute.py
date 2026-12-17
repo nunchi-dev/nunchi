@@ -33,10 +33,12 @@ from nunchi_analysis.derive import compute_derivation
 from nunchi_analysis.evidence import (
     MAX_JSON_DEPTH,
     BundleFormatError,
+    BundleTooLargeError,
     Evidence,
+    MemoryBudget,
     load_bundle,
     merged,
-    read_bundle_file,
+    parse_cost,
     read_json,
 )
 from nunchi_analysis.layers import compute_layer, signal_hash
@@ -312,6 +314,7 @@ def recompute(
     *,
     suite: str | None = None,
     blobs: Mapping[str, bytes] | None = None,
+    memory_budget: int | MemoryBudget | None = None,
 ) -> Derived:
     """Recompute the derived documents of a bundle directory or an in-memory ``Evidence``.
 
@@ -321,13 +324,20 @@ def recompute(
     ``blobs`` gives an ``Evidence`` its blob bytes by SHA-256, which only the adapters read; one
     that is not given is a gap there (``blob-missing``). A bundle directory has its own, read
     when the suite pins adapters.
+
+    ``memory_budget`` bounds the memory that reading a bundle directory takes, as in
+    ``load_bundle``, the blobs the adapters read included (``load_blobs``). An ``Evidence`` has
+    been read already: give the budget to ``load_bundle`` and ``load_blobs`` instead.
     """
+    budget = MemoryBudget.of(memory_budget)
     if isinstance(source, Evidence):
+        if memory_budget is not None:
+            raise ValueError("memory_budget is for a bundle directory; an Evidence is read already")
         loaded = source
     elif blobs is not None:
         raise ValueError("blobs are for an in-memory Evidence; a bundle directory has its own")
     else:
-        loaded = load_bundle(source)
+        loaded = load_bundle(source, memory_budget=budget)
     chosen = get_suite(suite)
     evidence = merged(loaded, chosen.merge)
     documents: dict[str, Mapping[str, Any]] = {FINGERPRINTS_FILE: _fingerprints(evidence, chosen)}
@@ -335,7 +345,7 @@ def recompute(
         documents[ANOMALIES_FILE] = _anomalies(evidence, chosen)
     if chosen.adapters:
         if not isinstance(source, Evidence):
-            blobs = load_blobs(Path(source), loaded.manifest)
+            blobs = load_blobs(Path(source), loaded.manifest, memory_budget=budget)
         documents[ADAPTERS_FILE] = _adapters(loaded, chosen, blobs or {})
     return Derived(suite=chosen.name, documents=documents)
 
@@ -401,18 +411,26 @@ def diff_documents(
     return out
 
 
-def _recorded_suite(root: Path) -> str | None:
+def _recorded_suite(root: Path, budget: MemoryBudget) -> str | None:
     """The suite the stored files name, or ``None`` when no readable file names one."""
     sources = (
         (root / FINGERPRINTS_FILE, ("suite",)),
         (root / "manifest.json", ("algorithms", "suite")),
     )
     for path, keys in sources:
+        raw = None
         try:
-            raw = read_bundle_file(root, path)
+            raw = budget.read(root, path)
+            if raw is not None:
+                budget.parse(path, raw, keeps=False)
             value: Any = read_json(raw) if raw is not None else None
+        except BundleTooLargeError:
+            raise
         except (BundleFormatError, ValueError):
             continue
+        finally:
+            if raw is not None:
+                budget.release(len(raw))
         for key in keys:
             value = value.get(key) if isinstance(value, Mapping) else None
         if isinstance(value, str):
@@ -420,22 +438,37 @@ def _recorded_suite(root: Path) -> str | None:
     return None
 
 
-def verify(path: str | os.PathLike[str], *, suite: str | None = None) -> list[Mismatch]:
+def verify(
+    path: str | os.PathLike[str],
+    *,
+    suite: str | None = None,
+    memory_budget: int | MemoryBudget | None = None,
+) -> list[Mismatch]:
     """Recompute a stored bundle and compare it with its ``derived/`` files byte for byte.
 
     The suite defaults to the one recorded in the stored ``derived/fingerprints.json``, else in
     the manifest's ``algorithms.suite``, else the latest. Returns an empty list when every derived
     file is reproduced exactly; a missing stored file is reported as a mismatch at pointer ``""``,
     and a stored file that is not JSON as one with ``stored`` ``"<not JSON>"``.
+
+    ``memory_budget`` bounds the memory the whole check takes, as in ``load_bundle``: reading the
+    bundle, the recomputed documents, and comparing each stored file with its recomputed one.
+    Past it, ``BundleTooLargeError`` is raised.
     """
     root = Path(path)
+    budget = MemoryBudget.of(memory_budget)
     if suite is None:
-        suite = _recorded_suite(root)
-    derived = recompute(root, suite=suite)
+        suite = _recorded_suite(root, budget)
+    derived = recompute(root, suite=suite, memory_budget=budget)
+    files = derived.files()
+    costs = {name: parse_cost(data) for name, data in files.items()}
+    budget.hold(root, sum(costs.values()))  # the documents, and their bytes
     mismatches: list[Mismatch] = []
-    for name, expected in derived.files().items():
+    for name, expected in files.items():
         try:
-            actual = read_bundle_file(root, root / name)
+            actual = budget.read(root, root / name)
+        except BundleTooLargeError:
+            raise
         except BundleFormatError:  # a FIFO, a device, a link out of the bundle, an oversized file
             mismatches.append(
                 Mismatch(file=name, pointer="", stored="<unreadable>", recomputed="<file>")
@@ -444,13 +477,18 @@ def verify(path: str | os.PathLike[str], *, suite: str | None = None) -> list[Mi
         if actual is None:
             mismatches.append(Mismatch(file=name, pointer="", stored=None, recomputed="<file>"))
             continue
-        if actual == expected:
-            continue
         try:
-            found = diff_documents(actual, expected, file=name)
-        except ValueError:  # the stored file is not (I-)JSON: report it, do not stop the run
-            found = [Mismatch(file=name, pointer="", stored="<not JSON>", recomputed="<file>")]
-        mismatches.extend(
-            found or [Mismatch(file=name, pointer="", stored="<bytes>", recomputed="<bytes>")]
-        )
+            if actual == expected:
+                continue
+            # Comparing parses the stored file, which is held, and the recomputed one again.
+            budget.take(root / name, parse_cost(actual) - len(actual) + costs[name])
+            try:
+                found = diff_documents(actual, expected, file=name)
+            except ValueError:  # the stored file is not (I-)JSON: report it, do not stop the run
+                found = [Mismatch(file=name, pointer="", stored="<not JSON>", recomputed="<file>")]
+            mismatches.extend(
+                found or [Mismatch(file=name, pointer="", stored="<bytes>", recomputed="<bytes>")]
+            )
+        finally:
+            budget.release(len(actual))
     return mismatches

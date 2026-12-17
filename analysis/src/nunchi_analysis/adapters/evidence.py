@@ -30,6 +30,7 @@ from nunchi_analysis.evidence import (
     SERVER,
     BundleFormatError,
     Evidence,
+    MemoryBudget,
     Skip,
     _by_source,
     _check_value,
@@ -242,16 +243,25 @@ class BlobFiles(Mapping[str, bytes]):
 
     A session may hold a GiB of blobs, and the adapters read a handful. So a blob is read when it
     is asked for, then checked against its digest only, and not kept. One that cannot be read or
-    does not match its name raises :class:`BundleFormatError`.
+    does not match its name raises :class:`BundleFormatError`. With a ``budget``, a blob that
+    would not fit in what is left of it, at twice its size while it is read and used, raises
+    :class:`~nunchi_analysis.evidence.BundleTooLargeError` before it is read.
     """
 
-    def __init__(self, root: Path, directory: Path) -> None:
+    def __init__(self, root: Path, directory: Path, budget: MemoryBudget | None = None) -> None:
         self._root = root
+        self._budget = budget
         paths = sorted(directory.iterdir()) if directory.is_dir() else []
         self._paths = {path.name.partition(".")[0]: path for path in reversed(paths)}
 
     def __getitem__(self, digest: str) -> bytes:
         path = self._paths[digest]
+        if self._budget is not None and self._budget.limit is not None:
+            try:
+                size = path.stat().st_size
+            except OSError:  # gone, or a dangling link: reading it says what is wrong
+                size = 0
+            self._budget.take(path, 2 * size)
         data = read_bundle_file(self._root, path)  # refuses a FIFO or a link out of the bundle
         if data is None:
             raise BundleFormatError(f"{path} was removed")
@@ -272,24 +282,34 @@ class BlobFiles(Mapping[str, bytes]):
 _BLOBS: Final = "client/blobs/"
 
 
-def load_blobs(root: Path, manifest: BundleManifest | None = None) -> BlobFiles:
+def load_blobs(
+    root: Path,
+    manifest: BundleManifest | None = None,
+    *,
+    memory_budget: int | MemoryBudget | None = None,
+) -> BlobFiles:
     """The blobs of a bundle (``client/blobs/``). One the ``manifest`` lists must be there, like
-    any other file analysis reads: a partial copy cannot be recomputed."""
+    any other file analysis reads: a partial copy cannot be recomputed. ``memory_budget`` is
+    checked before each blob is read (:class:`BlobFiles`)."""
     for entry in manifest.files if manifest is not None else ():
         if entry.path.startswith(_BLOBS) and not (root / entry.path).is_file():
             raise BundleFormatError(
                 f"{root / entry.path} is missing although the manifest lists it"
             )
-    return BlobFiles(root, root / _BLOBS)
+    return BlobFiles(root, root / _BLOBS, MemoryBudget.of(memory_budget))
 
 
-def _network_document(root: Path) -> dict[str, Any]:
+def _network_document(root: Path, budget: MemoryBudget | None = None) -> dict[str, Any]:
     """``derived/network.json`` whole: ``load_bundle`` keeps only its ``values``."""
     path = root / NETWORK_VALUES_FILE
-    data = read_bundle_file(root, path)
+    data = read_bundle_file(root, path) if budget is None else budget.read(root, path)
     if data is None:
         return {}
+    if budget is not None:
+        budget.parse(path, data, keeps=True)
     document = read_json(data)  # load_bundle has checked that it is an object
+    if budget is not None:
+        budget.release(len(data))
     if not isinstance(document.get("algorithms", {}), dict):
         raise BundleFormatError(f"{path}: 'algorithms' must be an object")
     return document
@@ -442,7 +462,9 @@ class RawEvidence:
         return cls.from_payload(payload, BlobFiles(root, root / "blobs"), server)
 
     @classmethod
-    def from_bundle(cls, directory: Path | str) -> RawEvidence:
+    def from_bundle(
+        cls, directory: Path | str, *, memory_budget: int | MemoryBudget | None = None
+    ) -> RawEvidence:
         """An evidence-bundle directory (``docs/specs/evidence-bundle.md``), read as W5's
         ``load_bundle`` reads it.
 
@@ -450,11 +472,13 @@ class RawEvidence:
         from ``client/blobs/<sha256>.<ext>`` (:func:`load_blobs`), and the network document, with
         its algorithm ids, from ``derived/network.json``. A malformed file raises
         :class:`BundleFormatError`: a blob when an adapter reads it, any other file here.
+        ``memory_budget`` bounds the memory all of this takes, as in ``load_bundle``.
         """
         root = Path(directory)
-        evidence = load_bundle(root)
-        blobs = load_blobs(root, evidence.manifest)
-        return cls.from_evidence(evidence, blobs, _network_document(root))
+        budget = MemoryBudget.of(memory_budget)
+        evidence = load_bundle(root, memory_budget=budget)
+        blobs = load_blobs(root, evidence.manifest, memory_budget=budget)
+        return cls.from_evidence(evidence, blobs, _network_document(root, budget))
 
     @classmethod
     def from_evidence(

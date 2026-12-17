@@ -7,25 +7,31 @@ bundle before it parses a file that would take it past the budget.
 """
 
 import gc
+import hashlib
 import json
+import random
 import tracemalloc
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
 import pytest
-from synthetic import css_probe, page_payload, signal, write_bundle
+from synthetic import chrome_windows_session, css_probe, page_payload, signal, write_bundle
 
 from nunchi_analysis import evidence as evidence_module
-from nunchi_analysis.adapters.evidence import RawEvidence
+from nunchi_analysis.adapters import evidence as adapter_evidence
+from nunchi_analysis.adapters.evidence import RawEvidence, load_blobs
 from nunchi_analysis.evidence import (
     BundleFormatError,
     BundleTooLargeError,
+    MemoryBudget,
     StoredRecord,
     evidence_from_payloads,
     load_bundle,
     parse_cost,
     read_json,
 )
+from nunchi_analysis.recompute import FINGERPRINTS_FILE, recompute, verify
 
 EXAMPLES = Path(__file__).resolve().parents[2] / "schemas" / "examples"
 
@@ -232,14 +238,14 @@ def _estimate(root: Path, monkeypatch: pytest.MonkeyPatch) -> int:
     """The most memory the budget expected ``load_bundle`` to take at once: the least budget
     that loads ``root``."""
     most = [0]
-    check = evidence_module._Budget._check
+    check = evidence_module.MemoryBudget._check
 
     def recorded(budget: Any, path: Path, total: int) -> None:
         most[0] = max(most[0], total)
         check(budget, path, total)
 
     with monkeypatch.context() as patch:
-        patch.setattr(evidence_module._Budget, "_check", recorded)
+        patch.setattr(evidence_module.MemoryBudget, "_check", recorded)
         load_bundle(root, memory_budget=1 << 62)
     return most[0]
 
@@ -382,3 +388,216 @@ def test_a_refusal_gives_the_sizes_in_mib(tmp_path: Path) -> None:
     root = write_bundle(tmp_path / "b", [signal("env.navigator", {"x": [{"": 0}] * 50_000})])
     with pytest.raises(BundleTooLargeError, match=r"bytes \(\d+\.\d MiB\) of memory, more than"):
         load_bundle(root, memory_budget=2 * MiB)
+
+
+# ── Envelopes, read one member and one record at a time ─────────────────────────────────────────
+
+
+def _as_whole(text: str | bytes) -> Any:
+    """What analysis reads of an envelope parsed whole, or the kind of failure."""
+    try:
+        value = read_json(text)
+    except ValueError:
+        return "invalid"
+    if not isinstance(value, dict):
+        return "not an object"
+    return _what_is_read(value)
+
+
+def _what_is_read(envelope: Mapping[str, Any]) -> Any:
+    return (
+        evidence_module._envelope(envelope),
+        evidence_module.skips_from_envelope(envelope),
+        evidence_module._recorded(envelope),
+        envelope.get("payloadId"),
+    )
+
+
+def _as_pieces(text: str | bytes) -> Any:
+    path = Path("p.json")
+    raw = text.encode("utf-8", "surrogatepass") if isinstance(text, str) else text
+    try:
+        envelope = evidence_module._read_envelope(path, evidence_module._envelope_text(raw))
+    except BundleFormatError as error:
+        return "not an object" if "must hold a JSON object" in str(error) else "invalid"
+    except ValueError:
+        return "invalid"
+    return _what_is_read(envelope)
+
+
+def _random_value(rng: random.Random, depth: int) -> Any:
+    roll = rng.random()
+    if depth > 4 or roll < 0.3:
+        return rng.choice([0, 1.5, -3, "s", "SharedWorkerGlobalScope", None, True, "\ud800x"])
+    if roll < 0.6:
+        return [_random_value(rng, depth + 1) for _ in range(rng.randint(0, 3))]
+    names = ["id", "ctx", "raw", "globalScope", "a"]
+    return {rng.choice(names): _random_value(rng, depth + 1) for _ in range(rng.randint(0, 3))}
+
+
+def _random_envelope(rng: random.Random) -> dict[str, Any]:
+    members = ["payloadId", "signals", "skipped", "sdk", "page", "nonce", "mode", "extra"]
+    out: dict[str, Any] = {}
+    for name in rng.sample(members, rng.randint(0, len(members))):
+        if name == "signals" and rng.random() < 0.8:
+            out[name] = [
+                {
+                    "id": rng.choice(["env.intl", "x", 1]),
+                    "ctx": rng.choice(["worker", "window", None]),
+                    "raw": _random_value(rng, 2),
+                }
+                for _ in range(rng.randint(0, 4))
+            ]
+        elif name == "skipped":
+            out[name] = [{"id": "x", "reason": rng.choice(["r", ""])}] * rng.randint(0, 2)
+        elif name in ("sdk", "page"):
+            out[name] = {"version": "1", "origin": "o", "path": 5}
+        else:
+            out[name] = _random_value(rng, 1)
+    return out
+
+
+_EDITS = ["{", "}", "[", "]", ",", ":", '"', "\\", " ", "NaN", "1e999", "\x01", '"a":1', "\ud800"]
+
+
+def test_envelopes_read_in_pieces_accept_and_refuse_what_read_json_does() -> None:
+    rng = random.Random(61)
+    for _ in range(3000):
+        text = json.dumps(
+            _random_envelope(rng), ensure_ascii=rng.random() < 0.5, indent=rng.choice([None, 1])
+        )
+        for _ in range(rng.randint(0, 3) if rng.random() < 0.5 else 0):
+            at = rng.randint(0, len(text))
+            text = text[:at] + rng.choice(_EDITS) + text[at + rng.randint(0, 1) :]
+        assert _as_pieces(text) == _as_whole(text), text
+
+
+@pytest.mark.parametrize("levels", range(60, 67))
+def test_envelope_pieces_count_the_levels_that_hold_them(levels: int) -> None:
+    for text in (
+        '{"signals":[' + "[" * levels + "]" * levels + "]}",
+        '{"extra":' + "[" * levels + "]" * levels + "}",
+        '{"signals":' + '{"a":' * levels + "1" + "}" * levels + "}",
+        "[" * levels + "]" * levels,
+    ):
+        assert _as_pieces(text) == _as_whole(text)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        '{"payloadId":"p","payloadId":"q"}',
+        '{"payloadId":"p"} {}',
+        '{"payloadId":"p",}',
+        '{"signals":[{"id":"x","ctx":"window"},]}',
+        '{"signals":[1 2]}',
+        '{"signals" [1]}',
+        "",
+        "  ",
+        "[]",
+        "1",
+        '"{}"',
+        '{"\ud800":1}',
+    ],
+)
+def test_malformed_envelopes_are_refused_as_read_json_refuses_them(text: str) -> None:
+    assert _as_pieces(text) == _as_whole(text)
+    assert _as_pieces(text) in ("invalid", "not an object")
+
+
+@pytest.mark.parametrize("encoding", ["utf-8-sig", "utf-16", "utf-16-le", "utf-32"])
+def test_envelopes_are_decoded_as_json_loads_decodes_bytes(encoding: str) -> None:
+    raw = json.dumps({"payloadId": "p", "page": {"origin": "é"}}).encode(encoding)
+    assert _as_pieces(raw) == _as_whole(raw)
+    assert _as_pieces(raw)[3] == "p"
+
+
+def test_an_envelope_with_many_records_is_never_held_parsed_whole() -> None:
+    record = {"id": "env.intl", "ctx": "window", "raw": {"a": [{"": 0}] * 200}}
+    raw = json.dumps({"payloadId": "p", "signals": [record] * 3000}).encode()
+    whole = _parse_peak(raw)
+    text = evidence_module._envelope_text(raw)
+    gc.collect()
+    tracemalloc.start()
+    try:
+        envelope = evidence_module._read_envelope(Path("p.json"), text)
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert len(envelope["signals"]) == 3000
+    assert peak < whole / 20
+
+
+# ── One budget for everything a check reads ─────────────────────────────────────────────────────
+
+
+def _stored_bundle(root: Path) -> Path:
+    write_bundle(root, chrome_windows_session())
+    for name, data in recompute(root).files().items():
+        (root / name).parent.mkdir(parents=True, exist_ok=True)
+        (root / name).write_bytes(data)
+    return root
+
+
+def test_recompute_and_verify_take_a_memory_budget(tmp_path: Path) -> None:
+    root = _stored_bundle(tmp_path / "b")
+    assert verify(root, memory_budget=1 << 30) == []
+    assert recompute(root, memory_budget=1 << 30).files() == recompute(root).files()
+    for call in (
+        lambda: verify(root, memory_budget=1024),
+        lambda: recompute(root, memory_budget=1024),
+        lambda: RawEvidence.from_bundle(root, memory_budget=1024),
+    ):
+        with pytest.raises(BundleTooLargeError):
+            call()
+
+
+def test_verify_counts_what_comparing_the_stored_files_takes(tmp_path: Path) -> None:
+    root = _stored_bundle(tmp_path / "b")
+    needed = MemoryBudget(1 << 30)
+    assert verify(root, memory_budget=needed) == []
+    held = needed.held
+    stored = root / FINGERPRINTS_FILE
+    stored.write_text(json.dumps(json.loads(stored.read_text()), indent=2), encoding="utf-8")
+    # Comparing a stored file that differs parses it and the recomputed one again.
+    compare = parse_cost(stored.read_bytes()) + parse_cost(
+        recompute(root).files()[FINGERPRINTS_FILE]
+    )
+    with pytest.raises(BundleTooLargeError, match=r"fingerprints\.json"):
+        verify(root, memory_budget=held + compare // 2)
+    assert verify(root, memory_budget=held + 2 * compare) != []
+
+
+def test_one_budget_counts_several_calls(tmp_path: Path) -> None:
+    root = _stored_bundle(tmp_path / "b")
+    budget = MemoryBudget(1 << 30)
+    load_bundle(root, memory_budget=budget)
+    once = budget.held
+    assert once > 0
+    load_bundle(root, memory_budget=budget)
+    assert budget.held == 2 * once
+    shared = MemoryBudget(once * 3 // 2)
+    load_bundle(root, memory_budget=shared)
+    with pytest.raises(BundleTooLargeError):
+        load_bundle(root, memory_budget=shared)  # what the first call holds counts
+
+
+def test_a_budget_is_not_for_an_evidence_read_already(tmp_path: Path) -> None:
+    evidence = load_bundle(_stored_bundle(tmp_path / "b"))
+    with pytest.raises(ValueError, match="memory_budget"):
+        recompute(evidence, memory_budget=1 << 30)
+
+
+def test_a_blob_past_the_budget_is_refused_before_it_is_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    data = b"\x89PNG" + bytes(4096)
+    digest = hashlib.sha256(data).hexdigest()
+    (tmp_path / "client" / "blobs").mkdir(parents=True)
+    (tmp_path / "client" / "blobs" / f"{digest}.png").write_bytes(data)
+    assert load_blobs(tmp_path, memory_budget=3 * len(data))[digest] == data
+    reads: list[Path] = []
+    monkeypatch.setattr(adapter_evidence, "read_bundle_file", lambda root, path: reads.append(path))
+    with pytest.raises(BundleTooLargeError):
+        load_blobs(tmp_path, memory_budget=len(data))[digest]
+    assert reads == []
