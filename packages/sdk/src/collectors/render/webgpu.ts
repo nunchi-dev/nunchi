@@ -1,3 +1,4 @@
+import { waitBudget } from '../../core/probe.js';
 import { asBoolean, asNumber, asString, readProp } from '../../core/read.js';
 import type { SignalError } from '../../core/types.js';
 import {
@@ -49,6 +50,8 @@ export const WEBGPU_LIMITS: readonly string[] = [
 
 /** Upper bound for one `requestAdapter` call (some engines never settle without a GPU process). */
 const ADAPTER_TIMEOUT_MS = 800;
+/** The collector's time limit; also the upper bound of the compute probe's wait. */
+const TIMEOUT_MS = 3000;
 /** `within` fallback for a request that did not settle, distinct from a `null` adapter. */
 const UNSETTLED = Symbol('unsettled');
 
@@ -118,7 +121,10 @@ export interface AdapterRaw {
   readonly request: string;
   /**
    * `null` when `requestAdapter` resolved to `null` (no adapter for these options, `error` null),
-   * or when it did not settle within `params.adapterTimeoutMs` (`error.name` `TimeoutError`).
+   * or with `error.name` `TimeoutError` when the request did not settle within
+   * `params.adapterTimeoutMs`, or within the shorter wait the collector's time limit left, or was
+   * never sent because no time was left (`error.message` tells these apart; the last says nothing
+   * about the GPU).
    */
   readonly info: AdapterInfoRaw | null;
   /** `GPUAdapterInfo.isFallbackAdapter`, or the older `GPUAdapter.isFallbackAdapter`. */
@@ -137,8 +143,15 @@ export interface WebgpuRaw {
   readonly adapters: readonly AdapterRaw[];
   /** Float32 bit patterns (uint32) of the compute probe outputs on the default adapter. */
   readonly computeBits: readonly number[] | null;
+  /**
+   * Error of the compute probe as thrown, or `TimeoutError` when it did not finish before the
+   * collector's time limit or was not started because no time was left (`message` says which).
+   */
   readonly computeError: SignalError | null;
 }
+
+const timeoutError = (message: string) =>
+  Object.assign(new Error(message), { name: 'TimeoutError' });
 
 const setlike = (value: unknown): string[] | null => {
   if (typeof value !== 'object' || value === null || !(Symbol.iterator in value)) return null;
@@ -171,6 +184,7 @@ function infoOf(info: unknown): AdapterInfoRaw | null {
 async function compute(adapter: GPUAdapter, signal: AbortSignal): Promise<number[]> {
   const device = await adapter.requestDevice();
   try {
+    if (signal.aborted) throw new Error('aborted');
     const input = device.createBuffer({
       size: COMPUTE_INPUTS.length * 4,
       usage: STORAGE,
@@ -234,12 +248,12 @@ export const webgpuCollector: ParamCollector<WebgpuRaw> = {
   cost: 'medium',
   contexts: ['window', 'worker'],
   requires: { secureContext: true },
-  timeoutMs: 3000,
+  timeoutMs: TIMEOUT_MS,
   params: WEBGPU_PARAMS,
   supports: (env) =>
     typeof readProp(readProp(readProp(env.global, 'navigator'), 'gpu'), 'requestAdapter') ===
     'function',
-  async collect({ env, signal }) {
+  async collect({ env, signal, deadline }) {
     const gpu = readProp(readProp(env.global, 'navigator'), 'gpu') as GPU;
     let preferredCanvasFormat: string | null = null;
     try {
@@ -254,20 +268,21 @@ export const webgpuCollector: ParamCollector<WebgpuRaw> = {
     for (const request of requests) {
       stopIfAborted(signal);
       try {
-        const adapter = await within(
-          gpu.requestAdapter(request.options),
-          ADAPTER_TIMEOUT_MS,
-          UNSETTLED,
-          signal,
-        );
+        // Each request waits ADAPTER_TIMEOUT_MS at most, and none past the run's deadline: three
+        // requests that never settle took 2.4 s of the 3 s limit, and the compute step had none
+        // of its own, so the runner could drop the adapters already read (#59).
+        const wait = waitBudget(deadline, env.now, ADAPTER_TIMEOUT_MS);
+        if (wait === 0) throw timeoutError('no time was left for requestAdapter');
+        const adapter = await within(gpu.requestAdapter(request.options), wait, UNSETTLED, signal);
         if (adapter === UNSETTLED) {
           // Not the same as "no adapter": a slow GPU process or a starved main thread looks like
           // a blocklisted GPU otherwise (ADR 0002, the record says what happened).
           throw signal.aborted
             ? Object.assign(new Error('requestAdapter was aborted'), { name: 'AbortError' })
-            : Object.assign(
-                new Error(`requestAdapter did not settle within ${ADAPTER_TIMEOUT_MS} ms`),
-                { name: 'TimeoutError' },
+            : timeoutError(
+                wait < ADAPTER_TIMEOUT_MS
+                  ? "requestAdapter did not settle before the collector's time limit"
+                  : `requestAdapter did not settle within ${ADAPTER_TIMEOUT_MS} ms`,
               );
         }
         if (request.label === 'default') defaultAdapter = adapter;
@@ -298,8 +313,28 @@ export const webgpuCollector: ParamCollector<WebgpuRaw> = {
     stopIfAborted(signal);
     if (defaultAdapter) {
       try {
-        computeBits = await compute(defaultAdapter, signal);
+        // The device request and the read-back are waits as well. Given up at the deadline, the
+        // probe is told to stop: it submits no work and destroys its device as soon as the device
+        // request settles. A read-back that never settles still holds its device, as before.
+        const wait = waitBudget(deadline, env.now, TIMEOUT_MS);
+        if (wait === 0) throw timeoutError('no time was left for the compute probe');
+        const probe = new AbortController();
+        const stopProbe = () => probe.abort();
+        signal.addEventListener('abort', stopProbe, { once: true });
+        let bits: number[] | typeof UNSETTLED;
+        try {
+          bits = await within(compute(defaultAdapter, probe.signal), wait, UNSETTLED, signal);
+        } finally {
+          signal.removeEventListener('abort', stopProbe);
+        }
+        if (bits === UNSETTLED) probe.abort();
+        stopIfAborted(signal);
+        if (bits === UNSETTLED) {
+          throw timeoutError("the compute probe did not finish before the collector's time limit");
+        }
+        computeBits = bits;
       } catch (error) {
+        if (signal.aborted) throw error;
         computeError = errorOf(error);
       }
     }

@@ -1101,7 +1101,7 @@ signals:
           name: storageAccessError,
           type: object,
           nullable: true,
-          description: "Error {name, message} exactly as thrown; null on success",
+          description: "Rejection of hasStorageAccess() as thrown; TimeoutError when it did not settle within 500 ms or within the shorter wait the collector's time limit left (message gives the wait); null on success",
         }
     sideEffects: [network_probe]
 
@@ -3130,7 +3130,7 @@ signals:
       - {
           name: adapters,
           type: "object[]",
-          description: "Per params.adapterRequests label: request, info (vendor, architecture, device, description, subgroupMinSize, subgroupMaxSize), isFallbackAdapter, features (string[]), limits (GPUSupportedLimits by name, params.limits first), error. requestAdapter resolved to null: info, isFallbackAdapter, features and limits null with error null; info null alone: an adapter without a readable GPUAdapter.info (before Chrome 127, or hidden), with its features and limits; error TimeoutError: it did not settle within params.adapterTimeoutMs",
+          description: "Per params.adapterRequests label: request, info (vendor, architecture, device, description, subgroupMinSize, subgroupMaxSize), isFallbackAdapter, features (string[]), limits (GPUSupportedLimits by name, params.limits first), error. requestAdapter resolved to null: info, isFallbackAdapter, features and limits null with error null; info null alone: an adapter without a readable GPUAdapter.info (before Chrome 127, or hidden), with its features and limits; error TimeoutError: it did not settle within params.adapterTimeoutMs, or within the shorter wait the collector's time limit left, or was never sent because no time was left (error.message tells these apart; the last says nothing about the GPU)",
         }
       - {
           name: computeBits,
@@ -3138,7 +3138,12 @@ signals:
           nullable: true,
           description: float32 bit patterns of the compute probe outputs on the default adapter,
         }
-      - { name: computeError, type: object, nullable: true }
+      - {
+          name: computeError,
+          type: object,
+          nullable: true,
+          description: "Error {name, message} of the compute probe as thrown; TimeoutError when it did not finish before the collector's time limit or was not started because no time was left (message says which); null on success",
+        }
     sideEffects: [must_release_gpu]
     defenses: [brave-1.93-webgpu-adapter-empty]
     refs: ["plan §4.4 R8", "docs/proposals/W9-contract.md §2"]
@@ -4905,7 +4910,7 @@ signals:
           name: workerError,
           type: object,
           nullable: true,
-          description: "Error {name, message} exactly as thrown; null on success",
+          description: "Error {name, message} of the worker rounds as thrown; TimeoutError when they did not finish within the wait the collector's time limit left or were not started because no time was left (message says which); null on success",
         }
     sideEffects: [must_terminate_worker]
 
