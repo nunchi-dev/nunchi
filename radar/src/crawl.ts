@@ -27,6 +27,7 @@ import {
   withNat64Prefixes,
 } from './egress.ts';
 import { type Isolation, isolationOf, requireIsolation } from './isolation.ts';
+import { MAX_PAGES } from './links.ts';
 import { type NetworkPolicy, originOf } from './network-policy.ts';
 import { observerScript } from './observer.ts';
 import { buildReport, type Report } from './report.ts';
@@ -36,7 +37,7 @@ import { RunStore, sha256Hex } from './store.ts';
 import { isLocalOnlyHost, remoteTargets, type Target } from './targets.ts';
 import { DEFAULT_VENDORS, type VendorRule } from './vendors.ts';
 import { CRAWLER_INFO_URL, CRAWLER_TOKEN, RADAR_VERSION } from './version.ts';
-import { emptyRecord, type VisitOptions, visitSite } from './visit.ts';
+import { emptyRecord, type SiteRecord, type VisitOptions, visitSite } from './visit.ts';
 
 export interface CrawlOptions {
   targets: Target[];
@@ -47,6 +48,11 @@ export interface CrawlOptions {
   allowRemote: boolean;
   respectRobots: boolean;
   headless: boolean;
+  /**
+   * Pages per site, the home page included (default 1): the others are the home page's first
+   * links to other pages of the site, each visited on its own after the home page (links.ts).
+   */
+  pages?: number;
   /** Chromium's sandbox, on unless set to false (for hosts where it cannot start). */
   sandbox?: boolean;
   /**
@@ -98,6 +104,8 @@ export interface RunInfo {
     respectRobots: boolean;
     allowRemote: boolean;
     headless: boolean;
+    /** Pages per site, the home page included. Absent in runs made before `--pages` (one). */
+    pages?: number;
     /**
      * Chromium's sandbox. Absent in runs made before the per-visit proxy, the sandbox and
      * robots.txt for every page (before review round 1 of Radar v0).
@@ -167,6 +175,10 @@ export async function crawl(options: CrawlOptions): Promise<{ store: RunStore; r
     hostUnreachable: options.hostUnreachable === true,
   });
 
+  const pages = options.pages ?? 1;
+  if (!Number.isInteger(pages) || pages < 1 || pages > MAX_PAGES) {
+    throw new Error(`pages per site must be 1 to ${MAX_PAGES}, not ${pages}`);
+  }
   const store = await RunStore.open(options.outDir);
   const observer = await observerScript();
   const blocklists: RunInfo['blocklists'] = [];
@@ -203,6 +215,7 @@ export async function crawl(options: CrawlOptions): Promise<{ store: RunStore; r
         respectRobots: options.respectRobots,
         allowRemote: options.allowRemote,
         headless: options.headless,
+        pages,
         sandbox: options.sandbox !== false,
         deniedAddresses: options.denyAddresses?.length ?? 0,
         nat64Prefixes: options.nat64Prefixes?.length ?? 0,
@@ -253,30 +266,48 @@ export async function crawl(options: CrawlOptions): Promise<{ store: RunStore; r
         resolveCname,
         contextOptions,
         onIssuerRequest: logIssuer(target),
+        collectLinks: pages - 1,
       };
     };
+    const failedRecord = async (target: Target, error: unknown, started: number) => {
+      // Every target gets a record, so no site silently drops out of the report.
+      const record = emptyRecord(target, started);
+      record.status = 'error';
+      record.error = (error as Error).message.split('\n')[0] ?? 'visit failed';
+      record.durationMs = Date.now() - started;
+      await store
+        .writeJson(store.sitePath(store.siteKey(target), 'site.json'), record)
+        .catch((writeError: unknown) =>
+          log(`could not write the record of ${target.domain}: ${String(writeError)}`),
+        );
+      return record;
+    };
+    const logRecord = (target: Target, record: SiteRecord) =>
+      log(
+        `${record.status.padEnd(18)} ${target.rank} ${target.domain}${target.page === undefined ? '' : ` page ${target.page}`} (${record.events} events)`,
+      );
 
     await visitAll(
       options.targets,
       options.concurrency,
-      async (target) => visitSite(await pool.get(), target, store, visitOptions(target)),
-      async (target, error, started) => {
-        // Every target gets a record, so no site silently drops out of the report.
-        const record = emptyRecord(target, started);
-        record.status = 'error';
-        record.error = (error as Error).message.split('\n')[0] ?? 'visit failed';
-        record.durationMs = Date.now() - started;
-        await store
-          .writeJson(store.sitePath(store.siteKey(target), 'site.json'), record)
-          .catch((writeError: unknown) =>
-            log(`could not write the record of ${target.domain}: ${String(writeError)}`),
-          );
-        return record;
+      async (target) => {
+        const home = await visitSite(await pool.get(), target, store, visitOptions(target));
+        // The linked pages one after the other, each a visit of its own in a new context.
+        for (const [i, url] of (home.links ?? []).entries()) {
+          const page: Target = { ...target, url, page: i + 2 };
+          const started = Date.now();
+          let record: SiteRecord;
+          try {
+            record = await visitSite(await pool.get(), page, store, visitOptions(page));
+          } catch (error) {
+            record = await failedRecord(page, error, started);
+          }
+          logRecord(page, record);
+        }
+        return home;
       },
-      (target, record) =>
-        log(
-          `${record.status.padEnd(18)} ${target.rank} ${target.domain} (${record.events} events)`,
-        ),
+      failedRecord,
+      logRecord,
     );
 
     info.finishedAt = new Date().toISOString();

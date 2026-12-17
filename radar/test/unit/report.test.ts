@@ -127,9 +127,10 @@ async function writeSite(
   scripts: ScriptRecord[],
   extra: Partial<SiteRecord> = {},
 ): Promise<void> {
-  const key = store.siteKey({ rank, domain });
+  const page = extra.page === undefined ? {} : { page: extra.page };
+  const key = store.siteKey({ rank, domain, ...page });
   const record: SiteRecord = {
-    ...emptyRecord({ rank, domain, url: `https://${domain}/` }, Date.parse('2026-12-02')),
+    ...emptyRecord({ rank, domain, url: `https://${domain}/`, ...page }, Date.parse('2026-12-02')),
     finalUrl: `https://${domain}/`,
     httpStatus: 200,
     durationMs: 1000,
@@ -266,6 +267,84 @@ describe('buildReport', () => {
       firstPartyFingerprintingSites: 1,
       vendors: [{ id: 'vendor', sites: 2, firstPartySites: 1, avoidsListByFirstPartySites: 1 }],
     });
+  });
+
+  it('counts each site once over the linked pages it visited (--pages)', async () => {
+    const sha = await store.putBlob(new TextEncoder().encode(VENDOR_CODE));
+    const vendorScript: ScriptRecord = {
+      url: VENDOR_URL,
+      type: 'script',
+      status: 200,
+      sha256: sha,
+      bytes: VENDOR_CODE.length,
+    };
+    // The home page is clean; the first linked page loads the vendor; the second failed.
+    await writeSite(1, 'one.example', [], [], { links: ['https://one.example/a'] });
+    await writeSite(
+      1,
+      'one.example',
+      [canvas(1, VENDOR_URL, 'https://one.example/a')],
+      [vendorScript],
+      {
+        page: 2,
+        url: 'https://one.example/a',
+        finalUrl: 'https://one.example/a',
+      },
+    );
+    await writeSite(1, 'one.example', [], [], {
+      page: 3,
+      url: 'https://one.example/b',
+      status: 'error',
+      error: 'net::ERR_CONNECTION_RESET',
+    });
+    await writeSite(
+      2,
+      'two.example',
+      [canvas(1, VENDOR_URL, 'https://two.example/')],
+      [vendorScript],
+    );
+    await writeRun(undefined);
+    const run = JSON.parse(await readFile(join(dir, 'run.json'), 'utf8')) as RunInfo;
+    run.options.pages = 3;
+    await store.writeJson('run.json', run);
+    const report = await buildReport(store);
+    expect(report.sites.map((s) => [s.domain, s.page, s.status])).toEqual([
+      ['one.example', undefined, 'ok'],
+      ['one.example', 2, 'ok'],
+      ['one.example', 3, 'error'],
+      ['two.example', undefined, 'ok'],
+    ]);
+    expect(report.sites[1]?.url).toBe('https://one.example/a');
+    expect(report.sites[1]?.techniques).toEqual(['canvas']);
+    expect(report.summary).toMatchObject({
+      sites: 2,
+      completed: 2,
+      statuses: { ok: 2 },
+      linkedPages: { visits: 2, completed: 1 },
+      sitesWithFingerprinting: 2,
+      vendors: [{ id: 'vendor', sites: 2 }],
+    });
+    expect(report.summary.techniques.canvas).toBe(2);
+    const markdown = await readFile(join(dir, 'report.md'), 'utf8');
+    expect(markdown).toContain('Visit status of the home pages: ok 2.');
+    expect(markdown).toContain(
+      'Radar also visited 2 linked page(s) of these sites, 1 of which loaded.',
+    );
+    expect(markdown).toContain(
+      '| 1 | one.example, page 2 (https://one.example/a) | ok (200) | Canvas |',
+    );
+    expect(markdown).toContain('### 1. one.example, page 2 (https://one.example/a)');
+    expect(markdown).toContain('- 1. one.example, page 3 (https://one.example/b): error');
+    expect(markdown).toContain('at most 2 linked page(s) per site');
+  });
+
+  it('reads a page number only as a whole number of 2 or more', async () => {
+    await writeSite(1, 'one.example', [], [], { page: 1.5 as number });
+    await writeSite(2, 'two.example', [], [], { page: 'x' as unknown as number });
+    await writeRun(undefined);
+    const report = await buildReport(store);
+    expect(report.sites.map((s) => s.page)).toEqual([undefined, undefined]);
+    expect(report.summary.linkedPages).toBeUndefined();
   });
 
   it('leaves block-list facts out when no list was supplied', async () => {

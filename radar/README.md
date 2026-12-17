@@ -243,19 +243,33 @@ pnpm --filter @nunchi/radar radar report radar/runs/<run>
 ```
 
 `crawl` options: `--top`, `--offset`, `--url-template` (default `https://{domain}/`), `--out`,
-`--concurrency` (4), `--timeout` (30000 ms), `--settle` (5000 ms), `--blocklist <file>`
-(repeatable, Adblock Plus syntax), `--vendors <file>` (extra vendor rules), `--allow-remote`,
-`--isolated` (this machine is a disposable container or VM), `--deny-address <ip or prefix>`
-(repeatable: the public addresses of the host and the router), `--nat64-prefix <prefix>`
-(repeatable: NAT64 prefixes of the network's own), `--host-unreachable` (a firewall keeps the
-host and the router out of reach), `--ignore-robots`, `--headful`, `--no-sandbox`. A crawl with
-public targets needs `--allow-remote`, `--isolated`, and `--deny-address` or `--host-unreachable`
-(Safety).
+`--concurrency` (4), `--timeout` (30000 ms), `--settle` (5000 ms), `--pages <n>` (1; see Linked
+pages), `--blocklist <file>` (repeatable, Adblock Plus syntax), `--vendors <file>` (extra vendor
+rules), `--allow-remote`, `--isolated` (this machine is a disposable container or VM),
+`--deny-address <ip or prefix>` (repeatable: the public addresses of the host and the router),
+`--nat64-prefix <prefix>` (repeatable: NAT64 prefixes of the network's own), `--host-unreachable` (a
+firewall keeps the host and the router out of reach), `--ignore-robots`, `--headful`,
+`--no-sandbox`. A crawl with public targets needs `--allow-remote`, `--isolated`, and
+`--deny-address` or `--host-unreachable` (Safety).
 
 Visit status in `site.json` and the report: `ok`, `http-error`, `timeout`, `error`,
 `skipped-robots` (robots.txt disallows the site, a redirect hop or a page the visit reached),
 `robots-unreachable`, `robots-tls-error` (the certificate of the robots.txt host does not verify)
 and `blocked-by-policy` (the site, a redirect hop or robots.txt leads to a local address).
+
+### Linked pages
+
+`--pages <n>` (at most 10) visits, after a site's home page, up to n - 1 other pages of the same
+site: the first links of the home page, in the order the page lists them, to http(s) pages on the
+registrable domain the home page ended on, without user names, passwords, fragments or file paths
+such as PDFs and images, each URL once. The links are read in a script world of Radar's own, so the
+page's code cannot change what is read. Each linked page is a visit of its own, one after the other:
+a fresh context, its own robots.txt check, pre-flight, proxy and deadline, and its own directory
+(`sites/<rank>-<domain>-p2`, ...); its `site.json` has `page` (2 for the first), and the home page's
+has the `links` it chose. The report lists each linked page under its site and counts each site
+once: visit statuses, `completed` and analysis errors are of the home pages, and a site counts for a
+technique, a vendor, fingerprinting or lost events when any of its visited pages does;
+`summary.linkedPages` counts the linked visits. The default, one page, crawls as before.
 
 ### Self-test
 
@@ -297,10 +311,13 @@ options and hosts-file lines (`0.0.0.0 host`) are ignored and counted in the rep
 
 ## Limitations
 
-One visit per site, home page only, Chromium only, no consent interaction. Sites may behave
-differently for automated browsers. Workers are not observed. The observer's limits apply (see the
-extension README). Block-list evaluation covers network rules only; cosmetic rules and rules that
-need the response (`header=`) are not evaluated.
+One visit per page: the home page, and with `--pages` a few pages it links to (no search, no site
+map). Chromium only, since Radar takes origins, frames and CNAMEs from Chromium's DevTools protocol.
+No consent interaction: Radar does not click, by design (Safety), so what a site does after consent
+is not seen. Sites may behave differently for automated browsers. Workers are not observed. The
+observer's limits apply (see the extension README). Block-list evaluation covers network rules only;
+cosmetic rules (which hide page elements and never block a script) and rules that need the response
+(`header=`) are not evaluated.
 
 Code that a script writes into an `about:blank` frame of the page counts as the page's own, like
 code passed to `eval`: Radar cannot tell which script of a document made a frame. A `data:` frame

@@ -12,6 +12,7 @@ import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { crawl } from './crawl.ts';
 import { parseDenied, parseNat64Prefix } from './egress.ts';
+import { MAX_PAGES } from './links.ts';
 import { buildReport, type Report } from './report.ts';
 import { runSelftest } from './selftest.ts';
 import { RunStore, sha256Hex } from './store.ts';
@@ -32,6 +33,9 @@ const USAGE = `Usage:
       --concurrency <n>       parallel visits (default 4)
       --timeout <ms>          navigation timeout (default 30000)
       --settle <ms>           wait after load and scroll (default 5000)
+      --pages <n>             pages per site, the home page included (default 1, at most 10):
+                              the home page's first links to other pages of the site, each
+                              visited on its own after it
       --blocklist <file>      Adblock Plus list to compare scripts with (repeatable)
       --vendors <file>        extra vendor rules (JSON array), added to the built-in rules
       --allow-remote          allow targets on the public internet
@@ -60,6 +64,12 @@ function int(value: string | undefined, fallback: number, name: string): number 
   const n = Number(value);
   if (!Number.isInteger(n) || n < 0) throw new Error(`--${name} must be a non-negative integer`);
   return n;
+}
+
+function pagesPerSite(value: string | undefined): number {
+  const pages = int(value, 1, 'pages');
+  if (pages < 1 || pages > MAX_PAGES) throw new Error(`--pages must be 1 to ${MAX_PAGES}`);
+  return pages;
 }
 
 function addresses(values: readonly string[]): string[] {
@@ -111,6 +121,7 @@ async function crawlCommand(args: string[]): Promise<number> {
       concurrency: { type: 'string' },
       timeout: { type: 'string' },
       settle: { type: 'string' },
+      pages: { type: 'string' },
       blocklist: { type: 'string', multiple: true },
       vendors: { type: 'string' },
       'allow-remote': { type: 'boolean' },
@@ -146,6 +157,7 @@ async function crawlCommand(args: string[]): Promise<number> {
     concurrency: int(values.concurrency, 4, 'concurrency'),
     timeoutMs: int(values.timeout, 30_000, 'timeout'),
     settleMs: int(values.settle, 5_000, 'settle'),
+    pages: pagesPerSite(values.pages),
     allowRemote: values['allow-remote'] === true,
     respectRobots: values['ignore-robots'] !== true,
     headless: values.headful !== true,

@@ -69,6 +69,7 @@ const SITE_HOSTS = new Set([
   'own-srcdoc.test',
   'brand.test',
   'brand-shop.test',
+  'pages.test',
 ]);
 
 const egress = (): EgressPolicy => ({
@@ -105,6 +106,7 @@ function handleWeb(req: IncomingMessage, res: ServerResponse) {
       case 'jsnav.test':
       case 'late.test':
       case 'popup.test':
+      case 'pages.test':
         return send(200, 'User-agent: *\nDisallow: /private\n', { 'content-type': 'text/plain' });
       default:
         return send(404, '', { 'content-type': 'text/plain' });
@@ -158,6 +160,28 @@ function handleWeb(req: IncomingMessage, res: ServerResponse) {
       );
     case 'brand-shop.test/':
       return send(200, html('shop'));
+    case 'pages.test/': {
+      // Links for --pages, after code that tries to change what Radar reads of them.
+      const site = `http://pages.test:${webPort}`;
+      const links = [
+        `${site}/a`,
+        `${site}/a#again`,
+        `${site}/report.pdf`,
+        `http://brand.test:${webPort}/`,
+        `http://127.0.0.1:${internalPort}/linked`,
+        `${site}/private/linked`,
+        `${site}/to-local`,
+        `${site}/b`,
+      ];
+      return send(
+        200,
+        html(
+          `<script>Array.from = () => ['${site}/evil']; Object.defineProperty(HTMLAnchorElement.prototype, 'href', { get() { return '${site}/evil'; } });</script>${links.map((l) => `<a href="${l}">x</a>`).join('')}`,
+        ),
+      );
+    }
+    case 'pages.test/to-local':
+      return send(302, '', { location: `${local}/internal-admin?from=linked-page` });
     case 'wa.test/':
       return send(302, '', { location: `http://api.other.test:${webPort}/` });
     case 'tarpit.test/':
@@ -214,7 +238,7 @@ afterAll(async () => {
   for (const dir of dirs) await rm(dir, { recursive: true, force: true });
 });
 
-async function runCrawl(targets: Target[], respectRobots: boolean) {
+async function runCrawl(targets: Target[], respectRobots: boolean, pages = 1) {
   const outDir = await mkdtemp(join(tmpdir(), 'radar-safety-'));
   if (process.env.RADAR_KEEP_RUNS !== '1') dirs.push(outDir);
   const blocklist = join(outDir, 'list.txt');
@@ -229,6 +253,7 @@ async function runCrawl(targets: Target[], respectRobots: boolean) {
     allowRemote: false,
     respectRobots,
     headless: true,
+    pages,
     sandbox,
     vendors: [{ id: 'widget', name: 'Widget Vendor', hosts: ['vendor.test'], source: 'test' }],
     blocklistFiles: [blocklist],
@@ -490,5 +515,54 @@ describe('crawl safety without robots.txt', () => {
     );
     expect(internalHits).toEqual([]);
     expect(internalConnections).toBe(0);
+  });
+});
+
+describe('crawl of the pages a home page links to (--pages)', () => {
+  let result: Awaited<ReturnType<typeof runCrawl>>;
+
+  beforeAll(async () => {
+    result = await runCrawl([t(1, 'pages.test')], true, 4);
+  }, 180_000);
+
+  it('visits the first same-site page links, each with its own checks', async () => {
+    const site = `http://pages.test:${webPort}`;
+    const { record } = await result.site(1);
+    // The page's own code could not change what Radar read of its links.
+    expect(record.links).toEqual([`${site}/a`, `${site}/private/linked`, `${site}/to-local`]);
+    const linked = async (page: number) =>
+      JSON.parse(
+        await readFile(
+          join(result.runDir, 'sites', `0000001-pages.test-p${page}`, 'site.json'),
+          'utf8',
+        ),
+      ) as SiteRecord;
+    expect(await linked(2)).toMatchObject({ page: 2, url: `${site}/a`, status: 'ok' });
+    expect((await linked(2)).links).toBeUndefined();
+    expect(await linked(3)).toMatchObject({ page: 3, status: 'skipped-robots' });
+    expect(await linked(4)).toMatchObject({ page: 4, status: 'blocked-by-policy' });
+    expect(webHits).not.toContain('pages.test/private/linked');
+    expect(webHits).not.toContain('pages.test/b');
+    expect(webHits).not.toContain('pages.test/evil');
+    expect(webHits).not.toContain('pages.test/report.pdf');
+    expect(internalHits).toEqual([]);
+    expect(internalConnections).toBe(0);
+  });
+
+  it('counts the site once and reports each linked page', () => {
+    const report = result.report;
+    expect(report.sites.map((s) => [s.page, s.status])).toEqual([
+      [undefined, 'ok'],
+      [2, 'ok'],
+      [3, 'skipped-robots'],
+      [4, 'blocked-by-policy'],
+    ]);
+    expect(report.sites[1]?.techniques).toEqual(['canvas']);
+    expect(report.summary).toMatchObject({
+      sites: 1,
+      statuses: { ok: 1 },
+      linkedPages: { visits: 3, completed: 1 },
+      sitesWithFingerprinting: 1,
+    });
   });
 });

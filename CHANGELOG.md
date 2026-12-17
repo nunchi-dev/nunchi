@@ -28,6 +28,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   Chrome/Edge and Firefox archives, the source archive that addons.mozilla.org asks for, and the
   store icons; every build carries the project's LICENSE and NOTICE and the licences of the
   libraries bundled into it. Draft privacy policy and store text in `packages/extension/store/`.
+- Radar `--pages <n>`: after a site's home page, visit up to n - 1 pages of the same site that it
+  links to, each as a visit of its own (fresh context, robots.txt, pre-flight, proxy, deadline),
+  with links read in a script world of Radar's own. The report lists the linked pages and counts
+  each site once (`summary.linkedPages`).
 
 ### Changed
 

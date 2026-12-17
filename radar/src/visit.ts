@@ -19,6 +19,7 @@ import { type PageEvent, parseBatch, RADAR_BINDING_NAME } from '@nunchi/extensio
 import type { Browser, BrowserContext, BrowserContextOptions, Page, Request } from 'playwright';
 import type { EgressPolicy } from './egress.ts';
 import { type DocumentFrame, type FrameRecord, FrameTracker } from './frames.ts';
+import { pickLinks, readLinks } from './links.ts';
 import { applyNetworkPolicy, type BlockedRequest, type NetworkPolicy } from './network-policy.ts';
 import type { ObserverScript } from './observer.ts';
 import { OriginTracker } from './origins.ts';
@@ -53,6 +54,13 @@ export interface SiteRecord {
   rank: number;
   domain: string;
   url: string;
+  /** A linked page of the site visited besides its home page: its number (see `Target.page`). */
+  page?: number;
+  /**
+   * The home page's links to other pages of the site that Radar visits next (`--pages`), in
+   * order (links.ts). Absent for other pages, and when no linked pages were asked for.
+   */
+  links?: string[];
   finalUrl?: string;
   status: SiteStatus;
   httpStatus?: number;
@@ -153,6 +161,8 @@ export interface VisitOptions {
   roots?: readonly string[];
   /** Told every "CA Issuers" request made for the visit, also after its record was written. */
   onIssuerRequest?: (url: string) => void;
+  /** How many of the home page's same-site links to record for visits of their own (`--pages`). */
+  collectLinks?: number;
 }
 
 /** Time for the observer's last batches (flushed every 200 ms) to arrive. */
@@ -191,6 +201,7 @@ export function emptyRecord(target: Target, startedAt: number): SiteRecord {
     rank: target.rank,
     domain: target.domain,
     url: target.url,
+    ...(target.page === undefined ? {} : { page: target.page }),
     status: 'ok',
     startedAt: new Date(startedAt).toISOString(),
     durationMs: 0,
@@ -353,6 +364,8 @@ export async function visitSite(
   };
   const collector = new ScriptCollector(store);
   const fetchedNavigations = new Set<string>();
+  const collectLinks = target.page === undefined ? (options.collectLinks ?? 0) : 0;
+  let hrefs: unknown = [];
   let context: BrowserContext | undefined;
   let closing = false;
 
@@ -439,6 +452,9 @@ export async function visitSite(
           .evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight))
           .catch(() => undefined);
         await page.waitForTimeout(options.settleMs);
+        // The page's links, for visits of their own; the page wrote them, which is why only
+        // same-site page URLs are taken from them (links.ts).
+        if (collectLinks > 0) hrefs = await readLinks(page);
       }
     } catch (error) {
       // A refused HTTPS tunnel reaches the page only as a tunnel error; the proxy knows why.
@@ -516,6 +532,9 @@ export async function visitSite(
   }
   record.events = events.length;
   record.documents = documents.size;
+  if (collectLinks > 0 && (record.status === 'ok' || record.status === 'http-error')) {
+    record.links = pickLinks(hrefs, record.finalUrl ?? target.url, collectLinks);
+  }
   await store.writeJsonl(store.sitePath(key, 'events.jsonl'), events);
   await store.writeJson(store.sitePath(key, 'scripts.json'), scripts);
   return finish();
