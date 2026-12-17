@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { startedWorkers } from '../../src/core/workers.ts';
-import { locate } from '../../src/main-world/instrument/workers.ts';
+import {
+  locate,
+  serviceWorkerScope,
+  sharedWorkerName,
+} from '../../src/main-world/instrument/workers.ts';
 
 describe('startedWorkers', () => {
   it('counts recorded starts and those beyond the limits', () => {
@@ -31,6 +35,38 @@ describe('startedWorkers', () => {
     };
     expect(startedWorkers(events, suppressed)).toBe(8);
     expect(startedWorkers(events, suppressed, { services: false })).toBe(3);
+  });
+
+  it('counts the same shared or service worker once across documents', () => {
+    const url = 'https://shop.example/w.js';
+    const shared = (name?: string) => ({
+      kind: 'worker.start' as const,
+      api: 'SharedWorker',
+      data: { type: 'shared', scheme: 'https', url, ...(name === undefined ? {} : { name }) },
+    });
+    const service = (scope?: string) => ({
+      kind: 'worker.start' as const,
+      api: 'ServiceWorkerContainer.register',
+      data: { type: 'service', scheme: 'https', url, ...(scope === undefined ? {} : { scope }) },
+    });
+    const root = 'https://shop.example/';
+    // Same name twice, another name, and two whose name was not read.
+    expect(
+      startedWorkers([shared(''), shared(''), shared('a'), shared(), shared()], undefined),
+    ).toBe(4);
+    expect(startedWorkers([service(root), service(root), service(), service()], undefined)).toBe(3);
+    expect(
+      startedWorkers(
+        [
+          {
+            kind: 'worker.start',
+            api: 'SharedWorker',
+            data: { type: 'shared', scheme: 'blob', name: '' },
+          },
+        ],
+        undefined,
+      ),
+    ).toBe(1);
   });
 });
 
@@ -72,5 +108,64 @@ describe('locate', () => {
       globalThis.URL = original;
       if (protocol) Object.defineProperty(original.prototype, 'protocol', protocol);
     }
+  });
+});
+
+describe('sharedWorkerName', () => {
+  it('reads the name as the browser turns it into a string', () => {
+    expect(sharedWorkerName(undefined)).toBe('');
+    expect(sharedWorkerName(null)).toBe('');
+    expect(sharedWorkerName('a')).toBe('a');
+    expect(sharedWorkerName(1)).toBe('1');
+    expect(sharedWorkerName({ name: 2 })).toBe('2');
+    expect(sharedWorkerName({ type: 'module' })).toBe('');
+    expect(sharedWorkerName(Object.create({ name: 'inherited' }))).toBe('inherited');
+  });
+
+  // Review finding: a start whose name cannot be read must still count, and each time.
+  it('gives no name where reading it would run page code', () => {
+    expect(
+      sharedWorkerName({
+        get name() {
+          return 'a';
+        },
+      }),
+    ).toBeUndefined();
+    expect(sharedWorkerName({ name: { toString: () => 'a' } })).toBeUndefined();
+    expect(sharedWorkerName(Symbol('a'))).toBeUndefined();
+    const throwing = new Proxy(
+      {},
+      {
+        getOwnPropertyDescriptor() {
+          throw new Error('page');
+        },
+      },
+    );
+    expect(sharedWorkerName(throwing)).toBeUndefined();
+  });
+});
+
+describe('serviceWorkerScope', () => {
+  const script = 'https://shop.example/js/sw.js';
+  it("resolves the scope against the script, by default the script's folder", () => {
+    expect(serviceWorkerScope(undefined, script)).toBe('https://shop.example/js/');
+    expect(serviceWorkerScope({}, script)).toBe('https://shop.example/js/');
+    expect(serviceWorkerScope({ scope: '/' }, script)).toBe('https://shop.example/');
+    expect(serviceWorkerScope({ scope: '/elsewhere/' }, script)).toBe(
+      'https://shop.example/elsewhere/',
+    );
+  });
+
+  it('gives no scope where reading it would run page code', () => {
+    expect(
+      serviceWorkerScope(
+        {
+          get scope() {
+            return '/';
+          },
+        },
+        script,
+      ),
+    ).toBeUndefined();
   });
 });

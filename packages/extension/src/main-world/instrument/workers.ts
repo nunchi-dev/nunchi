@@ -9,7 +9,7 @@ import type { WorkerStartData } from '../../core/events.ts';
 import { arg, bare, getterOf, hookConstructor, hookMethod, protoOf, type Win } from '../hooks.ts';
 import { P } from '../pristine.ts';
 import type { Recorder } from '../recorder.ts';
-import { indexIn, lowerOf, SafeSet, SafeWeakSet, sliceOf } from '../safe.ts';
+import { indexIn, lowerOf, SafeSet, SafeWeakMap, SafeWeakSet, sliceOf } from '../safe.ts';
 
 /** Different scripts (or names) remembered to tell a repeated start from a new one. */
 const MAX_REMEMBERED = 1000;
@@ -24,20 +24,97 @@ function firstTime(seen: SafeSet<string>, key: string): boolean {
   return true;
 }
 
+/** What a page started already, kept per page so that its same-origin frames share it. */
+interface Started {
+  shared: SafeSet<string>;
+  services: SafeSet<string>;
+  worklets: SafeWeakSet<object>;
+}
+
+const startedByPage = new SafeWeakMap<Recorder, Started>();
+
+function startedOf(rec: Recorder): Started {
+  let started = startedByPage.get(rec);
+  if (!started) {
+    started = { shared: new SafeSet(), services: new SafeSet(), worklets: new SafeWeakSet() };
+    startedByPage.set(rec, started);
+  }
+  return started;
+}
+
+/** A primitive as the browser turns it into a string, or undefined when that could run code. */
+function primitiveText(value: unknown): string | undefined {
+  if (value === undefined) return '';
+  if (value === null) return 'null';
+  const type = typeof value;
+  if (type === 'string') return value as string;
+  if (type === 'number' || type === 'boolean' || type === 'bigint') return `${value as number}`;
+  return undefined;
+}
+
+/**
+ * The value of an options dictionary member as the browser reads it, without running page code:
+ * a data property of the object or of its prototypes (`{ value: undefined }` when there is none).
+ * Undefined when that is not possible: a getter, or a page's proxy that throws.
+ */
+function optionOf(options: unknown, key: string): { value: unknown } | undefined {
+  if (options === undefined || options === null) return { value: undefined };
+  if (typeof options !== 'object' && typeof options !== 'function') return undefined;
+  try {
+    let holder: object | null = options;
+    for (let depth = 0; holder !== null && depth < 32; depth++) {
+      const descriptor = P.getOwnPropertyDescriptor(holder, key);
+      if (descriptor)
+        return P.hasOwn(descriptor, 'value') ? { value: descriptor.value } : undefined;
+      holder = P.getPrototypeOf(holder);
+    }
+    return holder === null ? { value: undefined } : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * The name a shared worker is started with, read without running page code: the options as a
+ * string, or the `name` member of the options object. Undefined when it cannot be read that way
+ * (a getter, an object, a page's proxy that throws), and such a start counts each time.
+ */
+export function sharedWorkerName(options: unknown): string | undefined {
+  if (typeof options !== 'object' && typeof options !== 'function') {
+    return primitiveText(options);
+  }
+  const name = optionOf(options, 'name');
+  return name === undefined ? undefined : primitiveText(name.value);
+}
+
+/**
+ * The scope a service worker is registered for, resolved against its script: the script's folder
+ * unless the options name another. Undefined when it cannot be read without running page code.
+ */
+export function serviceWorkerScope(options: unknown, script: string): string | undefined {
+  const scope = optionOf(options, 'scope');
+  if (scope === undefined) return undefined;
+  const text = scope.value === undefined ? './' : primitiveText(scope.value);
+  return text === undefined ? undefined : locate(text, script)?.url;
+}
+
+/** Characters of a shared worker's name kept in its event. */
+const NAME_LIMIT = 200;
+
 export function instrumentWorkers(win: Win, rec: Recorder): void {
   const urlHref = getterOf(protoOf(win, 'URL'), 'href');
   const baseUri = getterOf(protoOf(win, 'Node'), 'baseURI');
   const document = win.document;
-  // A page that starts the same shared worker, registers the same service worker script again or
-  // adds another module to a worklet starts nothing new; those count once.
-  const shared = new SafeSet<string>();
-  const services = new SafeSet<string>();
-  const worklets = new SafeWeakSet<object>();
+  // A page that starts the same shared worker, registers the same service worker for the same
+  // scope again or adds another module to a worklet starts nothing new; those count once, in any
+  // of the page's frames.
+  const { shared, services, worklets } = startedOf(rec);
 
   /** Kind, scheme and URL of a start, read without running page code. */
   const describe = (type: WorkerStartData['type'], rawUrl: unknown, options: unknown) => {
     const data: WorkerStartData = bare({ type, scheme: 'other' as WorkerStartData['scheme'] });
     let text: unknown;
+    let scope: string | undefined;
     try {
       // A string or a URL object, read through the original getter; anything else (a trusted
       // script URL) is not converted here, since that would run page code.
@@ -55,10 +132,13 @@ export function instrumentWorkers(win: Win, rec: Recorder): void {
         const descriptor = P.getOwnPropertyDescriptor(options, 'type');
         if (descriptor && descriptor.value === 'module') data.module = true;
       }
+      if (type === 'service' && data.url !== undefined) {
+        scope = serviceWorkerScope(options, data.url);
+      }
     } catch {
       // The start counts even when where it came from cannot be read.
     }
-    return { data, text: typeof text === 'string' ? text : undefined };
+    return { data, text: typeof text === 'string' ? text : undefined, scope };
   };
 
   const note = (api: string, data: WorkerStartData) => {
@@ -71,23 +151,23 @@ export function instrumentWorkers(win: Win, rec: Recorder): void {
   hookConstructor(win, 'SharedWorker', (_worker, args) => {
     const options = arg(args, 1);
     const { data, text } = describe('shared', arg(args, 0), options);
-    // The same script and name connect to the worker already running.
-    let name: unknown = options;
-    if (typeof options === 'object' && options !== null) {
-      name = P.getOwnPropertyDescriptor(options, 'name')?.value;
-    }
+    // The same script and name connect to the worker already running. A script or a name that is
+    // not read here counts each time.
+    const name = sharedWorkerName(options);
+    if (name !== undefined) data.name = name.length > NAME_LIMIT ? name.slice(0, NAME_LIMIT) : name;
     const script = data.url ?? text;
-    // A script given as something other than a string or URL is not read, so it counts each time.
-    const key = `${script} ${typeof name === 'string' ? name : ''}`;
-    if (script === undefined || firstTime(shared, key)) note('SharedWorker', data);
+    if (script === undefined || name === undefined || firstTime(shared, `${script} ${name}`)) {
+      note('SharedWorker', data);
+    }
   });
   hookMethod(protoOf(win, 'ServiceWorkerContainer'), 'register', (_self, args, _result, threw) => {
     if (threw) return;
-    const { data, text } = describe('service', arg(args, 0), arg(args, 1));
-    // A registration of a script the page registered before is the same service worker, and so is
-    // one the browser turns down.
+    const { data, text, scope } = describe('service', arg(args, 0), arg(args, 1));
+    // The same script registered again for the same scope is the same service worker. One whose
+    // scope is not read counts each time.
+    if (scope !== undefined) data.scope = scope;
     const script = data.url ?? text;
-    if (script === undefined || firstTime(services, script)) {
+    if (script === undefined || scope === undefined || firstTime(services, `${script} ${scope}`)) {
       note('ServiceWorkerContainer.register', data);
     }
   });

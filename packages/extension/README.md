@@ -266,9 +266,11 @@ TypeScript support (Node 22.18+ or 24).
   them, and putting the observer into one would change what the page runs. The observer records
   each one the page starts (`worker.start`: what kind, from where, by which script) and the popup
   says how many, so a page where code ran out of view does not read as clean. A start that starts
-  nothing new counts once: the same shared worker (script and name) again, the same service worker
-  script registered again, even with a scope the browser turns down, and more modules in the same
-  worklet. Only starts in a document count: a worker started inside a worker, and worklets made by
+  nothing new counts once: the same shared worker (script and name, as the browser turns the name
+  into text) again, the same service worker script registered again for the same scope, and more
+  modules in the same worklet. Starts in the page's same-origin frames share that count, since they
+  reach the same shared and service workers. A start whose name or scope cannot be read without
+  running page code (a getter, a proxy) counts each time. Only starts in a document count: a worker started inside a worker, and worklets made by
   APIs the observer does not hook (`sharedStorage.createWorklet()`), are not seen; a script given
   as a Trusted Types URL counts with an unknown origin and no URL. `audioprocess` listeners added
   with `addEventListener` are not observed either.

@@ -148,6 +148,13 @@ export interface WorkerStartData {
   url?: string;
   /** Started as a module (`{ type: 'module' }`). */
   module?: boolean;
+  /**
+   * A shared worker's name as the browser turns it into text (`''` when none was given), cut to
+   * 200 characters; absent when it could not be read without running page code.
+   */
+  name?: string;
+  /** The scope a service worker was registered for, for http and https scripts; absent when unread. */
+  scope?: string;
 }
 
 export interface AudioNodeInfo {

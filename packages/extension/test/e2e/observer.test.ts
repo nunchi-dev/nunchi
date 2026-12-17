@@ -14,6 +14,7 @@ import {
   RADAR_BINDING_NAME,
 } from '../../src/core/events.ts';
 import type { Finding } from '../../src/core/findings.ts';
+import { startedWorkers } from '../../src/core/workers.ts';
 import {
   bundleObserver,
   CHROMIUM_ARGS,
@@ -464,12 +465,22 @@ describe.each(engines)('observer in %s', (engine, _type, launch) => {
         { api: 'Worker', data: { type: 'dedicated', scheme: 'blob' }, script: page },
         {
           api: 'SharedWorker',
-          data: { type: 'shared', scheme: 'https', url: w, module: true },
+          data: { type: 'shared', scheme: 'https', url: w, module: true, name: '' },
           script: page,
         },
         {
           api: 'ServiceWorkerContainer.register',
-          data: { type: 'service', scheme: 'https', url: w },
+          data: { type: 'service', scheme: 'https', url: w, scope: new URL('/', page).href },
+          script: page,
+        },
+        {
+          api: 'ServiceWorkerContainer.register',
+          data: {
+            type: 'service',
+            scheme: 'https',
+            url: w,
+            scope: new URL('/elsewhere/', page).href,
+          },
           script: page,
         },
         {
@@ -479,7 +490,27 @@ describe.each(engines)('observer in %s', (engine, _type, launch) => {
         },
       ]),
     );
-    expect(started).toHaveLength(5);
+    expect(started).toHaveLength(6);
+  });
+
+  // Review findings: names the browser turns into strings are told apart, a start whose options
+  // cannot be read still counts, and a frame that repeats the page's starts adds nothing. That
+  // frame may run its own copy of the observer, which records the starts again; the count reads
+  // them once.
+  it('counts each shared worker and service worker once across the frames of a page', async () => {
+    const { events } = await observe(browser, 'workers-names', { waitMs: 500 });
+    const starts = events.filter((e) => e.kind === 'worker.start');
+    const shared = starts.filter((e) => e.api === 'SharedWorker');
+    expect(shared.filter((e) => e.doc?.top).map((e) => (e.data as { name?: string }).name)).toEqual(
+      ['', '1', '2', undefined],
+    );
+    expect(
+      startedWorkers(
+        starts.filter((e) => e.api === 'SharedWorker'),
+        undefined,
+      ),
+    ).toBe(4);
+    expect(startedWorkers(starts, undefined)).toBe(5);
   });
 
   // Review finding: a page that replaces URL must not hide a start or change where it came from.

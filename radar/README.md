@@ -304,8 +304,8 @@ One visit per site, home page only, Chromium only, no consent interaction. Sites
 differently for automated browsers. Code in workers and worklets is not observed (service workers
 are blocked): the report counts the ones a site's pages started (`startedWorkers`; events.jsonl
 names the script that started each), so a site where code ran out of view is marked. The
-observer's limits apply (see the extension README). Block-list evaluation covers network rules only; cosmetic rules and rules that
-need the response (`header=`) are not evaluated.
+observer's limits apply (see the extension README). Block-list evaluation covers network rules
+only; cosmetic rules and rules that need the response (`header=`) are not evaluated.
 
 Code that a script writes into an `about:blank` frame of the page counts as the page's own, like
 code passed to `eval`: Radar cannot tell which script of a document made a frame. A `data:` frame

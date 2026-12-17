@@ -304,7 +304,7 @@ describe('extension in Chromium (English)', () => {
         },
         { timeout: 10_000 },
       )
-      .toBe('Workers and worklets this page started: 5. What their code does is not observed.');
+      .toBe('Workers and worklets this page started: 6. What their code does is not observed.');
     await popup.close();
     await page.close();
   });
