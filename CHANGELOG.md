@@ -33,6 +33,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   store icons; every build carries the project's LICENSE and NOTICE and the licences of the
   libraries bundled into it. Draft privacy policy and store text in `packages/extension/store/`.
 
+- Release automation, prepared and not in use (`docs/releasing.md`): a tag-driven release workflow
+  that builds the npm packages, the `nunchi-server` binaries, the Python package and the extension
+  archives reproducibly, writes a CycloneDX 1.6 SBOM for each artifact, signs every file with
+  Sigstore and attests its SLSA build provenance. Publishing to GitHub Releases (as a draft), npm
+  and PyPI stays off until a repository variable turns it on; only a tag pushed on a commit of
+  `main` releases, and every other run is a dry run. An OpenSSF Scorecard workflow (pushes to
+  `main`, weekly and on branch protection changes) reports to code scanning. The Python package
+  carries the classifier `Private :: Do Not Upload` until its first release.
+
 ### Changed
 
 - Go 1.26 is the minimum supported version (`go 1.26.0` in `go.work` and `server/go.mod`): Go 1.25
