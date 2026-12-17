@@ -1451,7 +1451,8 @@ def _r24(ctx: RuleContext) -> Outcome:
 )
 def _r25(ctx: RuleContext) -> Outcome:
     """The capture server decodes the probe loads into ``cssBits`` (derived/network.json, W4's
-    css-probe-bits-v1): ``values`` maps probe ids to their condition. The media probes of catalog
+    css-probe-bits-v1 or -v2, which settles only container measurements): ``values`` maps probe
+    ids to their condition. The media probes of catalog
     nunchi-css v1 and the JavaScript queries are pinned tables: no client string is parsed.
     ``controlsLoaded`` is not read: it is false when any control did not load, such as the
     srcdoc frame of the scrollbar measurement, and the decoder already leaves out every probe

@@ -61,8 +61,14 @@ does not hold in Firefox: it resolves `lang=""` through the fonts of the OS loca
 late (issue #50). On the first page after Firefox 161 started on Korean Windows, `lang=""` loaded
 two intervals for `measure.serif-ch` and `measure.monospace-ch` in 9 of 9 runs; with a tag, only
 `measure.serif-ch` did, in 4 of 9 runs with `en` (none on English host pages), 5 with `zxx` and 6
-with `und`. Later pages loaded one interval each, and `decode` lists a measurement that loaded more
-than one as unstable.
+with `und`. Later pages loaded one interval each. CSS cannot hold the first layout's load back
+without a delay that a mail client would cut short, so the decoder settles such a measurement
+instead: `decode` lists it as unstable and, from `css-probe-bits-v2`, reads it as the interval
+whose last load came last, the final layout's. It cannot tell two cases apart from that one. A
+document asks for an image once, so a layout that goes back to an interval it left (A, B, A) reads
+as B. And the server reads the loads of a session's pages together, so a later page that closed
+before its final layout can win over an earlier page's final one. A settled measurement that is
+still listed as unstable is therefore a likely value, not a sure one.
 
 The scrollbar is measured in a frame, an `<iframe srcdoc>` in the markup with a document of its
 own. A host's global `::-webkit-scrollbar` rule reaches every scrollable element of the page and
@@ -103,12 +109,17 @@ everything but the scrollbar.
 `decode` returns the bit string, `controlsLoaded`, canary hits, `preload` (unconditional loading, a
 defence proposed by the paper and the behaviour of prefetching mail proxies), `values` (the
 condition values of the probes whose own control loaded) and `unstable`: the measurements that
-loaded more than one interval. Each of those intervals reads true in the values, but the measurement
-has no single value. `controlsLoaded` is true only when every control loaded, the frame's included,
+loaded more than one interval. The hits are given in the order they arrived (the server's record
+order). The default algorithm, `css-probe-bits-v2`, settles each unstable measurement on the
+interval whose last load came last, lists it in `settled` (measurement id to interval id), and
+reads only that interval true in the values. `css-probe-bits-v1` (`{ algo: DECODE_ALGO_V1 }`),
+which bundles sealed before it hold, reads every loaded interval true and has no `settled`; both
+stay computable, and the shared vectors pin each. `controlsLoaded` is true only when every control loaded, the frame's included,
 so a consumer checks the probes it uses through `values` rather than through `controlsLoaded`: when
 the frame does not load (its token left in place, or frames removed or blocked), `controlsLoaded` is
 false and only the scrollbar measurement is missing from `values`. The Go server
-(`server/internal/cssprobe`) implements the same algorithm (`css-probe-bits-v1`).
+(`server/internal/cssprobe`) implements both algorithms (`Decode`, `DecodeCutOff` and
+`DecodeVersion`).
 
 A page that cuts the loads off before they are over (the SDK stops waiting after its time limit,
 issue #83) then loads the version's cut-off URL, `<version>/cutoff` (`CUT_OFF_PATH`), and the

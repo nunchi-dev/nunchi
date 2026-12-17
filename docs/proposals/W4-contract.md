@@ -270,7 +270,7 @@ Derived values for `derived/network.json`, keyed by the registry `derived` names
 | Output       | Algorithm           | Implementation                                                                                                                                                                  |
 | ------------ | ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `natMapping` | `nat-mapping-v1`    | `stun.ClassifyMapping(stun.MappingsFromRecords(stun.jsonl))`                                                                                                                    |
-| `cssBits`    | `css-probe-bits-v1` | `cssprobe.DecodeCutOff(catalog, cssprobe.HitsFromRecords(css-probes.jsonl, …), cssprobe.CutOffFromRecords(css-probes.jsonl, …))`, for the catalog and version of the first load |
+| `cssBits`    | `css-probe-bits-v2` | `cssprobe.DecodeCutOff(catalog, cssprobe.HitsFromRecords(css-probes.jsonl, …), cssprobe.CutOffFromRecords(css-probes.jsonl, …))`, for the catalog and version of the first load |
 | `ja4Quic`    | `ja4-v1`            | W3's `netfp` (protocol `q`) over the `quic-initial` capture content                                                                                                             |
 
 Both parsers accept whole observation lines or bare records (`probe.Data`).
@@ -403,7 +403,7 @@ Status stays `planned` until W3 wires the modules into `nunchi-server`, then `im
   derived:
     - {
         name: cssBits,
-        algo: css-probe-bits-v1,
+        algo: css-probe-bits-v2,
         description: "Bit string, controls, canary hits, preload verdict, condition values and the measurements that loaded more than one interval (unstable)",
       }
   defenses: [css-unconditional-preload]
