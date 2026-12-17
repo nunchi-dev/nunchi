@@ -222,6 +222,11 @@ func run(ctx context.Context, f *serveFlags, log *slog.Logger, ready func(*insta
 	if err != nil {
 		return err
 	}
+	tel, err := startTelemetry(ctx, log)
+	if err != nil {
+		return err
+	}
+	defer stopTelemetry(tel, log)
 	var static *site
 	if f.site != "" {
 		if len(origins) == 0 {
@@ -266,11 +271,11 @@ func run(ctx context.Context, f *serveFlags, log *slog.Logger, ready func(*insta
 		if err := listeners.bindAdmin(f.adminListen, admin); err != nil {
 			return err
 		}
-		adminSrv = serveAdmin(ctx, listeners.admin, ingest.AdminStarting(admin.token, admin.loopback), parts, log)
+		adminSrv = serveAdmin(ctx, listeners.admin, tel.HTTP("admin", ingest.AdminStarting(admin.token, admin.loopback)), parts, log)
 		defer adminSrv.srv.Close()
 	}
 
-	st, closeStore, err := openStore(ctx, *f, log)
+	st, closeStore, err := openStore(ctx, *f, tel.RedisHook(), log)
 	if err != nil {
 		if ctx.Err() != nil {
 			return nil // it was stopped while it waited for Redis
@@ -349,7 +354,7 @@ func run(ctx context.Context, f *serveFlags, log *slog.Logger, ready func(*insta
 	if static != nil {
 		mux.Handle("GET /", svc.Counted(static)) // every other route is narrower
 	}
-	handler := prb.register(mux, svc)
+	handler := tel.HTTP("api", prb.register(mux, svc))
 
 	syn, err := openSYN(*f, log)
 	if err != nil {
@@ -360,6 +365,7 @@ func run(ctx context.Context, f *serveFlags, log *slog.Logger, ready func(*insta
 	if ipIntel != nil {
 		fcfg.IPIntel = ipIntel
 	}
+	countConnections(&fcfg, tel.Front())
 	if syn != nil {
 		fcfg.SYN = syn
 		go func() {
@@ -388,7 +394,7 @@ func run(ctx context.Context, f *serveFlags, log *slog.Logger, ready func(*insta
 		parts.start(m)
 	}
 	if adminSrv != nil {
-		adminSrv.answer(svc.AdminHandler(admin.token, admin.loopback))
+		adminSrv.answer(tel.HTTP("admin", svc.AdminHandler(admin.token, admin.loopback)))
 		log.Info("admin listener", "addr", listeners.admin.Addr().String(), "tls", admin.tls != nil,
 			"clientCertificates", admin.tls != nil && admin.tls.ClientCAs != nil, "token", admin.token != "")
 	}
@@ -620,7 +626,7 @@ func isLoopback(addr string) (bool, error) {
 	return err == nil && ip.IsLoopback(), nil
 }
 
-func openStore(ctx context.Context, f serveFlags, log *slog.Logger) (*store.Store, func(), error) {
+func openStore(ctx context.Context, f serveFlags, hook redis.Hook, log *slog.Logger) (*store.Store, func(), error) {
 	blobs := f.blobs
 	if blobs == nil {
 		dir, err := store.NewFSBlobs(filepath.Join(f.data, "blobs"))
@@ -640,6 +646,9 @@ func openStore(ctx context.Context, f serveFlags, log *slog.Logger) (*store.Stor
 	}
 	ropt.ContextTimeoutEnabled = true // a deadline of a request's context holds for Redis, too
 	client := redis.NewClient(ropt)
+	if hook != nil {
+		client.AddHook(hook)
+	}
 	if err := waitForRedis(ctx, client, f.redisWait, log); err != nil {
 		client.Close()
 		return nil, nil, fmt.Errorf("redis: %w", err)

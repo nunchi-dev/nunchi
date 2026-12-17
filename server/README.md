@@ -85,3 +85,42 @@ A UDP source is not proven, so a flood with a network's forged addresses uses up
 share of a probe: its visitors then have no STUN or HTTP/3 evidence for the rest of the minute, and
 its resolvers are told to ask over TCP, where forged addresses count for nothing. Keep the page's
 own host out of the probe zone: a resolver that does not go on over TCP would lose it too.
+
+## Telemetry
+
+The server exports metrics and traces of its own work with OpenTelemetry (plan §10.5) when the
+standard `OTEL_*` environment variables ask for it. Without them it exports nothing, opens no
+connection and starts no goroutine for it.
+
+| Variable | Effect |
+| --- | --- |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | A collector that takes OTLP over HTTP, such as `http://collector:4318`: traces and metrics go there |
+| `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`, `OTEL_EXPORTER_OTLP_METRICS_ENDPOINT` | The same for one signal, as a full URL (`…/v1/traces`, `…/v1/metrics`) |
+| `OTEL_TRACES_EXPORTER`, `OTEL_METRICS_EXPORTER` | `otlp` exports the signal, to `http://localhost:4318` without an endpoint; `none` turns it off |
+| `OTEL_SDK_DISABLED` | `true` turns both off |
+| `OTEL_EXPORTER_OTLP_PROTOCOL` | Only `http/protobuf`; anything else, gRPC included, stops the server at start |
+| `OTEL_TRACES_SAMPLER`, `OTEL_TRACES_SAMPLER_ARG` | Which traces are kept: every one by default. A busy server wants `parentbased_traceidratio` and a ratio such as `0.01` |
+
+The exporters read the other standard variables themselves: `OTEL_EXPORTER_OTLP_HEADERS`,
+`OTEL_EXPORTER_OTLP_CERTIFICATE`, `OTEL_EXPORTER_OTLP_COMPRESSION`, `OTEL_SERVICE_NAME` (default
+`nunchi-server`), `OTEL_RESOURCE_ATTRIBUTES`, `OTEL_METRIC_EXPORT_INTERVAL`. An exporter that cannot
+reach its collector logs it at most once a minute and drops what it could not send; the server goes
+on.
+
+What is exported:
+
+- **Requests** of the API and of the admin listener, over HTTP/1.1, HTTP/2 and HTTP/3: a span for
+  each, named by its route (`POST /collect`), and `http.server.request.duration` and
+  `http.server.active_requests`, with the method, the route, the status, the protocol version and
+  `nunchi.listener` (`api` or `admin`).
+- **Redis** commands and pipelines: `db.client.operation.duration` by command name, and a span for
+  each under the request that made it.
+- **The front server**: `nunchi.front.connections.active`, `.opened` and `.refused`, and
+  `nunchi.front.captures.refused`, the connections and captures that the limits of a network
+  refused.
+- **The Go runtime**: `go.goroutine.count`, `go.memory.used`, `go.memory.gc.goal`.
+
+Nothing of a visitor goes into it: no address, port, User-Agent, URL path or query, header, session
+id, nonce, digest, or Redis key or argument. A visitor's `traceparent` header is not read, so a
+request's trace always starts in the server. What the server exports names only routes, status
+codes and command names, beside the resource attributes of the host that it runs on.
