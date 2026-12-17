@@ -55,9 +55,11 @@ class Evidence:
     network: Mapping[str, Any]             # network adapter outputs from the capture server
     manifest: BundleManifest | None
     skips: tuple[Skip, ...]                # every `skipped` entry of every segment, in order
-    envelopes: tuple[Mapping, ...]        # payload envelopes without `signals`, segment order
+    envelopes: tuple[Mapping, ...]        # payload envelopes' scalar fields, `sdk` and `page`,
+                                          # segment order
     set_aside: tuple[SignalResult, ...]    # records rule 3 refuses (kept for audit only)
-    unknown: tuple[Mapping, ...]           # records of ids the registry does not know (rule 4)
+    unknown: tuple[Mapping, ...]           # records of ids the registry does not know (rule 4);
+                                          # load_bundle keeps each as its line (StoredRecord)
     dropped: Mapping[str, int]             # probe observations the session's budgets refused,
                                            # by kind (`network/dropped.json`)
     record_nonces: Mapping[tuple[str, str], str]   # (signal id, ctx) -> page nonce of the payload
@@ -76,12 +78,13 @@ class Evidence:
 @dataclass(frozen=True)
 class Skip: signal_id: str; reason: str; payload_id: str | None; ctx: str = "window"
 
-def load_bundle(path) -> Evidence
+def load_bundle(path, *, memory_budget=None) -> Evidence   # BundleTooLargeError past the budget
 def evidence_from_payloads(payloads, *, session_id=None, server_signals=(), network=None,
                            manifest=None) -> Evidence
 def merge_skip_reasons(skips, recorded=()) -> dict[str, str]   # rule 2 below, for other tools
 def skips_from_envelope(envelope) -> list[Skip]
 def read_bundle_file(root, path) -> bytes | None   # regular file inside root, size-capped
+def parse_cost(data) -> int   # upper estimate of the memory read_json(data) takes, in bytes
 def merged(evidence, algo) -> Evidence   # the session by the merge rules `algo`
 EVIDENCE_MERGE = "evidence-merge-v1"     # what Evidence itself follows; pinned by derive-v1
 EVIDENCE_MERGE_V2 = "evidence-merge-v2"  # pinned by derive-v2 and rules-v1
@@ -141,10 +144,25 @@ gap of every field they read.
   payloads of a session hold at most 16 MiB at that size
   ([collect-payload.md](../../docs/specs/collect-payload.md#limits)), so the client files ingest
   writes stay far below the limit. Parsed JSON made of tiny values takes 20 to 40 times the
-  memory of its text, so a hand-crafted bundle of many large files can take much more memory
-  than one ingest writes ([#61](https://github.com/nunchi-dev/nunchi/issues/61)): run
-  `load_bundle`, `recompute` and `verify` under a memory limit (a container's, a job object's or
-  `ulimit -v`) on a bundle that did not come from your own capture server. It reads
+  memory of its text, so a hand-crafted bundle can take much more memory than one ingest writes
+  ([#61](https://github.com/nunchi-dev/nunchi/issues/61)). `load_bundle` holds what it parses
+  only where analysis uses it: of an envelope, its scalar fields and the string members of `sdk`
+  and `page` (its `skipped` entries become `skips`); of a record of an unregistered id, its line
+  (`StoredRecord`, parsed again when read). It parses an envelope, `derived/network.json` and
+  the manifest whole (up to about 2.5 GiB for 64 MiB of tiny values) and the files of one record
+  per line a line at a time, and holds the parsed records, `derived/network.json` values and
+  manifest. For a bundle that did not come from your own capture server, pass `memory_budget`
+  (bytes): each file's size is checked before it is read, and each parse before it starts
+  (`parse_cost` of the file, or of the line), against what the files before it left held. The
+  estimate is an upper bound: for the bundles in the tests the least budget that loads one is
+  1.0 to 2.7 times what reading it allocates (about 1.0 when strings make up the bundle, more
+  for tiny values), and up to about 8 times for text of empty objects or one-character strings.
+  It counts what Python allocates to read the bundle; the interpreter itself and the
+  allocator's unused memory come on top. A bundle that would take more than the budget raises
+  `BundleTooLargeError` (a
+  `BundleFormatError`) before the step that would go past it. The default, `None`, checks nothing. `recompute`
+  and `verify` take no budget: run them under a memory limit (a container's, a job object's or
+  `ulimit -v`) on such a bundle. It reads
   `manifest.json` and `client/signals.jsonl` when present and,
   `client/payloads/<payloadId>.json` (envelopes, in manifest segment order, else by `startedAt`;
   an envelope without a manifest segment or whose `payloadId` differs from its file name is an
