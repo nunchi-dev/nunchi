@@ -86,7 +86,19 @@ Collectors are grouped by registry category. Each directory under `src/collector
 | `behavior/` | `behaviorCollectors` | K1–K5 (timings only, never key values)      |
 
 A T3 collector runs only after consent, whatever its directory: the runner skips it until
-`collectAfterConsent` grants its permission. `consent/` holds the hardware ones.
+`consentTier` is T3 and `grantedPermissions` holds every permission name it needs, as your consent
+interface grants them (`collectAfterConsent`, or `collect` with both options). `consent/` holds
+the hardware ones. A name is the consent you collected, not always a browser prompt:
+`notifications` opens S4, which reads existing push subscriptions and shows no prompt.
+
+| Permission name                                                            | Opens                                  |
+| -------------------------------------------------------------------------- | -------------------------------------- |
+| `window-management`                                                        | H4 `hw.screen-details`                 |
+| all of `camera`, `microphone`, `usb`, `hid`, `serial`, `bluetooth`, `midi` | H5 `hw.device-list`                    |
+| `geolocation`                                                              | H6 `hw.geolocation`                    |
+| `microphone`                                                               | A8 `audio.mic-track`                   |
+| `encrypted-media`                                                          | M3 `media.eme`                         |
+| `notifications`                                                            | S4 `storage.push-endpoint` (no prompt) |
 
 A T4 collector runs only in research mode, when the visitor consented to tier T4: the registry's
 `research` signals (R9 `render.gpu-timing`, A3 `audio.decode`, A9 `audio.acoustic-response`, E2

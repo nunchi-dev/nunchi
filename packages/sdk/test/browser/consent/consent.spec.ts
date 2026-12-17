@@ -89,6 +89,8 @@ test.describe('consent collectors (T3: H4–H6, A8, S4)', () => {
     const push = payload.signals.find((s) => s.id === 'storage.push-endpoint');
     expect(push?.ok).toBe(true);
     expect(Array.isArray(push?.raw.registrations)).toBe(true);
+    // The endpoint is a capability: only its push service and a site-keyed hash leave the page.
+    expect(JSON.stringify(push?.raw)).not.toContain('"endpoint"');
     // Reading subscriptions asks for nothing: no prompt-capable call, PushManager.subscribe included.
     expect(await harness.promptCalls()).toEqual([]);
   });

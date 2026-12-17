@@ -145,6 +145,34 @@ func TestDeletionInAFullStore(t *testing.T) {
 	}
 }
 
+// So does that of a session whose visitor never opted in, which the feed never named: the mark that
+// says so takes memory, and the deletion goes on without it. The feed is then told all the same,
+// which changes nothing for its readers.
+func TestDeletionOfANeverContributedSessionInAFullStore(t *testing.T) {
+	ctx := context.Background()
+	s, b, mem, sid, nonce, conn := fullStore(t)
+	b.full = false
+	if err := s.ClearContribution(ctx, sid); err != nil {
+		t.Fatal(err)
+	}
+	b.full = true
+	if err := s.DeleteSession(ctx, sid); err != nil {
+		t.Fatalf("the deletion answers %v", err)
+	}
+	if mark, _, _ := b.Get(ctx, sessKey(sid, deletingSuffix)); bytes.Equal(mark, deletionTold) {
+		t.Error("the mark says the feed has nothing to be told, in a store that refuses it")
+	}
+	if err := s.TellDeletion(ctx, sid); err != nil {
+		t.Errorf("the feed is told: %v", err)
+	}
+	if err := s.FinishDeletion(ctx, sid); err != nil {
+		t.Fatal(err)
+	}
+	if left := keysOf(mem, sid, nonce, conn); len(left) != 0 {
+		t.Errorf("left %v", left)
+	}
+}
+
 // One that fails there is marked, and the next sweep reads it, although its retention ends in a
 // month.
 func TestFailedDeletionInAFullStore(t *testing.T) {

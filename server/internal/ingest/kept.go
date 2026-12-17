@@ -31,7 +31,15 @@ const (
 	connBytes = 4 << 10
 	// captureBytes is for a capture, or an observation, of a connection.
 	captureBytes = 256
+	// feedItemBytes is for an item of the bundle feed, which stays there for 32 days.
+	feedItemBytes = 512
 )
+
+// againItems is how many feed items a visitor makes who opts out and then in again: the opt-out
+// and its reseal, the opt-in and its reseal. The first opt-in counts all that the session has, and
+// its items fit in that; an opt-in after an opt-out counts nothing of the session again
+// (noteKeptBytes), so it counts these, or the feed would grow without a bound (issue #76).
+const againItems = 4
 
 // keptConns is how many connections a session of a network without room takes.
 const keptConns = 4
@@ -104,9 +112,10 @@ func (s *Service) errKept() *httpError {
 }
 
 // keepSession has what a session has in the store, and did not count before, count among what its
-// network keeps, for an opt-in. Without room it is refused (errKept), and nothing changes. giveBack
-// is for an opt-in that fails after all. The caller holds the session lock.
-func (s *Service) keepSession(ctx context.Context, sid string) (giveBack func(), err error) {
+// network keeps, for an opt-in. again is for an opt-in after an opt-out, which counts the feed items
+// that the two make as well (againItems). Without room it is refused (errKept), and nothing changes.
+// giveBack is for an opt-in that fails after all. The caller holds the session lock.
+func (s *Service) keepSession(ctx context.Context, sid string, again bool) (giveBack func(), err error) {
 	notes, err := s.st.SessionNotes(ctx, sid)
 	if err != nil {
 		return nil, err
@@ -121,6 +130,9 @@ func (s *Service) keepSession(ctx context.Context, sid string) (giveBack func(),
 	}
 	counted, _ := strconv.ParseInt(notes[noteKept], 10, 64)
 	more := max(held-counted, 0)
+	if again {
+		more += againItems * feedItemBytes
+	}
 	if !s.reserveKept(ctx, network, more) {
 		return nil, s.errKept()
 	}

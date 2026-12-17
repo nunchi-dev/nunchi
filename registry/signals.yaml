@@ -5557,9 +5557,11 @@ signals:
           name: registrations,
           type: "object[]",
           nullable: true,
-          description: "{scope, endpoint, expirationTime} per service worker registration of the
-            origin, endpoint null where it has no push subscription; null when they could not be
-            listed",
+          description: "{scope, pushService, endpointSha256, expirationTime} per service worker
+            registration of the origin. pushService is the origin of the endpoint URL;
+            endpointSha256 is the hex SHA-256 of 'nunchi/storage.push-endpoint/v1', the page
+            origin and the endpoint, joined by newlines (UTF-8). Both null where it has no push
+            subscription; registrations null when they could not be listed",
         }
       - {
           name: supportedContentEncodings,
@@ -5568,7 +5570,7 @@ signals:
           description: PushManager.supportedContentEncodings,
         }
       - { name: errors, type: object, description: API -> error of that call }
-    notes: "Reads the subscriptions the page already made and never subscribes: a new subscription would connect the browser to its push service and leave state behind the page. Nothing here prompts; the notifications consent gates it because the endpoint identifies the browser profile."
+    notes: "Reads the subscriptions the page already made and never subscribes: a new subscription would connect the browser to its push service and leave state behind the page. Nothing here prompts; the notifications consent gates it because the endpoint identifies the browser profile. The endpoint is a capability (anyone who knows it can push to that browser), so it never leaves the page: only its push service and a hash keyed by the page origin, which match the same subscription on the same site and nothing across sites (ADR 0008, an exception to ADR 0002)."
 
   # ── Extensions, installed software and execution environment ─────────────────────────────────
   - id: ext.adblock

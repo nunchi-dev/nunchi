@@ -125,7 +125,8 @@ error is a problem document ([Errors](#errors)).
   - a connection is bound without its captures, which its `dropped` counts, or not at all when the
     session has four or when another session uses it.
 
-  Opting out gives no room back. An opt-in that fails does.
+  Opting out gives no room back. An opt-in that fails does. An opt-in after an opt-out counts
+  2 KiB, for the four items that the two append to the bundle feed.
 
   A session opts in under at most 16 visitor ids, saves at most 16 re-visit tests and has at most 16
   cookies. Past that the request gets `429`.
@@ -614,6 +615,14 @@ that a budget refused) retires the analysis:
 
 ### Bundle feed
 
+The feed is for whoever follows the research dataset, so it names only the sessions whose visitor
+opted in, now or before. A session's items begin with its opt-in and end with its deletion; a visit
+that never opted in, as most do not, has none. A reader that builds its index from the feed's start
+misses no contributed session that way. The feed holds a few items for each session that counts
+against what its network keeps (_Contributions_ in [Collection API](#collection-api)), instead of
+three for every visit. An opt-in after an opt-out counts the four items that the two make
+(2 KiB), so a visitor who changes their mind again and again runs into the same share.
+
 - Each seal appends `type: "sealed"` with the new `manifest`.
 - A change of the research contribution appends `type: "contribution"`.
 - A deletion appends `type: "deleted"` with `manifest: null`, a tombstone.
@@ -668,12 +677,12 @@ that a budget refused) retires the analysis:
   Evidence that no bundle holds yet, such as the observations of a nonce still in its probe
   window, goes with the session.
 
-  Each deletion appends one `deleted` item to the bundle feed. When all else is gone, the session's
-  tokens go, and its place in the list of the visitor cookie: until then the visitor's cookies reach
-  what is left. A deletion that cannot remove the index entry fails (`5xx`), however
-  often the visitor asks for it, and the sweep tries again: the raw files stay for as long as the
-  entry is there. When only the item cannot be appended, as in a server whose memory is full, the
-  visit is deleted all the same, and the sweep appends the item later.
+  Each deletion of a session that the bundle feed names appends one `deleted` item to it. When all
+  else is gone, the session's tokens go, and its place in the list of the visitor cookie: until
+  then the visitor's cookies reach what is left. A deletion that cannot remove the index entry
+  fails (`5xx`), however often the visitor asks for it, and the sweep tries again: the raw files
+  stay for as long as the entry is there. When only the item cannot be appended, as in a server
+  whose memory is full, the visit is deleted all the same, and the sweep appends the item later.
 
   A session that cannot be deleted keeps none of the others that `DELETE /v1/report` or an opt-out
   reaches. The answer is then a `5xx`, which leaves the cookies as they are.

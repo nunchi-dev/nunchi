@@ -135,6 +135,8 @@
   "popup_scripts": { "message": "스크립트" },
   "popup_inline": { "message": "인라인" },
   "popup_third_party_frame": { "message": "제3자 프레임의 인라인 코드" },
+  "popup_sandboxed_frame": { "message": "샌드박스 프레임의 인라인 코드" },
+  "popup_opaque_frame": { "message": "샌드박스이거나 origin을 알 수 없는 프레임의 인라인 코드" },
   "popup_same_site": { "message": "같은 사이트" },
   "popup_third_party": { "message": "제3자" },
   "popup_unknown_script": { "message": "호출한 스크립트를 확인하지 못했습니다." },

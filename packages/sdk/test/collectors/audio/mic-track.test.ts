@@ -1,6 +1,6 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { micTrackCollector } from '../../../src/collectors/audio/mic-track.js';
-import { skipReason } from '../../../src/core/runner.js';
+import { runCollector, skipReason } from '../../../src/core/runner.js';
 import { fakeContext, fakeEnvironment } from '../../fake-env.js';
 
 function microphone(stopped: string[], settings: Record<string, unknown> = {}) {
@@ -64,6 +64,34 @@ describe('audio.mic-track', () => {
     });
     expect(raw.supportedConstraints).toEqual(['latency', 'sampleRate']);
     expect(stopped).toEqual(['audio']);
+  });
+
+  it('stops the track when the visitor allows only after the run timed out', async () => {
+    vi.useFakeTimers();
+    try {
+      const stopped: string[] = [];
+      const navigator = microphone(stopped);
+      const open = navigator.mediaDevices.getUserMedia;
+      // The prompt is answered long after the collector's timeout.
+      const late = 3 * micTrackCollector.timeoutMs;
+      navigator.mediaDevices.getUserMedia = (constraints: unknown) =>
+        new Promise((resolve) => setTimeout(() => resolve(open(constraints)), late));
+      const pending = runCollector(micTrackCollector, {
+        env: fakeEnvironment({ navigator, isSecureContext: true }, { isSecureContext: true }),
+        context: 'window',
+        consentTier: 'T3',
+        grantedPermissions: ['microphone'],
+      });
+      await vi.advanceTimersByTimeAsync(micTrackCollector.timeoutMs + 1);
+      const result = await pending;
+      expect(result.ok).toBe(false);
+      expect(result.err?.name).toBe('TimeoutError');
+      expect(stopped).toEqual([]);
+      await vi.advanceTimersByTimeAsync(late);
+      expect(stopped).toEqual(['audio']);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('stops the track even when reading it throws', async () => {

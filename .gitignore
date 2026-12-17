@@ -23,6 +23,9 @@ __pycache__/
 /evidence/
 nunchi-data/
 !repro/fixtures/**
+# Synthetic bundles that a Go test seals for the analysis tests (documentation addresses only):
+# only their captures are let back in, so caches and environments there stay ignored.
+!analysis/tests/bundles/*/network/*.pcapng
 
 # Local environment
 .env
