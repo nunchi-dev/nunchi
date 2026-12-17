@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { registryIndex } from '../../src/core/registry.js';
 import { runCollector } from '../../src/core/runner.js';
 import {
   type IdleScheduler,
@@ -266,6 +267,26 @@ describe('phases', () => {
     for (const fire of pending) fire();
     await run;
     expect(started).toEqual(['t0', 't1', 't2']);
+  });
+
+  it('starts t1 collectors costliest first and still reports them in registry order', async () => {
+    const started: string[] = [];
+    const make = (id: Collector['id'], cost: Collector['cost']) =>
+      collector({
+        id,
+        cost,
+        collect: async () => {
+          started.push(id);
+          return id;
+        },
+      });
+    const report = await runSchedule(
+      [make('env.intl', 'cheap'), make('render.fonts', 'medium'), make('render.canvas2d', 'heavy')],
+      options(),
+    );
+    expect(started).toEqual(['render.canvas2d', 'render.fonts', 'env.intl']);
+    const order = report.results.map((r) => r.id);
+    expect(order).toEqual([...order].sort((a, b) => registryIndex(a) - registryIndex(b)));
   });
 
   it('merges reports from other contexts as phase t2 and keeps their blobs', async () => {

@@ -94,6 +94,7 @@ export interface ScheduleOptions extends RunOptions {
   /**
    * Lets the page run between collector starts of a phase that does not wait for idle periods
    * (t0, t1). Defaults to a message task, at the priority of the page's own tasks.
+   * @internal Test hook only; not part of the public API.
    */
   readonly yieldToPage?: () => Promise<void>;
 }
@@ -120,6 +121,18 @@ function messageTask(global: unknown): Promise<void> {
     };
     channel.port2.postMessage(null);
   });
+}
+
+const COST_RANK: Readonly<Record<Collector['cost'], number>> = { heavy: 0, medium: 1, cheap: 2 };
+
+/**
+ * Start order of a phase that does not wait for idle periods: costliest first, registry order
+ * otherwise. The phase ends with its slowest collector, so that one should not wait behind the
+ * starts of cheap ones (CI t1 0.69 s → 1.10 s in Chromium once starts gave way, review 2 of #106).
+ * Results are put back in registry order, so payloads do not change.
+ */
+export function byCost(collectors: readonly Collector[]): Collector[] {
+  return [...collectors].sort((a, b) => COST_RANK[a.cost] - COST_RANK[b.cost]);
 }
 
 export interface ScheduleReport extends RunReport {
@@ -149,19 +162,21 @@ function whenIdle(idle: IdleScheduler, timeoutMs: number): Promise<void> {
 }
 
 /**
- * Runs collectors phase by phase (plan §7.3). t0 runs first and together; t1, t2 and t3 overlap;
+ * Runs collectors phase by phase (plan §7.3). t0 runs first, then t1, t2 and t3 overlap;
  * t4, t5 and research follow. t1 starts as soon as t0 has ended. Every collector of a later phase
  * starts in an idle period but no later than its phase budget, so a busy page cannot starve the
  * run. Per-collector timeouts stay authoritative; phase budgets are measured and reported.
  *
- * t1 does not wait for idle periods (nunchi-dev/nunchi#63): its collectors all run at once on one
- * main thread, so each one's idle callback waited behind the others' work, and t1 started its
- * heavy collectors 370–490 ms late in Chromium, close to the whole 400 ms budget. It still gives
- * way to the page: its collectors start one after another, and once their synchronous work has
- * taken `START_SLICE_MS` the next start waits for a message task, so the page's queued input and
- * paint come first. Started all in one task, the 33 or so t1 collectors blocked the page for
- * 93–127 ms in Chromium, 162–206 ms in Firefox and 646–762 ms in WebKit (review of #106). Their
- * heavy steps yield with a background-priority task before each one (`yieldToPage`).
+ * t0 and t1 do not wait for idle periods (t1: nunchi-dev/nunchi#63). t1's collectors all run on
+ * one main thread, so each one's idle callback waited behind the others' work, and t1 started its
+ * heavy collectors 370–490 ms late in Chromium, close to the whole 400 ms budget. Both phases still
+ * give way to the page: their collectors start one after another, costliest first (`byCost`), and
+ * once their synchronous work has taken `START_SLICE_MS` the next start waits for a message task,
+ * so the page's queued input and paint come first. Started all in one task, the 33 or so t1
+ * collectors blocked the page for 93–174 ms in Chromium, 162–445 ms in Firefox and 646–1,321 ms in
+ * WebKit; started this way, for 104–130 ms, 91–186 ms and 244–428 ms, the rest being single
+ * collectors such as WebKit's media.webcodecs (reviews of #106). The collectors' own heavy steps
+ * yield with a background-priority task before each one (their `yieldToPage`).
  */
 export async function runSchedule(
   collectors: readonly Collector[],
@@ -229,7 +244,7 @@ export async function runSchedule(
     } else {
       // Each start runs the collector's synchronous part; the page gets a turn once they add up.
       let sliceStart = options.env.now();
-      for (const collector of list) {
+      for (const collector of byCost(list)) {
         if (!(options.env.now() - sliceStart < START_SLICE_MS)) {
           await giveWay();
           sliceStart = options.env.now();
