@@ -484,6 +484,11 @@ func TestDeletionsAreToldToTheFeed(t *testing.T) {
 				backend := &endlessBackend{Backend: store.NewMemoryBackend(func() time.Time { return h.now })}
 				h.over(backend)
 				sid := h.visitBrowser(1)
+				// Its visitor opted in and out, so that the feed names it (AppendFeed); it is kept for
+				// the visit's hour all the same.
+				if err := h.st.SetContribution(ctx, sid, false); err != nil {
+					t.Fatal(err)
+				}
 				entry := filepath.Join(h.svc.cfg.IndexDir, store.SafeName(sid))
 				if _, err := os.Stat(entry); err != nil {
 					t.Fatal(err)

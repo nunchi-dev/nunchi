@@ -89,7 +89,7 @@
 //	reseal:<minute>                  a day after its minute     one entry a session, until it is resealed      nothing          stays
 //
 //	feed:{feed}:seq                  for good                   one in all                                     nothing          stays
-//	feed:{feed}:<day>                32 days                    the seals and deletions of its sessions        nothing          stays
+//	feed:{feed}:<day>                32 days                    the items of its opted-in sessions (feed)      nothing          stays
 //	rl:<limit>:<of>:<window>         two windows of its limit   its requests                                   nothing          stays
 //	rb:<limit>:<of>:<window>         two windows of its limit   one a limit                                    nothing          stays
 //	stats:doc:<f>:<n>:<from>:<to>    45 days                    nothing of a network: the worker writes it     nothing          stays
@@ -99,5 +99,10 @@
 //	reseal:swept                     for good                   one in all                                     nothing          stays
 //	aof:rewrite                      10 minutes                 one in all                                     nothing          stays
 //
-// The feed is not bounded for a network yet.
+// The feed names only sessions whose visitor opted in, now or before (AppendFeed): their seals, one
+// for each payload and a few more, their opt-ins and opt-outs, and their deletion. Each opt-in counts
+// what the session has against what its network keeps (ingest.Rates.KeptPerPrefix), which bounds
+// how many sessions a network has in the feed for its 32 days: with the default rates, about 4,000 a
+// month, at most a few dozen items of about 200 bytes each. The visits that never opt in, most of
+// them, take no room in it.
 package store

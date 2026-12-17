@@ -260,13 +260,27 @@ func (s *Store) deleteSession(ctx context.Context, sid string, expired bool) err
 		return err
 	}
 	filed := s.fileDeletion(ctx, sid)
-	if _, err := s.b.Rename(ctx, sessKey(sid, ""), sessKey(sid, deletingSuffix)); err != nil {
+	marked, err := s.b.Rename(ctx, sessKey(sid, ""), sessKey(sid, deletingSuffix))
+	if err != nil {
 		return errors.Join(err, filed)
+	}
+	// The feed never named a session whose visitor never opted in (AppendFeed), so its deletion has
+	// nothing to tell it. The state that says so goes with the session, and the mark keeps it. When
+	// it cannot be read or kept, the deletion reports that, and goes on: the sweep comes back, and
+	// the feed is told all the same, which changes nothing for its readers.
+	var unread error
+	chosen := true
+	if marked {
+		_, chosen, unread = s.ContributionState(ctx, sid)
 	}
 	if filed != nil {
 		filed = s.moveFiling(ctx, sid)
 	}
 	err = s.deleteMarked(ctx, sid, expired)
+	if err == nil && unread == nil && !chosen { // after the rest, which gives a full store its memory
+		err = s.b.Set(ctx, sessKey(sid, deletingSuffix), deletionTold, s.evidenceTTL())
+	}
+	err = errors.Join(err, unread)
 	if filed != nil { // there is memory again, as far as it went
 		filed = s.fileDeletion(ctx, sid)
 	}
@@ -280,7 +294,8 @@ func (s *Store) deleteSession(ctx context.Context, sid string, expired bool) err
 	return nil
 }
 
-// deletionTold is the mark of a session whose deletion the bundle feed was told of.
+// deletionTold is the mark of a session whose deletion the bundle feed was told of, or has nothing
+// to be told of.
 var deletionTold = []byte("told")
 
 // TellDeletion tells the bundle feed of the deletion of a session, once for as long as the session

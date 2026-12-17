@@ -540,7 +540,7 @@ func (s *Service) setContribution(ctx context.Context, sid string, contributes b
 		return errWithdrawn
 	}
 	// What an opt-in changes before its reseal, so that undo can take a failed one back.
-	was, err := s.st.Contribution(ctx, sid)
+	was, chosen, err := s.st.ContributionState(ctx, sid)
 	if err != nil {
 		return err
 	}
@@ -579,7 +579,13 @@ func (s *Service) setContribution(ctx context.Context, sid string, contributes b
 			return cause
 		}
 		if !was {
-			if err := s.st.SetContribution(ctx, sid, false); err != nil {
+			// A session that had no state before has none again, and the bundle feed goes on
+			// leaving it out (store.AppendFeed).
+			take := func() error { return s.st.SetContribution(ctx, sid, false) }
+			if !chosen {
+				take = func() error { return s.st.ClearContribution(ctx, sid) }
+			}
+			if err := take(); err != nil {
 				s.log.Error("take back a failed opt-in", "sid", sid, "err", err)
 			} else {
 				giveBack()

@@ -146,6 +146,9 @@ func TestDeletionWinsAgainstInFlightWrites(t *testing.T) {
 	ctx := context.Background()
 	h.openConn(0x0a0a)
 	sess := h.session()
+	if err := h.st.SetContribution(ctx, sess.SID, true); err != nil { // so that the feed names it
+		t.Fatal(err)
+	}
 	body := payload(sess.SID, sess.Nonce, payloadOpts{payloadID: uuid(1), signals: []string{"env.navigator"}})
 	if c, err := h.st.ClaimPayload(ctx, sess.SID, uuid(1), sess.Nonce, true); err != nil || c != store.Claimed {
 		t.Fatalf("claim: %v %v", c, err)
