@@ -120,10 +120,16 @@ function whenIdle(idle: IdleScheduler, timeoutMs: number): Promise<void> {
 }
 
 /**
- * Runs collectors phase by phase (plan §7.3). t0 runs first and together; t1, t2 and t3 overlap,
- * each collector starting in an idle period but no later than its phase budget, so a busy page
- * cannot starve the run; t4, t5 and research follow. Per-collector timeouts stay authoritative;
- * phase budgets are measured and reported.
+ * Runs collectors phase by phase (plan §7.3). t0 runs first and together; t1, t2 and t3 overlap;
+ * t4, t5 and research follow. t1 starts as soon as t0 has ended. Every collector of a later phase
+ * starts in an idle period but no later than its phase budget, so a busy page cannot starve the
+ * run. Per-collector timeouts stay authoritative; phase budgets are measured and reported.
+ *
+ * t1 does not wait for idle periods (nunchi-dev/nunchi#63): its collectors all run at once on one
+ * main thread, so each one's idle callback waited behind the others' work, and t1 started its
+ * heavy collectors 370–490 ms late in Chromium, close to the whole 400 ms budget. Its heavy steps
+ * still give way to the page: they yield with a background-priority task before each one
+ * (`yieldToPage`), and the page's own tasks run first.
  */
 export async function runSchedule(
   collectors: readonly Collector[],
@@ -208,7 +214,7 @@ export async function runSchedule(
   };
 
   await runPhase('t0', false);
-  await Promise.all([runPhase('t1', true), runPhase('t2', true), runPhase('t3', true)]);
+  await Promise.all([runPhase('t1', false), runPhase('t2', true), runPhase('t3', true)]);
   for (const phase of ['t4', 't5', 'research'] as const) await runPhase(phase, true);
 
   timings.sort((a, b) => PHASE_ORDER.indexOf(a.phase) - PHASE_ORDER.indexOf(b.phase));

@@ -131,7 +131,8 @@ describe('phases', () => {
     const run = runSchedule(
       [
         collector({
-          id: 'env.intl',
+          id: 'engine.context-consistency',
+          phase: 't2',
           collect: async () => {
             started = true;
             return 1;
@@ -145,6 +146,47 @@ describe('phases', () => {
     for (const fire of pending) fire();
     await run;
     expect(started).toBe(true);
+  });
+
+  it('starts t1 collectors right after t0, without waiting for an idle period (#63)', async () => {
+    const pending: Array<() => void> = [];
+    const manualIdle: IdleScheduler = (callback) => {
+      pending.push(() => callback({ didTimeout: true, timeRemaining: () => 0 }));
+    };
+    const started: string[] = [];
+    const run = runSchedule(
+      [
+        collector({
+          id: 'env.navigator',
+          phase: 't0',
+          collect: async () => {
+            started.push('t0');
+            return 0;
+          },
+        }),
+        collector({
+          id: 'env.intl',
+          collect: async () => {
+            started.push('t1');
+            return 1;
+          },
+        }),
+        collector({
+          id: 'engine.context-consistency',
+          phase: 't2',
+          collect: async () => {
+            started.push('t2');
+            return 2;
+          },
+        }),
+      ],
+      options({ idle: manualIdle }),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(started).toEqual(['t0', 't1']);
+    for (const fire of pending) fire();
+    await run;
+    expect(started).toEqual(['t0', 't1', 't2']);
   });
 
   it('merges reports from other contexts as phase t2 and keeps their blobs', async () => {

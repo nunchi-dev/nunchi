@@ -3,22 +3,30 @@ import type { PhaseTiming } from '../../../src/index.js';
 import { expect, test } from '../harness.js';
 
 // Phase timings of full page runs (plan §7.3 budgets: t0 < 30 ms, t1 < 400 ms p95; the P1
-// completion criterion is t1 done within 1.5 s at p95). CI only guards against regressions: the P1
-// criterion still stands and is measured on real hardware (nunchi-dev/nunchi#63). Runs every
-// registered T1 collector with all execution contexts. The first run includes loading the SDK
-// modules and starting the workers, so the median is asserted. The Playwright projects run this
-// file alone, after all others. Set NUNCHI_TIMING_OUT to also write the numbers to JSON.
+// completion criterion is t1 done within 1.5 s at p95). Runs every registered T1 collector with all
+// execution contexts. The first run includes loading the SDK modules and starting the workers, so
+// the median is asserted. The Playwright projects run this file alone, after all others. Set
+// NUNCHI_TIMING_OUT to also write the numbers to JSON.
 const RUNS = 5;
 
 /**
- * Regression bound on the median t1 per engine, not the P1 criterion. CI's runners render in
- * software, and one of them can be a third slower than another. With the collectors of #33 to #35,
- * CI measured medians of 1.25–1.5 s in Chromium, 1.25–1.6 s in Firefox and 2.6–4.1 s in WebKit, and
- * on its slowest runner 1.7, 1.9 and 4.9 s.
+ * Bound on the median t1 per engine. Chromium and Firefox are held to the P1 criterion's 1.5 s
+ * (nunchi-dev/nunchi#63). Five runs give no 95th percentile, so the median stands in for it, and
+ * the slowest run is logged. Since t1 stopped waiting for idle periods (#63), the Playwright image
+ * (v1.65.2, 4 cores) measured medians of 1.1–1.2 s in Chromium and 0.93 s in Firefox (slowest runs
+ * 1.26 s and 1.04 s); before, CI measured 1.23–1.29 s in both. A runner a third slower than that
+ * would fail Chromium's bound; the retry absorbs a single slow run. Firefox's t1 cannot end before
+ * audio.speech-voices has waited 800 ms for `voiceschanged`, which never fires on a Linux runner
+ * without voices.
+ *
+ * WebKit keeps a regression bound only: CI's Linux WebKit renders in software, and there
+ * render.fonts, render.canvas2d and the WebGL collectors take 1.7–2.7 s together on the one main
+ * thread (medians 2.0–3.1 s on CI, 2.9–3.0 s in the image). That does not say how Safari on a Mac
+ * performs, which is still to be measured on real hardware.
  */
 const T1_BOUND_MS: Readonly<Record<string, number>> = {
-  chromium: 2500,
-  firefox: 2800,
+  chromium: 1500,
+  firefox: 1500,
   webkit: 6500,
 };
 
