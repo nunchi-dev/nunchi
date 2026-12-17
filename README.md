@@ -40,27 +40,27 @@ Each feature is at one of three stages:
 - **Partial**: runs, with the limit that the note names.
 - **Not yet**: not built, or not released.
 
-| Feature                                                       | Stage   | Note                                                                                        |
-| ------------------------------------------------------------- | ------- | ------------------------------------------------------------------------------------------- |
-| Demo page that shows what a site sees of your browser         | Works   | Starts with [Docker Compose](deploy/README.md), on one machine                              |
-| Browser signal collection ([SDK](packages/sdk))               | Works   | Collectors for every browser signal that the registry marks implemented                     |
-| CSS-only probes, for clients without JavaScript               | Works   |                                                                                             |
-| TLS, HTTP/2 and HTTP header fingerprints                      | Works   | The server must end TLS itself, with no proxy in front                                      |
-| TCP SYN fingerprint and round-trip times                      | Partial | Linux only                                                                                  |
-| HTTP/3 (QUIC) fingerprint                                     | Partial | Browsers use HTTP/3 only with a certificate that they trust                                 |
-| Addresses seen through WebRTC (STUN)                          | Works   |                                                                                             |
-| DNS resolver probe                                            | Partial | Off until it has a DNS zone of its own and a trusted certificate                            |
-| IP provider lookup                                            | Partial | Needs an ASN data file that you supply                                                      |
-| Evidence bundle of each session                               | Works   |                                                                                             |
-| Visitor report                                                | Works   |                                                                                             |
-| Analysis: verdicts, uniqueness, other libraries' fingerprints | Works   | The [worker](analysis/docs/worker.md) starts with Docker Compose too                        |
-| Visitor linking                                               | Partial | The re-visit test scores visits with match-v0; the server links no visitors beyond it       |
-| Reproducibility tools: verify, recompute, replay              | Works   | One pinned browser environment (Chromium)                                                   |
-| Research dashboard                                            | Partial | Shows generated sample data unless it is built for a server's statistics                    |
-| Detector extension (Chrome, Edge, Firefox)                    | Works   | Load it unpacked                                                                            |
-| Radar crawler                                                 | Works   | Verified on a synthetic web of 100 sites; public crawls need the maintainers' agreement     |
-| Releases: npm, extension stores, versions                     | Not yet |                                                                                             |
-| ClickHouse and PostgreSQL storage                             | Not yet | The server keeps evidence in files, and sessions in Redis or in memory                      |
+| Feature                                                       | Stage   | Note                                                                                    |
+| ------------------------------------------------------------- | ------- | --------------------------------------------------------------------------------------- |
+| Demo page that shows what a site sees of your browser         | Works   | Starts with [Docker Compose](deploy/README.md), on one machine                          |
+| Browser signal collection ([SDK](packages/sdk))               | Works   | Collectors for every browser signal that the registry marks implemented                 |
+| CSS-only probes, for clients without JavaScript               | Works   |                                                                                         |
+| TLS, HTTP/2 and HTTP header fingerprints                      | Works   | The server must end TLS itself, with no proxy in front                                  |
+| TCP SYN fingerprint and round-trip times                      | Partial | Linux only                                                                              |
+| HTTP/3 (QUIC) fingerprint                                     | Partial | Browsers use HTTP/3 only with a certificate that they trust                             |
+| Addresses seen through WebRTC (STUN)                          | Works   |                                                                                         |
+| DNS resolver probe                                            | Partial | Off until it has a DNS zone of its own and a trusted certificate                        |
+| IP provider lookup                                            | Partial | Needs an ASN data file that you supply                                                  |
+| Evidence bundle of each session                               | Works   |                                                                                         |
+| Visitor report                                                | Works   |                                                                                         |
+| Analysis: verdicts, uniqueness, other libraries' fingerprints | Works   | The [worker](analysis/docs/worker.md) starts with Docker Compose too                    |
+| Visitor linking                                               | Partial | The re-visit test scores visits with match-v0; the server links no visitors beyond it   |
+| Reproducibility tools: verify, recompute, replay              | Works   | One pinned browser environment (Chromium)                                               |
+| Research dashboard                                            | Partial | Shows generated sample data unless it is built for a server's statistics                |
+| Detector extension (Chrome, Edge, Firefox)                    | Works   | Load it unpacked                                                                        |
+| Radar crawler                                                 | Works   | Verified on a synthetic web of 100 sites; public crawls need the maintainers' agreement |
+| Releases: npm, extension stores, versions                     | Not yet |                                                                                         |
+| ClickHouse and PostgreSQL storage                             | Not yet | The server keeps evidence in files, and sessions in Redis or in memory                  |
 
 ## Repository map
 
