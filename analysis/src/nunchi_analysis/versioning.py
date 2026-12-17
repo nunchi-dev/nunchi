@@ -209,10 +209,35 @@ privacy verdicts (``derived/anomalies.json``), and the service adapters
 signal (``evidence-merge-v2``). ``deviceFP`` and the hashes of ``env.uach`` and
 ``audio.speech-voices`` are the same on every Python version."""
 
-SUITES: Final[Mapping[str, Suite]] = MappingProxyType(
-    {suite.name: suite for suite in (_DERIVE_V1, _DERIVE_V2)}
+_DERIVE_V3: Final = replace(
+    _DERIVE_V2,
+    name="derive-v3",
+    normalizers={
+        **_DERIVE_V2.normalizers,
+        **{
+            signal_id: f"norm-{signal_id}-v1"
+            for signal_id in (
+                "env.api-surface",
+                "render.webgpu",
+                "engine.timers",
+                "media.sdp",
+                "env.storage",
+                "hw.device-list",
+                "hw.generic-sensors",
+                "hw.motion-sensors",
+            )
+        },
+    },
 )
-LATEST_SUITE: Final = "derive-v2"
+"""derive-v2, with the lists of ``env.api-surface`` and ``render.webgpu`` as sets, and normalizers
+that hash only what the browser or the device decides of signals that also hold a count, a time, a
+sample or a random value of the visit: ``engine.timers``, ``media.sdp``, ``env.storage``,
+``hw.device-list``, ``hw.generic-sensors`` and ``hw.motion-sensors`` (issue #84)."""
+
+SUITES: Final[Mapping[str, Suite]] = MappingProxyType(
+    {suite.name: suite for suite in (_DERIVE_V1, _DERIVE_V2, _DERIVE_V3)}
+)
+LATEST_SUITE: Final = "derive-v3"
 
 
 def get_suite(name: str | None = None) -> Suite:
