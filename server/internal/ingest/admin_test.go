@@ -378,10 +378,10 @@ func TestAdminStarting(t *testing.T) {
 		status          int
 		code, comeAgain string
 	}{
-		{"on a loopback listener", AdminStarting("", true), "127.0.0.1:9443", "", http.StatusServiceUnavailable, "starting", "1"},
-		{"for another host", AdminStarting("", true), "page.example", "", http.StatusMisdirectedRequest, "not-loopback", ""},
-		{"with the token", AdminStarting(token, false), "admin.example", token, http.StatusServiceUnavailable, "starting", "1"},
-		{"without the token", AdminStarting(token, false), "admin.example", "", http.StatusUnauthorized, "unauthorized", ""},
+		{"on a loopback listener", AdminStarting("", true, nil), "127.0.0.1:9443", "", http.StatusServiceUnavailable, "starting", "1"},
+		{"for another host", AdminStarting("", true, nil), "page.example", "", http.StatusMisdirectedRequest, "not-loopback", ""},
+		{"with the token", AdminStarting(token, false, nil), "admin.example", token, http.StatusServiceUnavailable, "starting", "1"},
+		{"without the token", AdminStarting(token, false, nil), "admin.example", "", http.StatusUnauthorized, "unauthorized", ""},
 	} {
 		for _, path := range []string{"/admin/v1/analysis/pending", "/admin/v1/stats", "/nothing"} {
 			req := httptest.NewRequest(http.MethodGet, path, nil)
@@ -495,5 +495,111 @@ func TestDerivedUploadCountsTheAnalysis(t *testing.T) {
 	}
 	if _, err := upload(1<<20 + 1); err == nil || !strings.Contains(err.Error(), "too-large") {
 		t.Errorf("an analysis one byte over 32 MiB: %v", err)
+	}
+}
+
+// Pages of the stats origins may read GET /v1/stats, and nothing else of the admin listener: the
+// anomaly list names sessions, and the other routes hold bundles. An origin that is not listed,
+// or no list at all, keeps the listener as closed as before.
+func TestStatsOrigins(t *testing.T) {
+	const dash, other = "https://dash.example", "https://attacker.example"
+	token := strings.Repeat("t", 40)
+	h := newHarness(t, func(c *Config) { c.StatsOrigins = []string{dash} })
+	example, err := os.ReadFile(filepath.Join(repoRoot, "schemas", "examples", "report-stats.example.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, loopback := range []bool{true, false} {
+		admin := h.svc.AdminHandler(token, loopback)
+		call := func(method, path, origin string, hdr map[string]string) *httptest.ResponseRecorder {
+			var body io.Reader
+			if method == http.MethodPut {
+				body = bytes.NewReader(example)
+			}
+			req := httptest.NewRequest(method, path, body)
+			req.Host = "127.0.0.1:9090"
+			if origin != "" {
+				req.Header.Set("Origin", origin)
+			}
+			for k, v := range hdr {
+				req.Header.Set(k, v)
+			}
+			rec := httptest.NewRecorder()
+			admin.ServeHTTP(rec, req)
+			return rec
+		}
+		bearer := map[string]string{"Authorization": "Bearer " + token}
+		if rec := call(http.MethodPut, "/admin/v1/stats", "", map[string]string{"Authorization": "Bearer " + token, "Content-Type": "application/json"}); rec.Code != http.StatusNoContent {
+			t.Fatalf("PUT stats = %d %s", rec.Code, rec.Body)
+		}
+
+		// The preflight carries no token, and gets the CORS headers alone.
+		pre := call(http.MethodOptions, "/v1/stats", dash, map[string]string{
+			"Access-Control-Request-Method": "GET", "Access-Control-Request-Headers": "authorization",
+			"Access-Control-Request-Private-Network": "true",
+		})
+		if pre.Code != http.StatusNoContent || pre.Header().Get("Access-Control-Allow-Origin") != dash ||
+			pre.Header().Get("Access-Control-Allow-Methods") != "GET" || pre.Header().Get("Access-Control-Allow-Headers") != "Authorization" ||
+			pre.Header().Get("Access-Control-Allow-Private-Network") != "true" || pre.Header().Get("Access-Control-Allow-Credentials") != "" || pre.Body.Len() != 0 {
+			t.Errorf("loopback %v: preflight = %d %v", loopback, pre.Code, pre.Header())
+		}
+		get := call(http.MethodGet, "/v1/stats", dash, bearer)
+		if get.Code != http.StatusOK || get.Header().Get("Access-Control-Allow-Origin") != dash ||
+			get.Header().Get("Access-Control-Allow-Credentials") != "" || !slices.Contains(get.Header().Values("Vary"), "Origin") {
+			t.Errorf("loopback %v: GET from the dashboard = %d %v", loopback, get.Code, get.Header())
+		}
+		// A listed origin does not stand in for the token.
+		if rec := call(http.MethodGet, "/v1/stats", dash, nil); rec.Code != http.StatusUnauthorized || rec.Header().Get("Access-Control-Allow-Origin") != dash {
+			t.Errorf("loopback %v: GET without the token = %d %v", loopback, rec.Code, rec.Header())
+		}
+
+		// Nothing else opens to the dashboard.
+		for _, c := range []struct {
+			method, path string
+			hdr          map[string]string
+		}{
+			{http.MethodGet, "/v1/anomalies", bearer},
+			{http.MethodOptions, "/v1/anomalies", map[string]string{"Access-Control-Request-Method": "GET"}},
+			{http.MethodGet, "/admin/v1/bundles?after=", bearer},
+			{http.MethodPut, "/admin/v1/stats", bearer},
+			{http.MethodOptions, "/v1/stats", map[string]string{"Access-Control-Request-Method": "PUT"}},
+		} {
+			rec := call(c.method, c.path, dash, c.hdr)
+			if rec.Header().Get("Access-Control-Allow-Origin") != "" {
+				t.Errorf("loopback %v: %s %s from the dashboard has CORS headers %v", loopback, c.method, c.path, rec.Header())
+			}
+			if loopback && rec.Code != http.StatusForbidden {
+				t.Errorf("loopback %v: %s %s from the dashboard = %d", loopback, c.method, c.path, rec.Code)
+			}
+		}
+		// Another origin reads nothing.
+		for _, m := range []string{http.MethodGet, http.MethodOptions} {
+			rec := call(m, "/v1/stats", other, map[string]string{"Authorization": "Bearer " + token, "Access-Control-Request-Method": "GET"})
+			if rec.Header().Get("Access-Control-Allow-Origin") != "" || loopback && rec.Code != http.StatusForbidden {
+				t.Errorf("loopback %v: %s /v1/stats from another origin = %d %v", loopback, m, rec.Code, rec.Header())
+			}
+		}
+	}
+
+	// Without a list, the dashboard is another origin like any.
+	closed := newHarness(t, nil).svc.AdminHandler("", true)
+	req := httptest.NewRequest(http.MethodOptions, "/v1/stats", nil)
+	req.Host = "127.0.0.1:9090"
+	req.Header.Set("Origin", dash)
+	req.Header.Set("Access-Control-Request-Method", "GET")
+	rec := httptest.NewRecorder()
+	closed.ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden || rec.Header().Get("Access-Control-Allow-Origin") != "" {
+		t.Errorf("no list: preflight = %d %v", rec.Code, rec.Header())
+	}
+	// While the server starts, the dashboard learns to come again.
+	starting := AdminStarting("", true, []string{dash})
+	req = httptest.NewRequest(http.MethodGet, "/v1/stats", nil)
+	req.Host = "127.0.0.1:9090"
+	req.Header.Set("Origin", dash)
+	rec = httptest.NewRecorder()
+	starting.ServeHTTP(rec, req)
+	if rec.Code != http.StatusServiceUnavailable || rec.Header().Get("Access-Control-Allow-Origin") != dash || rec.Header().Get("Access-Control-Expose-Headers") != "Retry-After" {
+		t.Errorf("starting = %d %v", rec.Code, rec.Header())
 	}
 }

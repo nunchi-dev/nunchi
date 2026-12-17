@@ -61,26 +61,27 @@ var (
 // "Authorization: Bearer <token>". On a loopback listener every request must also name a loopback
 // host (localhost, 127.0.0.0/8 or ::1) in Host and, when it carries Origin, come from a loopback
 // origin. A web page that rebinds its own name to 127.0.0.1 sends its own name in Host, so DNS
-// rebinding cannot reach the listener.
+// rebinding cannot reach the listener. Pages of Config.StatsOrigins may also read GET /v1/stats
+// (statsCORS), and nothing else.
 func (s *Service) AdminHandler(token string, loopback bool) http.Handler {
 	mux := http.NewServeMux()
 	s.RegisterAdmin(mux)
-	return adminGuard(mux, token, loopback)
+	return adminGuard(mux, token, loopback, s.cfg.StatsOrigins)
 }
 
 // AdminStarting returns what the admin listener answers while there is no Service yet, to whom
 // AdminHandler would answer: 503 "starting", and to come again in a second. The server waits for
 // its store then. The analysis worker must find it at its address all the same: a worker that can
 // connect to nobody there for long takes its network for gone, and ends.
-func AdminStarting(token string, loopback bool) http.Handler {
+func AdminStarting(token string, loopback bool, statsOrigins []string) http.Handler {
 	return adminGuard(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Retry-After", "1")
 		writeProblem(w, http.StatusServiceUnavailable, "starting", "the server is starting: come again")
-	}), token, loopback)
+	}), token, loopback, statsOrigins)
 }
 
 // adminGuard lets the requests through to h that the admin listener answers (AdminHandler).
-func adminGuard(h http.Handler, token string, loopback bool) http.Handler {
+func adminGuard(h http.Handler, token string, loopback bool, statsOrigins []string) http.Handler {
 	if token != "" {
 		want := []byte("Bearer " + token)
 		next := h
@@ -93,6 +94,9 @@ func adminGuard(h http.Handler, token string, loopback bool) http.Handler {
 			next.ServeHTTP(w, r)
 		})
 	}
+	if len(statsOrigins) > 0 {
+		h = statsCORS(h, statsOrigins)
+	}
 	if loopback {
 		next := h
 		h = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -100,7 +104,7 @@ func adminGuard(h http.Handler, token string, loopback bool) http.Handler {
 				writeProblem(w, http.StatusMisdirectedRequest, "not-loopback", "the admin listener answers only requests for localhost or a loopback address")
 				return
 			}
-			if o := r.Header.Get("Origin"); o != "" {
+			if o := r.Header.Get("Origin"); o != "" && !(statsRead(r) && slices.Contains(statsOrigins, o)) {
 				if u, err := url.Parse(o); err != nil || !loopbackHost(u.Host) {
 					writeProblem(w, http.StatusForbidden, "cross-origin", "the admin listener answers no request from a web page of another origin")
 					return
@@ -110,6 +114,57 @@ func adminGuard(h http.Handler, token string, loopback bool) http.Handler {
 		})
 	}
 	return h
+}
+
+// statsPath is the one admin route that pages of the stats origins may read: k-anonymous aggregates
+// with no session in them. /v1/anomalies lists sessions, and stays closed to them.
+const statsPath = "/v1/stats"
+
+// statsRead reports whether r reads the statistics: a GET or HEAD of statsPath, or its preflight.
+func statsRead(r *http.Request) bool {
+	if r.URL.Path != statsPath {
+		return false
+	}
+	switch r.Method {
+	case http.MethodGet, http.MethodHead:
+		return true
+	case http.MethodOptions:
+		return r.Header.Get("Access-Control-Request-Method") == http.MethodGet
+	}
+	return false
+}
+
+// statsCORS lets pages of origins (exact match) read GET /v1/stats. They send no cookies: the
+// bearer token, when the listener has one, goes in Authorization, which a preflight allows. The
+// preflight itself carries no token, and is answered here with the CORS headers alone. A page on a
+// public address that reads a loopback listener also gets Access-Control-Allow-Private-Network
+// when it asks for it (Private Network Access).
+func statsCORS(next http.Handler, origins []string) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == statsPath {
+			w.Header().Add("Vary", "Origin")
+		}
+		origin := r.Header.Get("Origin")
+		if origin == "" || !statsRead(r) || !slices.Contains(origins, origin) {
+			next.ServeHTTP(w, r)
+			return
+		}
+		h := w.Header()
+		h.Set("Access-Control-Allow-Origin", origin)
+		if r.Method != http.MethodOptions {
+			h.Set("Access-Control-Expose-Headers", "Retry-After")
+			next.ServeHTTP(w, r)
+			return
+		}
+		h.Set("Access-Control-Allow-Methods", "GET")
+		h.Set("Access-Control-Allow-Headers", "Authorization")
+		h.Set("Access-Control-Max-Age", "600")
+		if r.Header.Get("Access-Control-Request-Private-Network") == "true" {
+			h.Set("Access-Control-Allow-Private-Network", "true")
+		}
+		h.Set("Cache-Control", "no-store")
+		w.WriteHeader(http.StatusNoContent)
+	})
 }
 
 // loopbackHost reports whether a Host header value (or an origin's host) names the loopback
