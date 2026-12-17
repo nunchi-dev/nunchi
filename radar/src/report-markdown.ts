@@ -86,7 +86,7 @@ export function renderMarkdown(report: Report): string {
     "- Inline code counts as the site's own only in documents of the site: the visited page, the pages its redirects and navigations led to on the same site, and same-site frames. Code inline in a frame from another site, including the srcdoc, about:blank, data: and blob: documents such a frame contains, is that site's unless a page further up, of another site, could have put it there; code in a document Radar cannot attribute is not counted as the site's own.",
     '- Visit status: `ok`; `http-error` (loaded, with an HTTP error status); `timeout`; `error`; `skipped-robots` (robots.txt disallows the site, a redirect hop or a page the visit reached; in the last case the evidence was discarded); `robots-unreachable` (robots.txt could not be fetched, which disallows crawling); `robots-tls-error` (the same, because the certificate of the robots.txt host did not verify; a server that leaves out an intermediate certificate is not one of these, Radar fetches the intermediate as browsers do); `blocked-by-policy` (the site, a redirect hop or robots.txt led to a local address)' +
       (pages > 1
-        ? '; `left-site` (a linked page redirected to another site; its evidence was discarded).'
+        ? '; `left-site` (a linked page redirected to another site: it was not visited, or its evidence was discarded; a redirect of a linked page to another site counts here even when it leads to a local address).'
         : '.'),
     '',
   );
@@ -320,7 +320,7 @@ function explainStatus(site: ReportSite): string {
     case 'blocked-by-policy':
       return site.error ?? robots.error ?? 'a local address';
     case 'left-site':
-      return `${site.error ?? 'the page led to another site'}; its evidence was discarded`;
+      return `${site.error ?? 'the page led to another site'}; ${site.discarded ? 'its evidence was discarded' : 'the page was not visited'}`;
     default:
       return site.error ?? '';
   }

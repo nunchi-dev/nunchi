@@ -1,7 +1,13 @@
 /** The linked pages Radar takes from a home page (`--pages`). */
 
 import { describe, expect, it } from 'vitest';
-import { headerSaysNofollow, MAX_LINK_LENGTH, MAX_LINKS_READ, pickLinks } from '../../src/links.ts';
+import {
+  directivesSayNofollow,
+  headerSaysNofollow,
+  MAX_LINK_LENGTH,
+  MAX_LINKS_READ,
+  pickLinks,
+} from '../../src/links.ts';
 
 const HOME = 'https://www.shop.example/';
 
@@ -108,12 +114,43 @@ describe('pickLinks', () => {
           'https://www.shop.example/cart',
           'https://www.shop.example/checkout/step1',
           'https://www.shop.example/a?x=%6Cogout',
+          'https://www.shop.example/users/sign_out',
+          'https://www.shop.example/users/sign_in',
+          'https://www.shop.example/log_out',
+          'https://www.shop.example/account/deleteAccount',
+          'https://www.shop.example/myCart',
+          'https://www.shop.example/sessions/destroy',
           'https://www.shop.example/news',
+          'https://www.shop.example/cartier',
         ],
         HOME,
         5,
       ),
-    ).toEqual(['https://www.shop.example/news']);
+    ).toEqual(['https://www.shop.example/news', 'https://www.shop.example/cartier']);
+  });
+
+  it("tells pages at the site's root apart by their query, but not by tracking parameters", () => {
+    expect(
+      pickLinks(
+        [
+          'https://www.shop.example/?utm_source=nav&ref=x',
+          'https://www.shop.example/?p=2',
+          'https://www.shop.example/?p=2&utm_medium=web',
+          'https://www.shop.example/index.php?page=about',
+          'https://www.shop.example/?b=2&a=1',
+          'https://www.shop.example/?a=1&b=2',
+          'https://www.shop.example/item?id=1',
+          'https://www.shop.example/item?id=2',
+        ],
+        HOME,
+        9,
+      ),
+    ).toEqual([
+      'https://www.shop.example/?p=2',
+      'https://www.shop.example/index.php?page=about',
+      'https://www.shop.example/?b=2&a=1',
+      'https://www.shop.example/item?id=1',
+    ]);
   });
 });
 
@@ -132,5 +169,18 @@ describe('headerSaysNofollow', () => {
     expect(headerSaysNofollow('noindex, noarchive')).toBe(false);
     expect(headerSaysNofollow('googlebot: nofollow')).toBe(false);
     expect(headerSaysNofollow('unavailable_after: 25 Jun 2010 15:00:00 PST')).toBe(false);
+    expect(headerSaysNofollow('max-image-preview: none')).toBe(false);
+    expect(headerSaysNofollow('noindex, max-image-preview:none, max-snippet: 20')).toBe(false);
+  });
+});
+
+describe('directivesSayNofollow', () => {
+  it('reads nofollow and none as directives, not as the value of another one', () => {
+    expect(directivesSayNofollow('noindex, nofollow')).toBe(true);
+    expect(directivesSayNofollow(' NONE ')).toBe(true);
+    expect(directivesSayNofollow('nunchiradar: nofollow')).toBe(true);
+    expect(directivesSayNofollow('max-image-preview:none')).toBe(false);
+    expect(directivesSayNofollow('index, follow, max-image-preview: none')).toBe(false);
+    expect(directivesSayNofollow('nofollowing')).toBe(false);
   });
 });

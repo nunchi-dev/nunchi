@@ -356,7 +356,9 @@ describe('buildReport', () => {
       [vendorScript],
       { page: 2, url: 'https://one.example/a', finalUrl: 'https://one.example/a' },
     );
-    await writeSite(2, 'two.example', [], [], { links: ['https://two.example/out'] });
+    await writeSite(2, 'two.example', [], [], {
+      links: ['https://two.example/out', 'https://two.example/go'],
+    });
     await writeSite(2, 'two.example', [], [], {
       page: 2,
       url: 'https://two.example/out',
@@ -364,6 +366,13 @@ describe('buildReport', () => {
       status: 'left-site',
       error: 'https://other.example/ is not of the site',
       discarded: true,
+    });
+    // Stopped in the pre-flight: never visited, so nothing was discarded.
+    await writeSite(2, 'two.example', [], [], {
+      page: 3,
+      url: 'https://two.example/go',
+      status: 'left-site',
+      error: 'https://elsewhere.example/ is not of the site',
     });
     await writeRun(undefined);
     const run = JSON.parse(await readFile(join(dir, 'run.json'), 'utf8')) as RunInfo;
@@ -374,7 +383,7 @@ describe('buildReport', () => {
       sites: 2,
       completed: 1,
       statuses: { timeout: 1, ok: 1 },
-      linkedPages: { visits: 2, completed: 1 },
+      linkedPages: { visits: 3, completed: 1 },
       sitesWithFingerprinting: 0,
       vendors: [],
     });
@@ -382,6 +391,9 @@ describe('buildReport', () => {
     expect(markdown).toContain('`left-site` (a linked page redirected to another site');
     expect(markdown).toContain(
       '- 2. two.example, page 2 (https://two.example/out): left-site, https://other.example/ is not of the site; its evidence was discarded',
+    );
+    expect(markdown).toContain(
+      '- 2. two.example, page 3 (https://two.example/go): left-site, https://elsewhere.example/ is not of the site; the page was not visited',
     );
   });
 

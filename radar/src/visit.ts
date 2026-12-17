@@ -548,8 +548,9 @@ export async function visitSite(
     }
   }
 
-  // 4. Every top-level page the browser fetched must be allowed by robots.txt.
-  if (robots) {
+  // 4. Every top-level page the browser fetched must be allowed by robots.txt. A linked page that
+  // left the site is discarded already, and another site's robots.txt is not asked for.
+  if (robots && record.status !== 'left-site') {
     const refusal = await checkReachedPages(robots, fetchedNavigations);
     if (refusal) {
       record.robots = refusal;

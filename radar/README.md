@@ -256,7 +256,8 @@ Visit status in `site.json` and the report: `ok`, `http-error`, `timeout`, `erro
 `skipped-robots` (robots.txt disallows the site, a redirect hop or a page the visit reached),
 `robots-unreachable`, `robots-tls-error` (the certificate of the robots.txt host does not verify),
 `blocked-by-policy` (the site, a redirect hop or robots.txt leads to a local address) and, with
-`--pages`, `left-site` (a linked page redirects to another site).
+`--pages`, `left-site` (a linked page redirects to another site, also to a local address; the page
+is not visited, or its evidence is discarded).
 
 ### Linked pages
 
@@ -264,23 +265,30 @@ Visit status in `site.json` and the report: `ok`, `http-error`, `timeout`, `erro
 site: the first links of the home page, in the order the page lists them, to http(s) pages on the
 registrable domain the home page ended on, without user names, passwords, fragments or file paths
 such as PDFs and images, each page once (`/a`, `/a/index.html` and `/a?x=1` are one page, and the
-home page is not visited again). The links are read in a script world of Radar's own, so the page's
+home page is not visited again). At the site's root the query names the page (`/?p=2`,
+`/index.php?page=about`), except for parameters that only say where a visitor came from
+(`utm_source`, `gclid`, `ref`); elsewhere `/item?id=1` and `/item?id=2` are one page. The links are read in a script world of Radar's own, so the page's
 code cannot change how Radar reads them.
 
 Radar skips links it should not follow. No link is taken from a home page that asks robots not to
 follow its links (`nofollow` or `none` in a `robots` or `nunchiradar` meta tag, or in an
 `X-Robots-Tag` header for all robots or for Radar), from links marked `rel="nofollow"`, `ugc` or
 `sponsored`, or from links whose path or query names an account or shopping action (log in, log out,
-sign up, register, password, reset, delete, remove, unsubscribe, cart, checkout, basket): a visit
-loads a page as a link click would, and such a link can change state on the site. Nor are links
-taken from a home page that ended on, or navigated by script to, another site.
+sign up, register, password, reset, delete, destroy, remove, unsubscribe, cart, checkout, basket,
+also written with an underscore or run together, as in `/users/sign_out` or `/deleteAccount`): a
+visit loads a page as a link click would, and such a link can change state on the site. A
+directive's own value is not a robots directive (`max-image-preview: none` asks nothing of links).
+Nor are links taken from a home page that, once loaded, navigated by script to another site; a
+home page that a redirect took to another site gives that site's links.
 
 Each linked page is a visit of its own, one after the other and 1 s apart: a fresh context, its own
 robots.txt check, pre-flight, proxy and deadline, and its own directory (`sites/<rank>-<domain>-p2`,
 ...); its `site.json` has `page` (2 for the first), and the home page's has the `links` it chose. A
 linked page must stay on its site: if its redirects lead to another site, before or during the
-visit, its status is `left-site` and its evidence is discarded, so a page of another site is never
-counted as the site's. If the page navigates to another site by script, that navigation is stopped
+visit, its status is `left-site`: a redirect found in the pre-flight stops the visit before the
+other site is requested, and one that only the browser follows has the visit's evidence discarded
+(and no robots.txt of the other site is requested), so a page of another site is never counted as
+the site's. If the page navigates to another site by script, that navigation is stopped
 and recorded in `offSiteNavigations`, and the visit goes on with the page of the site.
 
 The report lists each linked page under its site and counts each site once: visit statuses,

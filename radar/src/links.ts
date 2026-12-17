@@ -44,11 +44,12 @@ export async function readLinks(page: Page): Promise<unknown> {
       const { result } = await session.send('Runtime.evaluate', {
         expression: `(() => {
           const names = ['robots', ${JSON.stringify(CRAWLER_TOKEN.toLowerCase())}];
+          const robots = [];
           const metas = document.getElementsByTagName('meta');
           for (let i = 0; i < metas.length && i < 200; i += 1) {
             const name = String(metas[i].getAttribute('name') || '').trim().toLowerCase();
-            const content = String(metas[i].getAttribute('content') || '');
-            if (names.includes(name) && ${NOFOLLOW_DIRECTIVE}.test(content)) return [];
+            const content = String(metas[i].getAttribute('content') || '').slice(0, 1000);
+            if (names.includes(name)) robots.push(content);
           }
           const links = [];
           const all = document.links;
@@ -57,12 +58,17 @@ export async function readLinks(page: Page): Promise<unknown> {
             const href = all[i].href;
             if (typeof href === 'string' && href.length <= ${MAX_LINK_LENGTH}) links.push(href);
           }
-          return links;
+          return { robots, links };
         })()`,
         contextId: executionContextId,
         returnByValue: true,
       });
-      return result.value as unknown;
+      const value = result.value as { robots?: unknown; links?: unknown } | undefined;
+      const robots = Array.isArray(value?.robots) ? value.robots : [];
+      if (robots.some((content) => typeof content === 'string' && directivesSayNofollow(content))) {
+        return [];
+      }
+      return value?.links;
     })();
     const late = new Promise<unknown>((resolve) => {
       timer = setTimeout(() => resolve([]), READ_TIMEOUT_MS);
@@ -76,8 +82,26 @@ export async function readLinks(page: Page): Promise<unknown> {
   }
 }
 
-/** A robots directive (meta tag or `X-Robots-Tag`) that asks crawlers not to follow links. */
-const NOFOLLOW_DIRECTIVE = /(^|[\s,:])(nofollow|none)([\s,]|$)/i;
+/** Robots directives that take a value of their own (`max-image-preview: none`). */
+const VALUED_DIRECTIVE = /^(?:max-[a-z-]+|unavailable_after)$/i;
+
+/**
+ * Whether comma-separated robots directives (a meta tag's content, a line of `X-Robots-Tag`) ask
+ * crawlers not to follow links: `nofollow` or `none`, also after a crawler's name
+ * (`nunchiradar: nofollow`), but not as the value of a directive (`max-image-preview: none`).
+ */
+export function directivesSayNofollow(directives: string): boolean {
+  for (const part of directives.split(',')) {
+    let directive = part.trim();
+    const named = /^([A-Za-z][\w-]*)\s*:\s*(.*)$/.exec(directive);
+    if (named) {
+      if (VALUED_DIRECTIVE.test(named[1] ?? '')) continue;
+      directive = (named[2] ?? '').trim();
+    }
+    if (/^(?:nofollow|none)$/i.test(directive)) return true;
+  }
+  return false;
+}
 
 /**
  * Whether an `X-Robots-Tag` header value asks crawlers not to follow the page's links, for all of
@@ -90,10 +114,8 @@ export function headerSaysNofollow(value: string | undefined): boolean {
     const named = /^\s*([A-Za-z][\w-]*)\s*:/.exec(line);
     const agent = named?.[1]?.toLowerCase();
     const forOther =
-      agent !== undefined &&
-      agent !== CRAWLER_TOKEN.toLowerCase() &&
-      !/^(?:max-[a-z-]+|unavailable_after)$/.test(agent);
-    if (!forOther && NOFOLLOW_DIRECTIVE.test(line)) return true;
+      agent !== undefined && agent !== CRAWLER_TOKEN.toLowerCase() && !VALUED_DIRECTIVE.test(agent);
+    if (!forOther && directivesSayNofollow(line)) return true;
   }
   return false;
 }
@@ -108,17 +130,36 @@ const FILE_PATH =
  * cart) may change something, and such pages are not what a site shows its visitors.
  */
 const ACTION_WORDS =
-  /(?:^|[^a-z])(?:log-?out|log-?off|sign-?out|log-?in|sign-?in|sign-?up|register|registration|password|reset|delete|remove|unsubscribe|cart|checkout|basket)(?:[^a-z]|$)/i;
+  /(?:^|[^a-z])(?:log[-_]?out|log[-_]?off|sign[-_]?out|sign[-_]?off|log[-_]?in|sign[-_]?in|sign[-_]?up|register|registration|password|reset|delete|destroy|remove|unsubscribe|cart|checkout|basket)(?:[^a-z]|$)/i;
 
-/** The page a URL shows, without its scheme, query or fragment, and with `/index.html` as `/`. */
+/**
+ * Whether a link's path or query names an account or shopping action. Words run together in
+ * camel case (`deleteAccount`) are split first, so each is a word of its own.
+ */
+export function namesAction(pathAndQuery: string): boolean {
+  return ACTION_WORDS.test(pathAndQuery.replace(/([a-z0-9])([A-Z])/g, '$1-$2'));
+}
+
+/** Query parameters that only say where a visitor came from: the same page with or without them. */
+const TRACKING_PARAM = /^(?:utm_[a-z_]*|gclid|fbclid|msclkid|ref)$/i;
+
+/**
+ * The page a URL shows, without its scheme or fragment, and with `/index.html` as `/`. The query
+ * is left out, except at the site's root (`/?p=2`, `/index.php?page=about`), where it often names
+ * the page; parameters that only track where a visitor came from are left out there too.
+ */
 function pageKey(url: URL): string {
   const path = url.pathname.replace(/\/index\.(?:html?|php|aspx?|jsp)$/i, '/');
-  return `${url.hostname}${path}`;
+  if (path !== '/') return `${url.hostname}${path}`;
+  const params = [...url.searchParams].filter(([name]) => !TRACKING_PARAM.test(name));
+  params.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+  const query = new URLSearchParams(params).toString();
+  return `${url.hostname}/${query === '' ? '' : `?${query}`}`;
 }
 
 /**
- * Up to `max` same-site page URLs from `hrefs`, in order: one per page (scheme and query apart),
- * and not `pageUrl`'s page itself.
+ * Up to `max` same-site page URLs from `hrefs`, in order: one per page (`pageKey`), and not
+ * `pageUrl`'s page itself.
  */
 export function pickLinks(hrefs: unknown, pageUrl: string, max: number): string[] {
   if (!Array.isArray(hrefs) || max <= 0) return [];
@@ -140,7 +181,7 @@ export function pickLinks(hrefs: unknown, pageUrl: string, max: number): string[
     if (url.protocol !== 'http:' && url.protocol !== 'https:') continue;
     if (url.username !== '' || url.password !== '') continue;
     if (FILE_PATH.test(url.pathname)) continue;
-    if (ACTION_WORDS.test(safeDecode(`${url.pathname}${url.search}`))) continue;
+    if (namesAction(safeDecode(`${url.pathname}${url.search}`))) continue;
     url.hash = '';
     const link = url.href;
     const key = pageKey(url);

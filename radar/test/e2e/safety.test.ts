@@ -75,6 +75,8 @@ const SITE_HOSTS = new Set([
   'pages-leave.test',
   'elsewhere.test',
   'elsewhere-js.test',
+  'pages-flip.test',
+  'outside-down.test',
 ]);
 
 const egress = (): EgressPolicy => ({
@@ -118,7 +120,11 @@ function handleWeb(req: IncomingMessage, res: ServerResponse) {
       case 'pages-leave.test':
       case 'elsewhere.test':
       case 'elsewhere-js.test':
+      case 'pages-flip.test':
         return send(200, 'User-agent: *\nAllow: /\n', { 'content-type': 'text/plain' });
+      case 'outside-down.test':
+        // Never to be asked: the page that went there is another site's.
+        return send(503, '', { 'content-type': 'text/plain' });
       default:
         return send(404, '', { 'content-type': 'text/plain' });
     }
@@ -236,6 +242,44 @@ function handleWeb(req: IncomingMessage, res: ServerResponse) {
           `<a href="http://pages-leave.test:${webPort}/a">x</a><script>setTimeout(() => { location.href = 'http://elsewhere-js.test:${webPort}/leave'; }, 100);</script>`,
         ),
       );
+    case 'pages-flip.test/': {
+      // A link not to follow, then pages that leave the site in ways only the browser sees.
+      const site = `http://pages-flip.test:${webPort}`;
+      return send(
+        200,
+        html(
+          [
+            `<a href="${site}/users/sign_out">x</a>`,
+            `<a href="${site}/account/deleteAccount">x</a>`,
+            `<a href="${site}/flip">x</a>`,
+            `<a href="${site}/meta">x</a>`,
+            `<a href="${site}/popup">x</a>`,
+            `<a href="${site}/?p=2&utm_source=nav">x</a>`,
+          ].join(''),
+        ),
+      );
+    }
+    case 'pages-flip.test/flip':
+      // The pre-flight sees the page; the browser is sent to another site.
+      return fromBrowser
+        ? send(302, '', { location: `http://outside-down.test:${webPort}/flip` })
+        : send(200, html('flip'));
+    case 'outside-down.test/flip':
+      return send(200, html(`<script>${CANVAS_PROBE}</script>`));
+    case 'pages-flip.test/meta':
+      return send(
+        200,
+        html(
+          `<meta http-equiv="refresh" content="0; url=http://elsewhere-js.test:${webPort}/meta">`,
+        ),
+      );
+    case 'pages-flip.test/popup':
+      return send(
+        200,
+        html(`<script>window.open('http://elsewhere-js.test:${webPort}/popup');</script>`),
+      );
+    case 'pages-flip.test/?p=2&utm_source=nav':
+      return send(200, html('second page'));
     case 'pages.test/to-local':
       return send(302, '', { location: `${local}/internal-admin?from=linked-page` });
     case 'wa.test/':
@@ -688,5 +732,55 @@ describe('links Radar does not follow, and linked pages that leave the site (--p
       [4, 'ok'],
     ]);
     expect(report.summary.linkedPages).toEqual({ visits: 3, completed: 2 });
+  });
+});
+
+describe('linked pages that leave the site only in the browser (--pages)', () => {
+  let result: Awaited<ReturnType<typeof runCrawl>>;
+
+  beforeAll(async () => {
+    result = await runCrawl([t(1, 'pages-flip.test')], true, 5);
+  }, 180_000);
+
+  const linked = async (page: number) =>
+    JSON.parse(
+      await readFile(
+        join(result.runDir, 'sites', `0000001-pages-flip.test-p${page}`, 'site.json'),
+        'utf8',
+      ),
+    ) as SiteRecord;
+
+  it("skips account links written with an underscore or run together, and keeps the root's query", async () => {
+    const site = `http://pages-flip.test:${webPort}`;
+    expect((await result.site(1)).record.links).toEqual([
+      `${site}/flip`,
+      `${site}/meta`,
+      `${site}/popup`,
+      `${site}/?p=2&utm_source=nav`,
+    ]);
+    expect(webHits).not.toContain('pages-flip.test/users/sign_out');
+    expect(webHits).not.toContain('pages-flip.test/account/deleteAccount');
+    expect(await linked(5)).toMatchObject({ page: 5, status: 'ok' });
+  });
+
+  it("discards a page redirected to another site in the browser, without that site's robots.txt", async () => {
+    expect(await linked(2)).toMatchObject({
+      page: 2,
+      status: 'left-site',
+      discarded: true,
+      events: 0,
+    });
+    expect(webHits).not.toContain('outside-down.test/robots.txt');
+  });
+
+  it('stops a meta refresh and a popup to another site', async () => {
+    expect((await linked(3)).offSiteNavigations).toEqual([
+      `http://elsewhere-js.test:${webPort}/meta`,
+    ]);
+    expect((await linked(4)).offSiteNavigations).toEqual([
+      `http://elsewhere-js.test:${webPort}/popup`,
+    ]);
+    expect(webHits).not.toContain('elsewhere-js.test/meta');
+    expect(webHits).not.toContain('elsewhere-js.test/popup');
   });
 });
