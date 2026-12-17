@@ -138,7 +138,9 @@ calls with the calling script  ────channel────▶            ─
   page: a frame replaced on the page shown, or the page being left, which is kept (Chromium gives
   a top-level document it unloads another frame id; the background knows it by its document id). A
   page remembers the 500 frame documents that reported most recently; in Chromium, events of a
-  frame of the shown page that it no longer knows are counted as lost. Requests that only
+  frame of the shown page that it no longer knows are counted as lost. It also remembers the
+  origin of the 1000 observer documents (top-level, frame, `about:blank` and srcdoc) that reported
+  most recently; a forgotten one keeps its events and takes the origin of its next batch. Requests that only
   `webRequest` sees (elements from markup, `setAttribute` or `innerHTML`) are classified like the
   observer's and are counted once; those made before their document announced itself wait up to 10
   s (5 minutes for a prerendering page), stored in session storage too.
@@ -279,8 +281,19 @@ TypeScript support (Node 22.18+ or 24).
 - Chromium does not prerender while a test driver is attached, so one browser test, of where a
   prerendered page's frames are placed, drives the browser without one; how such a page's requests
   wait is covered by unit tests only.
-- Code in `about:blank` and `about:srcdoc` frames counts as the page's own, also when a third-party
-  frame made them: the observer does not record a document's origin.
+- Code in `about:blank` and `about:srcdoc` frames belongs to the origin the browser gives that
+  document, which is the origin of the frame that made it: a third-party frame's blank documents,
+  also those nested in other blank ones, are shown as that party's. A sandboxed `srcdoc` document
+  has no origin of its own, but only the frame that holds it can write it, so its code is that
+  frame's, shown as inline in a sandboxed frame when it is the page's. A blank document made in a
+  `data:` frame or in a window a sandboxed frame opened, and a sandboxed `srcdoc` inside another
+  sandboxed frame, are shown as of a sandboxed or unknown-origin frame, neither the page's nor a
+  site's. A blank frame that a third-party script running in the page itself makes, such as an ad
+  tag's "friendly iframe", has the page's origin, so the code written into it still counts as the
+  page's: nothing the browser tells shows who wrote it. The browser tests check blank, nested blank,
+  `srcdoc`, sandboxed `srcdoc` and a `data:` frame's blank frames in Chromium; in Firefox, where the
+  test driver cannot load extensions, they check only that the observer names such code by its
+  document, and unit tests cover the rest.
 - Local-network detection works on the host the page asked for. Public names that resolve to
   private addresses are not recognised.
 - Thresholds (16×16 canvases, 20 font families) follow published measurements and will produce

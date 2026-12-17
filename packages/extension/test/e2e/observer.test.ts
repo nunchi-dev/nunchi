@@ -494,6 +494,20 @@ describe.each(engines)('observer in %s', (engine, _type, launch) => {
     ]);
   });
 
+  it('attributes code in blank and srcdoc frames to those frames', async () => {
+    const cases: [string, string][] = [
+      ['own-blank', 'about:blank'],
+      ['own-srcdoc', 'about:srcdoc'],
+    ];
+    for (const [name, url] of cases) {
+      const { findings } = await observe(browser, name, { waitMs: 500 });
+      expect(
+        byId(findings, 'canvas.readback')?.scripts.map((s) => s.url),
+        name,
+      ).toEqual([url]);
+    }
+  });
+
   it('reports nothing for everyday API use', async () => {
     const { findings, shown, page } = await observe(browser, 'benign');
     expect(page.benign).toBe(true);

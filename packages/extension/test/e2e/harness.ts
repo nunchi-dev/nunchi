@@ -81,6 +81,29 @@ const FRAME_PROBE = `const f = document.getElementById('f'); const c = f.content
 const READ_IN = (d: string) =>
   `(() => { const c = ${d}.createElement('canvas'); c.width = c.height = 20; c.getContext('2d').fillText('x', 2, 15); c.toDataURL(); })();`;
 
+/**
+ * Inline code that reads back a canvas with text, for frames without a URL of their own (issue
+ * #64): a script element put into an `about:blank` frame, which keeps that URL (`document.open()`
+ * would give it its opener's), or a `srcdoc`. It has no double quotes, for the attribute.
+ */
+const INLINE_PROBE = `const c = document.createElement('canvas'); c.width = 220; c.height = 30; c.getContext('2d').fillText('Cwm fjordbank', 2, 15); c.toDataURL();`;
+/**
+ * Code that runs in about:blank itself: Chromium names an inline handler's frame
+ * about:blank, while a script element inserted from the parent reads as the parent's.
+ */
+const BLANK_CHILD = `<iframe id="b"></iframe><script>document.getElementById('b').contentDocument.body.innerHTML = ${JSON.stringify(`<img src="data:," onerror="${INLINE_PROBE}">`)};</script>`;
+const SRCDOC_CHILD = `<iframe srcdoc="<script>${INLINE_PROBE}</script>"></iframe>`;
+/** A sandboxed `srcdoc` (no `allow-same-origin`), whose own origin is opaque. */
+const SANDBOXED_SRCDOC_CHILD = `<iframe sandbox="allow-scripts" srcdoc="<script>${INLINE_PROBE}</script>"></iframe>`;
+/**
+ * A blank frame that a `data:` frame made: it has that frame's opaque origin, and nothing says
+ * whose it is (review of PR #104). Chromium gives a blank frame that a sandboxed srcdoc makes an
+ * origin of its own that its maker cannot write to, so a `data:` frame stands in for one.
+ */
+const OPAQUE_BLANK_CHILD = `<iframe src="data:text/html,${encodeURIComponent(BLANK_CHILD)}"></iframe>`;
+/** A blank frame in a blank frame: the inner one has the origin of the outer one, its maker's. */
+const NESTED_BLANK_CHILD = `<iframe id="b"></iframe><script>const b = document.getElementById('b').contentDocument; b.body.innerHTML = '<iframe id="c"></iframe>'; b.getElementById('c').contentDocument.body.innerHTML = ${JSON.stringify(`<img src="data:," onerror="${INLINE_PROBE}">`)};</script>`;
+
 /** Page changes meant to hide an audio graph (review finding extension-docs-r4-1). */
 const AUDIO_LIES = `Number.isFinite = () => false; Object.defineProperty(OscillatorNode.prototype, Symbol.toStringTag, { configurable: true, value: 'MediaElementAudioSourceNode' });`;
 
@@ -154,6 +177,15 @@ const d = document.getElementById('f').contentDocument; plant(d); d.${REOPEN}</s
   'audio-recorder-idle': `<script src="${SITE}/audio-recorder-idle.js"></script>`,
   // Review finding radar-r5-3: Prototype.js 1.6 defines this, and Playwright's binding fails.
   'array-tojson': `<script>Array.prototype.toJSON = function () { return '[]'; };</script><script src="${PROBE}"></script>`,
+  // Issue #64: frames without a URL of their own that the page fills, and ones a widget fills.
+  'own-blank': BLANK_CHILD,
+  'own-srcdoc': SRCDOC_CHILD,
+  'widget-blank': `<iframe src="${TRACKER}/widget-blank.html"></iframe>`,
+  'widget-srcdoc': `<iframe src="${TRACKER}/widget-srcdoc.html"></iframe>`,
+  'own-sandboxed-srcdoc': SANDBOXED_SRCDOC_CHILD,
+  'own-opaque-blank': OPAQUE_BLANK_CHILD,
+  'widget-sandboxed-srcdoc': `<iframe src="${TRACKER}/widget-sandboxed-srcdoc.html"></iframe>`,
+  'widget-nested-blank': `<iframe src="${TRACKER}/widget-nested-blank.html"></iframe>`,
   'local-markup': `<img src="http://192.168.0.1/favicon.ico"><img id="later" alt=""><div id="holder"></div><script src="${SITE}/local-markup.js"></script>`,
 };
 
@@ -166,6 +198,10 @@ export const TRACKER_PAGES: Record<string, string> = {
   'fp-then-leave': `<script src="${PROBE}"></script><script>setTimeout(() => { location.href = '${SITE}/clean.html'; }, 0);</script>`,
   'fp-open-leave': `<script src="${PROBE}"></script><script>setTimeout(() => { document.open(); document.close(); location.href = '${SITE}/clean.html'; }, 0);</script>`,
   landing: '<p>landing</p>',
+  'widget-blank': BLANK_CHILD,
+  'widget-srcdoc': SRCDOC_CHILD,
+  'widget-sandboxed-srcdoc': SANDBOXED_SRCDOC_CHILD,
+  'widget-nested-blank': NESTED_BLANK_CHILD,
 };
 
 /** A local development server the user opens from a public page. */

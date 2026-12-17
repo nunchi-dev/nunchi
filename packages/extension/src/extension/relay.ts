@@ -20,6 +20,18 @@ const relay = startRelay(
     window,
     document: document as Document & { prerendering?: boolean },
     location,
+    // This world's own global, which page scripts cannot reach. An `about:blank` or `srcdoc`
+    // document has the origin of the document that made it, which its URL does not tell.
+    origin: () => (typeof self.origin === 'string' ? self.origin : undefined),
+    // Only the frame that holds a `srcdoc` document can write it, so a sandboxed one's code is
+    // that frame's (Chromium and Firefox 159 both tell its origin). Where it is not told, the code
+    // stays of no known site.
+    parentOrigin: () => {
+      if (self.origin !== 'null' || !location.href.startsWith('about:srcdoc')) return undefined;
+      const ancestors = (location as { ancestorOrigins?: DOMStringList }).ancestorOrigins;
+      const parent = ancestors && ancestors.length > 0 ? ancestors.item(0) : null;
+      return parent ?? undefined;
+    },
     Event,
     now: () => Date.now(),
     // The page can cancel every timer of its document, this world's too, but not a task.

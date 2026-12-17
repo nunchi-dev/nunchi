@@ -4,7 +4,7 @@
  */
 
 import type { Finding } from '../../core/findings.ts';
-import { ownScript } from '../../core/site.ts';
+import { inheritsOrigin, ownScript } from '../../core/site.ts';
 import { ext } from '../api.ts';
 import { describeFinding } from '../describe.ts';
 import { localizeDocument, t } from '../i18n.ts';
@@ -53,20 +53,34 @@ function renderFinding(finding: Finding, view: PageView): HTMLElement {
     const list = el('ul', { className: 'scripts' });
     for (const script of finding.scripts.slice(0, 8)) {
       const position = script.line !== undefined ? `:${script.line}:${script.col ?? 0}` : '';
-      // Inline code of a cross-site frame belongs to the frame's site, not to the page.
-      const own = ownScript(script.url, view.url);
-      const party = script.inline
-        ? own
-          ? t('popup_inline')
-          : t('popup_third_party_frame')
-        : own
-          ? t('popup_same_site')
-          : t('popup_third_party');
+      // Inline code of a cross-site frame belongs to the frame's site, not to the page, and so does
+      // code in a blank or srcdoc document that such a frame made (it has the frame's origin).
+      const own = ownScript(script.url, view.url, script.origin);
+      const blank = inheritsOrigin(script.url);
+      // An origin of `null` is opaque: a sandboxed frame whose owner is not known, or a blank
+      // document made in one (or in a `data:` frame, or a window a sandboxed frame opened).
+      const party =
+        blank && script.origin === 'null'
+          ? t('popup_opaque_frame')
+          : blank && own && script.sandboxed
+            ? t('popup_sandboxed_frame')
+            : script.inline || blank
+              ? own
+                ? t('popup_inline')
+                : t('popup_third_party_frame')
+              : own
+                ? t('popup_same_site')
+                : t('popup_third_party');
+      // A blank document's URL says nothing of whose it is: its origin does.
+      const shown =
+        blank && !own && script.origin !== undefined && script.origin !== 'null'
+          ? `${script.url}${position} (${script.origin})`
+          : `${script.url}${position}`;
       list.append(
         el(
           'li',
           {},
-          el('span', { className: 'url', text: `${script.url}${position}`, title: script.url }),
+          el('span', { className: 'url', text: shown, title: script.url }),
           el('span', {
             className: 'party',
             text: `${party} · ${t('popup_calls', [script.calls])}`,
