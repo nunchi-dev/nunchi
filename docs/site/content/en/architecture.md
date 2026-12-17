@@ -39,6 +39,11 @@ first interaction, T3 signals run once the visitor has granted their permission 
 interface (`collectAfterConsent()`), and T4 is research mode. The collector of WebRTC network
 addresses is not in the default set.
 
+Each T3 signal names the permissions it needs, and the
+[SDK README](/packages/sdk/README.md#registering-collectors) lists which name opens which signal.
+A name is the consent you collected, not always a browser prompt: `notifications` lets the SDK
+read existing push subscriptions, which shows no prompt.
+
 ## Signal registry
 
 Every signal is declared in [`registry/signals.yaml`](/registry/signals.yaml) before its code
@@ -51,7 +56,7 @@ Python constants are generated from it. See the
 | T0   | Passive, server side, no JavaScript            | on              |
 | T1   | JavaScript without permissions or side effects | on              |
 | T2   | Needs interaction or time                      | after a gesture |
-| T3   | Needs a permission prompt                      | opt-in          |
+| T3   | Needs explicit per-feature consent             | opt-in          |
 | T4   | Research only: costly or risky                 | research mode   |
 
 ## Evidence bundles
