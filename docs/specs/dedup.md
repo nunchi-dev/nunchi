@@ -140,7 +140,11 @@ The probes get 5 seconds. When that time runs out while the CSS probe loads are 
 takes the probes off the page and requests the version's cut-off URL
 (`<prefix><nonce>-<tag>/<version>/cutoff`, issue #83) before it sends the payload, waiting at most
 two round trips of the stylesheet (0.4 to 2 seconds) for its answer. The server records it, and the
-decoders then leave out the probes that did not load instead of reading them as false. A cut-off
+decoders then leave out the probes that did not load instead of reading them as false. The loads
+are over when Resource Timing lists every plain background image, a candidate of every
+`image-set()` by resolution (one always loads) and no probe font is loading. An `image-set()` of
+types alone loads nothing where the browser has none of its types, so its missing load only counts
+when the last listed load came less than a round trip of the stylesheet before the limit. A cut-off
 request that is cancelled or comes after the payload is not recorded, and that set decodes as one
 that was not cut off. Firefox lists no image that a stylesheet of another origin loads, so its
 cut-off images are not detected and still read false.

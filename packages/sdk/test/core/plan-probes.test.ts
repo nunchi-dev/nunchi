@@ -455,10 +455,16 @@ describe('the CSS probes', () => {
   // the cut.
   describe('cut off by the limit', () => {
     it('load the cut URL once off the page, and hold the run back until it answers', async () => {
-      // An image-set() loads an image that no list names beforehand: only quiet tells it came.
-      const { scope, links, images, left, end } = page(() => [new FakeNode('a')]);
+      // The image of the second probe is never listed.
+      const { scope, links, images, left, end } = page(() => [
+        new FakeNode('a'),
+        new FakeNode('b'),
+      ]);
+      const image = { a: `url("${hit(0)}")`, b: `url("${hit(9)}")` };
       Object.assign(scope, {
-        getComputedStyle: () => ({ backgroundImage: `image-set(url("${hit(9)}") 1x)` }),
+        getComputedStyle: ({ tag }: FakeNode) => ({
+          backgroundImage: image[tag as keyof typeof image] ?? 'none',
+        }),
       });
       const { promise, done } = run(
         scope,
@@ -512,18 +518,69 @@ describe('the CSS probes', () => {
       expect(images()).toEqual([]);
     });
 
-    it('are when an image-set() is among the probes and it was not quiet yet', async () => {
-      const { scope, links, images, end } = page(() => [new FakeNode('a'), new FakeNode('b')]);
-      const image = { a: `url("${hit(0)}")`, b: `image-set(url("${hit(1)}") 1x)` };
-      Object.assign(scope, {
+    /** Markup of two probes: an image, and the image-set() given. */
+    const withImageSet = (set: string) => {
+      const at = page(() => [new FakeNode('a'), new FakeNode('b')]);
+      const image = { a: `url("${hit(0)}")`, b: set };
+      Object.assign(at.scope, {
         getComputedStyle: ({ tag }: FakeNode) => ({
           backgroundImage: image[tag as keyof typeof image] ?? 'none',
         }),
       });
+      return at;
+    };
+
+    it('are when no candidate of an image-set() by resolution was listed', async () => {
+      // Review of #94: such a set always loads one of its candidates.
+      const { scope, links, images, end } = withImageSet(`image-set(url("${hit(1)}") 1x)`);
       const { promise } = run(scope, { cssProbeStylesheetUrl: CSS }, withMarkup({ limitMs: 900 }));
       await turn();
       links()[0]?.fire('load');
       await turn(700);
+      end(hit(0));
+      await turn(300);
+      images()[0]?.fire('error');
+      expect((await promise).cssProbeUrls).toEqual([CSS_URL, hit(0), CUT_URL]);
+    });
+
+    it('are not when a candidate of every image-set() by resolution was listed', async () => {
+      // The catalog has one on every page: it must not mark every page whose last load was late.
+      const { scope, links, images, end } = withImageSet(
+        `image-set(url("${hit(1)}") 1x, url("${hit(2)}") 2x)`,
+      );
+      const { promise } = run(scope, { cssProbeStylesheetUrl: CSS }, withMarkup({ limitMs: 900 }));
+      await turn();
+      links()[0]?.fire('load');
+      await turn(700);
+      end(hit(0));
+      end(hit(2));
+      expect((await promise).cssProbeUrls).toEqual([CSS_URL, hit(0), hit(2)]);
+      expect(images()).toEqual([]);
+    });
+
+    it('are not when an image-set() of types alone loaded nothing, a round trip after the rest', async () => {
+      // The browser may have none of its types: then it is no load to wait for.
+      const { scope, links, images, end } = withImageSet(
+        `image-set(url("${hit(1)}") type("image/avif"))`,
+      );
+      const { promise } = run(scope, { cssProbeStylesheetUrl: CSS }, withMarkup({ limitMs: 900 }));
+      await turn();
+      links()[0]?.fire('load');
+      await turn(700);
+      end(hit(0));
+      expect((await promise).cssProbeUrls).toEqual([CSS_URL, hit(0)]);
+      expect(images()).toEqual([]);
+    });
+
+    it('are when an image-set() of types alone loaded nothing, and the last load was late', async () => {
+      // The stylesheet took about 300 ms, and the last load came 100 ms before the limit.
+      const { scope, links, images, end } = withImageSet(
+        `image-set(url("${hit(1)}") type("image/avif"))`,
+      );
+      const { promise } = run(scope, { cssProbeStylesheetUrl: CSS }, withMarkup({ limitMs: 900 }));
+      await turn(300);
+      links()[0]?.fire('load');
+      await turn(500);
       end(hit(0));
       await turn(300);
       images()[0]?.fire('error');
