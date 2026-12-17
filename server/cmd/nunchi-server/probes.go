@@ -28,6 +28,7 @@ import (
 	"github.com/nunchi-dev/nunchi/server/internal/quiccap"
 	"github.com/nunchi-dev/nunchi/server/internal/store"
 	"github.com/nunchi-dev/nunchi/server/internal/stun"
+	"github.com/nunchi-dev/nunchi/server/internal/telemetry"
 )
 
 // probeSecretEnv names the environment variable that may hold the probe secret.
@@ -448,12 +449,12 @@ func hostOnly(hostport string) string {
 
 // openHTTP3 constructs the HTTP/3 server, which serves handler as fs does over TCP: what its
 // connections may take counts with those over TCP, and they are recorded and bound alike.
-func (p *probes) openHTTP3(rec store.Recorder, tlsCfg *tls.Config, handler http.Handler, svc *ingest.Service, fs *front.Server) error {
+// counts, when not nil, counts its connections.
+func (p *probes) openHTTP3(rec store.Recorder, tlsCfg *tls.Config, handler http.Handler, svc *ingest.Service, fs *front.Server, counts *telemetry.Front) error {
 	if p.h3Conn == nil {
 		return nil
 	}
-	var err error
-	p.h3, err = quiccap.New(quiccap.Config{
+	cfg := quiccap.Config{
 		Instance: instanceName, RequireRetry: true, MaxFlows: maxFlows, MaxPinned: maxFlows / 4, Logger: p.log,
 		Admit: svc.AdmitConn, OnClose: svc.ForgetConn, Unrecorded: p.unrecorded,
 		AdmitCapture: func(ctx context.Context, connID, remote string, n int) bool {
@@ -463,7 +464,10 @@ func (p *probes) openHTTP3(rec store.Recorder, tlsCfg *tls.Config, handler http.
 			svc.TrackConn(connID)
 			fs.RecordIPIntel(ctx, connID, remote)
 		},
-	}, rec, tlsCfg, handler)
+	}
+	countQUIC(&cfg, counts)
+	var err error
+	p.h3, err = quiccap.New(cfg, rec, tlsCfg, handler)
 	return err
 }
 
