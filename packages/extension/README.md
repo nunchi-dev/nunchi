@@ -202,7 +202,9 @@ Not covered:
 - **Who made a call.** Scripts are attributed from the call stack, which the page shapes
   (`//# sourceURL`, `Error.prepareStackTrace`, the string and array methods that parse it).
 - **URLs and font names.** Local-network requests and font families are recognised with the string
-  and `URL` methods the page shares; a page that replaces those can hide them.
+  and `URL` methods the page shares; a page that replaces those can hide them. Worker script URLs
+  are parsed with the original `URL`, so a page that replaces it still has each start counted
+  with its URL, but one that breaks the string methods can make it a start of unknown origin.
 - **Realms the observer has not reached.** A same-origin frame is instrumented when the page reads
   its `contentWindow` or `contentDocument`, or when the content scripts start in it, whichever
   comes first. Calls through another way in (`window[0]`, `frames[n]`, a pop-up before its content
@@ -260,8 +262,18 @@ TypeScript support (Node 22.18+ or 24).
   tab, 1.5 MB for all tabs) and the background was restarted in between.
 - When the tab's top-level document does not answer within 300 ms, the popup shows the page stored
   for the tab, which is the previous page if the new one's announcements were lost as well.
-- Workers and service workers are not observed, and neither are `audioprocess` listeners added with
-  `addEventListener`.
+- Code in workers, service workers and worklets is not observed: a content script does not run in
+  them, and putting the observer into one would change what the page runs. The observer records
+  each one the page starts (`worker.start`: what kind, from where, by which script) and the popup
+  says how many, so a page where code ran out of view does not read as clean. A start that starts
+  nothing new counts once: the same shared worker (script and name, as the browser turns the name
+  into text) again, the same service worker script registered again for the same scope, and more
+  modules in the same worklet. Starts in the page's same-origin frames share that count, since they
+  reach the same shared and service workers. A start whose name or scope cannot be read without
+  running page code (a getter, a proxy) counts each time. Only starts in a document count: a worker started inside a worker, and worklets made by
+  APIs the observer does not hook (`sharedStorage.createWorklet()`), are not seen; a script given
+  as a Trusted Types URL counts with an unknown origin and no URL. `audioprocess` listeners added
+  with `addEventListener` are not observed either.
 - Audio gains are judged from what the page asked for. A gain the page sets counts as heard when a
   source plays into it, even when that source is silent itself; one scheduled to drift to zero
   (`setTargetAtTime`) counts as open from then on. A source whose end the page did not ask for (a
