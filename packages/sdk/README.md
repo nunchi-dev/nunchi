@@ -7,7 +7,7 @@ Browser SDK that collects raw, reproducible fingerprinting signals declared in
 [`server`](../../server), as the [demo](../demo) sends them; the tests here use a mock one. The
 runner, the scheduler, the transport and duplicate-collection prevention are in place, with
 collectors for every category below. Browser signals that the registry marks `planned` have no
-collector yet, and neither do some of those it marks `research`.
+collector yet.
 
 `networkCollectors` (`media.ice`) is left out of the default `collectors` on purpose, and a page
 that wants it passes it: `collectors: [...collectors, ...networkCollectors]`. When the collection
@@ -87,6 +87,13 @@ Collectors are grouped by registry category. Each directory under `src/collector
 
 A T3 collector runs only after consent, whatever its directory: the runner skips it until
 `collectAfterConsent` grants its permission. `consent/` holds the hardware ones.
+
+A T4 collector runs only in research mode, when the visitor consented to tier T4: the registry's
+`research` signals (R9 `render.gpu-timing`, A3 `audio.decode`, A9 `audio.acoustic-response`, E2
+`ext.dom-traces`) and A5 `audio.live.fft`. None of them runs at the default tier T1. A9 plays a
+one-second sweep that the visitor hears and listens with the microphone, so it also needs the
+`microphone` grant, `ACOUSTIC_RESPONSE_GRANT` (`acoustic-response`) and a user gesture: call
+`collectAfterConsent` with `consentTier: 'T4'` from the click that grants them.
 
 `src/collectors/index.ts` merges the arrays: a new category adds one import line and one spread
 line. The merged `collectors` list is sorted by registry position, so the spread order does not
