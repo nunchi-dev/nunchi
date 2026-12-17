@@ -39,7 +39,7 @@ What the implementing pull requests change, within the rule of #8:
 | R9 `gpu-timing`   | stays `research` (interface only)        | 1                                       | #29          |
 | M1, M2, M4, M5    | `implemented`                            | 1                                       | #30          |
 | M3 `media.eme`    | `implemented` at T3 (`encrypted-media`)  | 1                                       | #30          |
-| M6 `media.ice`    | stays `planned` until W4's STUN endpoint | 1 (entry documented)                    | #30          |
+| M6 `media.ice`    | `implemented`; pages opt in (see W4)     | 1                                       | #30, #44     |
 
 Every `params` block equals the collector's `params` object (W1's registry test compares them).
 Fields that hold a W9 jsvalue use the closest JSON type and say "jsvalue" in their description.
@@ -133,15 +133,21 @@ temporary Playwright config and fixture server are gone; its fixtures live in
   A staged scheduler (plan §7.3) that ran heavy collectors apart from the waiting ones would let
   these timeouts shrink.
 - **W3**: accept `application/vnd.nunchi.f32le` (item 2); per-channel PCM blobs.
-- **W4**: the STUN address scheme. media.ice is half client, half server: its client collector is
-  ready (`networkCollectors`) but stays out of the top-level list, and the entry stays `planned`,
-  until W4's endpoint exists; main's registry test also excludes signals with a server context from
-  its implemented-equals-registered check. `createIceCollector({ iceServers })` takes any
-  `RTCIceServer[]`; the default instance gathers host candidates only. Session linking: match the
-  server's STUN source address and port with the client's srflx candidate. Next step, once W1
-  passes the plan's `probes.iceServers` (nunchi-dev/nunchi#44, derived from the page nonce) through
-  `CollectContext`: media.ice hands them to `RTCPeerConnection` unchanged (a TURN 486 answer is
-  expected; the collector records each `icecandidateerror` as `candidateErrors` with the server
+- **W4**: the STUN address scheme. media.ice is half client, half server. W4's STUN endpoint is
+  in place; main's registry test excludes signals with a server context from its
+  implemented-equals-registered check. When the plan carries `probes.iceServers`
+  (nunchi-dev/nunchi#44, derived from the page nonce), the SDK swaps in
+  `createIceCollector({ iceServers })` for the page's media.ice (`withIceServers`); the default
+  instance gathers host candidates only and sends nothing to a server. The collector stays out of
+  the top-level `collectors` on purpose: with the plan's STUN and TURN servers it is the only one
+  that connects to servers outside the page, and its srflx candidate can show an address that a
+  VPN or proxy hides (plan §4.6). A page's CSP cannot allow or block that connection (`connect-src`
+  does not apply to STUN and TURN, and no browser has the `webrtc` directive), so a page opts in by
+  passing `networkCollectors`, and leaving them out is the only way to turn it off; its privacy
+  notice has to cover the connection and the public address. Without it the plan's `iceServers`
+  go unused. Session linking: match the server's STUN source address and port with the client's
+  srflx candidate. media.ice hands the servers to `RTCPeerConnection` unchanged (a TURN 486 answer
+  is expected; the collector records each `icecandidateerror` as `candidateErrors` with the server
   URL, `errorCode` and `errorText` only, never the event's local address or port, reviews
   sdk-media-4 and sdk-media-r2-2), keeps recording URLs only, and is registered and marked
   `implemented`. Its runner timeout leaves `EVENT_LOOP_TIMEOUT_MS` over the gather deadline,
