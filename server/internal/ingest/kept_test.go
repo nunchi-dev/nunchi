@@ -327,7 +327,8 @@ func TestWhatIsNotContributedIsNotRefused(t *testing.T) {
 		t.Errorf("an opt-in with room = %d %s", rec.Code, rec.Body)
 	}
 	held, err := h.svc.heldBytes(ctx, sid)
-	held += againItems * feedItemBytes                                                                              // and what the opt-out and this opt-in make in the feed
+	// and what the opt-out and this opt-in make in the feed
+	held += againItems * feedItemBytes
 	if got := h.kept(network); err != nil || got < held-2*nonceBytes || got > held+2*nonceBytes || got <= counted { // the harness's nonces count only when they are found
 		t.Errorf("%d bytes are kept, want %d, %v", got, held, err)
 	}
