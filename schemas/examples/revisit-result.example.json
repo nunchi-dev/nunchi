@@ -5,6 +5,7 @@
   "layers": { "browserFP": "different", "deviceFP": "same", "networkFP": "different" },
   "score": null,
   "thresholds": null,
+  "held": null,
   "elapsedSeconds": 74,
   "changed": {
     "ip": true,

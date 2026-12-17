@@ -465,9 +465,10 @@ export function generateRevisitResult(
     algorithm: 'revisit-layers-v1',
     outcome: persona.revisit,
     layers: { ...REVISIT_LAYERS[persona.revisit], networkFP: vpn ? 'different' : 'same' },
-    // Score-based linking comes later; the layer comparison has no score.
+    // The mock compares layers, which has no score, thresholds or held reasons.
     score: null,
     thresholds: null,
+    held: null,
     elapsedSeconds,
     changed: {
       ip: vpn,

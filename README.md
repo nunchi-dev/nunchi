@@ -54,7 +54,7 @@ Each feature is at one of three stages:
 | Evidence bundle of each session                               | Works   |                                                                                             |
 | Visitor report                                                | Works   |                                                                                             |
 | Analysis: verdicts, uniqueness, other libraries' fingerprints | Works   | The [worker](analysis/docs/worker.md) starts with Docker Compose too                        |
-| Visitor linking                                               | Partial | The re-visit test compares identifier layers; score-based matching is not in the server yet |
+| Visitor linking                                               | Partial | The re-visit test scores visits with match-v0; the server links no visitors beyond it       |
 | Reproducibility tools: verify, recompute, replay              | Works   | One pinned browser environment (Chromium)                                                   |
 | Research dashboard                                            | Partial | Shows generated sample data unless it is built for a server's statistics                    |
 | Detector extension (Chrome, Edge, Firefox)                    | Works   | Load it unpacked                                                                            |

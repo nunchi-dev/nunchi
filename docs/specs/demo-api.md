@@ -130,10 +130,12 @@ and never past the session's `retainUntil`; answers `201` with `{testId, created
 
 ### `GET /v1/revisit-tests/{testId}/result`
 
-Compares the calling session with the saved one layer by layer (`revisit-layers-v1`: the server
-judges without calling the analysis worker) and answers the re-visit result (`$defs/revisitResult`):
-`same-visitor` when the browser fingerprint matches, `probable-link` when only the device
-fingerprint does, else `new-visitor`. The demo opens the second visit with a link that carries only
+Compares the calling session with the saved one and answers the re-visit result
+(`$defs/revisitResult`); the server judges without calling the analysis worker. `match-v0` decides
+when both sessions have a matching profile that covers enough of its attributes: `same-visitor`
+when it links, `probable-link` when it holds the visitor as a candidate (`held` says why), else
+`new-visitor`. Otherwise the layers do (`revisit-layers-v1`): `same-visitor` when the browser
+fingerprint matches, `probable-link` when only the device fingerprint does, else `new-visitor`. The demo opens the second visit with a link that carries only
 `testId`; the comparison uses the fingerprints alone, and the server keeps no link between the two
 sessions. `410`: the test expired and its fingerprint is deleted. `404`: unknown `testId`, as a
 test's is once it expired 24 hours ago, or its visitor deleted the visit. `409`: the calling

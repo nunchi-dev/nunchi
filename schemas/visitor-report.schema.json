@@ -995,6 +995,7 @@
         "layers",
         "score",
         "thresholds",
+        "held",
         "elapsedSeconds",
         "changed",
         "matchedSignals",
@@ -1005,12 +1006,12 @@
       "properties": {
         "testId": { "type": "string" },
         "algorithm": {
-          "$ref": "#/$defs/algorithmId",
-          "description": "Comparison algorithm, for example revisit-layers-v1."
+          "anyOf": [{ "$ref": "#/$defs/algorithmId" }, { "const": "match-v0" }],
+          "description": "Comparison algorithm: match-v0 when both visits have a matching profile that covers enough of its attributes, else revisit-layers-v1. match-v0 keeps the analysis pipeline's name (nunchi_analysis.matching.engine.MATCH_V0), the one id here outside <name>-v<N>."
         },
         "outcome": {
           "enum": ["same-visitor", "probable-link", "new-visitor"],
-          "description": "revisit-layers-v1: browserFP same gives same-visitor, else deviceFP same gives probable-link, else new-visitor."
+          "description": "match-v0: link gives same-visitor, probable probable-link, new new-visitor. revisit-layers-v1: browserFP same gives same-visitor, else deviceFP same gives probable-link, else new-visitor."
         },
         "layers": {
           "type": "object",
@@ -1027,7 +1028,7 @@
           "type": ["number", "null"],
           "minimum": 0,
           "maximum": 1,
-          "description": "Matching score of a score-based comparison; null in revisit-layers-v1."
+          "description": "Matching score of a score-based comparison; null when it scored no candidate (match-v0 new-visitor without one) and in revisit-layers-v1."
         },
         "thresholds": {
           "description": "τ_low and τ_high of a score-based comparison; null in revisit-layers-v1.",
@@ -1040,6 +1041,19 @@
               "properties": {
                 "low": { "type": "number", "minimum": 0, "maximum": 1 },
                 "high": { "type": "number", "minimum": 0, "maximum": 1 }
+              }
+            }
+          ]
+        },
+        "held": {
+          "description": "Why a score-based comparison did not link (match-v0 LinkDecision.held, analysis/docs/matching.md); empty for same-visitor; null in revisit-layers-v1.",
+          "oneOf": [
+            { "type": "null" },
+            {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "pattern": "^(hardware-(differs|one-sided|noise|unverified):[A-Za-z][A-Za-z0-9]*|hardware-absent|private-mode|score)$"
               }
             }
           ]
