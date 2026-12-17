@@ -10,6 +10,7 @@ import {
 import {
   LiveStatsSource,
   SampleStatsSource,
+  SnapshotStatsSource,
   type StatsDataSource,
   StatsSourceError,
 } from './data/source.js';
@@ -27,7 +28,24 @@ import {
 } from './ui/views.js';
 
 export function createSource(config: DashboardConfig): StatsDataSource {
+  if (config.snapshotUrl) return new SnapshotStatsSource(config.snapshotUrl);
   return config.apiBase ? new LiveStatsSource(config.apiBase) : new SampleStatsSource();
+}
+
+/** What the page says about where its figures come from: nothing for a live API. */
+function sourceBanner(source: StatsDataSource, { t, f }: I18n): Child {
+  if (source.kind === 'sample') return h('p', { class: 'sample-banner' }, t.common.sampleBanner);
+  const snapshot = source instanceof SnapshotStatsSource ? source.snapshot : null;
+  if (!snapshot) return null;
+  const { anomalies } = snapshot;
+  const parts = [t.common.snapshotBanner(f.dateTime(snapshot.takenAt))];
+  if (anomalies === null) parts.push(t.common.snapshotNoAnomalies);
+  else {
+    parts.push(t.common.snapshotAnomaliesFrozen);
+    if (anomalies.truncated)
+      parts.push(t.common.snapshotTruncated(f.number(anomalies.items.length)));
+  }
+  return h('p', { class: 'sample-banner' }, parts.join(' '));
 }
 
 export interface DashboardEnv {
@@ -83,6 +101,8 @@ export function startDashboard(
   // The anomaly list does not wait for the statistics: it has no k-threshold of its own, and it
   // lists operating systems that have no cohort row.
   const loadAnomalies = async (append: boolean) => {
+    // Statistics that failed to load are tried again with the list, as the source allows.
+    if (state.phase === 'error') void loadStats();
     anomalyController.abort();
     anomalyController = new AbortController();
     const signal = anomalyController.signal;
@@ -192,9 +212,7 @@ export function startDashboard(
         const { t } = s.i18n;
         return [
           h('h1', null, t.common.product),
-          source.kind === 'sample'
-            ? h('p', { class: 'sample-banner' }, t.common.sampleBanner)
-            : null,
+          sourceBanner(source, s.i18n),
           filtersBar(s.i18n, s.stats, s.os, actions.onOs),
           s.phase === 'error' ? h('p', { role: 'alert' }, t.common.error) : null,
           h(
@@ -211,7 +229,11 @@ export function startDashboard(
         const { t, f } = s.i18n;
         // No statistics yet, or no operating system with enough browsers: say so instead of
         // showing nothing.
-        if (s.phase === 'empty') return overviewNotice(s.i18n, t.overview.noStats);
+        if (s.phase === 'empty')
+          return overviewNotice(
+            s.i18n,
+            source.kind === 'snapshot' ? t.overview.snapshotNoStats : t.overview.noStats,
+          );
         if (s.stats?.cohorts.length === 0)
           return overviewNotice(s.i18n, t.overview.noCohorts(f.number(s.stats.minCount)));
         return withCohort(s, (stats) => {

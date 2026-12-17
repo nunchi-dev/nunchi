@@ -56,7 +56,7 @@ Each feature is at one of three stages:
 | Analysis: verdicts, uniqueness, other libraries' fingerprints | Works   | The [worker](analysis/docs/worker.md) starts with Docker Compose too                        |
 | Visitor linking                                               | Partial | The re-visit test compares identifier layers; score-based matching is not in the server yet |
 | Reproducibility tools: verify, recompute, replay              | Works   | One pinned browser environment (Chromium)                                                   |
-| Research dashboard                                            | Partial | Shows generated sample data unless it is built for a server's statistics                    |
+| Research dashboard                                            | Partial | Reads server statistics through the dev server or a snapshot build; no hosted live view     |
 | Detector extension (Chrome, Edge, Firefox)                    | Works   | Load it unpacked                                                                            |
 | Radar crawler                                                 | Works   | Verified on a synthetic web of 100 sites; public crawls need the maintainers' agreement     |
 | Releases: npm, extension stores, versions                     | Not yet |                                                                                             |

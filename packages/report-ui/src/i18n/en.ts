@@ -16,6 +16,12 @@ export const en = {
     error: 'The statistics could not be loaded. Reload the page to try again.',
     sampleBanner:
       'Sample data. This dashboard is not connected to the analysis store, so every figure below comes from a synthetic cohort.',
+    snapshotBanner: (taken: string) =>
+      `Snapshot of a server's statistics taken ${taken} (UTC). It does not update: every figure and anomaly below is as it was then.`,
+    snapshotNoAnomalies: 'The snapshot leaves out the anomaly list.',
+    snapshotAnomaliesFrozen:
+      'Sessions whose visitors withdrew or deleted them after it was taken are still in its anomaly list.',
+    snapshotTruncated: (n: string) => `The snapshot holds only the newest ${n} anomalies.`,
   },
   filters: {
     title: 'Filters',
@@ -35,6 +41,8 @@ export const en = {
     noPair: (pairs: string) => `No match among ${pairs} pairs`,
     noStats:
       'No statistics have been computed yet. They appear once the analysis has run for the first time; the anomaly list below does not depend on them.',
+    snapshotNoStats:
+      'There were no statistics on the server when this snapshot was taken. The anomaly list below does not depend on them.',
     noCohorts: (k: string) =>
       `No operating system has ${k} or more browsers in this window yet, so there are no cohort figures to show. The anomaly list below does not depend on them.`,
     bits: (n: string) => `${n} bits`,

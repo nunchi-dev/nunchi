@@ -18,8 +18,9 @@ Research dashboard over the analysis store. For one operating-system cohort at a
 
 Owned by track W7 (demo and report UI).
 
-**Status: pre-alpha.** Until the analysis track serves statistics, the dashboard computes them from
-a synthetic cohort in the browser and says so on screen. The read model and API are proposed in
+**Status: pre-alpha.** Unless it is pointed at a server's statistics (see
+[Server statistics](#server-statistics)), the dashboard computes them from a synthetic cohort in the
+browser and says so on screen. The read model and API are proposed in
 `docs/proposals/W7-contract.md` (section 6); the JSON Schema draft is
 [`src/data/report-stats.schema.json`](src/data/report-stats.schema.json).
 
@@ -36,19 +37,76 @@ pnpm --filter @nunchi/report-ui build
 
 ## Configuration
 
-| Variable                   | Purpose                                                                                                        | Default                 |
-| -------------------------- | -------------------------------------------------------------------------------------------------------------- | ----------------------- |
-| `NUNCHI_REPORT_API_BASE`   | Statistics API (`/v1/stats`, `/v1/anomalies`): a URL, `//host/path`, or a path (`/` for the page's own origin) | empty: synthetic sample |
-| `NUNCHI_REPORT_SOURCE_URL` | Source code link                                                                                               | the repository          |
+| Variable                     | Purpose                                                                                                        | Default                 |
+| ---------------------------- | -------------------------------------------------------------------------------------------------------------- | ----------------------- |
+| `NUNCHI_REPORT_API_BASE`     | Statistics API (`/v1/stats`, `/v1/anomalies`): a URL, `//host/path`, or a path (`/` for the page's own origin) | empty: synthetic sample |
+| `NUNCHI_REPORT_SNAPSHOT_URL` | A statistics snapshot file (see below): a URL, `//host/path`, or a path; not together with the API base        | empty                   |
+| `NUNCHI_REPORT_SOURCE_URL`   | Source code link                                                                                               | the repository          |
+
+`NUNCHI_REPORT_*` values are built into the page. Two more variables reach only the Vite
+configuration and the snapshot script, never the page:
+
+| Variable             | Purpose                                                                                   |
+| -------------------- | ----------------------------------------------------------------------------------------- |
+| `NUNCHI_ADMIN_URL`   | The capture server's operator listener (`-admin-listen`), such as `http://127.0.0.1:9443` |
+| `NUNCHI_ADMIN_TOKEN` | The same token the server was given (`NUNCHI_ADMIN_TOKEN` or `-admin-token-file`), if any |
+
+## Server statistics
+
+The capture server serves `/v1/stats` and `/v1/anomalies` on its operator listener only. That
+listener answers loopback `Host` names only, refuses a non-loopback `Origin`, sends no CORS headers
+and may want a bearer token, so a page on another origin cannot read it directly. There are two ways
+to put its statistics on the dashboard.
+
+**Through the dev or preview server**, on the machine that can reach the operator listener:
+
+```sh
+# packages/report-ui/.env.local
+NUNCHI_REPORT_API_BASE=/
+NUNCHI_ADMIN_URL=http://127.0.0.1:9443
+NUNCHI_ADMIN_TOKEN=…
+
+pnpm --filter @nunchi/report-ui dev      # or: build, then preview
+```
+
+The dev and preview servers answer `GET /v1/stats` and `GET /v1/anomalies` from `NUNCHI_ADMIN_URL`,
+adding the token. They request those two paths and nothing else: a request is relayed only when its
+path is exactly one of them, as sent (no `..`, no encoded characters, nothing after it), and its
+query holds only that endpoint's own parameters. Anything else under those paths gets 404. Only
+requests from this machine are relayed, judged by the connection's address and the `Host` header
+both, so other devices get 404 even with `--host`. Any program on this machine can still read the
+statistics through the dev server while it runs. The token stays in the Node process.
+
+**As a snapshot**, a static build that carries the statistics of one moment:
+
+```sh
+NUNCHI_ADMIN_URL=http://127.0.0.1:9443 NUNCHI_ADMIN_TOKEN=… \
+  pnpm --filter @nunchi/report-ui build:snapshot
+```
+
+This reads the statistics, checks them against the schema, writes `dist/snapshot.json` and builds
+the dashboard to read it. `NUNCHI_ADMIN_*` may also come from `.env.local`; a
+`NUNCHI_REPORT_API_BASE` there is ignored for this build. The page says when the snapshot was taken
+and that it does not update. Before the server's first statistics upload, the snapshot has no
+statistics and the page says so. `pnpm snapshot --out file.json` only writes the file, for a build
+with `NUNCHI_REPORT_SNAPSHOT_URL` that points at it.
+
+The anomaly list is left out unless you ask for it with `--with-anomalies` (up to
+`--max-anomalies`, default 10 000). It holds pseudonymous session ids and network prefixes, and a
+file does not follow the server: a session whose visitor withdrew or deleted it, or that reached the
+end of the retention period, leaves the server's list at once but stays in the snapshot. The page
+says so. Keep such a snapshot where only operators can read it, and take it again or delete it
+within the retention period.
 
 ## Layout
 
 | Path                    | Content                                                                                    |
 | ----------------------- | ------------------------------------------------------------------------------------------ |
 | `src/data/model.ts`     | Report statistics types; schema draft next to it                                           |
-| `src/data/source.ts`    | `StatsDataSource`, the sample source and the API client                                    |
+| `src/data/source.ts`    | `StatsDataSource`, the sample source, the API client and the snapshot reader               |
 | `src/mock/synthetic.ts` | Synthetic cohorts from correlated latent variables, shared with the tests                  |
 | `src/mock/metrics.ts`   | Reference Simpson (unbiased), entropy, unique share and SMR used for the sample statistics |
+| `src/dev-proxy.ts`      | Dev and preview server forwarding to the operator listener                                 |
 | `src/ui/`               | Views; text goes through text nodes only                                                   |
 | `src/i18n/`             | English and Korean messages (type-checked to have the same keys)                           |
 

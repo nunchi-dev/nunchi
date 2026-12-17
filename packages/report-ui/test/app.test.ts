@@ -4,7 +4,12 @@ import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createSource, type Dashboard, startDashboard } from '../src/app.js';
 import { readConfig } from '../src/config.js';
 import type { Anomaly, AnomalyQuery, CohortStats, ReportStats } from '../src/data/model.js';
-import { SampleStatsSource, type StatsDataSource, StatsSourceError } from '../src/data/source.js';
+import {
+  SampleStatsSource,
+  SnapshotStatsSource,
+  type StatsDataSource,
+  StatsSourceError,
+} from '../src/data/source.js';
 import { i18n } from '../src/i18n/index.js';
 import { overviewSection, signalsSection } from '../src/ui/views.js';
 
@@ -238,6 +243,23 @@ describe('the anomaly list', () => {
     expect(column(2)).toEqual(['s_cc']);
   });
 
+  it('tries failed statistics again when the anomaly list reloads', async () => {
+    let fail = true;
+    const source: StatsDataSource = {
+      ...stubSource(sample, [anomaly('linux', 's_rt')]),
+      loadStats: async () => {
+        if (fail) throw new StatsSourceError('Server answered 502.', 502);
+        return sample;
+      },
+    };
+    await mount('?lang=en&os=linux', source);
+    expect(text('[role="alert"]')).toContain('The statistics could not be loaded');
+    fail = false;
+    change('anomaly-severity', 'high');
+    await vi.waitFor(() => expect(document.querySelector('#tile-pair-label')).not.toBeNull());
+    expect(document.querySelector('#overview [role="alert"]')).toBeNull();
+  });
+
   it('shows the session and the rule parameters of each hit, as text', async () => {
     const hit = {
       ...anomaly('linux', 's_0123456789abcdef'),
@@ -316,6 +338,49 @@ describe('the page around the panels', () => {
   it('uses the API at the root of the page origin, not the sample data', () => {
     expect(createSource(readConfig({ NUNCHI_REPORT_API_BASE: '/' })).kind).toBe('live');
     expect(createSource(readConfig({})).kind).toBe('sample');
+  });
+
+  it('reads a snapshot when one is configured, and says when it was taken', async () => {
+    expect(createSource(readConfig({ NUNCHI_REPORT_SNAPSHOT_URL: 'snapshot.json' })).kind).toBe(
+      'snapshot',
+    );
+    const body = {
+      snapshotVersion: 1,
+      takenAt: '2026-12-18T01:02:03.000Z',
+      stats: sample,
+      anomalies: { items: [anomaly('linux', 's_snap')], truncated: true },
+    };
+    const source = new SnapshotStatsSource(
+      'snapshot.json',
+      (async () => new Response(JSON.stringify(body))) as unknown as typeof fetch,
+    );
+    await mount('?lang=en&os=linux', source);
+    expect(text('.sample-banner')).toMatch(
+      /^Snapshot of a server's statistics taken .*12\/18\/26.* \(UTC\)\. .* The snapshot holds only the newest 1 anomalies\.$/,
+    );
+    expect(column(2)).toEqual(['s_snap']);
+    expect(text('.sample-banner')).toContain(
+      'Sessions whose visitors withdrew or deleted them after it was taken are still in its anomaly list.',
+    );
+  });
+
+  it('says that a snapshot without statistics was taken before there were any', async () => {
+    const body = {
+      snapshotVersion: 1,
+      takenAt: '2026-12-18T01:02:03.000Z',
+      stats: null,
+      anomalies: null,
+    };
+    const source = new SnapshotStatsSource(
+      'snapshot.json',
+      (async () => new Response(JSON.stringify(body))) as unknown as typeof fetch,
+    );
+    await mount('?lang=en', source);
+    expect(text('#overview .note')).toBe(
+      'There were no statistics on the server when this snapshot was taken. The anomaly list below does not depend on them.',
+    );
+    expect(text('.sample-banner')).toContain('The snapshot leaves out the anomaly list.');
+    expect(text('.sample-banner')).not.toContain('withdrew');
   });
 });
 
