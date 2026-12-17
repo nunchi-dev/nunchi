@@ -1283,7 +1283,7 @@ def test_a_session_that_cannot_be_measured_holds_up_nobody(
     assert len(api.asked(export("s_in00000000"))) <= 2
 
 
-@pytest.mark.parametrize("what", [500, 503, 0, "no room"])
+@pytest.mark.parametrize("what", [500, 503, 0, "no room", "no room for two"])
 def test_a_session_that_alone_is_trouble_holds_up_nobody(
     api: FakeAdmin, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, what: int | str
 ) -> None:
@@ -1297,6 +1297,8 @@ def test_a_session_that_alone_is_trouble_holds_up_nobody(
 
     def analyse_one(box: Sandbox, *arguments: Any, **options: Any) -> Any:
         if what == "no room" and options["session_id"] == large:
+            raise Failed("disk", transient=True)
+        if what == "no room for two" and options["session_id"] in (large, "s_in00000001"):
             raise Failed("disk", transient=True)
         return analyse(box, *arguments, **options)
 
@@ -1320,31 +1322,51 @@ def test_a_session_that_alone_is_trouble_holds_up_nobody(
         finally:
             enough.set()
             pouring.join()
-        assert worker._dataset.waiting() == 1  # it is tried again all the same
-    assert [[c["sampleSize"] for c in d["cohorts"]] for d in api.stats] == [[11]] * 3
+        bad = 2 if what == "no room for two" else 1
+        assert worker._dataset.waiting() == bad  # it is tried again all the same
+    assert [[c["sampleSize"] for c in d["cohorts"]] for d in api.stats] == [[12 - bad]] * 3
 
 
+@pytest.mark.parametrize("visits", [False, True])
 def test_a_full_work_directory_costs_the_index_no_session(
-    api: FakeAdmin, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    api: FakeAdmin, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, visits: bool
 ) -> None:
-    """(c81-dataset-r3-2)"""
+    """Also when a visit finds room now and then (c81-dataset-r3-2, #90)."""
     monkeypatch.setattr(service, "_DISK_WAIT", 0.1)
     monkeypatch.setattr(dataset_module, "_GRACE", 0.0)
     monkeypatch.setattr(dataset_module, "_RETRY", 0.3)
-    full, tries, analyse = [True], [], Sandbox.analyse
+    full, tries, analyse, enough = [True], [], Sandbox.analyse, threading.Event()
+    visited = itertools.count()
 
     def analyse_one(box: Sandbox, *arguments: Any, **options: Any) -> Any:
-        tries.append(options["session_id"])
-        if full:
+        sid = options["session_id"]
+        tries.append(sid)
+        if full and not (sid.startswith("s_visit") and next(visited) % 4 == 0):
             raise Failed("disk", transient=True)
         return analyse(box, *arguments, **options)
+
+    def pour() -> None:
+        number = 0
+        while not enough.wait(0.2):
+            number += 1
+            api.seal(bundle(f"s_visit{number:06}"))
 
     monkeypatch.setattr(Sandbox, "analyse", analyse_one)
     for number in range(12):
         api.seal(bundle(f"s_in{number:08}", **at(2)), contributes=True, pending=False)
+    pouring = threading.Thread(target=pour)
     with working(api.url, tmp_path, jobs=2) as worker:
-        eventually(lambda: len(tries) > 80)
-        assert not worker._dataset.usable and not api.stats
+        if visits:
+            pouring.start()
+        try:
+            eventually(lambda: len(tries) > 160)
+            assert not worker._dataset.usable and not api.stats
+            assert not any(due.given_up for due in worker._dataset._due.values())
+            assert not visits or any(api.uploaded(sid) for sid in tries if "visit" in sid)
+        finally:
+            enough.set()
+            if visits:
+                pouring.join()
         full.clear()
         eventually(lambda: len(api.stats) == 3)
     assert [[c["sampleSize"] for c in d["cohorts"]] for d in api.stats] == [[12]] * 3

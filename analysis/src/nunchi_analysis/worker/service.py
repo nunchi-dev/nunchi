@@ -348,8 +348,8 @@ class Worker:
         self._lock = threading.Lock()
         self._refused_at = float("-inf")
         self._no_room_at = float("-inf")
-        self._room_at = float("-inf")  # when a bundle found room last
-        self._cramped_at = float("-inf")  # when one found none last
+        self._rooms = 0  # bundles that found room in the work directory
+        self._misses = 0  # and that found none
         self._failed = False
 
     # ── Life ────────────────────────────────────────────────────────────────────────────────────
@@ -454,11 +454,12 @@ class Worker:
         hint = ": check the token and the certificates" if error.status in (401, 403) else ""
         log.error("the capture server refuses %s (%s)%s", what, error, hint)
 
-    def _found_no_room(self) -> float:
-        """A bundle found no room in the work directory. Returns when one found none before."""
+    def _found_no_room(self) -> tuple[int, int]:
+        """A bundle found no room in the work directory. Returns how many bundles found room so
+        far, and how many none, this one among them."""
         with self._lock:
-            before, self._cramped_at = self._cramped_at, time.monotonic()
-        return before
+            self._misses += 1
+            return self._rooms, self._misses
 
     def _has_no_room(self, error: _NoRoom) -> None:
         """Says, now and then, that the work directory cannot be used, and waits a little: no
@@ -692,8 +693,8 @@ class Worker:
             else:
                 self._dataset.unmeasured(sid, lasting=error.status in _LASTING)
         except _NoRoom as error:
-            missed = self._found_no_room()
-            if self._dataset.no_room(sid, _DISK_WAIT, found=self._room_at, missed=missed):
+            rooms, misses = self._found_no_room()
+            if self._dataset.no_room(sid, _DISK_WAIT, rooms=rooms, misses=misses):
                 log.warning("cannot measure %s: no room for its bundle", sid)
             self._has_no_room(error)
         except TooLarge:
@@ -789,7 +790,8 @@ class Worker:
             if error.reason == DISK:
                 raise _NoRoom(None) from None
             raise
-        self._room_at = time.monotonic()
+        with self._lock:
+            self._rooms += 1
 
     def _parts(self, sid: str, parts: dict[str, bytes], record: Record) -> dict[str, bytes]:
         """The upload: everything at once, so that a report has all the layers or none."""
