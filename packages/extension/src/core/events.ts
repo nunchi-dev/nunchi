@@ -93,8 +93,12 @@ export interface DocRef {
    * or the extension's isolated world tells it, never as the page does: the observer's batches do
    * not carry it and `validateBatch` drops it. Only the extension's background sets it. It tells
    * whose code runs in a document without a URL of its own (`about:blank`, `about:srcdoc`).
+   * For a sandboxed `srcdoc` document, whose own origin is opaque, it is the origin of the frame
+   * that holds it: only that frame can write a `srcdoc`, so the code is that frame's.
    */
   origin?: string;
+  /** The document's own origin is opaque (a sandboxed frame); `origin` names its owner. */
+  sandboxed?: true;
 }
 
 export interface ObserverBatch {

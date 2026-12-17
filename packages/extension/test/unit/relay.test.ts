@@ -57,7 +57,9 @@ class FakeWindow {
   }
 }
 
-function setup(options: { prerendering?: boolean; top?: boolean; origin?: string } = {}) {
+function setup(
+  options: { prerendering?: boolean; top?: boolean; origin?: string; parentOrigin?: string } = {},
+) {
   const document = new FakeDocument();
   document.prerendering = options.prerendering === true;
   const window = new FakeWindow();
@@ -73,6 +75,7 @@ function setup(options: { prerendering?: boolean; top?: boolean; origin?: string
       document,
       location: { href: 'https://shop.example/' },
       ...(options.origin === undefined ? {} : { origin: () => options.origin }),
+      ...(options.parentOrigin === undefined ? {} : { parentOrigin: () => options.parentOrigin }),
       Event,
       now: () => now,
       setTimeout: (fn, ms) => {
@@ -143,6 +146,16 @@ describe('relay', () => {
     const without = setup();
     sendBatch(offerChannel(without.document).channel);
     expect(without.posted.find((m) => m.type === 'nunchi:batch')).not.toHaveProperty('origin');
+  });
+
+  it('sends the origin of the frame that holds a sandboxed srcdoc document', () => {
+    const { document, posted } = setup({ origin: 'null', parentOrigin: 'https://widget.example' });
+    sendBatch(offerChannel(document).channel);
+    const sent = posted.find((m) => m.type === 'nunchi:batch');
+    expect(sent).toMatchObject({ origin: 'null', parentOrigin: 'https://widget.example' });
+    const plain = setup({ origin: 'https://widget.example' });
+    sendBatch(offerChannel(plain.document).channel);
+    expect(plain.posted.find((m) => m.type === 'nunchi:batch')).not.toHaveProperty('parentOrigin');
   });
 
   it('connects through the channel the observer offers, not through the document', () => {

@@ -57,18 +57,20 @@ function renderFinding(finding: Finding, view: PageView): HTMLElement {
       // code in a blank or srcdoc document that such a frame made (it has the frame's origin).
       const own = ownScript(script.url, view.url, script.origin);
       const blank = inheritsOrigin(script.url);
+      // An origin of `null` is opaque: a sandboxed frame whose owner is not known, or a blank
+      // document made in one (or in a `data:` frame, or a window a sandboxed frame opened).
       const party =
-        blank && !own
-          ? script.origin === 'null'
+        blank && script.origin === 'null'
+          ? t('popup_opaque_frame')
+          : blank && own && script.sandboxed
             ? t('popup_sandboxed_frame')
-            : t('popup_third_party_frame')
-          : script.inline || blank
-            ? own
-              ? t('popup_inline')
-              : t('popup_third_party_frame')
-            : own
-              ? t('popup_same_site')
-              : t('popup_third_party');
+            : script.inline || blank
+              ? own
+                ? t('popup_inline')
+                : t('popup_third_party_frame')
+              : own
+                ? t('popup_same_site')
+                : t('popup_third_party');
       // A blank document's URL says nothing of whose it is: its origin does.
       const shown =
         blank && !own && script.origin !== undefined && script.origin !== 'null'

@@ -9,6 +9,7 @@ import {
   budgetStoredPrevious,
   countLost,
   documentOrigin,
+  documentOwner,
   MAX_PAGE_CHARS,
   MAX_PAGE_EVENTS,
   MAX_PAGE_FRAMES,
@@ -67,19 +68,59 @@ describe('page store', () => {
     expect(state.findings[0]?.scripts).toEqual([
       expect.objectContaining({ url: 'about:blank', origin: 'https://widget.example' }),
     ]);
+    // A document keeps the origin of its first batch, so that it is stored once.
+    addBatch(state, batch([event('canvas.readback', canvas, { script: 'about:blank' })], claimed), {
+      ...frame,
+      origin: 'https://other.example',
+    });
+    expect(state.events[1]?.doc).toEqual({ ...blank, origin: 'https://widget.example' });
     // Without a known origin the document has none, whatever the batch said.
+    const other = { ...claimed, id: 'fedcba9876543210' };
     addBatch(
       state,
-      batch([event('canvas.readback', canvas, { script: 'about:blank' })], claimed),
+      batch([event('canvas.readback', canvas, { script: 'about:blank' })], other),
       frame,
     );
-    expect(state.events[1]?.doc).toEqual(blank);
-    // Kept through storage.
-    const restored = restorePage(JSON.parse(JSON.stringify(toStored(state))));
+    expect(state.events[2]?.doc).toEqual({ ...blank, id: 'fedcba9876543210' });
+    // Kept through storage, each document once.
+    const stored = toStored(state);
+    expect(stored.docs).toHaveLength(2);
+    const restored = restorePage(JSON.parse(JSON.stringify(stored)));
     expect(restored?.events.map((e) => e.doc.origin)).toEqual([
+      'https://widget.example',
       'https://widget.example',
       undefined,
     ]);
+  });
+
+  it('gives a sandboxed srcdoc document to the frame that holds it', () => {
+    expect(documentOwner('null', 'https://widget.example')).toEqual({
+      origin: 'https://widget.example',
+      sandboxed: true,
+    });
+    // Only an opaque document takes the origin of the frame that holds it.
+    expect(documentOwner('https://shop.example', 'https://widget.example')).toEqual({
+      origin: 'https://shop.example',
+    });
+    expect(documentOwner('null', 'null')).toEqual({ origin: 'null' });
+    expect(documentOwner('null', 'https://widget.example/x')).toEqual({ origin: 'null' });
+    expect(documentOwner('null', undefined)).toEqual({ origin: 'null' });
+    expect(documentOwner(undefined, 'https://widget.example')).toEqual({});
+    const state = newPage(7, PAGE, 'relay-1', 1000);
+    state.frames.push('relay-2');
+    const srcdoc = { id: '0123456789abcdef', url: 'about:srcdoc', top: false };
+    addBatch(state, batch(hiddenAudio(), srcdoc), {
+      relayDocId: 'relay-2',
+      top: false,
+      ...documentOwner('null', 'https://shop.example'),
+    });
+    expect(state.events[0]?.doc).toEqual({
+      ...srcdoc,
+      origin: 'https://shop.example',
+      sandboxed: true,
+    });
+    const restored = restorePage(JSON.parse(JSON.stringify(toStored(state))));
+    expect(restored?.events[0]?.doc.sandboxed).toBe(true);
   });
 
   it('takes the origin of the browser first, then of the relay, and only a serialized one', () => {

@@ -97,6 +97,8 @@ export interface ScriptEvidence {
    * the document that reported it, when known: whose code it is (see `DocRef.origin`).
    */
   origin?: string;
+  /** That document is sandboxed, so `origin` is the origin of the frame that wrote it. */
+  sandboxed?: true;
   /** Evidence events attributed to this script. */
   calls: number;
 }

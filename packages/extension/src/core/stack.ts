@@ -17,7 +17,9 @@ export interface StackFrame {
 const V8_FRAME = /^\s*at (?:async )?(?:(.*?) \((.*)\)|(.*))$/;
 const LOCATION = /^(.*?):(\d+)(?::(\d+))?$/;
 const V8_EVAL_ORIGIN = /eval at [^(]*\((.*?)\)(?:, |$)/;
-// Firefox names a script element's text `<document> line N > injectedScript`.
+// Firefox names a script element's text `<url> line N > injectedScript`. Firefox 159 gives the
+// document's URL even when a script file inserted the element (N is then that file's line), so
+// such code goes to its document; whatever URL the name gives, the code goes to it.
 const SM_EVAL = /^(.*?) line (\d+) > (?:eval|Function|injectedScript)/;
 
 export function parseStack(stack: string): StackFrame[] {

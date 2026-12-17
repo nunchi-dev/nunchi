@@ -42,6 +42,7 @@ import {
   budgetStoredPrevious,
   countLost,
   documentOrigin,
+  documentOwner,
   type PageState,
   pendingNotifications,
   previousPageOf,
@@ -560,7 +561,7 @@ async function onBatch(
   if (message.type !== 'nunchi:batch') return;
   const batch = validateBatch(message.batch);
   if (!batch) return;
-  const origin = documentOrigin(sender.origin, message.origin);
+  const owner = documentOwner(documentOrigin(sender.origin, message.origin), message.parentOrigin);
   const documentId = sender.documentId;
   // Its document is still being placed.
   await placing.get(String(message.relayDocId))?.catch(() => {});
@@ -573,7 +574,7 @@ async function onBatch(
         { frameId, documentId, lifecycle: sender.documentLifecycle },
         String(message.relayDocId),
       ),
-      origin,
+      ...owner,
     };
     if (showsUnannouncedDocument(tab, source)) {
       // The tab shows a top-level document nobody announced: its announcement was lost, or the

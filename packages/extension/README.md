@@ -270,10 +270,17 @@ TypeScript support (Node 22.18+ or 24).
   prerendered page's frames are placed, drives the browser without one; how such a page's requests
   wait is covered by unit tests only.
 - Code in `about:blank` and `about:srcdoc` frames belongs to the origin the browser gives that
-  document, which is the origin of the frame that made it: a third-party frame's blank documents
-  are shown as that party's, and a sandboxed one's as neither the page's nor a site's. The browser
-  tests check this in Chromium; in Firefox, where the test driver cannot load extensions, they
-  check only that the observer names such code by its document, and unit tests cover the rest.
+  document, which is the origin of the frame that made it: a third-party frame's blank documents,
+  also those nested in other blank ones, are shown as that party's. A sandboxed `srcdoc` document
+  has no origin of its own, but only the frame that holds it can write it, so its code is that
+  frame's, shown as inline in a sandboxed frame when it is the page's. A blank document made in a
+  sandboxed frame, a `data:` frame or a window a sandboxed frame opened is shown as of a sandboxed
+  or unknown-origin frame, neither the page's nor a site's. A blank frame that a third-party script
+  running in the page itself makes, such as an ad tag's "friendly iframe", has the page's origin, so
+  the code written into it still counts as the page's: nothing the browser tells shows who wrote it.
+  The browser tests check blank, nested blank, `srcdoc` and sandboxed `srcdoc` frames in Chromium;
+  in Firefox, where the test driver cannot load extensions, they check only that the observer names
+  such code by its document, and unit tests cover the rest.
 - Local-network detection works on the host the page asked for. Public names that resolve to
   private addresses are not recognised.
 - Thresholds (16×16 canvases, 20 font families) follow published measurements and will produce

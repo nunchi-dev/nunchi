@@ -47,6 +47,11 @@ export interface RelayHost {
   location: { href: string };
   /** The document's origin, read in the isolated world (`self.origin`); the page cannot change it. */
   origin?(): string | undefined;
+  /**
+   * For a sandboxed `srcdoc` document, the origin of the frame that holds it, read in the isolated
+   * world (`location.ancestorOrigins`); undefined for any other document or where it is not told.
+   */
+  parentOrigin?(): string | undefined;
   Event: typeof Event;
   now(): number;
   setTimeout(fn: () => void, ms: number): unknown;
@@ -192,6 +197,8 @@ export function startRelay(host: RelayHost, options: RelayOptions): Relay {
       const message: BatchMessage = { type: 'nunchi:batch', batch, relayDocId, top };
       const origin = host.origin?.();
       if (typeof origin === 'string') message.origin = origin;
+      const parentOrigin = host.parentOrigin?.();
+      if (typeof parentOrigin === 'string') message.parentOrigin = parentOrigin;
       enqueue(message);
     } else pump();
   };

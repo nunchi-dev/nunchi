@@ -86,7 +86,9 @@ export function collectScripts(evidence: readonly Indexed[]): ScriptEvidence[] {
     if (!script || typeof script.url !== 'string') continue;
     // Two `about:blank` documents of different origins are different code.
     const origin = inheritsOrigin(script.url) ? event.doc.origin : undefined;
-    const key = origin === undefined ? script.url : `${script.url} ${origin}`;
+    const sandboxed = origin !== undefined && event.doc.sandboxed === true;
+    const key =
+      origin === undefined ? script.url : `${script.url} ${origin}${sandboxed ? ' sandboxed' : ''}`;
     const existing = byUrl.get(key);
     if (existing) {
       existing.calls += 1;
@@ -98,6 +100,7 @@ export function collectScripts(evidence: readonly Indexed[]): ScriptEvidence[] {
       calls: 1,
     };
     if (origin !== undefined) entry.origin = origin;
+    if (sandboxed) entry.sandboxed = true;
     if (typeof script.line === 'number') entry.line = script.line;
     if (typeof script.col === 'number') entry.col = script.col;
     byUrl.set(key, entry);

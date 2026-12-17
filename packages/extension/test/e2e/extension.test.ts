@@ -209,7 +209,7 @@ interface StoredState {
   findings: {
     id: string;
     facts: Record<string, unknown>;
-    scripts: { url: string; origin?: string; inline: boolean }[];
+    scripts: { url: string; origin?: string; sandboxed?: true; inline: boolean }[];
   }[];
   events: { kind: string; api: string; data: Record<string, unknown> }[];
   dropped: number;
@@ -293,23 +293,31 @@ describe('extension in Chromium (English)', () => {
 
   // Issue #64: code in a frame without a URL of its own is whose origin the frame has.
   it('gives code in blank and srcdoc frames to the site of the frame that made them', async () => {
+    const third = 'inline in a third-party frame';
     const cases = [
       { name: 'own-blank', url: 'about:blank', origin: SITE, party: 'inline' },
       { name: 'own-srcdoc', url: 'about:srcdoc', origin: SITE, party: 'inline' },
+      { name: 'widget-blank', url: 'about:blank', origin: TRACKER, party: third },
+      { name: 'widget-srcdoc', url: 'about:srcdoc', origin: TRACKER, party: third },
+      // Review of PR #104: a blank frame in a widget's blank frame is still the widget's.
+      { name: 'widget-nested-blank', url: 'about:blank', origin: TRACKER, party: third },
+      // Only the frame that holds a sandboxed srcdoc can write it, so its code is that frame's.
       {
-        name: 'widget-blank',
-        url: 'about:blank',
-        origin: TRACKER,
-        party: 'inline in a third-party frame',
+        name: 'own-sandboxed-srcdoc',
+        url: 'about:srcdoc',
+        origin: SITE,
+        sandboxed: true,
+        party: 'inline in a sandboxed frame',
       },
       {
-        name: 'widget-srcdoc',
+        name: 'widget-sandboxed-srcdoc',
         url: 'about:srcdoc',
         origin: TRACKER,
-        party: 'inline in a third-party frame',
+        sandboxed: true,
+        party: third,
       },
     ];
-    for (const { name, url, origin, party } of cases) {
+    for (const { name, url, origin, sandboxed, party } of cases) {
       const page = await loaded.context.newPage();
       await page.goto(pageUrl(name));
       const tabId = await tabIdOf(loaded.worker, pageUrl(name));
@@ -319,6 +327,7 @@ describe('extension in Chromium (English)', () => {
       );
       const scripts = state?.findings.find((f) => f.id === 'canvas.readback')?.scripts;
       expect(scripts, name).toEqual([expect.objectContaining({ url, origin })]);
+      expect(scripts?.[0]?.sandboxed, name).toBe(sandboxed);
       const popup = await loaded.context.newPage();
       await popup.goto(`chrome-extension://${loaded.id}/popup.html?tabId=${tabId}`);
       await popup.locator('.scripts li').first().waitFor();
@@ -326,7 +335,9 @@ describe('extension in Chromium (English)', () => {
         `${party} · 1 calls`,
       ]);
       const shown = (await popup.locator('.scripts .url').textContent()) ?? '';
+      // The origin is shown only for code that is not the page's and has a known owner.
       expect(shown.endsWith(`(${origin})`), name).toBe(origin === TRACKER);
+      expect(shown.includes('('), name).toBe(origin === TRACKER);
       await popup.close();
       await page.close();
     }

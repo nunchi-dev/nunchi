@@ -93,6 +93,10 @@ const INLINE_PROBE = `const c = document.createElement('canvas'); c.width = 220;
  */
 const BLANK_CHILD = `<iframe id="b"></iframe><script>document.getElementById('b').contentDocument.body.innerHTML = ${JSON.stringify(`<img src="data:," onerror="${INLINE_PROBE}">`)};</script>`;
 const SRCDOC_CHILD = `<iframe srcdoc="<script>${INLINE_PROBE}</script>"></iframe>`;
+/** A sandboxed `srcdoc` (no `allow-same-origin`), whose own origin is opaque. */
+const SANDBOXED_SRCDOC_CHILD = `<iframe sandbox="allow-scripts" srcdoc="<script>${INLINE_PROBE}</script>"></iframe>`;
+/** A blank frame in a blank frame: the inner one has the origin of the outer one, its maker's. */
+const NESTED_BLANK_CHILD = `<iframe id="b"></iframe><script>const b = document.getElementById('b').contentDocument; b.body.innerHTML = '<iframe id="c"></iframe>'; b.getElementById('c').contentDocument.body.innerHTML = ${JSON.stringify(`<img src="data:," onerror="${INLINE_PROBE}">`)};</script>`;
 
 /** Page changes meant to hide an audio graph (review finding extension-docs-r4-1). */
 const AUDIO_LIES = `Number.isFinite = () => false; Object.defineProperty(OscillatorNode.prototype, Symbol.toStringTag, { configurable: true, value: 'MediaElementAudioSourceNode' });`;
@@ -166,6 +170,9 @@ const d = document.getElementById('f').contentDocument; plant(d); d.${REOPEN}</s
   'own-srcdoc': SRCDOC_CHILD,
   'widget-blank': `<iframe src="${TRACKER}/widget-blank.html"></iframe>`,
   'widget-srcdoc': `<iframe src="${TRACKER}/widget-srcdoc.html"></iframe>`,
+  'own-sandboxed-srcdoc': SANDBOXED_SRCDOC_CHILD,
+  'widget-sandboxed-srcdoc': `<iframe src="${TRACKER}/widget-sandboxed-srcdoc.html"></iframe>`,
+  'widget-nested-blank': `<iframe src="${TRACKER}/widget-nested-blank.html"></iframe>`,
   'local-markup': `<img src="http://192.168.0.1/favicon.ico"><img id="later" alt=""><div id="holder"></div><script src="${SITE}/local-markup.js"></script>`,
 };
 
@@ -180,6 +187,8 @@ export const TRACKER_PAGES: Record<string, string> = {
   landing: '<p>landing</p>',
   'widget-blank': BLANK_CHILD,
   'widget-srcdoc': SRCDOC_CHILD,
+  'widget-sandboxed-srcdoc': SANDBOXED_SRCDOC_CHILD,
+  'widget-nested-blank': NESTED_BLANK_CHILD,
 };
 
 /** A local development server the user opens from a public page. */

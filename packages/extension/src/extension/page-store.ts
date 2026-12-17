@@ -84,7 +84,7 @@ function pageChars(events: readonly PageEvent[]): number {
   let chars = 0;
   for (const event of events) {
     chars += eventChars(event);
-    const key = `${event.doc.id} ${event.doc.url} ${event.doc.origin ?? ''}`;
+    const key = `${event.doc.id} ${event.doc.url}`;
     if (!docs.has(key)) {
       docs.add(key);
       chars += JSON.stringify(event.doc).length;
@@ -166,13 +166,39 @@ export function documentOrigin(fromBrowser: unknown, fromRelay: unknown): string
 }
 
 /**
+ * Whose code runs in the document a batch came from. That is its origin, except for a sandboxed
+ * `srcdoc` document: its own origin is opaque (`null`), but only the frame that holds it can write
+ * it, so the code is that frame's. The relay tells that frame's origin only for such a document.
+ */
+export function documentOwner(
+  origin: string | undefined,
+  parentOrigin: unknown,
+): { origin?: string; sandboxed?: true } {
+  if (origin === undefined) return {};
+  if (
+    origin === 'null' &&
+    typeof parentOrigin === 'string' &&
+    parentOrigin.length <= MAX_ORIGIN_LENGTH &&
+    isTupleOrigin(parentOrigin)
+  ) {
+    return { origin: parentOrigin, sandboxed: true };
+  }
+  return { origin };
+}
+
+/**
  * Appends a batch. Returns false when the batch is not from this page: from an earlier top-level
  * document, or from a frame document that did not start under this one.
  */
 export function addBatch(
   state: PageState,
   batch: ObserverBatch,
-  source: { relayDocId: string; top: boolean; origin?: string | undefined },
+  source: {
+    relayDocId: string;
+    top: boolean;
+    origin?: string | undefined;
+    sandboxed?: true | undefined;
+  },
 ): boolean {
   if (source.top) {
     if (state.topDoc === '') state.topDoc = source.relayDocId;
@@ -186,11 +212,13 @@ export function addBatch(
     state.suppressed[key] = (state.suppressed[key] ?? 0) + count;
   }
   state.dropped += batch.dropped ?? 0;
-  // The document's origin comes from the browser or the relay, never from the batch.
-  const doc: DocRef =
-    source.origin === undefined
-      ? { id: batch.doc.id, url: batch.doc.url, top: batch.doc.top }
-      : { id: batch.doc.id, url: batch.doc.url, top: batch.doc.top, origin: source.origin };
+  // The document's origin comes from the browser or the relay, never from the batch. A document
+  // keeps the one its first batch had, so that it is one document, stored and counted once.
+  const known = state.events.find((e) => e.doc.id === batch.doc.id)?.doc;
+  const owner = known ?? source;
+  const doc: DocRef = { id: batch.doc.id, url: batch.doc.url, top: batch.doc.top };
+  if (owner.origin !== undefined) doc.origin = owner.origin;
+  if (owner.sandboxed && owner.origin !== undefined) doc.sandboxed = true;
   const events = batch.events.map((event) => ({ ...event, doc }));
   // The observer's report of a request replaces the webRequest listener's report of the same
   // request, which usually arrives first.
@@ -284,7 +312,7 @@ export function toStored(state: PageState): StoredPage {
   const docs: DocRef[] = [];
   const places = new Map<string, number>();
   const events = state.events.map((event) => {
-    const key = `${event.doc.id} ${event.doc.url} ${event.doc.origin ?? ''}`;
+    const key = `${event.doc.id} ${event.doc.url}`;
     let place = places.get(key);
     if (place === undefined) {
       place = docs.push(event.doc) - 1;
