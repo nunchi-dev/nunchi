@@ -7,7 +7,8 @@
  * Every script is bundled as a classic script (IIFE): content scripts cannot be modules, and a
  * classic background script works in both Chromium service workers and Firefox event pages.
  * Each build carries the project's LICENSE and NOTICE and the licences of the libraries bundled
- * into it (THIRD_PARTY_NOTICES.txt).
+ * into it (THIRD_PARTY_NOTICES.txt); dist/<target>.bundled.json lists the same libraries for the
+ * release SBOM.
  */
 
 import { cp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
@@ -63,7 +64,19 @@ async function buildTarget(target: Target, version: string): Promise<void> {
   await cp(join(root, 'static'), out, { recursive: true });
   await cp(join(repoRoot, 'LICENSE'), join(out, 'LICENSE.txt'));
   await cp(join(repoRoot, 'NOTICE'), join(out, 'NOTICE.txt'));
-  await writeFile(join(out, 'THIRD_PARTY_NOTICES.txt'), renderNotices(bundledPackages(modules)));
+  const packages = bundledPackages(modules);
+  await writeFile(join(out, 'THIRD_PARTY_NOTICES.txt'), renderNotices(packages));
+  // Beside the build, not in it: the release workflow's SBOM lists these (.github/release/sbom.mjs).
+  const listed = packages.map(({ name, version, license, homepage }) => ({
+    name,
+    version,
+    license,
+    homepage,
+  }));
+  await writeFile(
+    join(root, 'dist', `${target}.bundled.json`),
+    `${JSON.stringify(listed, null, 2)}\n`,
+  );
   const manifest = buildManifest(target, version);
   await writeFile(join(out, 'manifest.json'), `${JSON.stringify(manifest, null, 2)}\n`);
   for (const size of ICON_SIZES) {

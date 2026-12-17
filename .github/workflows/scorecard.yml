@@ -1,0 +1,48 @@
+name: scorecard
+
+# OpenSSF Scorecard: checks the repository's supply-chain practices (pinned dependencies, token
+# permissions, branch protection, signed releases, …) and puts the findings into code scanning.
+# The results go to the public Scorecard API, with its badge, only once a maintainer sets the
+# repository variable NUNCHI_SCORECARD_PUBLISH to 'true' (docs/releasing.md).
+#
+# Scorecard's publishing rules limit what this workflow may hold: no top-level env or defaults, no
+# write permissions beyond the job's, and only the actions used here.
+
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "27 3 * * 1"
+  branch_protection_rule:
+  workflow_dispatch:
+
+permissions: read-all
+
+jobs:
+  analysis:
+    name: scorecard analysis
+    runs-on: ubuntu-latest
+    permissions:
+      # Upload the results to code scanning.
+      security-events: write
+      # Publish the results (with NUNCHI_SCORECARD_PUBLISH).
+      id-token: write
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: ossf/scorecard-action@v2.4.1
+        with:
+          results_file: results.sarif
+          results_format: sarif
+          publish_results: ${{ vars.NUNCHI_SCORECARD_PUBLISH == 'true' }}
+      - uses: actions/upload-artifact@v7
+        with:
+          name: scorecard-results
+          path: results.sarif
+          retention-days: 7
+      - uses: github/codeql-action/upload-sarif@v4
+        with:
+          sarif_file: results.sarif

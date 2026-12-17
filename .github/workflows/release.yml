@@ -1,0 +1,401 @@
+name: release
+
+# Builds the release artifacts (npm packages, nunchi-server archives, the Python package and the
+# browser extension archives) with their CycloneDX SBOMs and SHA-256 sums. For a release tag it also
+# signs every file with Sigstore and attests its SLSA build provenance.
+#
+# Nothing is published unless a maintainer turns it on: every publishing job needs a repository
+# variable set to 'true' and runs in a GitHub environment whose protection rules the maintainer sets.
+# See docs/releasing.md for the tags, the variables and how to verify a release.
+#
+# - Pull requests that change the release tooling, and manual runs: a dry run that builds every
+#   component. A manual run signs only when asked to, which writes to the public Sigstore log.
+# - A release tag (sdk-v1.2.3, css-probes-v1.2.3, server/v1.2.3, analysis-v1.2.3, extension-v1.2.3):
+#   builds that component, after checking the tag against its manifest's version, and signs it.
+
+on:
+  push:
+    tags:
+      - "sdk-v*"
+      - "css-probes-v*"
+      - "server/v*"
+      - "analysis-v*"
+      - "extension-v*"
+  pull_request:
+    paths:
+      - ".github/workflows/release.yml"
+      - ".github/workflows/scorecard.yml"
+      - ".github/release/**"
+      - "packages/extension/scripts/**"
+  workflow_dispatch:
+    inputs:
+      sign:
+        description: "Sign the dry run and attest its provenance (public Sigstore log entries)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  plan:
+    name: plan
+    runs-on: ubuntu-latest
+    outputs:
+      release: ${{ steps.plan.outputs.release }}
+      tag: ${{ steps.plan.outputs.tag }}
+      component: ${{ steps.plan.outputs.component }}
+      version: ${{ steps.plan.outputs.version }}
+      server-version: ${{ steps.plan.outputs.serverVersion }}
+      npm: ${{ steps.plan.outputs.npm }}
+      go: ${{ steps.plan.outputs.go }}
+      python: ${{ steps.plan.outputs.python }}
+      extension: ${{ steps.plan.outputs.extension }}
+      source-date-epoch: ${{ steps.epoch.outputs.value }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - run: node --test .github/release/*.test.mjs
+      - name: Work out what to build
+        id: plan
+        run: node .github/release/versions.mjs --ref "$GITHUB_REF" --sha "$GITHUB_SHA" --github-output "$GITHUB_OUTPUT"
+      # Archive times, wheel times and SBOM time stamps: the commit time, so a rebuild matches.
+      - name: Read the commit time
+        id: epoch
+        run: echo "value=$(git log -1 --format=%ct)" >> "$GITHUB_OUTPUT"
+
+  npm:
+    name: npm packages
+    needs: plan
+    if: needs.plan.outputs.npm != '[]'
+    runs-on: ubuntu-latest
+    env:
+      SOURCE_DATE_EPOCH: ${{ needs.plan.outputs.source-date-epoch }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Build, pack and describe
+        env:
+          PACKAGES: ${{ needs.plan.outputs.npm }}
+        run: |
+          mkdir -p dist/release
+          for dir in $(node -e 'for (const p of JSON.parse(process.env.PACKAGES)) console.log(p.dir)'); do
+            name=$(node -p "require('./$dir/package.json').name")
+            pnpm --filter "$name..." run build
+            # pnpm pack writes the tarball's file times as npm does (a fixed date).
+            tarball=$(cd "$dir" && pnpm pack --pack-destination "$GITHUB_WORKSPACE/dist/release" | tail -n 1)
+            node .github/release/sbom.mjs npm "$tarball" --dir "$dir" --commit "$GITHUB_SHA"
+          done
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-npm
+          path: dist/release/
+          if-no-files-found: error
+
+  server:
+    name: nunchi-server (${{ matrix.goos }}/${{ matrix.goarch }})
+    needs: plan
+    if: needs.plan.outputs.go == 'true'
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        include:
+          - { goos: linux, goarch: amd64 }
+          - { goos: linux, goarch: arm64 }
+    env:
+      SOURCE_DATE_EPOCH: ${{ needs.plan.outputs.source-date-epoch }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      # The toolchain's version is recorded in the SBOM (the stdlib component).
+      - uses: actions/setup-go@v7
+        with:
+          go-version: stable
+          cache-dependency-path: server/go.sum
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - name: Build and describe
+        env:
+          VERSION: ${{ needs.plan.outputs.server-version }}
+          GOOS_: ${{ matrix.goos }}
+          GOARCH_: ${{ matrix.goarch }}
+        run: sh .github/release/build-server.sh "$VERSION" "$GOOS_" "$GOARCH_" dist/release
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-server-${{ matrix.goos }}-${{ matrix.goarch }}
+          path: dist/release/
+          if-no-files-found: error
+
+  python:
+    name: python package
+    needs: plan
+    if: needs.plan.outputs.python == 'true'
+    runs-on: ubuntu-latest
+    env:
+      SOURCE_DATE_EPOCH: ${{ needs.plan.outputs.source-date-epoch }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - name: Build and describe
+        run: |
+          uv build --directory analysis --sdist --wheel --out-dir "$GITHUB_WORKSPACE/dist/release"
+          for file in dist/release/*.whl dist/release/*.tar.gz; do
+            node .github/release/sbom.mjs python "$file" --dir analysis --commit "$GITHUB_SHA"
+          done
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-python
+          path: dist/release/
+          if-no-files-found: error
+
+  extension:
+    name: browser extension
+    needs: plan
+    if: needs.plan.outputs.extension == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      # Deterministic archives (packages/extension/scripts/package.ts); the source archive is the one
+      # addons.mozilla.org asks for. It stops on uncommitted changes to the packaged files.
+      - name: Package and describe
+        env:
+          SOURCE_DATE_EPOCH: ${{ needs.plan.outputs.source-date-epoch }}
+        run: |
+          pnpm --filter @nunchi/extension run package
+          mkdir -p dist/release
+          version=$(node -p "require('./packages/extension/package.json').version")
+          cp packages/extension/dist/store/nunchi-extension-*.zip dist/release/
+          for target in chrome firefox; do
+            node .github/release/sbom.mjs extension "dist/release/nunchi-extension-$version-$target.zip" \
+              --bundled "packages/extension/dist/$target.bundled.json" --target "$target" \
+              --version "$version" --commit "$GITHUB_SHA"
+          done
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-extension
+          path: dist/release/
+          if-no-files-found: error
+
+  # Every artifact and SBOM of the run in one place, with SHA256SUMS. A build that was skipped
+  # (another component's tag) has nothing here; one that failed stops the run.
+  collect:
+    name: collect
+    needs: [plan, npm, server, python, extension]
+    if: ${{ !cancelled() && !contains(needs.*.result, 'failure') }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v6
+        with:
+          pattern: release-*
+          path: dist/release
+          merge-multiple: true
+      - name: Validate the SBOMs against the CycloneDX 1.6 schema
+        run: |
+          set -e
+          for sbom in dist/release/*.cdx.json; do
+            docker run --rm -v "$PWD/dist/release:/w:ro" \
+              cyclonedx/cyclonedx-cli:0.33.1@sha256:252c2e26f468c25fea1e63ecde1bc3198ad6e9dbb57f5ed3236bddcb2281b3a7 \
+              validate --input-file "/w/$(basename "$sbom")" --input-format json --input-version v1_6 --fail-on-errors
+          done
+      - name: Write SHA256SUMS
+        working-directory: dist/release
+        run: |
+          export LC_ALL=C
+          sha256sum -- * > ../SHA256SUMS
+          mv ../SHA256SUMS SHA256SUMS
+          cat SHA256SUMS
+      - name: Summary
+        env:
+          RELEASE: ${{ needs.plan.outputs.release }}
+          TAG: ${{ needs.plan.outputs.tag }}
+        run: |
+          {
+            if [ "$RELEASE" = true ]; then echo "## Release $TAG"; else echo "## Dry run (nothing is signed or published)"; fi
+            echo
+            echo '```'
+            cat dist/release/SHA256SUMS
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-dist
+          path: dist/release/
+          if-no-files-found: error
+
+  # Sigstore signatures (cosign, keyless with this workflow's identity) for every file, and one SLSA
+  # build provenance attestation (GitHub artifact attestations) for all of them. Both write entries
+  # to the public Sigstore transparency log, which is why a dry run signs only when asked.
+  sign:
+    name: sign and attest
+    needs: [plan, collect]
+    if: ${{ !cancelled() && needs.collect.result == 'success' && (needs.plan.outputs.release == 'true' || (github.event_name == 'workflow_dispatch' && inputs.sign)) }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@v6
+        with:
+          name: release-dist
+          path: dist/release
+      - name: Attest the build provenance
+        id: provenance
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: dist/release/*
+      - uses: sigstore/cosign-installer@v3
+      - name: Sign every file
+        working-directory: dist/release
+        env:
+          PROVENANCE: ${{ steps.provenance.outputs.bundle-path }}
+        run: |
+          export LC_ALL=C
+          for file in *; do
+            cosign sign-blob --yes --bundle "$file.sigstore.json" "$file"
+          done
+          cp "$PROVENANCE" provenance.intoto.sigstore.json
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-signed
+          path: dist/release/
+          if-no-files-found: error
+
+  # --- Publishing. Each job is off until its repository variable is 'true', and runs in an
+  # environment so that the maintainer can require an approval. None runs for a dry run. ---
+
+  github-release:
+    name: draft GitHub release
+    needs: [plan, sign]
+    if: needs.plan.outputs.release == 'true' && vars.NUNCHI_RELEASE_DRAFT == 'true'
+    runs-on: ubuntu-latest
+    environment: release
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v6
+        with:
+          name: release-signed
+          path: dist/release
+      # A draft: the maintainer reads it and publishes it on GitHub.
+      - name: Create a draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.plan.outputs.tag }}
+        run: |
+          gh release create "$TAG" dist/release/* --repo "$GITHUB_REPOSITORY" --draft --verify-tag \
+            --title "$TAG" \
+            --notes "Signed artifacts, CycloneDX SBOMs and SLSA provenance. How to verify them: docs/releasing.md."
+
+  npm-publish:
+    name: publish to npm
+    needs: [plan, sign]
+    if: needs.plan.outputs.release == 'true' && needs.plan.outputs.npm != '[]' && vars.NUNCHI_PUBLISH_NPM == 'true'
+    runs-on: ubuntu-latest
+    environment: npm
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v6
+        with:
+          name: release-signed
+          path: dist/release
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+      # npm refuses a package marked private; say so before trying.
+      - name: Check that the package may be published
+        run: |
+          # shellcheck disable=SC2016 # single quotes: the script is JavaScript
+          for tarball in dist/release/*.tgz; do
+            tar -xOzf "$tarball" package/package.json | node -e '
+              const pkg = JSON.parse(require("fs").readFileSync(0, "utf8"));
+              if (pkg.private) { console.error(`::error::${pkg.name} is marked private`); process.exit(1); }'
+          done
+      # Trusted publishing (OIDC) when the package is set up for it on npmjs.com; NPM_TOKEN otherwise.
+      # Either way npm attaches its own provenance statement.
+      - name: Publish
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          VERSION: ${{ needs.plan.outputs.version }}
+        run: |
+          case $VERSION in *-*) dist_tag=next ;; *) dist_tag=latest ;; esac
+          for tarball in dist/release/*.tgz; do
+            npm publish "$tarball" --provenance --access public --tag "$dist_tag"
+          done
+
+  pypi-publish:
+    name: publish to PyPI
+    needs: [plan, sign]
+    if: needs.plan.outputs.release == 'true' && needs.plan.outputs.component == 'analysis' && vars.NUNCHI_PUBLISH_PYPI == 'true'
+    runs-on: ubuntu-latest
+    environment: pypi
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v6
+        with:
+          name: release-signed
+          path: dist/release
+      - name: Keep the distributions only
+        run: mkdir dist/pypi && cp dist/release/*.whl dist/release/*.tar.gz dist/pypi/
+      # Trusted publishing: the project on pypi.org names this repository, workflow and environment.
+      # The action also uploads PEP 740 attestations.
+      - uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: dist/pypi/
+
+  # A pull request runs neither the jobs above that sign or publish nor the Scorecard workflow, so a
+  # wrong reference to one of their actions (after an update, say) would show only when they next
+  # run. Setting up a job fetches every action in it, even those of steps that do not run: this job
+  # fails on a reference that does not resolve, and runs none of them (it runs for pull requests
+  # only). Keep its list in step with sign, pypi-publish and scorecard.yml.
+  unrun-actions:
+    name: actions that pull requests do not run resolve
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - if: github.event_name != 'pull_request'
+        uses: actions/attest-build-provenance@v2
+      - if: github.event_name != 'pull_request'
+        uses: sigstore/cosign-installer@v3
+      - if: github.event_name != 'pull_request'
+        uses: pypa/gh-action-pypi-publish@release/v1
+      - if: github.event_name != 'pull_request'
+        uses: ossf/scorecard-action@v2.4.1
+      - if: github.event_name != 'pull_request'
+        uses: github/codeql-action/upload-sarif@v4
