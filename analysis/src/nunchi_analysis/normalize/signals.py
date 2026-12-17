@@ -799,8 +799,11 @@ _SENSOR_VISIT: Final = frozenset({"observedHz", "error"})
 @register("hw.generic-sensors", 1, hashed=("sensors",))
 def _generic_sensors(raw: Mapping[str, Any]) -> dict[str, Any]:
     """Per sensor, whether it is there and whether the page's policy allows it. Not hashed: how
-    many readings it gave (``observedHz``) and its error, which the collector keeps only when the
-    error event comes within its 300 ms (both kept in ``sensorsExact``)."""
+    many readings it gave (``observedHz``) and its ``error`` (both kept in ``sensorsExact``). The
+    collector puts two kinds of error in that one field: what the constructor or ``start()``
+    threw, the same at every visit, and an error event, kept only when it comes within the 300 ms.
+    The field cannot tell them apart, so both are left out; the constructor's error is lost to the
+    hash with it."""
     out = dict(raw)
     sensors = raw.get("sensors")
     if isinstance(sensors, list) and all(isinstance(item, Mapping) for item in sensors):

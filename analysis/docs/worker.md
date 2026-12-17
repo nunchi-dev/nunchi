@@ -202,12 +202,12 @@ What a normalizer could leave of `audio.live.fft` and `hw.pointer` is recorded a
 `audio.live.props` and `env.hardware`, so they keep the generic normalizer.
 
 Until `derive-v3`, the list also held `engine.timers`, `env.api-surface`, `env.storage`,
-`hw.device-list`, `hw.generic-sensors`, `hw.motion-sensors` and `media.sdp`: a count, a time, a sample or a random value of the visit, or of the visitor, is among
-their values (the time at which the page began to load, the bytes the site has stored, the random
-ids of devices and of each offer of a connection, sensor readings), or, for
-`env.api-surface`, the order in which Firefox lists its interfaces. `derive-v3` has normalizers
-that leave these out ([derivations](derivations.md#suite-derive-v3), issue #84), so they are
-recorded again.
+`hw.device-list`, `hw.generic-sensors`, `hw.motion-sensors` and `media.sdp`: a count, a time, a
+sample or a random value of the visit, or of the visitor, is among their values (the time at which
+the page began to load, the bytes the site has stored, the random ids of devices and of each offer
+of a connection, sensor readings), or, for `env.api-surface`, the order in which Firefox lists its
+interfaces. `derive-v3` has normalizers that leave these out
+([derivations](derivations.md#suite-derive-v3), issue #84), so they are recorded again.
 
 The list comes from reading and from experiments. Every collector that the SDK has, whatever its tier,
 and every probe of the capture server was read for such values; a test fails when a signal comes that

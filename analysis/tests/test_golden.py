@@ -20,6 +20,7 @@ from synthetic import (
     consistent_session,
     css_probe,
     fonts_raw,
+    generic_per_visit_raws,
     page_payload,
     per_visit_raws,
     resolver_network,
@@ -101,8 +102,9 @@ def build_spoofed(root: Path) -> None:
 
 
 def build_per_visit(root: Path) -> None:
-    """The signals that derive-v3 normalizes (issue #84), as one browser sends them at a visit."""
-    client, server = consistent_session(client=per_visit_raws(0))
+    """The signals that derive-v3 normalizes (issue #84), as one browser sends them at a visit, and
+    two that it leaves to the generic normalizer."""
+    client, server = consistent_session(client={**per_visit_raws(0), **generic_per_visit_raws(0)})
     write_one_page(root, client, server, "s_golden_per_visit")
 
 

@@ -120,7 +120,7 @@ generic normalizer until a normalizer for it is written. An error hashes by its 
 | `norm-media.sdp-v1`          | `offers`, each SDP with the values made up for each connection replaced by placeholders (`sdp_without_ids`); `certificates`                                                                                                                                         | `offersExact` (the offers as created)                                                                                        |
 | `norm-env.storage-v1`        | `apis`, `persisted`, `cookieEnabled`, `available`, `quotaError`                                                                                                                                                                                                     | `usage` (the bytes the site has stored) and `quota` (Chromium grows it with them)                                            |
 | `norm-hw.device-list-v1`     | the devices in the order listed, without `deviceId` and `groupId` of media devices and `id` of Bluetooth devices and MIDI ports (made up for each site and private session) and without `serialNumber` of USB devices (it names one device, not its kind); `errors` | `mediaDevicesExact`, `bluetoothExact`, `midiExact`, `usbExact`                                                               |
-| `norm-hw.generic-sensors-v1` | per sensor, every field but `observedHz` and `error`: `sensor`, `present`, `policyAllowed`                                                                                                                                                                          | `sensorsExact` (with `observedHz`, how many readings came in 300 ms, and `error`, kept only when its event came within them) |
+| `norm-hw.generic-sensors-v1` | per sensor, every field but `observedHz` and `error`: `sensor`, `present`, `policyAllowed`                                                                                                                                                                          | `sensorsExact` (with `observedHz`, how many readings came in 300 ms, and `error`: see below) |
 | `norm-hw.motion-sensors-v1`  | `permissionRequired`, `policyAllowed`, `sampled`                                                                                                                                                                                                                    | the samples, their counts and columns                                                                                        |
 
 `sdp_without_ids(sdp)` replaces the session id and version of `o=`, `a=ice-ufrag`, `a=ice-pwd`, the
@@ -128,6 +128,12 @@ DTLS fingerprint of `a=fingerprint` (its hash algorithm stays), the SSRCs and va
 (the attribute name stays) and `a=ssrc-group`, `a=msid`, the stream ids of `a=msid-semantic` (`*`
 stays) and `a=candidate`. Every other line, the order of the lines and the line endings stay:
 codecs, fmtp, extmap ids, ICE options. `tests/golden/derive-v3/per-visit` pins the suite.
+
+The `error` of a sensor holds either what its constructor or `start()` threw, which is the same at
+every visit, or an error event, which the collector keeps only when it comes within its 300 ms. One
+field holds both, so `norm-hw.generic-sensors-v1` leaves it out, and a browser told apart only by
+the constructor's error hashes alike with the others. Hashing that error alone needs the SDK to
+send the two in fields of their own, which is a new raw shape.
 
 `audio.live.fft` and `hw.pointer` keep the generic normalizer: what a normalizer could leave of
 them, the sample rate and `maxTouchPoints`, is in `audio.live.props` and `env.hardware` already,
