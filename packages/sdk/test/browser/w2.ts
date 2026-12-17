@@ -63,7 +63,6 @@ export async function collectDirect<T = unknown>(
         // Categories are optional: each W2 pull request adds its own.
         ...(sdk.renderCollectors ?? []),
         ...(sdk.audioCollectors ?? []),
-        ...(sdk.audioDecodeCollector ? [sdk.audioDecodeCollector] : []),
         ...(sdk.mediaCollectors ?? []),
         ...(sdk.networkCollectors ?? []),
       ];
@@ -136,7 +135,6 @@ export async function w2CollectorIds(page: Page): Promise<string[]> {
     const collectors: Array<{ id: string }> = [
       ...(sdk.renderCollectors ?? []),
       ...(sdk.audioCollectors ?? []),
-      ...(sdk.audioDecodeCollector ? [sdk.audioDecodeCollector] : []),
       ...(sdk.mediaCollectors ?? []),
       ...(sdk.networkCollectors ?? []),
     ];
@@ -160,7 +158,6 @@ export async function runInPage(
         // Categories are optional: each W2 pull request adds its own.
         ...(sdk.renderCollectors ?? []),
         ...(sdk.audioCollectors ?? []),
-        ...(sdk.audioDecodeCollector ? [sdk.audioDecodeCollector] : []),
         ...(sdk.mediaCollectors ?? []),
         ...(sdk.networkCollectors ?? []),
       ].filter((collector) => ids.includes(collector.id));
@@ -230,6 +227,8 @@ export const KNOWN_WARNINGS: readonly RegExp[] = [
   ...KNOWN_ENGINE_WARNINGS,
   // Chromium: ScriptProcessorNode deprecation, research tier (audio.live.fft) only.
   /ScriptProcessorNode is deprecated/i,
+  // Chromium: render.gpu-timing (R9, research tier) times readPixels after each stalled draw.
+  /GPU stall due to ReadPixels/i,
 ];
 
 /** Console entries that plan §7.5 does not allow: errors, and warnings outside `KNOWN_WARNINGS`. */

@@ -3160,9 +3160,51 @@ signals:
     repro: statistical
     cost: heavy
     contexts: [window]
+    timeoutMs: 10000
+    params:
+      methods: [drawnapart-webgl2, atomic-increment-webgpu]
+      maxDurationMs: 6000
+      drawnapart:
+        points: 16
+        stallIterations: 4096
+        rounds: 16
+        warmup: 4
+        vertexShader: "#version 300 es\nuniform int u_target;\nuniform int u_stall;\nout float v_value;\nvoid main() {\n  float value = float(gl_VertexID) * 0.001;\n  if (gl_VertexID == u_target) {\n    for (int i = 0; i < u_stall; i++) {\n      value = fract(sin(value * 12.9898 + float(i)) * 43758.5453);\n    }\n  }\n  v_value = value;\n  gl_Position = vec4(0.0, 0.0, 0.0, 1.0);\n  gl_PointSize = 1.0;\n}"
+        fragmentShader: "#version 300 es\nprecision highp float;\nin float v_value;\nout vec4 color;\nvoid main() {\n  color = vec4(v_value, 0.0, 0.0, 1.0);\n}"
+      atomic:
+        workgroups: 256
+        workgroupSize: 64
+        rounds: 16
+        warmup: 2
+        shader: "\n@group(0) @binding(0) var<storage, read_write> counter: atomic<u32>;\n@group(0) @binding(1) var<storage, read_write> order: array<u32>;\n@compute @workgroup_size(64)\nfn main(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) local: u32) {\n  if (local == 0u) {\n    order[group.x] = atomicAdd(&counter, 1u);\n  }\n}"
+    raw:
+      - {
+          name: traces,
+          type: "object[]",
+          description: "One per params.methods, in order: method, error (NotSupportedError for a missing
+            API), iterations (timed runs after warm-up), timer (performance.now), timerResolutionMs,
+            samplesSha256 (durations in ms, f32le; for drawnapart-webgl2 the stalled vertex of
+            sample i is i mod points), ordersSha256 (atomic-increment-webgpu: each workgroup's
+            ticket per dispatch, f32le; null otherwise)",
+        }
+      - { name: crossOriginIsolated, type: boolean, description: Timer resolution depends on it }
+      - {
+          name: charging,
+          type: boolean,
+          nullable: true,
+          description: "BatteryManager.charging where getBattery exists (it shifts GPU clocks)",
+        }
+      - { name: durationMs, type: number }
+    blobs:
+      - {
+          name: samples,
+          mediaType: application/vnd.nunchi.f32le,
+          perVariant: true,
+          description: "Per trace: durations in milliseconds; for atomic-increment-webgpu also the ticket order",
+        }
     sideEffects: [must_release_gpu]
     refs: ["https://github.com/drawnapart/drawnapart", "research/gpu-webgpu-timing.md"]
-    notes: Interface only (packages/sdk/src/collectors/render/gpuTiming.ts); the collector is deferred.
+    notes: "Research mode only. Records raw traces for at most params.maxDurationMs; telling devices apart from them needs enrollment data and a classifier, which the analysis side does not have yet. drawnapart-webgl2 is a simplified form: one stalled vertex per draw, timed until a pixel read returns. Every WebGL context is lost and every WebGPU device destroyed when the run ends."
 
   # ── Audio ────────────────────────────────────────────────────────────────────────────────────
   - id: audio.offline.compressor
@@ -3290,7 +3332,7 @@ signals:
     title: decodeAudioData output of reference clips (decoder implementation)
     version: 1
     status: research
-    tier: T1
+    tier: T4
     category: audio
     stability: S
     repro: emulator
@@ -3337,7 +3379,7 @@ signals:
           description: "Decoded PCM of each clip at its native rate, one blob per channel",
         }
     refs: ["plan §4.5 A3"]
-    notes: Stays research until platform decoders (AudioToolbox, Media Foundation, FFmpeg builds) are shown to differ; not in the default collector set.
+    notes: Stays research until platform decoders (AudioToolbox, Media Foundation, FFmpeg builds) are shown to differ. T4, so it runs only in research mode and never adds its six decodes to a default run.
 
   - id: audio.live.props
     catalogRef: A4
@@ -3664,7 +3706,7 @@ signals:
     catalogRef: A8
     title: Microphone track settings, capabilities and device labels
     version: 1
-    status: planned
+    status: implemented
     tier: T3
     category: audio
     stability: S
@@ -3672,7 +3714,39 @@ signals:
     cost: cheap
     contexts: [window]
     requires: { secureContext: true, permission: [microphone] }
+    timeoutMs: 30000
+    params: { audio: true, video: false }
+    raw:
+      - {
+          name: label,
+          type: string,
+          nullable: true,
+          description: "The track's label (device name)",
+        }
+      - {
+          name: settings,
+          type: object,
+          nullable: true,
+          description: "getSettings(), keys sorted, values in the jsvalue form (sampleRate, sampleSize,
+            channelCount, echoCancellation, autoGainControl, noiseSuppression, latency where the
+            browser has them), without deviceId and groupId: random per-origin identifiers that
+            hw.device-list reads",
+        }
+      - {
+          name: capabilities,
+          type: object,
+          nullable: true,
+          description: "getCapabilities() the same way (no deviceId or groupId); null where the
+            browser has no such method",
+        }
+      - {
+          name: supportedConstraints,
+          type: "string[]",
+          nullable: true,
+          description: "Keys of mediaDevices.getSupportedConstraints() that are true, sorted",
+        }
     sideEffects: [may_prompt]
+    notes: "Opens the microphone only after consent and stops the track as soon as it is read; records no audio."
 
   - id: audio.acoustic-response
     catalogRef: A9
@@ -3685,8 +3759,80 @@ signals:
     repro: statistical
     cost: heavy
     contexts: [window]
-    requires: { secureContext: true, userActivation: true, permission: [microphone] }
+    requires:
+      { secureContext: true, userActivation: true, permission: [microphone, acoustic-response] }
+    timeoutMs: 30000
+    params:
+      constraints: { echoCancellation: false, noiseSuppression: false, autoGainControl: false }
+      sweep: { fromHz: 200, toHz: 12000, durationMs: 1000, fadeMs: 20, gain: 0.05 }
+      noiseMs: 250
+      tailMs: 150
+      analyser: { fftSize: 4096, smoothingTimeConstant: 0 }
+      pollMs: 20
+      resumeTimeoutMs: 500
+      bandsHz:
+        [
+          250,
+          315,
+          400,
+          500,
+          630,
+          800,
+          1000,
+          1250,
+          1600,
+          2000,
+          2500,
+          3150,
+          4000,
+          5000,
+          6300,
+          8000,
+          10000,
+        ]
+    raw:
+      - {
+          name: sampleRate,
+          type: number,
+          unit: Hz,
+          nullable: true,
+          description: "jsvalue: NaN, ±Infinity and -0 are tagged",
+        }
+      - {
+          name: baseLatency,
+          type: number,
+          unit: s,
+          nullable: true,
+          description: "jsvalue: NaN, ±Infinity and -0 are tagged",
+        }
+      - {
+          name: outputLatency,
+          type: number,
+          unit: s,
+          nullable: true,
+          description: "jsvalue: NaN, ±Infinity and -0 are tagged",
+        }
+      - {
+          name: processing,
+          type: object,
+          description: "echoCancellation, noiseSuppression and autoGainControl as the track reports
+            them after the request to turn them off (null where it does not say)",
+        }
+      - {
+          name: noiseDb,
+          type: "number[]",
+          description: "Per params.bandsHz: mean level before the sweep, in analyser dB; null for an empty band",
+        }
+      - {
+          name: responseDb,
+          type: "number[]",
+          description: "Per params.bandsHz: highest level while the sweep and its tail played, in analyser dB; null for an empty band",
+        }
+      - { name: noiseFrames, type: integer }
+      - { name: sweepFrames, type: integer }
+      - { name: stateAfterClose, type: string, nullable: true }
     sideEffects: [may_prompt, must_close_context]
+    notes: "Research mode only, and only after explicit consent: the microphone grant and the acoustic-response grant (the visitor agrees that a sound plays) and a user gesture. Plays a one-second exponential sweep at gain 0.05 that the visitor hears; the microphone goes to an analyser only, never to the speakers. Only third-octave band levels leave the page, no audio. Tracks are stopped and the context closed on every path."
 
   # ── Media, DRM and WebRTC ────────────────────────────────────────────────────────────────────
   - id: media.video-codecs
@@ -5397,15 +5543,34 @@ signals:
     catalogRef: S4
     title: Push subscription endpoint
     version: 1
-    status: planned
+    status: implemented
     tier: T3
     category: storage
     stability: S
     repro: raw
     cost: cheap
-    contexts: [window, serviceworker]
+    contexts: [window]
     requires: { secureContext: true, permission: [notifications] }
-    sideEffects: [may_prompt]
+    timeoutMs: 15000
+    raw:
+      - {
+          name: registrations,
+          type: "object[]",
+          nullable: true,
+          description: "{scope, pushService, endpointSha256, expirationTime} per service worker
+            registration of the origin. pushService is the origin of the endpoint URL;
+            endpointSha256 is the hex SHA-256 of 'nunchi/storage.push-endpoint/v1', the page
+            origin and the endpoint, joined by newlines (UTF-8). Both null where it has no push
+            subscription; registrations null when they could not be listed",
+        }
+      - {
+          name: supportedContentEncodings,
+          type: "string[]",
+          nullable: true,
+          description: PushManager.supportedContentEncodings,
+        }
+      - { name: errors, type: object, description: API -> error of that call }
+    notes: "Reads the subscriptions the page already made and never subscribes: a new subscription would connect the browser to its push service and leave state behind the page. Nothing here prompts; the notifications consent gates it because the endpoint identifies the browser profile. The endpoint is a capability (anyone who knows it can push to that browser), so it never leaves the page: only its push service and a hash keyed by the page origin, which match the same subscription on the same site and nothing across sites (ADR 0008, an exception to ADR 0002)."
 
   # ── Extensions, installed software and execution environment ─────────────────────────────────
   - id: ext.adblock
