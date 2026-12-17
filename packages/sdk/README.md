@@ -99,6 +99,7 @@ the hardware ones. A name is the consent you collected, not always a browser pro
 | `microphone`                                                               | A8 `audio.mic-track`                   |
 | `encrypted-media`                                                          | M3 `media.eme`                         |
 | `notifications`                                                            | S4 `storage.push-endpoint` (no prompt) |
+| `microphone` and `acoustic-response`, at T4                                | A9 `audio.acoustic-response`           |
 
 A T4 collector runs only in research mode, when the visitor consented to tier T4: the registry's
 `research` signals (R9 `render.gpu-timing`, A3 `audio.decode`, A9 `audio.acoustic-response`, E2
