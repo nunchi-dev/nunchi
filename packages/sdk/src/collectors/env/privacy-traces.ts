@@ -33,6 +33,10 @@ export interface PrivacyTracesRaw {
   readonly privateMode: null;
   /** `document.hasStorageAccess()`: false in partitioned or blocked third-party contexts. */
   readonly hasStorageAccess: boolean | null;
+  /**
+   * Rejection of `hasStorageAccess()` as thrown, or `TimeoutError` when it did not settle within
+   * 500 ms, or within the shorter wait the collector's time limit left (`message` gives the wait).
+   */
   readonly storageAccessError: SignalError | null;
 }
 

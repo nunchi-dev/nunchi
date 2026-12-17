@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { webgpuCollector } from '../../../src/collectors/render/webgpu.js';
+import { type WebgpuRaw, webgpuCollector } from '../../../src/collectors/render/webgpu.js';
+import { runCollector } from '../../../src/core/runner.js';
+import { fakeEnvironment } from '../../fake-env.js';
 import { testContext } from '../_shared/context.js';
 
 /** A `navigator.gpu` whose default adapter request behaves as given. Windows: one request only. */
@@ -115,6 +117,57 @@ describe('render.webgpu (R8) adapter requests', () => {
       name: 'TimeoutError',
       message: "the compute probe did not finish before the collector's time limit",
     });
+  });
+
+  it('stops a compute step it gave up on: no work is submitted and the device is destroyed (#59 review)', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const destroy = vi.fn();
+    const createBuffer = vi.fn(() => {
+      throw new Error('no buffers in this test');
+    });
+    const adapter = {
+      info: {},
+      features: new Set(),
+      limits: {},
+      // The device arrives after the collector has returned its record.
+      requestDevice: () =>
+        new Promise((resolve) => setTimeout(() => resolve({ destroy, createBuffer }), 1000)),
+    };
+    const ctx = testContext(
+      gpuWindow(async () => adapter),
+      { deadline: 1000, tickMs: 0 },
+    );
+    let raw: WebgpuRaw | undefined;
+    void webgpuCollector.collect(ctx).then((value) => {
+      raw = value;
+    });
+    await vi.advanceTimersByTimeAsync(900);
+    expect(raw?.computeError?.name).toBe('TimeoutError');
+    await vi.advanceTimersByTimeAsync(100);
+    expect(destroy).toHaveBeenCalledOnce();
+    expect(createBuffer).not.toHaveBeenCalled();
+  });
+
+  it('keeps its fixed waits when the clock reads NaN (#59 review)', async () => {
+    const adapter = {
+      info: { vendor: 'v' },
+      features: new Set(),
+      limits: {},
+      requestDevice: async () => {
+        throw new Error('no device in this test');
+      },
+    };
+    const later = () => new Promise((resolve) => setTimeout(() => resolve(adapter), 20));
+    // A page that took the clocks away: the runner's deadline is NaN as well.
+    const result = await runCollector(webgpuCollector, {
+      env: { ...fakeEnvironment(gpuWindow(later)), isSecureContext: true, now: () => Number.NaN },
+      context: 'window',
+      consentTier: 'T1',
+    });
+    const raw = result.raw as WebgpuRaw;
+    expect(raw.adapters[0]?.error).toBeNull();
+    expect(raw.adapters[0]?.info?.vendor).toBe('v');
+    expect(raw.computeError).toEqual({ name: 'Error', message: 'no device in this test' });
   });
 
   it('asks for no device once the run is stopped', async () => {

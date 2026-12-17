@@ -235,10 +235,14 @@ export const DEADLINE_MARGIN_MS = 100;
  * How long a collector may still wait for something, in milliseconds: at most `capMs`, and never
  * past `deadline` less `DEADLINE_MARGIN_MS`, so that what it has already read is returned rather
  * than lost to the runner's time limit (#59). Zero when no time is left. `capMs` also keeps the
- * result finite when the deadline is not (`setTimeout` fires at once for an infinite delay).
+ * result finite when the deadline is not (`setTimeout` fires at once for an infinite delay), and
+ * it is the whole wait when the time left cannot be read: a page that took the clocks away makes
+ * `now()` NaN (see core/time-limit.ts), and a NaN delay would end every wait at once.
  */
 export function waitBudget(deadline: number, now: () => number, capMs: number): number {
-  return Math.max(0, Math.min(capMs, deadline - DEADLINE_MARGIN_MS - now()));
+  const left = deadline - DEADLINE_MARGIN_MS - now();
+  if (Number.isNaN(left)) return capMs;
+  return Math.max(0, Math.min(capMs, left));
 }
 
 /** The value of a settled attempt, or `null`. */

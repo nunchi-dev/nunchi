@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { attempt, encodeJs, jsNumber, opt, settle } from '../../src/core/probe.js';
+import { attempt, encodeJs, jsNumber, opt, settle, waitBudget } from '../../src/core/probe.js';
 
 describe('encodeJs (jsvalue)', () => {
   it('tags the numbers JSON cannot carry and keeps the rest', () => {
@@ -116,5 +116,22 @@ describe('attempt and settle', () => {
       ok: false,
       error: { name: 'TimeoutError', message: 'probe exceeded 10 ms' },
     });
+  });
+});
+
+describe('waitBudget', () => {
+  it('leaves the margin before the deadline and never goes below zero', () => {
+    expect(waitBudget(1000, () => 400, 800)).toBe(500);
+    expect(waitBudget(1000, () => 950, 800)).toBe(0);
+  });
+
+  it('waits at most the cap, also with no deadline', () => {
+    expect(waitBudget(10_000, () => 0, 800)).toBe(800);
+    expect(waitBudget(Number.POSITIVE_INFINITY, () => 0, 800)).toBe(800);
+  });
+
+  it('waits the cap when the time left cannot be read (#59 review)', () => {
+    expect(waitBudget(Number.NaN, () => Number.NaN, 800)).toBe(800);
+    expect(waitBudget(1000, () => Number.NaN, 800)).toBe(800);
   });
 });

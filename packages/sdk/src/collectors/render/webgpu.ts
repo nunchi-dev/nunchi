@@ -121,7 +121,10 @@ export interface AdapterRaw {
   readonly request: string;
   /**
    * `null` when `requestAdapter` resolved to `null` (no adapter for these options, `error` null),
-   * or when it did not settle within `params.adapterTimeoutMs` (`error.name` `TimeoutError`).
+   * or with `error.name` `TimeoutError` when the request did not settle within
+   * `params.adapterTimeoutMs`, or within the shorter wait the collector's time limit left, or was
+   * never sent because no time was left (`error.message` tells these apart; the last says nothing
+   * about the GPU).
    */
   readonly info: AdapterInfoRaw | null;
   /** `GPUAdapterInfo.isFallbackAdapter`, or the older `GPUAdapter.isFallbackAdapter`. */
@@ -140,6 +143,10 @@ export interface WebgpuRaw {
   readonly adapters: readonly AdapterRaw[];
   /** Float32 bit patterns (uint32) of the compute probe outputs on the default adapter. */
   readonly computeBits: readonly number[] | null;
+  /**
+   * Error of the compute probe as thrown, or `TimeoutError` when it did not finish before the
+   * collector's time limit or was not started because no time was left (`message` says which).
+   */
   readonly computeError: SignalError | null;
 }
 
@@ -177,6 +184,7 @@ function infoOf(info: unknown): AdapterInfoRaw | null {
 async function compute(adapter: GPUAdapter, signal: AbortSignal): Promise<number[]> {
   const device = await adapter.requestDevice();
   try {
+    if (signal.aborted) throw new Error('aborted');
     const input = device.createBuffer({
       size: COMPUTE_INPUTS.length * 4,
       usage: STORAGE,
@@ -306,10 +314,20 @@ export const webgpuCollector: ParamCollector<WebgpuRaw> = {
     if (defaultAdapter) {
       try {
         // The device request and the read-back are waits as well. Given up at the deadline, the
-        // probe still runs on and destroys its device when it ends.
+        // probe is told to stop: it submits no work and destroys its device as soon as the device
+        // request settles. A read-back that never settles still holds its device, as before.
         const wait = waitBudget(deadline, env.now, TIMEOUT_MS);
         if (wait === 0) throw timeoutError('no time was left for the compute probe');
-        const bits = await within(compute(defaultAdapter, signal), wait, UNSETTLED, signal);
+        const probe = new AbortController();
+        const stopProbe = () => probe.abort();
+        signal.addEventListener('abort', stopProbe, { once: true });
+        let bits: number[] | typeof UNSETTLED;
+        try {
+          bits = await within(compute(defaultAdapter, probe.signal), wait, UNSETTLED, signal);
+        } finally {
+          signal.removeEventListener('abort', stopProbe);
+        }
+        if (bits === UNSETTLED) probe.abort();
         stopIfAborted(signal);
         if (bits === UNSETTLED) {
           throw timeoutError("the compute probe did not finish before the collector's time limit");

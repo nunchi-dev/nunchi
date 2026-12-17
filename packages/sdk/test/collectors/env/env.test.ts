@@ -557,6 +557,26 @@ describe('env.privacy-traces, calls that never settle', () => {
       message: 'hasStorageAccess exceeded 300 ms',
     });
   });
+
+  it('keeps its fixed waits when the clock reads NaN (#59 review)', async () => {
+    // A page that took the clocks away: the runner's deadline is NaN as well.
+    const later = () => new Promise<boolean>((resolve) => setTimeout(() => resolve(true), 20));
+    const scope: Record<string, unknown> = {
+      navigator: { brave: { isBrave: later } },
+      document: { hasStorageAccess: later, createElement: () => ({}), cookie: '' },
+    };
+    scope.top = scope;
+    const result = await runCollector(privacyTracesCollector, {
+      env: { ...fakeEnvironment(scope), now: () => Number.NaN },
+      context: 'window',
+      consentTier: 'T1',
+    });
+    expect(result.raw).toMatchObject({
+      isBrave: true,
+      hasStorageAccess: true,
+      storageAccessError: null,
+    });
+  });
 });
 
 describe('env.device-apis', () => {

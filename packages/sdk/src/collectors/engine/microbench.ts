@@ -30,6 +30,11 @@ export interface MicrobenchRaw {
    * the number of cores actually available, then grows.
    */
   readonly workerScaling: Array<{ readonly workers: number; readonly ms: number }> | null;
+  /**
+   * Error of the worker rounds as thrown, or `TimeoutError` when they did not finish within the
+   * wait the collector's time limit left, or were not started because no time was left
+   * (`message` says which).
+   */
   readonly workerError: SignalError | null;
 }
 
