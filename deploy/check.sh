@@ -92,11 +92,18 @@ expect "a visit" "$(visit one POST /session)" 200
 sid="$(answered sid)"
 # whose visitor opts in: the bundle feed names only such visits, and must be told when one goes
 expect "which is contributed" "$(visit one PUT /v1/report/contribution '{"contribute":true}')" 200
-left() { redis --scan --pattern "nunchi:sess:{$sid}*" | sed 's/.*://' | sort | tr '\n' ' '; }
+# and one whose visitor does not, of which the feed knows nothing: no store full of data may keep
+# either from being deleted.
+expect "another visit" "$(visit other POST /session)" 200
+other="$(answered sid)"
+# left [SID]: what is left of a visit, the first one by default.
+left() { redis --scan --pattern "nunchi:sess:{${1:-$sid}}*" | sed 's/.*://' | sort | tr '\n' ' '; }
 redis CONFIG SET maxmemory 1 # byte
 expect "a new visit then" "$(visit two POST /session)" 500
 expect "the deletion of the first one" "$(visit one DELETE /v1/report)" 200
 expect "what is left of it until the feed is told" "$(left)" "deleting tokens visitors "
+expect "the deletion of the one that is not contributed" "$(visit other DELETE /v1/report)" 200
+expect "what is left of that one" "$(left "$other")" "deleting tokens "
 compose restart server
 compose up -d --wait server
 expect "a server that starts then answers" "$(visit two GET /healthz)" 200
@@ -104,8 +111,8 @@ redis CONFIG SET maxmemory "$memory"
 expect "a new visit once there is memory" "$(visit two POST /session)" 200
 told() { compose exec -T server wget -qO- http://127.0.0.1:9443/admin/v1/bundles | grep -q "\"sid\":\"$sid\"[^}]*\"type\":\"deleted\""; }
 eventually "the bundle feed is told of the deletion" told
-gone() { [ -z "$(left)" ]; }
-eventually "nothing is left of the visit" gone
+gone() { [ -z "$(left)" ] && [ -z "$(left "$other")" ]; }
+eventually "nothing is left of either visit" gone
 
 echo "--- what a Redis that died leaves"
 compose exec -T redis touch /data/temp-rewriteaof-bg-1.aof /data/temp-2.rdb

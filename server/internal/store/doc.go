@@ -104,6 +104,8 @@
 // what the session has against what its network keeps (ingest.Rates.KeptPerPrefix), and one after an
 // opt-out the feed items that the two make, which bounds how many sessions and items a network has in
 // the feed: with the default rates, about 4,000 sessions in each 30-day window of the share, so up to
-// about 8,000 in the feed's 32 days, which two windows can share, at most a few dozen items of about
-// 200 bytes each. The visits that never opt in, most of them, take no room in it.
+// about 8,000 in the feed's 32 days, which two windows can share. A session has a few dozen items of
+// about 200 bytes as a rule; one whose visitor opts out and in again takes 2 KiB more of the same
+// share each time, so what a network has in the feed is bounded in bytes, not in items. The visits
+// that never opt in, most of them, take no room in it.
 package store
