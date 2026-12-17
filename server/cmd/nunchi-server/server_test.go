@@ -317,24 +317,31 @@ func (s *testServer) fetch(raw, host string, h2 bool) (*http.Response, error) {
 	return resp, err
 }
 
-// gather sends what a browser that gathers ICE candidates sends to each of a plan's servers.
+// gather sends what a browser that gathers ICE candidates sends to each of a plan's servers, from
+// a socket of its own for each. The sockets stay open until the last server is asked, so that no
+// two of them get the same port and each server sees another mapped address.
 func (s *testServer) gather(servers []contract.ICEServer) error {
+	var conns []*net.UDPConn
+	defer func() {
+		for _, conn := range conns {
+			conn.Close()
+		}
+	}()
 	for _, u := range servers[1].URLs {
 		addr := strings.TrimSuffix(strings.TrimPrefix(u, "turn:"), "?transport=udp")
 		conn, err := net.ListenUDP("udp4", &net.UDPAddr{IP: s.from})
 		if err != nil {
 			return err
 		}
+		conns = append(conns, conn)
 		quiet := logging.NewDefaultLoggerFactory()
 		quiet.Writer = io.Discard
 		c, err := turn.NewClient(&turn.ClientConfig{STUNServerAddr: addr, TURNServerAddr: addr, Conn: conn, LoggerFactory: quiet,
 			Username: servers[1].Username, Password: servers[1].Credential, Realm: "nunchi"})
 		if err != nil {
-			conn.Close()
 			return err
 		}
 		err = func() error {
-			defer conn.Close()
 			defer c.Close()
 			if err := c.Listen(); err != nil {
 				return err
@@ -467,8 +474,9 @@ func TestVisitWithProbes(t *testing.T) {
 		}
 	}
 	// natMapping is the W4 formula over the bundle's own network/stun.jsonl, and its values are
-	// those of the visit: fireProbes asks each of the two listeners of the one probe IP from a
-	// socket of its own, so each saw another mapped address, as a port-dependent NAT would map.
+	// those of the visit: gather asks each of the two listeners of the one probe IP from a socket
+	// of its own, open at once, so each saw another mapped address, as a port-dependent NAT would
+	// map.
 	var derived struct {
 		Values struct {
 			NATMapping []stun.MappingVerdict `json:"natMapping"`
