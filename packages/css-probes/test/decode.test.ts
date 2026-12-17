@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { CATALOG_V1 } from '../src/catalog-v1.js';
-import { decode, parseHitPath } from '../src/decode.js';
+import { DECODE_ALGO_V1, DECODE_ALGO_V2, decode, parseHitPath } from '../src/decode.js';
 import { catalogDocument } from '../src/generate.js';
 
 const doc = catalogDocument(CATALOG_V1);
@@ -21,7 +21,7 @@ describe('decode', () => {
       bit('media.prefers-color-scheme.dark'),
     ]);
     expect(r).toMatchObject({
-      algo: 'css-probe-bits-v1',
+      algo: 'css-probe-bits-v2',
       catalog: 'nunchi-css',
       version: 1,
       loaded: 5,
@@ -75,22 +75,28 @@ describe('decode', () => {
 
   // Issue #50 and review round 3, css-probes-r3-1: a measurement that loaded two intervals has no
   // single value; decode() says so instead of returning two true intervals silently.
-  it('reports measurements that loaded more than one interval', () => {
-    const r = decode(doc, [
-      bit('control.background'),
-      bit('control.font'),
-      bit('control.frame'),
-      bit('measure.monospace-ch.lt-850'),
-      bit('measure.serif-ch.860-920'),
-      bit('measure.serif-ch.790-810'),
-      bit('measure.monospace-ch.850-900'),
-      bit('measure.scrollbar.84-86'),
-      bit('measure.serif-ch.790-810'),
-    ]);
+  it('reports measurements that loaded more than one interval (version 1)', () => {
+    const r = decode(
+      doc,
+      [
+        bit('control.background'),
+        bit('control.font'),
+        bit('control.frame'),
+        bit('measure.monospace-ch.lt-850'),
+        bit('measure.serif-ch.860-920'),
+        bit('measure.serif-ch.790-810'),
+        bit('measure.monospace-ch.850-900'),
+        bit('measure.scrollbar.84-86'),
+        bit('measure.serif-ch.790-810'),
+      ],
+      { algo: DECODE_ALGO_V1 },
+    );
+    expect(r.algo).toBe('css-probe-bits-v1');
     expect(r.unstable).toEqual(['measure.serif-ch', 'measure.monospace-ch']);
     expect(r.values?.['measure.serif-ch.790-810']).toBe(true);
     expect(r.values?.['measure.serif-ch.860-920']).toBe(true);
     expect(r.values?.['measure.scrollbar.84-86']).toBe(true);
+    expect(r.settled).toBeUndefined();
     // One interval per measurement, or measurements whose control did not load: nothing to report.
     expect(
       decode(doc, [bit('control.background'), bit('measure.serif-ch.790-810')]).unstable,
@@ -101,6 +107,55 @@ describe('decode', () => {
     // Under preloading every interval loads, and no value is read at all.
     const everything = doc.bits.map((b) => b.bit);
     expect(decode(doc, everything).unstable).toBeUndefined();
+  });
+
+  // Issue #50: Firefox lays a measurement out in another font before it settles its default font,
+  // and loads an interval for each pass. Version 2 reads the interval that loaded last.
+  it('settles a measurement on the interval that loaded last (version 2)', () => {
+    const hits = [
+      bit('control.background'),
+      bit('control.font'),
+      bit('control.frame'),
+      bit('measure.monospace-ch.lt-850'),
+      bit('measure.serif-ch.860-920'),
+      bit('measure.serif-ch.790-810'),
+      bit('measure.monospace-ch.850-900'),
+      bit('measure.scrollbar.84-86'),
+    ];
+    const r = decode(doc, hits);
+    expect(r.algo).toBe(DECODE_ALGO_V2);
+    expect(r.unstable).toEqual(['measure.serif-ch', 'measure.monospace-ch']);
+    expect(r.settled).toEqual({
+      'measure.serif-ch': 'measure.serif-ch.790-810',
+      'measure.monospace-ch': 'measure.monospace-ch.850-900',
+    });
+    expect(r.values?.['measure.serif-ch.790-810']).toBe(true);
+    expect(r.values?.['measure.serif-ch.860-920']).toBe(false);
+    expect(r.values?.['measure.monospace-ch.lt-850']).toBe(false);
+    expect(r.values?.['measure.monospace-ch.850-900']).toBe(true);
+    expect(r.values?.['measure.scrollbar.84-86']).toBe(true);
+    // The bit string still holds every load.
+    expect(r.bits).toBe(decode(doc, hits, { algo: DECODE_ALGO_V1 }).bits);
+    // The order decides, and a repeated load counts where it last came.
+    const repeated = decode(doc, [...hits, bit('measure.serif-ch.860-920')]);
+    expect(repeated.settled?.['measure.serif-ch']).toBe('measure.serif-ch.860-920');
+    expect(repeated.values?.['measure.serif-ch.790-810']).toBe(false);
+    // Nothing unstable: the result is version 1's but for its algo.
+    const stable = [bit('control.background'), bit('measure.serif-ch.790-810')];
+    expect({ ...decode(doc, stable), algo: DECODE_ALGO_V1 }).toEqual(
+      decode(doc, stable, { algo: DECODE_ALGO_V1 }),
+    );
+    // A cut-off set settles the same way; the intervals that did not load stay out.
+    const cut = decode(doc, hits, { cutOff: true });
+    expect(cut.settled?.['measure.serif-ch']).toBe('measure.serif-ch.790-810');
+    expect(cut.values?.['measure.serif-ch.860-920']).toBe(false);
+    expect(cut.values).not.toHaveProperty('measure.serif-ch.920-980');
+  });
+
+  it('refuses an algorithm it does not know', () => {
+    expect(() => decode(doc, [], { algo: 'css-probe-bits-v9' as typeof DECODE_ALGO_V1 })).toThrow(
+      /unknown decoding algorithm/,
+    );
   });
 
   // Issue #83: the SDK takes the probes off the page after its time limit and loads the version's

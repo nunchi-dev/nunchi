@@ -2,7 +2,10 @@ export { CATALOG_V1 } from './catalog-v1.js';
 export {
   CUT_OFF_PATH,
   DECODE_ALGO,
+  DECODE_ALGO_V1,
+  DECODE_ALGO_V2,
   type DecodableCatalog,
+  type DecodeAlgo,
   type DecodeOptions,
   type DecodeResult,
   decode,

@@ -13,10 +13,17 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   their loads are over, the SDK requests the catalog version's `cutoff` URL, the capture server
   records it as a `cutoff` load, and both decoders (`decode(…, { cutOff: true })`, Go
   `DecodeCutOff`) give values only for the probes that loaded instead of reading the rest as false.
-  Suite `derive-v4`, the latest, is `derive-v3` with the normalizer `norm-css.nojs-probes-v2`,
+  Suite `derive-v4` is `derive-v3` with the normalizer `norm-css.nojs-probes-v2`,
   which hashes a cut-off set as its catalog, version and `cutOff`.
+- CSS measurements that load two intervals (issue #50; Firefox lays `serif-ch` and
+  `monospace-ch` out once before its fonts are ready): decoding algorithm `css-probe-bits-v2`,
+  now the default in TypeScript (`decode`) and Go (`Decode`, `DecodeCutOff`), reads such a
+  measurement as the interval whose last load came last and lists it in `settled`;
+  `css-probe-bits-v1` stays computable (`{ algo: DECODE_ALGO_V1 }`, Go `DecodeVersion`). Suite
+  `derive-v5`, the latest, is `derive-v4` with `norm-css.nojs-probes-v3`, which hashes only that
+  interval.
 - `cssBits` in `derived/network.json`: the capture server decodes the session's CSS probe loads
-  with the catalog it serves (`css-probe-bits-v1`, Go `DecodeCutOff`) when it seals the bundle.
+  with the catalog it serves (`css-probe-bits-v2`, Go `DecodeCutOff`) when it seals the bundle.
   Before, only `nunchi-probes lab` decoded them, so rule R25 skipped every bundle that
   `nunchi-server` sealed. The visitor report reads the adapters' text values beside it.
 - Collect payload and SDK contract: the `sharedworker` execution context (payload `ctx` and

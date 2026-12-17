@@ -1,11 +1,26 @@
 import type { BitInfo } from './types.js';
 
-/** Version of the decoding algorithm; the Go server implements the same (cssprobe.Decode). */
-export const DECODE_ALGO = 'css-probe-bits-v1';
+/**
+ * The first version of the decoding algorithm. Its results stay recomputable: `decode(catalog,
+ * hits, { algo: DECODE_ALGO_V1 })`.
+ */
+export const DECODE_ALGO_V1 = 'css-probe-bits-v1';
+
+/**
+ * Version 2 (issue #50): as version 1, and a measurement that loaded more than one interval reads
+ * the interval that loaded last (`settled`).
+ */
+export const DECODE_ALGO_V2 = 'css-probe-bits-v2';
+
+/** The latest version of the decoding algorithm; the Go server implements the same (cssprobe.Decode). */
+export const DECODE_ALGO = DECODE_ALGO_V2;
+
+/** The versions of the decoding algorithm that `decode` computes. */
+export type DecodeAlgo = typeof DECODE_ALGO_V1 | typeof DECODE_ALGO_V2;
 
 /** The bit set restored from the loads of one session (a derived, recomputable value). */
 export interface DecodeResult {
-  algo: typeof DECODE_ALGO;
+  algo: DecodeAlgo;
   catalog: string;
   version: number;
   /** One character per catalog bit, `1` when its URL loaded. */
@@ -33,11 +48,20 @@ export interface DecodeResult {
   values?: Record<string, boolean>;
   /**
    * Measurements (container groups, encoded one-hot) that loaded more than one interval, in
-   * catalog order. Each loaded interval still reads true in `values`, but the measurement has no
-   * single value: the measured size changed while the client laid out the page, as when Firefox
-   * settles a default font late (issue #50). Absent when no measurement did.
+   * catalog order: the measured size changed while the client laid out the page, as when Firefox
+   * settles a default font late (issue #50). In version 1 each loaded interval reads true in
+   * `values`, and the measurement has no single value; version 2 reads the interval in `settled`.
+   * Absent when no measurement did.
    */
   unstable?: string[];
+  /**
+   * Version 2 only: for each unstable measurement, the id of the interval that loaded last, in the
+   * order of the hits (the order the server recorded the loads). A client loads an interval for
+   * each layout pass that reaches it, so the last one is the interval of its final layout. That
+   * interval reads true in `values` and the measurement's other intervals read false. Absent when
+   * no measurement is unstable.
+   */
+  settled?: Record<string, string>;
   /** Loads of bits the catalog does not define. */
   unknownBits?: number[];
 }
@@ -59,27 +83,41 @@ export const CUT_OFF_PATH = 'cutoff';
 export interface DecodeOptions {
   /** The loads were cut off: the cut-off URL of the catalog version loaded (`CUT_OFF_PATH`). */
   cutOff?: boolean | undefined;
+  /** The version of the algorithm to compute; the latest (`DECODE_ALGO`) when absent. */
+  algo?: DecodeAlgo | undefined;
 }
 
 /**
- * Restores the bit set from the bits whose URLs loaded (any order, repetitions allowed). A bit that
- * did not load reads as a condition that does not hold (for `font-local`, an installed font),
- * unless the loads were cut off (`options.cutOff`): then its value is unknown and left out.
+ * Restores the bit set from the bits whose URLs loaded, in the order they loaded (repetitions
+ * allowed). A bit that did not load reads as a condition that does not hold (for `font-local`, an
+ * installed font), unless the loads were cut off (`options.cutOff`): then its value is unknown and
+ * left out. Version 1 reads the hits in any order; version 2 reads the order only to settle a
+ * measurement that loaded more than one interval (`settled`).
  */
 export function decode(
   catalog: DecodableCatalog,
   hits: Iterable<number>,
   options: DecodeOptions = {},
 ): DecodeResult {
+  const algo = options.algo ?? DECODE_ALGO;
+  if (algo !== DECODE_ALGO_V1 && algo !== DECODE_ALGO_V2) {
+    throw new Error(`unknown decoding algorithm ${String(algo)}`);
+  }
   const loaded = new Array<boolean>(catalog.bits.length).fill(false);
+  // The position of each bit's last load among the hits (version 2 settles a measurement by it).
+  const last = new Array<number>(catalog.bits.length).fill(-1);
   const unknown = new Set<number>();
+  let position = 0;
   for (const h of hits) {
-    if (Number.isInteger(h) && h >= 0 && h < loaded.length) loaded[h] = true;
-    else unknown.add(h);
+    if (Number.isInteger(h) && h >= 0 && h < loaded.length) {
+      loaded[h] = true;
+      last[h] = position;
+    } else unknown.add(h);
+    position++;
   }
   const byId = new Map(catalog.bits.map((b) => [b.id, b.bit]));
   const result: DecodeResult = {
-    algo: DECODE_ALGO,
+    algo,
     catalog: catalog.catalog,
     version: catalog.version,
     bits: loaded.map((l) => (l ? '1' : '0')).join(''),
@@ -109,12 +147,41 @@ export function decode(
         intervals.set(b.group, (intervals.get(b.group) ?? 0) + (loaded[b.bit] ? 1 : 0));
       }
     }
-    if (Object.keys(values).length > 0) result.values = values;
     const unstable = [...intervals].filter(([, n]) => n > 1).map(([group]) => group);
-    if (unstable.length > 0) result.unstable = unstable;
+    if (unstable.length > 0) {
+      result.unstable = unstable;
+      if (algo === DECODE_ALGO_V2) result.settled = settle(catalog.bits, unstable, last, values);
+    }
+    if (Object.keys(values).length > 0) result.values = values;
   }
   if (unknown.size > 0) result.unknownBits = [...unknown].sort((a, b) => a - b);
   return result;
+}
+
+/**
+ * Version 2: for each unstable measurement, the interval whose last load came last, which then
+ * reads true in `values` and the measurement's other intervals false.
+ */
+function settle(
+  bits: readonly BitInfo[],
+  unstable: readonly string[],
+  last: readonly number[],
+  values: Record<string, boolean>,
+): Record<string, string> {
+  const settled: Record<string, string> = {};
+  for (const group of unstable) {
+    const intervals = bits.filter(
+      (b) => b.role === 'probe' && b.kind === 'container' && b.group === group,
+    );
+    let final: BitInfo | undefined;
+    for (const b of intervals) {
+      if ((last[b.bit] ?? -1) > (final === undefined ? -1 : (last[final.bit] ?? -1))) final = b;
+    }
+    if (final === undefined) continue;
+    settled[group] = final.id;
+    for (const b of intervals) if (b.id in values) values[b.id] = b === final;
+  }
+  return settled;
 }
 
 /**
