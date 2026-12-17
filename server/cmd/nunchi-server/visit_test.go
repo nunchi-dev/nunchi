@@ -380,18 +380,24 @@ func TestConnectionWithoutARecordEnds(t *testing.T) {
 		}
 		return conns, slices.ContainsFunc(conns, func(c store.ConnRecord) bool { return c.Transport == "quic" && len(c.Captures) == 1 })
 	}
-	for i := 0; ; i++ {
+	// At most 20 requests, below the server's 30 resumptions of a session a minute, further and
+	// further apart up to a second: some 14 s in all for GOAWAY to arrive.
+	const requests = 20
+	wait := 10 * time.Millisecond
+	for i := 1; ; i++ {
 		if a := b.call(b.udp, http.MethodPost, "/session", nil); a.status != http.StatusOK {
-			t.Fatalf("POST /session = %d %s", a.status, a.body)
+			conns, _ := recorded()
+			t.Fatalf("request %d: POST /session = %d %s; the session has the connections %+v", i, a.status, a.body, conns)
 		}
 		conns, ok := recorded()
 		if ok {
 			break
 		}
-		if i == 50 {
-			t.Fatalf("after %d requests the session has the connections %+v", i+1, conns)
+		if i == requests {
+			t.Fatalf("after %d requests the session has the connections %+v", i, conns)
 		}
-		time.Sleep(10 * time.Millisecond)
+		time.Sleep(wait)
+		wait = min(2*wait, time.Second)
 	}
 }
 
