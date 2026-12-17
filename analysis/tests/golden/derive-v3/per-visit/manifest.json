@@ -1,0 +1,68 @@
+{
+  "bundleVersion": 1,
+  "sessionId": "s_golden_per_visit",
+  "createdAt": "2026-12-02T09:15:01.000Z",
+  "consentLevel": "T1",
+  "origin": "synthetic",
+  "sdk": {
+    "version": "0.0.0",
+    "buildHash": "test"
+  },
+  "server": {
+    "version": "0.0.0",
+    "buildHash": "test"
+  },
+  "registryVersion": "0.2.0",
+  "algorithms": {},
+  "collectors": [
+    {
+      "id": "env.navigator",
+      "version": 1
+    }
+  ],
+  "segments": [
+    {
+      "payloadId": "p_golden",
+      "mode": "full",
+      "receivedAt": "2026-12-02T09:15:00.000Z"
+    }
+  ],
+  "files": [
+    {
+      "path": "client/signals.jsonl",
+      "sha256": "505d0f7a7b3edc6ec0d734b5b40baa6e8ba77898563f81c0208b0eca1fdd02ad",
+      "mediaType": "application/x-ndjson",
+      "bytes": 19941,
+      "role": "client-raw"
+    },
+    {
+      "path": "network/signals.jsonl",
+      "sha256": "29ce852962fbbad35d4c0bd2f0ec70fda0c83a5f9f2e33ad45eef205bd4c945f",
+      "mediaType": "application/x-ndjson",
+      "bytes": 19319,
+      "role": "network-raw"
+    },
+    {
+      "path": "derived/network.json",
+      "sha256": "01856313d91c930948f51dff75f8ac9c32e515f2db4c8b1ace6941aec08e7d9f",
+      "mediaType": "application/json",
+      "bytes": 631,
+      "role": "derived-cache"
+    },
+    {
+      "path": "network/css-probes.jsonl",
+      "sha256": "381c08aecfc9e4b29d8908276c6d462bdb99f34e4b86c79e5e680d45b85bd15d",
+      "mediaType": "application/x-ndjson",
+      "bytes": 267,
+      "role": "network-raw"
+    },
+    {
+      "path": "client/payloads/p_golden.json",
+      "sha256": "7bb937b34dc5f62712e3107a5268cb6b549e53c284828b31dfc472ffe8537bee",
+      "mediaType": "application/json",
+      "bytes": 19031,
+      "role": "client-raw"
+    }
+  ],
+  "merkleRoot": "0000000000000000000000000000000000000000000000000000000000000000"
+}
