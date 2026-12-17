@@ -34,8 +34,9 @@ export class RunStore {
     return new RunStore(dir);
   }
 
-  siteKey(target: Pick<Target, 'rank' | 'domain'>): string {
-    return `${String(target.rank).padStart(7, '0')}-${target.domain.replace(/[^a-z0-9.-]/gi, '_')}`;
+  siteKey(target: Pick<Target, 'rank' | 'domain' | 'page'>): string {
+    const site = `${String(target.rank).padStart(7, '0')}-${target.domain.replace(/[^a-z0-9.-]/gi, '_')}`;
+    return target.page === undefined ? site : `${site}-p${target.page}`;
   }
 
   sitePath(key: string, file = ''): string {

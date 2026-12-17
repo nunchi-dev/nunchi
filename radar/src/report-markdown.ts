@@ -59,6 +59,7 @@ function servingLabel(script: ReportScript): string {
 
 export function renderMarkdown(report: Report): string {
   const { run, summary } = report;
+  const pages = run.options.pages ?? 1;
   const out: string[] = [];
   const percent = (n: number) =>
     summary.completed === 0 ? '–' : `${((n / summary.completed) * 100).toFixed(1)}%`;
@@ -77,13 +78,16 @@ export function renderMarkdown(report: Report): string {
 
   out.push('## How to read this report', '');
   out.push(
-    '- A finding records API calls that page scripts made during one automated visit of the home page, together with the script that made them. It describes observed behaviour. It does not establish the purpose of the calls and is not a legal assessment.',
+    `- A finding records API calls that page scripts made during one automated visit of ${pages > 1 ? `the home page, or of one of up to ${pages - 1} pages of the same site it links to (listed as "page 2" and on)` : 'the home page'}, together with the script that made them. It describes observed behaviour. It does not establish the purpose of the calls and is not a legal assessment.`,
     '- Sites can behave differently for automated browsers, for other pages, regions and consent choices, and over time. A site without findings may still fingerprint elsewhere.',
     '- The detectors look at all the calls of a page together to tell whether it is fingerprinted. The site, a vendor or a script is named only when its own calls among those give the same finding; the others are counted as not attributed.',
     '- A vendor name means that a script matched a published URL pattern, a configured code signature, or the bytes of a script that did. The rules used are stored in the run directory.',
     '- Block-list facts compare script URLs (and, for code inline in a third-party frame, the frame URL) with the lists supplied to this run, and nothing else.',
     "- Inline code counts as the site's own only in documents of the site: the visited page, the pages its redirects and navigations led to on the same site, and same-site frames. Code inline in a frame from another site, including the srcdoc, about:blank, data: and blob: documents such a frame contains, is that site's unless a page further up, of another site, could have put it there; code in a document Radar cannot attribute is not counted as the site's own.",
-    '- Visit status: `ok`; `http-error` (loaded, with an HTTP error status); `timeout`; `error`; `skipped-robots` (robots.txt disallows the site, a redirect hop or a page the visit reached; in the last case the evidence was discarded); `robots-unreachable` (robots.txt could not be fetched, which disallows crawling); `robots-tls-error` (the same, because the certificate of the robots.txt host did not verify; a server that leaves out an intermediate certificate is not one of these, Radar fetches the intermediate as browsers do); `blocked-by-policy` (the site, a redirect hop or robots.txt led to a local address).',
+    '- Visit status: `ok`; `http-error` (loaded, with an HTTP error status); `timeout`; `error`; `skipped-robots` (robots.txt disallows the site, a redirect hop or a page the visit reached; in the last case the evidence was discarded); `robots-unreachable` (robots.txt could not be fetched, which disallows crawling); `robots-tls-error` (the same, because the certificate of the robots.txt host did not verify; a server that leaves out an intermediate certificate is not one of these, Radar fetches the intermediate as browsers do); `blocked-by-policy` (the site, a redirect hop or robots.txt led to a local address)' +
+      (pages > 1
+        ? '; `left-site` (a linked page redirected to another site: it was not visited, or its evidence was discarded; a redirect of a linked page to another site counts here even when it leads to a local address).'
+        : '.'),
     '',
   );
 
@@ -97,7 +101,16 @@ export function renderMarkdown(report: Report): string {
   const statuses = Object.entries(summary.statuses)
     .map(([status, count]) => `${status} ${count}`)
     .join(', ');
-  out.push(`Visit status: ${statuses || 'none'}.`, '');
+  out.push(
+    `Visit status${summary.linkedPages ? ' of the home pages' : ''}: ${statuses || 'none'}.`,
+    '',
+  );
+  if (summary.linkedPages) {
+    out.push(
+      `Radar also visited ${summary.linkedPages.visits} linked page(s) of these sites, ${summary.linkedPages.completed} of which loaded. A site counts as fingerprinting, and for a technique or a vendor, when any of its visited pages does.`,
+      '',
+    );
+  }
   if (summary.sitesWithDroppedEvents > 0) {
     out.push(
       `On ${summary.sitesWithDroppedEvents} site(s) some API calls were seen but not recorded (marked "events lost" below): what they were is not known, so a site without findings among these may have had some.`,
@@ -150,7 +163,7 @@ export function renderMarkdown(report: Report): string {
   );
   for (const site of report.sites) {
     out.push(
-      `| ${site.rank} | ${cell(site.domain)} | ${site.status}${site.httpStatus ? ` (${site.httpStatus})` : ''}${site.reportError !== undefined ? ', not analysed' : ''}${site.droppedEvents > 0 ? `, ${site.droppedEvents} events lost` : ''} | ${site.techniques.map((t) => TECHNIQUE_LABELS[t]).join(', ') || '–'} | ${site.vendors.map((v) => cell(v.name)).join(', ') || '–'} | ${site.firstPartyFingerprinting ? 'yes' : 'no'} |`,
+      `| ${site.rank} | ${siteName(site)} | ${site.status}${site.httpStatus ? ` (${site.httpStatus})` : ''}${site.reportError !== undefined ? ', not analysed' : ''}${site.droppedEvents > 0 ? `, ${site.droppedEvents} events lost` : ''} | ${site.techniques.map((t) => TECHNIQUE_LABELS[t]).join(', ') || '–'} | ${site.vendors.map((v) => cell(v.name)).join(', ') || '–'} | ${site.firstPartyFingerprinting ? 'yes' : 'no'} |`,
     );
   }
   out.push('');
@@ -167,7 +180,7 @@ export function renderMarkdown(report: Report): string {
           ? `its evidence could not be analysed (${site.reportError})`
           : '',
       ].filter((part) => part !== '');
-      out.push(`- ${site.rank}. ${cell(site.domain)}: ${site.status}, ${cell(why.join('; '))}`);
+      out.push(`- ${site.rank}. ${siteName(site)}: ${site.status}, ${cell(why.join('; '))}`);
     }
     out.push('');
   }
@@ -182,6 +195,12 @@ export function renderMarkdown(report: Report): string {
   out.push('## Method', '');
   out.push(
     `- Each site's home page was loaded in a fresh Chromium context (${run.userAgent}), scrolled to the bottom and observed for ${run.options.settleMs} ms more; the navigation timeout was ${run.options.timeoutMs} ms.`,
+    ...(pages > 1
+      ? [
+          `- After it, up to ${pages - 1} pages of the same site that the home page links to, in the order the home page lists them, were visited the same way${run.options.linkPauseMs ? `, ${run.options.linkPauseMs} ms apart` : ''}, each in a fresh context with its own robots.txt check (only http(s) page URLs of the site the home page ended on; no files such as PDFs or images).`,
+          '- Links were not followed from a page that asks robots not to follow them (a `nofollow` or `none` robots meta tag or `X-Robots-Tag` header); links marked `nofollow`, `ugc` or `sponsored`, and links whose path or query names an account or shopping action (log in or out, sign up, password, delete, unsubscribe, cart, checkout), were skipped. A linked page that redirected to another site was discarded, and its navigations to other sites by script were stopped.',
+        ]
+      : []),
     '- The observer is the one in the Nunchi browser extension. It wraps canvas, WebGL, Web Audio, font, WebRTC and network APIs in every frame and records each call with the calling script; it does not change what the APIs return.',
     ...methodSafety(report),
     ...report.blocklists.map(
@@ -190,7 +209,7 @@ export function renderMarkdown(report: Report): string {
     ),
     '- Evidence per site: `site.json` (visit record), `events.jsonl` (API calls; finding line numbers refer to it), `scripts.json` (script and document hashes, bodies under `blobs/`), `network.har`. This report is recomputed from them with `radar report <run directory>`.',
     "- A page written against Radar can hide from it: that a page was not seen to fingerprint says nothing about such a page. Radar must not name someone else for what such a page does, so where a page could have put code into another site's frame, the code is reported as in a document whose site Radar cannot tell, and neither the site nor a vendor is named for it.",
-    '- Known limits: one visit per site, home page only, no consent interaction, no logged-in state, workers are not observed.',
+    `- Known limits: ${pages > 1 ? `the home page and at most ${pages - 1} linked page(s) per site, one visit each` : 'one visit per site, home page only'}, no consent interaction, no logged-in state, workers are not observed.`,
     '',
   );
   return `${out.join('\n')}\n`;
@@ -211,8 +230,15 @@ function methodSafety(report: Report): string[] {
   ];
 }
 
+/** The site, and for a linked page its number and URL. */
+function siteName(site: ReportSite): string {
+  return site.page === undefined
+    ? cell(site.domain)
+    : `${cell(site.domain)}, page ${site.page} (${cell(site.url)})`;
+}
+
 function renderSite(site: ReportSite): string[] {
-  const lines = [`### ${site.rank}. ${cell(site.domain)}`, ''];
+  const lines = [`### ${site.rank}. ${siteName(site)}`, ''];
   for (const finding of site.findings) {
     lines.push(
       `- **${FINDING_TITLES[finding.id]}** (${TECHNIQUE_LABELS[finding.technique]}, ${finding.confidence} confidence; events.jsonl lines ${formatLines(finding.eventLines)})`,
@@ -293,6 +319,8 @@ function explainStatus(site: ReportSite): string {
       return `robots.txt for ${page} could not be fetched: ${robots.error ?? 'the certificate did not verify'}${site.discarded ? '; the evidence of the visit was discarded' : ''}`;
     case 'blocked-by-policy':
       return site.error ?? robots.error ?? 'a local address';
+    case 'left-site':
+      return `${site.error ?? 'the page led to another site'}; ${site.discarded ? 'its evidence was discarded' : 'the page was not visited'}`;
     default:
       return site.error ?? '';
   }
