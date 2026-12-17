@@ -3,11 +3,15 @@ package ingest
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
+	"crypto/sha256"
+	"encoding/binary"
 	"encoding/json"
 	"flag"
 	"os"
 	"path/filepath"
 	"reflect"
+	"sync"
 	"testing"
 
 	"github.com/nunchi-dev/nunchi/server/internal/bundle"
@@ -42,7 +46,11 @@ func TestCSSProbeBundleFixtures(t *testing.T) {
 	for _, tc := range cssBundles {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()
-			h := newHarness(t, func(c *Config) { c.Probes.CSSCatalogs = served })
+			// Fixed ids and signing key: sealing the bundle again rewrites only what changed.
+			t.Cleanup(store.SetIDSource(&fixedBits{seed: "nunchi-test-bundle " + tc.name}))
+			signer := bundle.NewSigner(ed25519.NewKeyFromSeed(seedOf("nunchi-test-bundle signer")))
+			h := newHarness(t, func(c *Config) { c.Probes.CSSCatalogs, c.Signer = served, signer })
+			h.signer = signer
 			h.openConn(0x0a0a)
 			sess := h.session()
 			for _, id := range []string{"control.background", "control.font", "media.prefers-color-scheme.light"} {
@@ -120,4 +128,30 @@ func readJSON(t *testing.T, path string, v any) {
 	if err := json.Unmarshal(data, v); err != nil {
 		t.Fatalf("%s: %v", path, err)
 	}
+}
+
+// fixedBits is a reproducible stand-in for crypto/rand: SHA-256 of the seed and a counter.
+type fixedBits struct {
+	mu   sync.Mutex
+	seed string
+	n    uint64
+	buf  []byte
+}
+
+func (f *fixedBits) Read(p []byte) (int, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for len(f.buf) < len(p) {
+		block := sha256.Sum256(binary.BigEndian.AppendUint64([]byte(f.seed), f.n))
+		f.n++
+		f.buf = append(f.buf, block[:]...)
+	}
+	n := copy(p, f.buf)
+	f.buf = f.buf[n:]
+	return n, nil
+}
+
+func seedOf(s string) []byte {
+	sum := sha256.Sum256([]byte(s))
+	return sum[:]
 }
