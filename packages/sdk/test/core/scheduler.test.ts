@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import { runCollector } from '../../src/core/runner.js';
-import { type IdleScheduler, phaseOf, runSchedule } from '../../src/core/scheduler.js';
+import {
+  type IdleScheduler,
+  phaseOf,
+  runSchedule,
+  START_SLICE_MS,
+} from '../../src/core/scheduler.js';
 import type { Collector, RunReport } from '../../src/core/types.js';
 import { fakeEnvironment } from '../fake-env.js';
 
@@ -146,6 +151,80 @@ describe('phases', () => {
     for (const fire of pending) fire();
     await run;
     expect(started).toBe(true);
+  });
+
+  it('lets the page run once the t1 starts add up to START_SLICE_MS (review of #106)', async () => {
+    // Each collector's synchronous part takes 20 ms of the page's main thread.
+    let clock = 0;
+    const events: string[] = [];
+    const busy = (id: Collector['id']) =>
+      collector({
+        id,
+        collect: async () => {
+          events.push(id);
+          clock += 20;
+          return id;
+        },
+      });
+    const report = await runSchedule(
+      ['env.intl', 'env.screen', 'env.hardware', 'env.storage', 'env.uach'].map((id) =>
+        busy(id as Collector['id']),
+      ),
+      options({
+        env: { ...fakeEnvironment({}), now: () => clock },
+        yieldToPage: async () => {
+          events.push('page');
+        },
+      }),
+    );
+    expect(START_SLICE_MS).toBe(32);
+    expect(events).toEqual([
+      'env.intl',
+      'env.screen',
+      'page',
+      'env.hardware',
+      'env.storage',
+      'page',
+      'env.uach',
+    ]);
+    expect(report.results).toHaveLength(5);
+  });
+
+  it('gives the page a message task by default, not a background-priority one', async () => {
+    let clock = 0;
+    const events: string[] = [];
+    // The page's MessageChannel: a message posted to port2 reaches port1 in a task of its own.
+    class PageChannel {
+      readonly port1: { onmessage: (() => void) | null; close: () => void } = {
+        onmessage: null,
+        close: () => undefined,
+      };
+      readonly port2 = {
+        postMessage: () => {
+          events.push('page');
+          setTimeout(() => this.port1.onmessage?.(), 0);
+        },
+      };
+    }
+    await runSchedule(
+      (['env.intl', 'env.screen'] as const).map((id) =>
+        collector({
+          id,
+          collect: async () => {
+            events.push(id);
+            clock += 40;
+            return id;
+          },
+        }),
+      ),
+      options({
+        env: {
+          ...fakeEnvironment({ MessageChannel: PageChannel, scheduler: { postTask: () => {} } }),
+          now: () => clock,
+        },
+      }),
+    );
+    expect(events).toEqual(['env.intl', 'page', 'env.screen']);
   });
 
   it('starts t1 collectors right after t0, without waiting for an idle period (#63)', async () => {

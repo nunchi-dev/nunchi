@@ -91,6 +91,35 @@ export interface ScheduleOptions extends RunOptions {
   /** Runs in other execution contexts; their reports are merged and timed as phase t2. */
   readonly contextRunners?: readonly ContextRunner[];
   readonly idle?: IdleScheduler;
+  /**
+   * Lets the page run between collector starts of a phase that does not wait for idle periods
+   * (t0, t1). Defaults to a message task, at the priority of the page's own tasks.
+   */
+  readonly yieldToPage?: () => Promise<void>;
+}
+
+/**
+ * Synchronous collector work after which a phase that starts without idle periods lets the page
+ * run: under a 50 ms long task, like the collectors' own `YIELD_SLICE_MS`.
+ */
+export const START_SLICE_MS = 32;
+
+/**
+ * A message task: it runs after the tasks already queued, the page's included, at their priority.
+ * Not `yieldToPage` of the collectors, whose background priority would put the next start behind
+ * every heavy step of the collectors already started (review of #106).
+ */
+function messageTask(global: unknown): Promise<void> {
+  const Channel = readProp(global, 'MessageChannel');
+  if (typeof Channel !== 'function') return new Promise((resolve) => setTimeout(resolve, 0));
+  return new Promise((resolve) => {
+    const channel = new (Channel as typeof MessageChannel)();
+    channel.port1.onmessage = () => {
+      channel.port1.close();
+      resolve();
+    };
+    channel.port2.postMessage(null);
+  });
 }
 
 export interface ScheduleReport extends RunReport {
@@ -127,9 +156,12 @@ function whenIdle(idle: IdleScheduler, timeoutMs: number): Promise<void> {
  *
  * t1 does not wait for idle periods (nunchi-dev/nunchi#63): its collectors all run at once on one
  * main thread, so each one's idle callback waited behind the others' work, and t1 started its
- * heavy collectors 370–490 ms late in Chromium, close to the whole 400 ms budget. Its heavy steps
- * still give way to the page: they yield with a background-priority task before each one
- * (`yieldToPage`), and the page's own tasks run first.
+ * heavy collectors 370–490 ms late in Chromium, close to the whole 400 ms budget. It still gives
+ * way to the page: its collectors start one after another, and once their synchronous work has
+ * taken `START_SLICE_MS` the next start waits for a message task, so the page's queued input and
+ * paint come first. Started all in one task, the 33 or so t1 collectors blocked the page for
+ * 93–127 ms in Chromium, 162–206 ms in Firefox and 646–762 ms in WebKit (review of #106). Their
+ * heavy steps yield with a background-priority task before each one (`yieldToPage`).
  */
 export async function runSchedule(
   collectors: readonly Collector[],
@@ -167,6 +199,7 @@ export async function runSchedule(
     byPhase.set(phase, [...(byPhase.get(phase) ?? []), collector]);
   }
   const idle = options.idle ?? defaultIdleScheduler(options.env.global);
+  const giveWay = options.yieldToPage ?? (() => messageTask(options.env.global));
   const origin = options.env.now();
   const results: SignalResult[] = [];
   const timings: PhaseTiming[] = [];
@@ -183,11 +216,28 @@ export async function runSchedule(
     if (list.length === 0 && runners.length === 0) return;
     const budgetMs = PHASE_BUDGET_MS[phase];
     const start = options.env.now();
-    const tasks: Promise<unknown>[] = list.map(async (collector) => {
-      if (useIdle) await whenIdle(idle, budgetMs);
-      if (options.stop?.aborted) return;
-      results.push(await runOne(collector));
-    });
+    const tasks: Promise<unknown>[] = [];
+    if (useIdle) {
+      for (const collector of list) {
+        tasks.push(
+          whenIdle(idle, budgetMs).then(async () => {
+            if (options.stop?.aborted) return;
+            results.push(await runOne(collector));
+          }),
+        );
+      }
+    } else {
+      // Each start runs the collector's synchronous part; the page gets a turn once they add up.
+      let sliceStart = options.env.now();
+      for (const collector of list) {
+        if (!(options.env.now() - sliceStart < START_SLICE_MS)) {
+          await giveWay();
+          sliceStart = options.env.now();
+        }
+        if (options.stop?.aborted) break;
+        tasks.push(runOne(collector).then((result) => void results.push(result)));
+      }
+    }
     // Skips from other contexts are not merged: `skipped` carries no context, so a worker's
     // `context` or `unsupported` skip would contradict the window's result for the same id.
     for (const runner of runners) {
