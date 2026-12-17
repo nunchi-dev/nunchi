@@ -84,7 +84,10 @@ export function renderMarkdown(report: Report): string {
     '- A vendor name means that a script matched a published URL pattern, a configured code signature, or the bytes of a script that did. The rules used are stored in the run directory.',
     '- Block-list facts compare script URLs (and, for code inline in a third-party frame, the frame URL) with the lists supplied to this run, and nothing else.',
     "- Inline code counts as the site's own only in documents of the site: the visited page, the pages its redirects and navigations led to on the same site, and same-site frames. Code inline in a frame from another site, including the srcdoc, about:blank, data: and blob: documents such a frame contains, is that site's unless a page further up, of another site, could have put it there; code in a document Radar cannot attribute is not counted as the site's own.",
-    '- Visit status: `ok`; `http-error` (loaded, with an HTTP error status); `timeout`; `error`; `skipped-robots` (robots.txt disallows the site, a redirect hop or a page the visit reached; in the last case the evidence was discarded); `robots-unreachable` (robots.txt could not be fetched, which disallows crawling); `robots-tls-error` (the same, because the certificate of the robots.txt host did not verify; a server that leaves out an intermediate certificate is not one of these, Radar fetches the intermediate as browsers do); `blocked-by-policy` (the site, a redirect hop or robots.txt led to a local address).',
+    '- Visit status: `ok`; `http-error` (loaded, with an HTTP error status); `timeout`; `error`; `skipped-robots` (robots.txt disallows the site, a redirect hop or a page the visit reached; in the last case the evidence was discarded); `robots-unreachable` (robots.txt could not be fetched, which disallows crawling); `robots-tls-error` (the same, because the certificate of the robots.txt host did not verify; a server that leaves out an intermediate certificate is not one of these, Radar fetches the intermediate as browsers do); `blocked-by-policy` (the site, a redirect hop or robots.txt led to a local address)' +
+      (pages > 1
+        ? '; `left-site` (a linked page redirected to another site; its evidence was discarded).'
+        : '.'),
     '',
   );
 
@@ -194,7 +197,8 @@ export function renderMarkdown(report: Report): string {
     `- Each site's home page was loaded in a fresh Chromium context (${run.userAgent}), scrolled to the bottom and observed for ${run.options.settleMs} ms more; the navigation timeout was ${run.options.timeoutMs} ms.`,
     ...(pages > 1
       ? [
-          `- After it, up to ${pages - 1} pages of the same site that the home page links to, in the order the home page lists them, were visited the same way, each in a fresh context with its own robots.txt check (only http(s) page URLs of the site the home page ended on; no files such as PDFs or images).`,
+          `- After it, up to ${pages - 1} pages of the same site that the home page links to, in the order the home page lists them, were visited the same way${run.options.linkPauseMs ? `, ${run.options.linkPauseMs} ms apart` : ''}, each in a fresh context with its own robots.txt check (only http(s) page URLs of the site the home page ended on; no files such as PDFs or images).`,
+          '- Links were not followed from a page that asks robots not to follow them (a `nofollow` or `none` robots meta tag or `X-Robots-Tag` header); links marked `nofollow`, `ugc` or `sponsored`, and links whose path or query names an account or shopping action (log in or out, sign up, password, delete, unsubscribe, cart, checkout), were skipped. A linked page that redirected to another site was discarded, and its navigations to other sites by script were stopped.',
         ]
       : []),
     '- The observer is the one in the Nunchi browser extension. It wraps canvas, WebGL, Web Audio, font, WebRTC and network APIs in every frame and records each call with the calling script; it does not change what the APIs return.',
@@ -205,7 +209,7 @@ export function renderMarkdown(report: Report): string {
     ),
     '- Evidence per site: `site.json` (visit record), `events.jsonl` (API calls; finding line numbers refer to it), `scripts.json` (script and document hashes, bodies under `blobs/`), `network.har`. This report is recomputed from them with `radar report <run directory>`.',
     "- A page written against Radar can hide from it: that a page was not seen to fingerprint says nothing about such a page. Radar must not name someone else for what such a page does, so where a page could have put code into another site's frame, the code is reported as in a document whose site Radar cannot tell, and neither the site nor a vendor is named for it.",
-    `- Known limits: ${pages > 1 ? `the home page and at most ${pages - 1} linked page(s) per site, one visit each` : 'one visit per site, home page only'}, Chromium only, no consent interaction, no logged-in state, workers are not observed.`,
+    `- Known limits: ${pages > 1 ? `the home page and at most ${pages - 1} linked page(s) per site, one visit each` : 'one visit per site, home page only'}, no consent interaction, no logged-in state, workers are not observed.`,
     '',
   );
   return `${out.join('\n')}\n`;
@@ -315,6 +319,8 @@ function explainStatus(site: ReportSite): string {
       return `robots.txt for ${page} could not be fetched: ${robots.error ?? 'the certificate did not verify'}${site.discarded ? '; the evidence of the visit was discarded' : ''}`;
     case 'blocked-by-policy':
       return site.error ?? robots.error ?? 'a local address';
+    case 'left-site':
+      return `${site.error ?? 'the page led to another site'}; its evidence was discarded`;
     default:
       return site.error ?? '';
   }

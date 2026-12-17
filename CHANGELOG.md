@@ -30,8 +30,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   libraries bundled into it. Draft privacy policy and store text in `packages/extension/store/`.
 - Radar `--pages <n>`: after a site's home page, visit up to n - 1 pages of the same site that it
   links to, each as a visit of its own (fresh context, robots.txt, pre-flight, proxy, deadline),
-  with links read in a script world of Radar's own. The report lists the linked pages and counts
-  each site once (`summary.linkedPages`).
+  with links read in a script world of Radar's own, 1 s apart. Links are not followed where the
+  home page asks robots not to, nor when marked `nofollow`, `ugc` or `sponsored` or when they name
+  an account or shopping action; a linked page that redirects to another site is discarded
+  (`left-site`). The report lists the linked pages and counts each site once
+  (`summary.linkedPages`). Without `--pages`, `run.json` and the report are as before.
 
 ### Changed
 

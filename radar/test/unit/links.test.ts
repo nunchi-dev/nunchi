@@ -1,7 +1,7 @@
 /** The linked pages Radar takes from a home page (`--pages`). */
 
 import { describe, expect, it } from 'vitest';
-import { MAX_LINK_LENGTH, MAX_LINKS_READ, pickLinks } from '../../src/links.ts';
+import { headerSaysNofollow, MAX_LINK_LENGTH, MAX_LINKS_READ, pickLinks } from '../../src/links.ts';
 
 const HOME = 'https://www.shop.example/';
 
@@ -69,5 +69,68 @@ describe('pickLinks', () => {
         2,
       ),
     ).toEqual(['https://shop.example/a']);
+  });
+
+  it('visits each page once, and not the home page again', () => {
+    expect(
+      pickLinks(
+        [
+          'https://www.shop.example/index.html',
+          'https://www.shop.example/?ref=nav',
+          'https://www.shop.example/a',
+          'https://www.shop.example/a?sort=price',
+          'https://www.shop.example/a/index.php',
+          'https://www.shop.example/a/',
+          'https://www.shop.example/b',
+        ],
+        HOME,
+        5,
+      ),
+    ).toEqual([
+      'https://www.shop.example/a',
+      'https://www.shop.example/a/index.php',
+      'https://www.shop.example/b',
+    ]);
+  });
+
+  it('skips links that name an account or shopping action', () => {
+    expect(
+      pickLinks(
+        [
+          'https://www.shop.example/logout',
+          'https://www.shop.example/account/sign-out',
+          'https://www.shop.example/user/LogIn',
+          'https://www.shop.example/signup',
+          'https://www.shop.example/register',
+          'https://www.shop.example/password/reset',
+          'https://www.shop.example/account/delete',
+          'https://www.shop.example/newsletter?action=unsubscribe',
+          'https://www.shop.example/cart',
+          'https://www.shop.example/checkout/step1',
+          'https://www.shop.example/a?x=%6Cogout',
+          'https://www.shop.example/news',
+        ],
+        HOME,
+        5,
+      ),
+    ).toEqual(['https://www.shop.example/news']);
+  });
+});
+
+describe('headerSaysNofollow', () => {
+  it('reads nofollow and none for all robots or for Radar', () => {
+    expect(headerSaysNofollow('nofollow')).toBe(true);
+    expect(headerSaysNofollow('noindex, nofollow')).toBe(true);
+    expect(headerSaysNofollow('none')).toBe(true);
+    expect(headerSaysNofollow('NunchiRadar: nofollow')).toBe(true);
+    expect(headerSaysNofollow('noindex\nnunchiradar: none')).toBe(true);
+  });
+
+  it('ignores other directives and lines for other robots', () => {
+    expect(headerSaysNofollow(undefined)).toBe(false);
+    expect(headerSaysNofollow('')).toBe(false);
+    expect(headerSaysNofollow('noindex, noarchive')).toBe(false);
+    expect(headerSaysNofollow('googlebot: nofollow')).toBe(false);
+    expect(headerSaysNofollow('unavailable_after: 25 Jun 2010 15:00:00 PST')).toBe(false);
   });
 });

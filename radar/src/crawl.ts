@@ -53,6 +53,8 @@ export interface CrawlOptions {
    * links to other pages of the site, each visited on its own after the home page (links.ts).
    */
   pages?: number;
+  /** Milliseconds between the visits of a site's pages (default LINK_PAUSE_MS). */
+  linkPauseMs?: number;
   /** Chromium's sandbox, on unless set to false (for hosts where it cannot start). */
   sandbox?: boolean;
   /**
@@ -104,8 +106,10 @@ export interface RunInfo {
     respectRobots: boolean;
     allowRemote: boolean;
     headless: boolean;
-    /** Pages per site, the home page included. Absent in runs made before `--pages` (one). */
+    /** Pages per site, the home page included. Absent when one (and in runs before `--pages`). */
     pages?: number;
+    /** Milliseconds between the visits of a site's pages. Absent when only home pages were visited. */
+    linkPauseMs?: number;
     /**
      * Chromium's sandbox. Absent in runs made before the per-visit proxy, the sandbox and
      * robots.txt for every page (before review round 1 of Radar v0).
@@ -179,6 +183,7 @@ export async function crawl(options: CrawlOptions): Promise<{ store: RunStore; r
   if (!Number.isInteger(pages) || pages < 1 || pages > MAX_PAGES) {
     throw new Error(`pages per site must be 1 to ${MAX_PAGES}, not ${pages}`);
   }
+  const linkPauseMs = options.linkPauseMs ?? LINK_PAUSE_MS;
   const store = await RunStore.open(options.outDir);
   const observer = await observerScript();
   const blocklists: RunInfo['blocklists'] = [];
@@ -215,7 +220,8 @@ export async function crawl(options: CrawlOptions): Promise<{ store: RunStore; r
         respectRobots: options.respectRobots,
         allowRemote: options.allowRemote,
         headless: options.headless,
-        pages,
+        // Absent with one page, so a run without --pages records what it did before (radar-p25-4).
+        ...(pages > 1 ? { pages, linkPauseMs } : {}),
         sandbox: options.sandbox !== false,
         deniedAddresses: options.denyAddresses?.length ?? 0,
         nat64Prefixes: options.nat64Prefixes?.length ?? 0,
@@ -294,6 +300,8 @@ export async function crawl(options: CrawlOptions): Promise<{ store: RunStore; r
         const home = await visitSite(await pool.get(), target, store, visitOptions(target));
         // The linked pages one after the other, each a visit of its own in a new context.
         for (const [i, url] of (home.links ?? []).entries()) {
+          // A pause, so the pages of one site are not requested back to back.
+          await new Promise((resolve) => setTimeout(resolve, linkPauseMs));
           const page: Target = { ...target, url, page: i + 2 };
           const started = Date.now();
           let record: SiteRecord;
@@ -318,6 +326,9 @@ export async function crawl(options: CrawlOptions): Promise<{ store: RunStore; r
   const report = await buildReport(store);
   return { store, report };
 }
+
+/** The pause between the visits of a site's pages: each also fetches robots.txt and the page twice. */
+export const LINK_PAUSE_MS = 1000;
 
 /** The run-wide log of "CA Issuers" requests (review finding radar-r4-4). */
 export const ISSUER_LOG = 'issuer-requests.jsonl';

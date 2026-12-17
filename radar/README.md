@@ -254,22 +254,45 @@ firewall keeps the host and the router out of reach), `--ignore-robots`, `--head
 
 Visit status in `site.json` and the report: `ok`, `http-error`, `timeout`, `error`,
 `skipped-robots` (robots.txt disallows the site, a redirect hop or a page the visit reached),
-`robots-unreachable`, `robots-tls-error` (the certificate of the robots.txt host does not verify)
-and `blocked-by-policy` (the site, a redirect hop or robots.txt leads to a local address).
+`robots-unreachable`, `robots-tls-error` (the certificate of the robots.txt host does not verify),
+`blocked-by-policy` (the site, a redirect hop or robots.txt leads to a local address) and, with
+`--pages`, `left-site` (a linked page redirects to another site).
 
 ### Linked pages
 
 `--pages <n>` (at most 10) visits, after a site's home page, up to n - 1 other pages of the same
 site: the first links of the home page, in the order the page lists them, to http(s) pages on the
 registrable domain the home page ended on, without user names, passwords, fragments or file paths
-such as PDFs and images, each URL once. The links are read in a script world of Radar's own, so the
-page's code cannot change what is read. Each linked page is a visit of its own, one after the other:
-a fresh context, its own robots.txt check, pre-flight, proxy and deadline, and its own directory
-(`sites/<rank>-<domain>-p2`, ...); its `site.json` has `page` (2 for the first), and the home page's
-has the `links` it chose. The report lists each linked page under its site and counts each site
-once: visit statuses, `completed` and analysis errors are of the home pages, and a site counts for a
-technique, a vendor, fingerprinting or lost events when any of its visited pages does;
-`summary.linkedPages` counts the linked visits. The default, one page, crawls as before.
+such as PDFs and images, each page once (`/a`, `/a/index.html` and `/a?x=1` are one page, and the
+home page is not visited again). The links are read in a script world of Radar's own, so the page's
+code cannot change how Radar reads them.
+
+Radar skips links it should not follow. No link is taken from a home page that asks robots not to
+follow its links (`nofollow` or `none` in a `robots` or `nunchiradar` meta tag, or in an
+`X-Robots-Tag` header for all robots or for Radar), from links marked `rel="nofollow"`, `ugc` or
+`sponsored`, or from links whose path or query names an account or shopping action (log in, log out,
+sign up, register, password, reset, delete, remove, unsubscribe, cart, checkout, basket): a visit
+loads a page as a link click would, and such a link can change state on the site. Nor are links
+taken from a home page that ended on, or navigated by script to, another site.
+
+Each linked page is a visit of its own, one after the other and 1 s apart: a fresh context, its own
+robots.txt check, pre-flight, proxy and deadline, and its own directory (`sites/<rank>-<domain>-p2`,
+...); its `site.json` has `page` (2 for the first), and the home page's has the `links` it chose. A
+linked page must stay on its site: if its redirects lead to another site, before or during the
+visit, its status is `left-site` and its evidence is discarded, so a page of another site is never
+counted as the site's. If the page navigates to another site by script, that navigation is stopped
+and recorded in `offSiteNavigations`, and the visit goes on with the page of the site.
+
+The report lists each linked page under its site and counts each site once: visit statuses,
+`completed` and analysis errors are of the home pages, and a site counts for a technique, a vendor,
+fingerprinting or lost events when any of its visited pages does, but only if its home page was
+read; `summary.linkedPages` counts the linked visits. The default, one page, crawls as before and
+writes the same `run.json` options and report text.
+
+Each page costs about as much as a home page: its own robots.txt request, the pre-flight request,
+the browser's own request and the time to settle. So a crawl with `--pages n` takes about n times as
+long per site, and a site gets its pages' requests one visit after another. Radar does not read
+`Crawl-delay`; lower `--pages` or `--concurrency` for small sites.
 
 ### Self-test
 
@@ -312,7 +335,7 @@ options and hosts-file lines (`0.0.0.0 host`) are ignored and counted in the rep
 ## Limitations
 
 One visit per page: the home page, and with `--pages` a few pages it links to (no search, no site
-map). Chromium only, since Radar takes origins, frames and CNAMEs from Chromium's DevTools protocol.
+map). Chromium only: Radar takes document origins and links from Chromium's DevTools protocol.
 No consent interaction: Radar does not click, by design (Safety), so what a site does after consent
 is not seen. Sites may behave differently for automated browsers. Workers are not observed. The
 observer's limits apply (see the extension README). Block-list evaluation covers network rules only;

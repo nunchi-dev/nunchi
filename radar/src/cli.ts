@@ -35,7 +35,9 @@ const USAGE = `Usage:
       --settle <ms>           wait after load and scroll (default 5000)
       --pages <n>             pages per site, the home page included (default 1, at most 10):
                               the home page's first links to other pages of the site, each
-                              visited on its own after it
+                              visited on its own after it, 1 s apart; each page fetches
+                              robots.txt and the page twice, so a site takes about n times
+                              as long
       --blocklist <file>      Adblock Plus list to compare scripts with (repeatable)
       --vendors <file>        extra vendor rules (JSON array), added to the built-in rules
       --allow-remote          allow targets on the public internet

@@ -761,13 +761,15 @@ function summarize(entries: readonly ReportSite[]): ReportSummary {
       homes.push(home);
       statuses[home.status] = (statuses[home.status] ?? 0) + 1;
     }
-    const siteTechniques = new Set(pages.flatMap((p) => p.techniques));
+    // Linked pages only count once the home page itself was read.
+    const counted = home !== undefined && !visited(home) ? [home] : pages;
+    const siteTechniques = new Set(counted.flatMap((p) => p.techniques));
     for (const technique of siteTechniques) techniques[technique] += 1;
     if ([...siteTechniques].some((t) => t !== 'local-network')) withFingerprinting += 1;
-    if (pages.some((p) => p.firstPartyFingerprinting)) firstParty += 1;
-    if (pages.some((p) => p.droppedEvents > 0)) withDropped += 1;
+    if (counted.some((p) => p.firstPartyFingerprinting)) firstParty += 1;
+    if (counted.some((p) => p.droppedEvents > 0)) withDropped += 1;
     const siteVendors = new Map<string, ReportVendor[]>();
-    for (const vendor of pages.flatMap((p) => p.vendors)) {
+    for (const vendor of counted.flatMap((p) => p.vendors)) {
       siteVendors.set(vendor.id, [...(siteVendors.get(vendor.id) ?? []), vendor]);
     }
     for (const [id, seen] of siteVendors) {

@@ -338,6 +338,66 @@ describe('buildReport', () => {
     expect(markdown).toContain('at most 2 linked page(s) per site');
   });
 
+  it('counts linked pages only when the home page was read, and explains a page that left', async () => {
+    const sha = await store.putBlob(new TextEncoder().encode(VENDOR_CODE));
+    const vendorScript: ScriptRecord = {
+      url: VENDOR_URL,
+      type: 'script',
+      status: 200,
+      sha256: sha,
+      bytes: VENDOR_CODE.length,
+    };
+    // The home page timed out, yet a linked page has calls (a run edited by hand, or an old bug).
+    await writeSite(1, 'one.example', [], [], { status: 'timeout', error: 'Timeout 30000ms' });
+    await writeSite(
+      1,
+      'one.example',
+      [canvas(1, VENDOR_URL, 'https://one.example/a')],
+      [vendorScript],
+      { page: 2, url: 'https://one.example/a', finalUrl: 'https://one.example/a' },
+    );
+    await writeSite(2, 'two.example', [], [], { links: ['https://two.example/out'] });
+    await writeSite(2, 'two.example', [], [], {
+      page: 2,
+      url: 'https://two.example/out',
+      finalUrl: 'https://other.example/',
+      status: 'left-site',
+      error: 'https://other.example/ is not of the site',
+      discarded: true,
+    });
+    await writeRun(undefined);
+    const run = JSON.parse(await readFile(join(dir, 'run.json'), 'utf8')) as RunInfo;
+    run.options.pages = 2;
+    await store.writeJson('run.json', run);
+    const report = await buildReport(store);
+    expect(report.summary).toMatchObject({
+      sites: 2,
+      completed: 1,
+      statuses: { timeout: 1, ok: 1 },
+      linkedPages: { visits: 2, completed: 1 },
+      sitesWithFingerprinting: 0,
+      vendors: [],
+    });
+    const markdown = await readFile(join(dir, 'report.md'), 'utf8');
+    expect(markdown).toContain('`left-site` (a linked page redirected to another site');
+    expect(markdown).toContain(
+      '- 2. two.example, page 2 (https://two.example/out): left-site, https://other.example/ is not of the site; its evidence was discarded',
+    );
+  });
+
+  it('writes the report of a run without --pages as before', async () => {
+    await seed();
+    await writeRun(undefined);
+    await buildReport(store);
+    const markdown = await readFile(join(dir, 'report.md'), 'utf8');
+    expect(markdown).toContain(
+      '- Known limits: one visit per site, home page only, no consent interaction, no logged-in state, workers are not observed.',
+    );
+    expect(markdown).toContain('robots.txt led to a local address).');
+    expect(markdown).not.toContain('left-site');
+    expect(markdown).not.toContain('linked page');
+  });
+
   it('reads a page number only as a whole number of 2 or more', async () => {
     await writeSite(1, 'one.example', [], [], { page: 1.5 as number });
     await writeSite(2, 'two.example', [], [], { page: 'x' as unknown as number });
