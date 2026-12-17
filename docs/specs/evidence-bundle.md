@@ -243,6 +243,15 @@ Every file under `derived/` has exactly one writer:
   (Shown indented for reading; the stored file is canonical.) The analysis pipeline documents the
   structure of its files with the `nunchi_analysis` package.
 
+  A capture server that serves CSS probes also writes `cssBits` (`css-probe-bits-v1`): the
+  session's `network/css-probes.jsonl` loads, decoded with the catalog it serves as Go's
+  `cssprobe.DecodeCutOff` gives them (`bits`, `values`, `preload`, `cutOff` and the rest of the
+  decode result, an object where the other values are text). It decodes the catalog and version
+  of the session's first load, with the hits of every page nonce, and marks the set cut off when
+  any page requested its `cutoff` URL. A session without loads, or whose loads name a catalog
+  version the server does not serve, gets the algorithm and no value. A session with loads and no
+  connection lists `cssBits` alone. Rule R25 reads it.
+
 - **JA4H.** `ja4h` holds JA4H's sections a to c, `a_b_c`, as `ja4h-abc-v1`. They come from the
   method, the version, the header names and their order, whether there are cookies and a referer,
   and the cookie names, which the stored request head keeps exactly, so they are what any JA4H
@@ -485,6 +494,8 @@ leaf's hash, not the metadata.
       that record needs both halves;
     - `resolverNetworks` and `sources` in `net.dns.resolver`, which the capture server looks up in
       its IP databases when it seals the bundle: no network file holds them.
+    - `cssBits`, which needs the CSS probe catalog that the capture server served: the bundle
+      names its catalog and version but does not hold it.
 - **Regenerate**: for `repro: emulator` signals, a pinned environment from `repro/envs/` must
   produce identical raw values; the bundle diff tool reports any signal that changed.
 

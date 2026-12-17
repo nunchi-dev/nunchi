@@ -19,13 +19,17 @@ type stepHook struct {
 	hook func(n int) error
 	// down makes every further call fail without an effect.
 	down func() bool
+	// failed is the operation that hook failed last, as "Get nunchi:…".
+	failed string
 }
 
 func (b *stepHook) out() bool { return b.down != nil && b.down() }
 
-func (b *stepHook) step(err error) error {
+// step counts an operation, named by what it is and the key it is on, and fails it as hook says.
+func (b *stepHook) step(op string, err error) error {
 	b.n++
 	if herr := b.hook(b.n); herr != nil {
+		b.failed = op
 		return herr
 	}
 	return err
@@ -36,14 +40,14 @@ func (b *stepHook) Get(ctx context.Context, key string) ([]byte, bool, error) {
 		return nil, false, errStep
 	}
 	v, ok, err := b.Backend.Get(ctx, key)
-	return v, ok, b.step(err)
+	return v, ok, b.step("Get "+key, err)
 }
 
 func (b *stepHook) Set(ctx context.Context, key string, value []byte, ttl time.Duration) error {
 	if b.out() {
 		return errStep
 	}
-	return b.step(b.Backend.Set(ctx, key, value, ttl))
+	return b.step("Set "+key, b.Backend.Set(ctx, key, value, ttl))
 }
 
 func (b *stepHook) SetNX(ctx context.Context, key string, value []byte, ttl time.Duration) (bool, error) {
@@ -51,14 +55,14 @@ func (b *stepHook) SetNX(ctx context.Context, key string, value []byte, ttl time
 		return false, errStep
 	}
 	ok, err := b.Backend.SetNX(ctx, key, value, ttl)
-	return ok, b.step(err)
+	return ok, b.step("SetNX "+key, err)
 }
 
 func (b *stepHook) Del(ctx context.Context, keys ...string) error {
 	if b.out() {
 		return errStep
 	}
-	return b.step(b.Backend.Del(ctx, keys...))
+	return b.step("Del "+strings.Join(keys, " "), b.Backend.Del(ctx, keys...))
 }
 
 func (b *stepHook) IncrBy(ctx context.Context, key string, n int64, ttl time.Duration) (int64, error) {
@@ -66,7 +70,7 @@ func (b *stepHook) IncrBy(ctx context.Context, key string, n int64, ttl time.Dur
 		return 0, errStep
 	}
 	v, err := b.Backend.IncrBy(ctx, key, n, ttl)
-	return v, b.step(err)
+	return v, b.step("IncrBy "+key, err)
 }
 
 func (b *stepHook) List(ctx context.Context, key string) ([][]byte, error) {
@@ -74,14 +78,14 @@ func (b *stepHook) List(ctx context.Context, key string) ([][]byte, error) {
 		return nil, errStep
 	}
 	v, err := b.Backend.List(ctx, key)
-	return v, b.step(err)
+	return v, b.step("List "+key, err)
 }
 
 func (b *stepHook) AddMembers(ctx context.Context, key string, ttl time.Duration, members ...string) error {
 	if b.out() {
 		return errStep
 	}
-	return b.step(b.Backend.AddMembers(ctx, key, ttl, members...))
+	return b.step("AddMembers "+key, b.Backend.AddMembers(ctx, key, ttl, members...))
 }
 
 func (b *stepHook) Members(ctx context.Context, key string) ([]string, error) {
@@ -89,14 +93,14 @@ func (b *stepHook) Members(ctx context.Context, key string) ([]string, error) {
 		return nil, errStep
 	}
 	v, err := b.Backend.Members(ctx, key)
-	return v, b.step(err)
+	return v, b.step("Members "+key, err)
 }
 
 func (b *stepHook) RemoveMembers(ctx context.Context, key string, members ...string) error {
 	if b.out() {
 		return errStep
 	}
-	return b.step(b.Backend.RemoveMembers(ctx, key, members...))
+	return b.step("RemoveMembers "+key, b.Backend.RemoveMembers(ctx, key, members...))
 }
 
 func (b *stepHook) AddMemberIf(ctx context.Context, guard, set, member string, ttl time.Duration) (bool, error) {
@@ -104,7 +108,7 @@ func (b *stepHook) AddMemberIf(ctx context.Context, guard, set, member string, t
 		return false, errStep
 	}
 	ok, err := b.Backend.AddMemberIf(ctx, guard, set, member, ttl)
-	return ok, b.step(err)
+	return ok, b.step("AddMemberIf "+set, err)
 }
 
 func (b *stepHook) RemoveLastMember(ctx context.Context, set, member string, keys ...string) (bool, error) {
@@ -112,14 +116,14 @@ func (b *stepHook) RemoveLastMember(ctx context.Context, set, member string, key
 		return false, errStep
 	}
 	ok, err := b.Backend.RemoveLastMember(ctx, set, member, keys...)
-	return ok, b.step(err)
+	return ok, b.step("RemoveLastMember "+set, err)
 }
 
 func (b *stepHook) Expire(ctx context.Context, key string, ttl time.Duration) error {
 	if b.out() {
 		return errStep
 	}
-	return b.step(b.Backend.Expire(ctx, key, ttl))
+	return b.step("Expire "+key, b.Backend.Expire(ctx, key, ttl))
 }
 
 func (b *stepHook) Incr(ctx context.Context, key string, ttl time.Duration) (int64, error) {
@@ -127,7 +131,7 @@ func (b *stepHook) Incr(ctx context.Context, key string, ttl time.Duration) (int
 		return 0, errStep
 	}
 	v, err := b.Backend.Incr(ctx, key, ttl)
-	return v, b.step(err)
+	return v, b.step("Incr "+key, err)
 }
 
 func (b *stepHook) Rename(ctx context.Context, from, to string) (bool, error) {
@@ -135,7 +139,7 @@ func (b *stepHook) Rename(ctx context.Context, from, to string) (bool, error) {
 		return false, errStep
 	}
 	ok, err := b.Backend.Rename(ctx, from, to)
-	return ok, b.step(err)
+	return ok, b.step("Rename "+from, err)
 }
 
 func (b *stepHook) MoveMember(ctx context.Context, from, to, member string, ttl time.Duration) (bool, error) {
@@ -143,14 +147,14 @@ func (b *stepHook) MoveMember(ctx context.Context, from, to, member string, ttl 
 		return false, errStep
 	}
 	ok, err := b.Backend.MoveMember(ctx, from, to, member, ttl)
-	return ok, b.step(err)
+	return ok, b.step("MoveMember "+from, err)
 }
 
 func (b *stepHook) DelFields(ctx context.Context, key string, fields ...string) error {
 	if b.out() {
 		return errStep
 	}
-	return b.step(b.Backend.DelFields(ctx, key, fields...))
+	return b.step("DelFields "+key, b.Backend.DelFields(ctx, key, fields...))
 }
 
 func (b *stepHook) IncrAppendAt(ctx context.Context, counter, list string, ttl time.Duration, item []byte, at int) (int64, error) {
@@ -158,7 +162,7 @@ func (b *stepHook) IncrAppendAt(ctx context.Context, counter, list string, ttl t
 		return 0, errStep
 	}
 	v, err := b.Backend.IncrAppendAt(ctx, counter, list, ttl, item, at)
-	return v, b.step(err)
+	return v, b.step("IncrAppendAt "+counter, err)
 }
 
 // steppedStore is a store whose backend calls hook after each step, and a plain one over the same
@@ -341,6 +345,7 @@ func TestFailedBindConnIsCleanedUp(t *testing.T) {
 // the session again goes last (server-store-bundle-r5-1).
 func TestFailedDeletionIsRepeated(t *testing.T) {
 	ctx := context.Background()
+	optional := 0 // the steps that may fail, of a session that never opted in: two
 	for at := 1; ; at++ {
 		failed := false
 		s, plain, steps, mem := steppedStore(func(n int) error {
@@ -383,7 +388,20 @@ func TestFailedDeletionIsRepeated(t *testing.T) {
 			if err != nil || at < 10 {
 				t.Errorf("a deletion without a failure, of %d steps: %v", at, err)
 			}
+			if optional != 2 {
+				t.Errorf("%d steps that may fail, want 2", optional)
+			}
 			return
+		}
+		// The reading of the contribution state and the mark that the feed has nothing to be told save
+		// an item and nothing more: the deletion goes on without them, and is whole. They are found by
+		// their keys, whatever their place among the steps.
+		if steps.failed == "Get "+sessKey(sid, ":contributes") || steps.failed == "Set "+sessKey(sid, deletingSuffix) {
+			optional++
+			if left := keysOf(mem, sid, nonce, conn); err != nil || len(left) > 0 {
+				t.Errorf("step %d: the deletion answers %v, and %v are left", at, err, left)
+			}
+			continue
 		}
 		if at == 3 && err != nil || at != 3 && !errors.Is(err, errStep) { // the filing is not needed
 			t.Errorf("step %d: the deletion answers %v", at, err)

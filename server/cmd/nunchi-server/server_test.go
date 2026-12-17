@@ -452,8 +452,9 @@ func TestVisitWithProbes(t *testing.T) {
 		"network/css-probes.jsonl":  {`"type":"stylesheet"`, `"type":"hit"`, `"proto":"HTTP/3.0"`},
 		"network/connections.jsonl": {`"transport":"quic"`, `"transport":"tcp"`, `"quic-initial":"network/quic-initial.bin"`},
 		"network/signals.jsonl":     {`"id":"net.dns.resolver"`, `"id":"media.ice"`, `"id":"css.nojs-probes"`, `"id":"net.http3.quic"`},
-		"derived/network.json":      {`"ja4Quic":"q13`},
-		"network/quic-initial.bin":  {"\x01\x00"}, // a ClientHello
+		// cssBits: the CSS probe loads decoded with the served catalog, the bits that rule R25 reads.
+		"derived/network.json":     {`"ja4Quic":"q13`, `"cssBits":"css-probe-bits-v1"`, `"cssBits":{"algo":"css-probe-bits-v1"`, `"bits":"11`, `"catalog":"nunchi-css"`},
+		"network/quic-initial.bin": {"\x01\x00"}, // a ClientHello
 	} {
 		for _, want := range wants {
 			if !strings.Contains(string(files[path]), want) {

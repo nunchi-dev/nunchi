@@ -9,10 +9,16 @@ import { parse } from 'tldts';
 import { hostOf } from './url.ts';
 
 /**
- * Documents that take their origin from the document that made them. The observer does not record
- * origins, so code in them counts as the page's own: a frame the page or one of its scripts filled.
+ * Documents that take their origin from the document that made them: whose code runs in them is
+ * told by that origin, which the observer does not record and the extension's background adds from
+ * the browser (`DocRef.origin`).
  */
 const INHERITS_ORIGIN = /^about:(?:blank|srcdoc)(?:[?#]|$)/i;
+
+/** Whether a document at `url` takes its origin from the one that made it. */
+export function inheritsOrigin(url: string): boolean {
+  return INHERITS_ORIGIN.test(url);
+}
 
 /**
  * Registrable domain of a host name or URL, or the bare host when there is none. A `blob:` URL has
@@ -46,7 +52,21 @@ export function sameSite(a: string, b: string): boolean {
   return siteA !== undefined && siteA === siteOf(b);
 }
 
-/** Whether code at `scriptUrl` (a script or a document with inline code) is the page's own. */
-export function ownScript(scriptUrl: string, pageUrl: string): boolean {
-  return INHERITS_ORIGIN.test(scriptUrl) || sameSite(scriptUrl, pageUrl);
+/**
+ * Whether code at `scriptUrl` (a script or a document with inline code) is the page's own. Code in
+ * an `about:blank` or `about:srcdoc` document is the page's when `origin`, that document's origin,
+ * is of the page's site; a third-party frame's blank child is that frame's, and an opaque origin
+ * (`null`, a sandboxed frame) is nobody's that can be told. Without an origin (pages stored before
+ * documents carried one, or a consumer that does not know it) it still counts as the page's.
+ */
+export function ownScript(scriptUrl: string, pageUrl: string, origin?: string): boolean {
+  if (INHERITS_ORIGIN.test(scriptUrl)) {
+    return origin === undefined || (isTupleOrigin(origin) && sameSite(origin, pageUrl));
+  }
+  return sameSite(scriptUrl, pageUrl);
+}
+
+/** A serialized origin with a host (`https://a.example:8443`), not `null`. */
+export function isTupleOrigin(origin: string): boolean {
+  return /^[a-z][a-z0-9+.-]*:\/\/[^/?#\s]+$/i.test(origin);
 }
