@@ -106,7 +106,7 @@ adapter.compute(evidence) -> AdapterResult(value, components, missing, notes)
 | `human-security-model-v1`     | HUMAN Security attributes (27)          | B            | —                     | [details](vendor-models.md)            |
 | `sift-science-model-v1`       | Sift Science attributes (31)            | B            | —                     | [details](vendor-models.md)            |
 | `fingerprint-pro-matching-v1` | Fingerprint Pro matching behaviour      | C            | —                     | [details](fingerprint-pro-matching.md) |
-| `creepjs-v1` (reserved)       | CreepJS                                 | A (deferred) | MIT                   | [gap analysis](creepjs.md)             |
+| `creepjs-v1` (reserved)       | CreepJS                                 | A (staged)   | MIT                   | [port plan](creepjs.md)                |
 
 Network fingerprints (JA4, Akamai HTTP/2, JA3, JA3N, PeetPrint, p0f, and JA4T and JA4H when JA4+
 is enabled) are computed by the capture server (track W3), in Go, so that capture and
