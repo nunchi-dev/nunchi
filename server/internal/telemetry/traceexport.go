@@ -135,13 +135,15 @@ func readTraceConfig(getenv func(string) string) (traceConfig, error) {
 // traceExporter sends spans to a collector. A failed request is tried again, a few times while
 // the export's context lasts, unless the collector refused the spans; once the server stops
 // (finish), only once, so that a collector that cannot be reached does not take the time that the
-// metrics have to go out too.
+// metrics have to go out too. finish also ends a wait between two tries.
 type traceExporter struct {
-	cfg    traceConfig
-	client *http.Client
-	final  atomic.Bool
-	closed atomic.Bool
-	gzPool sync.Pool
+	cfg      traceConfig
+	client   *http.Client
+	final    atomic.Bool
+	finished chan struct{} // closed by finish
+	once     sync.Once
+	closed   atomic.Bool
+	gzPool   sync.Pool
 }
 
 func newTraceExporter(cfg traceConfig) *traceExporter {
@@ -149,11 +151,14 @@ func newTraceExporter(cfg traceConfig) *traceExporter {
 	if cfg.tls != nil {
 		tr.TLSClientConfig = cfg.tls
 	}
-	return &traceExporter{cfg: cfg, client: &http.Client{Transport: tr}}
+	return &traceExporter{cfg: cfg, client: &http.Client{Transport: tr}, finished: make(chan struct{})}
 }
 
-// finish makes each further export one request.
-func (e *traceExporter) finish() { e.final.Store(true) }
+// finish makes each further export one request, and ends the export that waits to try again.
+func (e *traceExporter) finish() {
+	e.final.Store(true)
+	e.once.Do(func() { close(e.finished) })
+}
 
 // retryBackoff is the wait before the next try, after n failed ones.
 func retryBackoff(n int) time.Duration { return min(time.Second<<n, 5*time.Second) }
@@ -182,10 +187,15 @@ func (e *traceExporter) ExportSpans(ctx context.Context, spans []sdktrace.ReadOn
 		if wait <= 0 {
 			wait = retryBackoff(n)
 		}
+		timer := time.NewTimer(wait)
 		select {
 		case <-ctx.Done():
+			timer.Stop()
 			return errors.Join(err, ctx.Err())
-		case <-time.After(wait):
+		case <-e.finished:
+			timer.Stop()
+			return err
+		case <-timer.C:
 		}
 	}
 }

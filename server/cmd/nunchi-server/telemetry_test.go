@@ -3,17 +3,22 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/alicebob/miniredis/v2"
 	"github.com/nunchi-dev/nunchi/server/cmd/nunchi-server/front"
+	"github.com/nunchi-dev/nunchi/server/internal/probe"
 	"github.com/nunchi-dev/nunchi/server/internal/quiccap"
+	"github.com/quic-go/quic-go/http3"
 	collmetric "go.opentelemetry.io/proto/slim/otlp/collector/metrics/v1"
 	colltrace "go.opentelemetry.io/proto/slim/otlp/collector/trace/v1"
 	tracepb "go.opentelemetry.io/proto/slim/otlp/trace/v1"
@@ -205,7 +210,7 @@ func TestConnectionsAreCounted(t *testing.T) {
 		OnOpen: func(id string) { note("open " + id) }, OnClose: func(id string) { note("close " + id) }}
 	countConnections(&tcp, tel.Front())
 	udp := quiccap.Config{Admit: admit, AdmitCapture: capture,
-		OnOpen: func(_ context.Context, id, _ string) { note("open " + id) }, OnClose: func(id string) { note("close " + id) }}
+		OnAccept: func(id string) { note("open " + id) }, OnClose: func(id string) { note("close " + id) }}
 	countQUIC(&udp, tel.Front())
 
 	ctx := context.Background()
@@ -223,10 +228,15 @@ func TestConnectionsAreCounted(t *testing.T) {
 	if _, ok := udp.Admit("no"); ok {
 		t.Error("UDP admit changed")
 	}
-	udp.OnOpen(ctx, "q", "")
+	udp.OnAccept("q")
 	udp.OnClose("q")
 	udp.AdmitCapture(ctx, "dropped", "", 1)
 	udp.AdmitCapture(ctx, "dropped", "", 1)
+	// Through the HTTP/3 server itself: connections that it does not record (the probe host's,
+	// or any while the store is full or down) open and close in the counts all the same.
+	h3 := quiccap.Config{Unrecorded: func(string) bool { return true }}
+	countQUIC(&h3, tel.Front())
+	serveQUIC(t, h3, 2)
 	if err := tel.Shutdown(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -241,7 +251,7 @@ func TestConnectionsAreCounted(t *testing.T) {
 	for k, v := range map[string]int64{
 		"nunchi.front.connections.opened tcp": 2, "nunchi.front.connections.active tcp": 1,
 		"nunchi.front.connections.refused tcp": 2, "nunchi.front.captures.refused tcp": 1,
-		"nunchi.front.connections.opened udp": 1, "nunchi.front.connections.active udp": 0,
+		"nunchi.front.connections.opened udp": 3, "nunchi.front.connections.active udp": 0,
 		"nunchi.front.connections.refused udp": 1, "nunchi.front.captures.refused udp": 2,
 	} {
 		if sums[k] != v {
@@ -253,7 +263,40 @@ func TestConnectionsAreCounted(t *testing.T) {
 	countConnections(&plain, nil)
 	var plainQUIC quiccap.Config
 	countQUIC(&plainQUIC, nil)
-	if plain.OnOpen != nil || plain.Admit != nil || plainQUIC.OnOpen != nil || plainQUIC.Admit != nil {
+	if plain.OnOpen != nil || plain.Admit != nil || plainQUIC.OnAccept != nil || plainQUIC.OnClose != nil || plainQUIC.Admit != nil {
 		t.Error("no counts changed the configuration")
+	}
+}
+
+// serveQUIC runs an HTTP/3 server with the configuration on a loopback socket, makes n requests
+// to it, each on its own connection, and returns once the server has ended them all.
+func serveQUIC(t *testing.T, cfg quiccap.Config, n int) {
+	t.Helper()
+	cert, err := front.SelfSigned([]string{"localhost"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := quiccap.New(cfg, probe.NewMemoryRecorder(), &tls.Config{Certificates: []tls.Certificate{cert}},
+		http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { io.WriteString(w, "ok") }))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pc, err := net.ListenPacket("udp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- s.Serve(ctx, pc) }()
+	defer func() { cancel(); <-done }()
+	for range n {
+		tr := &http3.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true, ServerName: "localhost"}}
+		resp, err := (&http.Client{Transport: tr, Timeout: 5 * time.Second}).Get("https://" + pc.LocalAddr().String() + "/")
+		if err != nil {
+			t.Fatal(err)
+		}
+		io.Copy(io.Discard, resp.Body)
+		resp.Body.Close()
+		tr.Close()
 	}
 }

@@ -54,16 +54,17 @@ func countConnections(c *front.Config, counts *telemetry.Front) {
 }
 
 // countQUIC does for the connections of the HTTP/3 server, over UDP, what countConnections does
-// over TCP.
+// over TCP. It counts each connection served on OnAccept, which pairs with OnClose, and not on
+// OnOpen, which leaves out the connections that are not recorded.
 func countQUIC(c *quiccap.Config, counts *telemetry.Front) {
 	if counts == nil {
 		return
 	}
-	open, closed := c.OnOpen, c.OnClose
-	c.OnOpen = func(ctx context.Context, id, remote string) {
+	accept, closed := c.OnAccept, c.OnClose
+	c.OnAccept = func(id string) {
 		counts.Opened(telemetry.UDP)
-		if open != nil {
-			open(ctx, id, remote)
+		if accept != nil {
+			accept(id)
 		}
 	}
 	c.OnClose = func(id string) {

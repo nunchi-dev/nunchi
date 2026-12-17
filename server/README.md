@@ -128,7 +128,9 @@ What is exported:
   does not hold yet is answered with (the client loads it then) are not errors.
 - **The front server**: `nunchi.front.connections.active`, `.opened` and `.refused`, and
   `nunchi.front.captures.refused`, the connections and captures that the limits of a network
-  refused, each with `network.transport`: `tcp` for HTTP/1.1 and HTTP/2, `udp` for HTTP/3.
+  refused, each with `network.transport`: `tcp` for HTTP/1.1 and HTTP/2, `udp` for HTTP/3. Every
+  connection served counts, also one that is not recorded (the probe host's, or any while the
+  store is full or down).
 - **The Go runtime**: `go.goroutine.count`, `go.memory.used`, `go.memory.gc.goal`.
 
 Nothing of a visitor goes into it: no address, port, User-Agent, URL path or query, header, session

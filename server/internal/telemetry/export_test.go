@@ -257,6 +257,27 @@ func TestTraceExporterStops(t *testing.T) {
 	if err := e.ExportSpans(ctx, testSpans(t)); !errors.Is(err, context.DeadlineExceeded) {
 		t.Errorf("err %v, want the end of the context", err)
 	}
+	// A wait to try again ends when the server stops: a collector that keeps answering 503 with a
+	// long Retry-After does not hold the stop up.
+	var calls atomic.Int32
+	busy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		calls.Add(1)
+		w.Header().Set("Retry-After", "60")
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer busy.Close()
+	waiting := newTraceExporter(traceConfig{url: busy.URL, timeout: time.Second})
+	go func() {
+		for calls.Load() == 0 {
+			time.Sleep(time.Millisecond)
+		}
+		waiting.finish()
+	}()
+	start := time.Now()
+	if err := waiting.ExportSpans(context.Background(), testSpans(t)); err == nil || time.Since(start) > 10*time.Second || calls.Load() != 1 {
+		t.Errorf("an export waiting to try again: %v after %v, %d requests", err, time.Since(start), calls.Load())
+	}
+	waiting.finish() // twice is fine
 	// After Shutdown, nothing goes out.
 	e.Shutdown(context.Background())
 	if err := e.ExportSpans(context.Background(), testSpans(t)); err != nil {

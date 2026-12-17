@@ -669,3 +669,53 @@ func TestConnectionThatCannotBeRecorded(t *testing.T) {
 		t.Errorf("recorded %+v", rec.Conns())
 	}
 }
+
+// OnAccept and OnClose pair up for every connection served, recorded or not: a gauge kept with
+// them returns to zero. OnOpen comes only with the connections that the store records.
+func TestAcceptAndClosePair(t *testing.T) {
+	for _, c := range []struct {
+		name       string
+		rec        store.Recorder
+		unrecorded func(string) bool
+		opened     int64
+	}{
+		{"recorded", probe.NewMemoryRecorder(), nil, 3},
+		{"unrecorded server name", probe.NewMemoryRecorder(), func(string) bool { return true }, 0},
+		{"store refuses", failingOpen{probe.NewMemoryRecorder()}, nil, 0},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			var accepted, opened, closed atomic.Int64
+			cert, pool := selfSigned(t)
+			s, err := New(Config{Unrecorded: c.unrecorded,
+				OnAccept: func(string) { accepted.Add(1) },
+				OnOpen:   func(context.Context, string, string) { opened.Add(1) },
+				OnClose:  func(string) { closed.Add(1) }}, c.rec, &tls.Config{Certificates: []tls.Certificate{cert}},
+				http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { io.WriteString(w, "ok") }))
+			if err != nil {
+				t.Fatal(err)
+			}
+			pc, err := net.ListenPacket("udp4", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithCancel(context.Background())
+			done := make(chan error, 1)
+			go func() { done <- s.Serve(ctx, pc) }()
+			for range 3 {
+				tr := &http3.Transport{TLSClientConfig: &tls.Config{RootCAs: pool, ServerName: "localhost"}}
+				resp, err := (&http.Client{Transport: tr, Timeout: 5 * time.Second}).Get("https://" + pc.LocalAddr().String() + "/")
+				if err != nil {
+					t.Fatal(err)
+				}
+				io.Copy(io.Discard, resp.Body)
+				resp.Body.Close()
+				tr.Close()
+			}
+			cancel()
+			<-done // Serve returns once every connection has ended
+			if accepted.Load() != 3 || closed.Load() != 3 || opened.Load() != c.opened {
+				t.Errorf("OnAccept %d, OnOpen %d, OnClose %d; want 3, %d, 3", accepted.Load(), opened.Load(), closed.Load(), c.opened)
+			}
+		})
+	}
+}
