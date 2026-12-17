@@ -87,7 +87,7 @@ type serveFlags struct {
 	ip                                             ipintel.Config
 	ipRefresh                                      time.Duration
 	adminListen, adminTLSCert, adminTLSKey         string
-	adminClientCA, adminTokenFile                  string
+	adminClientCA, adminTokenFile, statsOrigins    string
 	cookieSameSite, anomaliesScope                 string
 	ipAttribution                                  []ingest.Attribution
 	retention, retentionContributed, blobGrace     time.Duration
@@ -174,6 +174,7 @@ func parseServe(args []string) (*serveFlags, error) {
 	fs.StringVar(&f.adminTLSCert, "admin-tls-cert", "", "PEM certificate chain of the admin listener")
 	fs.StringVar(&f.adminTLSKey, "admin-tls-key", "", "PEM private key of -admin-tls-cert")
 	fs.StringVar(&f.adminClientCA, "admin-client-ca", "", "PEM CA certificates that admin client certificates must chain to (mutual TLS)")
+	fs.StringVar(&f.statsOrigins, "stats-origins", "", "comma-separated origins whose pages may read GET /v1/stats on the admin listener (a dashboard); empty: none. No other admin route opens to them, /v1/anomalies included")
 	fs.StringVar(&f.adminTokenFile, "admin-token-file", "", "file holding the bearer token that admin clients must send (at least 32 characters); "+adminTokenEnv+" may hold it instead")
 	f.probes.register(fs)
 	fs.StringVar(&f.site, "site", "", "directory of a static site, such as the built demo page, to serve on the API's origin; empty disables. Its files are read at start. -allowed-origins must list that origin")
@@ -218,7 +219,7 @@ func run(ctx context.Context, f *serveFlags, log *slog.Logger, ready func(*insta
 	if err != nil {
 		return err
 	}
-	origins, err := parseOrigins(f.allowedOrigins)
+	origins, err := parseOrigins("-allowed-origins", f.allowedOrigins)
 	if err != nil {
 		return err
 	}
@@ -266,7 +267,7 @@ func run(ctx context.Context, f *serveFlags, log *slog.Logger, ready func(*insta
 		if err := listeners.bindAdmin(f.adminListen, admin); err != nil {
 			return err
 		}
-		adminSrv = serveAdmin(ctx, listeners.admin, ingest.AdminStarting(admin.token, admin.loopback), parts, log)
+		adminSrv = serveAdmin(ctx, listeners.admin, ingest.AdminStarting(admin.token, admin.loopback, admin.statsOrigins), parts, log)
 		defer adminSrv.srv.Close()
 	}
 
@@ -298,6 +299,9 @@ func run(ctx context.Context, f *serveFlags, log *slog.Logger, ready func(*insta
 		ReplayMode: f.replay, IndexDir: filepath.Join(f.data, "bundles"), Logger: log,
 	}
 	cfg.AllowedOrigins = origins
+	if admin != nil {
+		cfg.StatsOrigins = admin.statsOrigins
+	}
 	switch f.cookieSameSite {
 	case "lax":
 		cfg.CookieSameSite = http.SameSiteLaxMode
@@ -413,19 +417,19 @@ func run(ctx context.Context, f *serveFlags, log *slog.Logger, ready func(*insta
 
 // parseOrigins reads -allowed-origins. The list is compared with the Origin header that browsers
 // send, as it is, so an entry that no browser sends stops the server at start.
-func parseOrigins(list string) ([]string, error) {
+func parseOrigins(flag, list string) ([]string, error) {
 	origins := splitList(list)
 	for _, o := range origins {
 		u, err := url.Parse(o)
 		if err != nil || u.Scheme == "" || u.Hostname() == "" {
-			return nil, fmt.Errorf("-allowed-origins: %q is no origin, such as https://demo.example or https://demo.example:8443", o)
+			return nil, fmt.Errorf("%s: %q is no origin, such as https://demo.example or https://demo.example:8443", flag, o)
 		}
 		host := u.Host
 		if port := u.Port(); port == "" || u.Scheme == "https" && port == "443" || u.Scheme == "http" && port == "80" {
 			host = strings.TrimSuffix(strings.TrimSuffix(host, port), ":")
 		}
 		if want := strings.ToLower(u.Scheme + "://" + host); o != want || !isASCII(o) {
-			return nil, fmt.Errorf("-allowed-origins: no browser sends the origin %q; the nearest one is %q", o, want)
+			return nil, fmt.Errorf("%s: no browser sends the origin %q; the nearest one is %q", flag, o, want)
 		}
 	}
 	return origins, nil
@@ -510,6 +514,8 @@ type adminConfig struct {
 	token string
 	// loopback makes the handler refuse requests for a non-loopback Host (DNS rebinding).
 	loopback bool
+	// statsOrigins may read GET /v1/stats from their pages (-stats-origins).
+	statsOrigins []string
 }
 
 // adminSettings validates the admin flags before anything starts. A listener on a loopback address
@@ -520,9 +526,16 @@ func adminSettings(f serveFlags) (*adminConfig, error) {
 		if f.adminTLSCert != "" || f.adminTLSKey != "" || f.adminClientCA != "" || f.adminTokenFile != "" {
 			return nil, errors.New("the -admin-* flags need -admin-listen")
 		}
+		if f.statsOrigins != "" {
+			return nil, errors.New("-stats-origins needs -admin-listen: /v1/stats is served there")
+		}
 		return nil, nil
 	}
-	a := &adminConfig{}
+	origins, err := parseOrigins("-stats-origins", f.statsOrigins)
+	if err != nil {
+		return nil, err
+	}
+	a := &adminConfig{statsOrigins: origins}
 	switch env := os.Getenv(adminTokenEnv); {
 	case f.adminTokenFile != "" && env != "":
 		return nil, fmt.Errorf("give the admin token in -admin-token-file or %s, not both", adminTokenEnv)

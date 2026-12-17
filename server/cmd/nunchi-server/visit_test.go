@@ -391,7 +391,7 @@ func TestOrigins(t *testing.T) {
 		"https://xn--bcher-kva.example":                {"https://xn--bcher-kva.example"},
 		"chrome-extension://abcdefghijklmnop":          {"chrome-extension://abcdefghijklmnop"},
 	} {
-		if got, err := parseOrigins(list); err != nil || !slices.Equal(got, want) {
+		if got, err := parseOrigins("-allowed-origins", list); err != nil || !slices.Equal(got, want) {
 			t.Errorf("%q: %v, %v", list, got, err)
 		}
 	}
@@ -401,7 +401,7 @@ func TestOrigins(t *testing.T) {
 		"https://Demo.example", "HTTPS://demo.example", "https://demo.example:443", "http://demo.example:80", "https://demo.example:", "https://bücher.example",
 		"https://a.example,https://b.example/",
 	} {
-		if got, err := parseOrigins(list); err == nil {
+		if got, err := parseOrigins("-allowed-origins", list); err == nil {
 			t.Errorf("%q: %q", list, got)
 		}
 	}

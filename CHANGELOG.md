@@ -9,6 +9,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- `nunchi-server -stats-origins`: a dashboard on another origin can read `GET /v1/stats` on the
+  admin listener. The listed origins (exact, empty by default) get CORS headers for that route and
+  its preflight only, without credentials beyond the listener's bearer token; `/v1/anomalies` and
+  `/admin/v1/*` stay closed to every page of another origin.
 - CSS probes that the SDK cut off (issue #83): when its 5 second limit removes the probes before
   their loads are over, the SDK requests the catalog version's `cutoff` URL, the capture server
   records it as a `cutoff` load, and both decoders (`decode(…, { cutOff: true })`, Go

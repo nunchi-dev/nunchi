@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -159,18 +160,22 @@ func TestAdminSettings(t *testing.T) {
 		f  serveFlags
 		ok bool
 	}{
-		"off":                        {serveFlags{}, true},
-		"loopback, plain":            {serveFlags{adminListen: "127.0.0.1:0"}, true},
-		"loopback, token":            {serveFlags{adminListen: "[::1]:9000", adminTokenFile: token}, true},
-		"all interfaces, plain":      {serveFlags{adminListen: ":9000"}, false},
-		"public, token without TLS":  {serveFlags{adminListen: "0.0.0.0:9000", adminTokenFile: token}, false},
-		"public, TLS without client": {serveFlags{adminListen: "0.0.0.0:9000", adminTLSCert: certPEM, adminTLSKey: keyPEM}, false},
-		"public, TLS and token":      {serveFlags{adminListen: "0.0.0.0:9000", adminTLSCert: certPEM, adminTLSKey: keyPEM, adminTokenFile: token}, true},
-		"public, mutual TLS":         {serveFlags{adminListen: "0.0.0.0:9000", adminTLSCert: certPEM, adminTLSKey: keyPEM, adminClientCA: certPEM}, true},
-		"short token":                {serveFlags{adminListen: "127.0.0.1:0", adminTokenFile: short}, false},
-		"client CA without TLS":      {serveFlags{adminListen: "127.0.0.1:0", adminClientCA: certPEM}, false},
-		"certificate without key":    {serveFlags{adminListen: "127.0.0.1:0", adminTLSCert: certPEM}, false},
-		"admin flags without listen": {serveFlags{adminTokenFile: token}, false},
+		"off":                          {serveFlags{}, true},
+		"loopback, plain":              {serveFlags{adminListen: "127.0.0.1:0"}, true},
+		"loopback, token":              {serveFlags{adminListen: "[::1]:9000", adminTokenFile: token}, true},
+		"all interfaces, plain":        {serveFlags{adminListen: ":9000"}, false},
+		"public, token without TLS":    {serveFlags{adminListen: "0.0.0.0:9000", adminTokenFile: token}, false},
+		"public, TLS without client":   {serveFlags{adminListen: "0.0.0.0:9000", adminTLSCert: certPEM, adminTLSKey: keyPEM}, false},
+		"public, TLS and token":        {serveFlags{adminListen: "0.0.0.0:9000", adminTLSCert: certPEM, adminTLSKey: keyPEM, adminTokenFile: token}, true},
+		"public, mutual TLS":           {serveFlags{adminListen: "0.0.0.0:9000", adminTLSCert: certPEM, adminTLSKey: keyPEM, adminClientCA: certPEM}, true},
+		"short token":                  {serveFlags{adminListen: "127.0.0.1:0", adminTokenFile: short}, false},
+		"client CA without TLS":        {serveFlags{adminListen: "127.0.0.1:0", adminClientCA: certPEM}, false},
+		"certificate without key":      {serveFlags{adminListen: "127.0.0.1:0", adminTLSCert: certPEM}, false},
+		"admin flags without listen":   {serveFlags{adminTokenFile: token}, false},
+		"stats origins":                {serveFlags{adminListen: "127.0.0.1:0", statsOrigins: "https://dash.example,http://localhost:5173"}, true},
+		"stats origin with a path":     {serveFlags{adminListen: "127.0.0.1:0", statsOrigins: "https://dash.example/"}, false},
+		"stats origin *":               {serveFlags{adminListen: "127.0.0.1:0", statsOrigins: "*"}, false},
+		"stats origins without listen": {serveFlags{statsOrigins: "https://dash.example"}, false},
 	} {
 		t.Setenv(adminTokenEnv, "")
 		a, err := adminSettings(c.f)
@@ -179,6 +184,9 @@ func TestAdminSettings(t *testing.T) {
 		}
 		if name == "public, mutual TLS" && (a == nil || a.tls.ClientAuth != tls.RequireAndVerifyClientCert) {
 			t.Errorf("%s: client certificates are not required", name)
+		}
+		if name == "stats origins" && (a == nil || !slices.Equal(a.statsOrigins, []string{"https://dash.example", "http://localhost:5173"})) {
+			t.Errorf("%s: %+v", name, a)
 		}
 		if name == "public, TLS and token" && (a == nil || a.token != strings.Repeat("k", 40)) {
 			t.Errorf("%s: token = %+v", name, a)
