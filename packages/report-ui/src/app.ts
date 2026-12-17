@@ -10,6 +10,7 @@ import {
 import {
   LiveStatsSource,
   SampleStatsSource,
+  SnapshotStatsSource,
   type StatsDataSource,
   StatsSourceError,
 } from './data/source.js';
@@ -27,7 +28,21 @@ import {
 } from './ui/views.js';
 
 export function createSource(config: DashboardConfig): StatsDataSource {
+  if (config.snapshotUrl) return new SnapshotStatsSource(config.snapshotUrl);
   return config.apiBase ? new LiveStatsSource(config.apiBase) : new SampleStatsSource();
+}
+
+/** What the page says about where its figures come from: nothing for a live API. */
+function sourceBanner(source: StatsDataSource, { t, f }: I18n): Child {
+  if (source.kind === 'sample') return h('p', { class: 'sample-banner' }, t.common.sampleBanner);
+  const snapshot = source instanceof SnapshotStatsSource ? source.snapshot : null;
+  if (!snapshot) return null;
+  const { anomalies } = snapshot;
+  const parts = [t.common.snapshotBanner(f.dateTime(snapshot.takenAt))];
+  if (anomalies === null) parts.push(t.common.snapshotNoAnomalies);
+  else if (anomalies.truncated)
+    parts.push(t.common.snapshotTruncated(f.number(anomalies.items.length)));
+  return h('p', { class: 'sample-banner' }, parts.join(' '));
 }
 
 export interface DashboardEnv {
@@ -192,9 +207,7 @@ export function startDashboard(
         const { t } = s.i18n;
         return [
           h('h1', null, t.common.product),
-          source.kind === 'sample'
-            ? h('p', { class: 'sample-banner' }, t.common.sampleBanner)
-            : null,
+          sourceBanner(source, s.i18n),
           filtersBar(s.i18n, s.stats, s.os, actions.onOs),
           s.phase === 'error' ? h('p', { role: 'alert' }, t.common.error) : null,
           h(

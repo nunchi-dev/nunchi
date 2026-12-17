@@ -16,6 +16,10 @@ export const en = {
     error: 'The statistics could not be loaded. Reload the page to try again.',
     sampleBanner:
       'Sample data. This dashboard is not connected to the analysis store, so every figure below comes from a synthetic cohort.',
+    snapshotBanner: (taken: string) =>
+      `Snapshot of a server's statistics taken ${taken} (UTC). It does not update: every figure and anomaly below is as it was then.`,
+    snapshotNoAnomalies: 'The snapshot leaves out the anomaly list.',
+    snapshotTruncated: (n: string) => `The snapshot holds only the newest ${n} anomalies.`,
   },
   filters: {
     title: 'Filters',

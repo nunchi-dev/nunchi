@@ -4,7 +4,12 @@ import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createSource, type Dashboard, startDashboard } from '../src/app.js';
 import { readConfig } from '../src/config.js';
 import type { Anomaly, AnomalyQuery, CohortStats, ReportStats } from '../src/data/model.js';
-import { SampleStatsSource, type StatsDataSource, StatsSourceError } from '../src/data/source.js';
+import {
+  SampleStatsSource,
+  SnapshotStatsSource,
+  type StatsDataSource,
+  StatsSourceError,
+} from '../src/data/source.js';
 import { i18n } from '../src/i18n/index.js';
 import { overviewSection, signalsSection } from '../src/ui/views.js';
 
@@ -316,6 +321,27 @@ describe('the page around the panels', () => {
   it('uses the API at the root of the page origin, not the sample data', () => {
     expect(createSource(readConfig({ NUNCHI_REPORT_API_BASE: '/' })).kind).toBe('live');
     expect(createSource(readConfig({})).kind).toBe('sample');
+  });
+
+  it('reads a snapshot when one is configured, and says when it was taken', async () => {
+    expect(createSource(readConfig({ NUNCHI_REPORT_SNAPSHOT_URL: 'snapshot.json' })).kind).toBe(
+      'snapshot',
+    );
+    const body = {
+      snapshotVersion: 1,
+      takenAt: '2026-12-18T01:02:03.000Z',
+      stats: sample,
+      anomalies: { items: [anomaly('linux', 's_snap')], truncated: true },
+    };
+    const source = new SnapshotStatsSource(
+      'snapshot.json',
+      (async () => new Response(JSON.stringify(body))) as unknown as typeof fetch,
+    );
+    await mount('?lang=en&os=linux', source);
+    expect(text('.sample-banner')).toMatch(
+      /^Snapshot of a server's statistics taken .*12\/18\/26.* \(UTC\)\. .* The snapshot holds only the newest 1 anomalies\.$/,
+    );
+    expect(column(2)).toEqual(['s_snap']);
   });
 });
 

@@ -16,6 +16,10 @@ export const ko: Messages = {
     error: '통계를 불러오지 못했습니다. 페이지를 새로 고쳐 다시 시도해 주세요.',
     sampleBanner:
       '샘플 데이터입니다. 이 대시보드는 분석 저장소에 연결되어 있지 않아 아래 수치는 모두 합성 코호트에서 나왔습니다.',
+    snapshotBanner: (taken: string) =>
+      `${taken}(UTC)에 저장한 서버 통계 스냅숏입니다. 갱신되지 않으므로 아래 수치와 이상 판정은 모두 그때 기준입니다.`,
+    snapshotNoAnomalies: '이 스냅숏에는 이상 판정 목록을 넣지 않았습니다.',
+    snapshotTruncated: (n: string) => `이 스냅숏에는 최근 이상 판정 ${n}건만 들어 있습니다.`,
   },
   filters: {
     title: '필터',

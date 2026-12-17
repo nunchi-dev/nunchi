@@ -6,7 +6,7 @@ import type { Anomaly, AnomalyPage, AnomalyQuery, ReportStats } from './model.js
  * the analysis API are interchangeable.
  */
 export interface StatsDataSource {
-  readonly kind: 'sample' | 'live';
+  readonly kind: 'sample' | 'live' | 'snapshot';
   loadStats(signal: AbortSignal): Promise<ReportStats>;
   loadAnomalies(query: AnomalyQuery, signal: AbortSignal): Promise<AnomalyPage>;
 }
@@ -38,6 +38,19 @@ async function problemCode(response: Response): Promise<string | null> {
 
 export const PAGE_SIZE = 20;
 
+/** Filters and pages anomalies held in memory, as `/v1/anomalies` does on the server. */
+function pageOf(anomalies: readonly Anomaly[], query: AnomalyQuery): AnomalyPage {
+  const matching = anomalies.filter(
+    (a) =>
+      (!query.os || a.os === query.os) &&
+      (!query.kind || a.kind === query.kind) &&
+      (!query.severity || a.severity === query.severity),
+  );
+  const start = Number(query.cursor ?? 0) || 0;
+  const end = start + PAGE_SIZE;
+  return { items: matching.slice(start, end), next: end < matching.length ? String(end) : null };
+}
+
 /** Synthetic statistics computed in the browser; nothing is fetched. */
 export class SampleStatsSource implements StatsDataSource {
   readonly kind = 'sample' as const;
@@ -60,15 +73,7 @@ export class SampleStatsSource implements StatsDataSource {
 
   async loadAnomalies(query: AnomalyQuery): Promise<AnomalyPage> {
     this.anomalies ??= syntheticAnomalies(this.compute(), 120, this.options.seed ?? 1);
-    const matching = this.anomalies.filter(
-      (a) =>
-        (!query.os || a.os === query.os) &&
-        (!query.kind || a.kind === query.kind) &&
-        (!query.severity || a.severity === query.severity),
-    );
-    const start = Number(query.cursor ?? 0) || 0;
-    const end = start + PAGE_SIZE;
-    return { items: matching.slice(start, end), next: end < matching.length ? String(end) : null };
+    return pageOf(this.anomalies, query);
   }
 }
 
@@ -113,5 +118,68 @@ export class LiveStatsSource implements StatsDataSource {
     for (const [key, value] of Object.entries(query)) if (value) params.set(key, String(value));
     const search = params.toString();
     return this.get(`/v1/anomalies${search ? `?${search}` : ''}`, signal);
+  }
+}
+
+/**
+ * A snapshot of a server's statistics, written by `scripts/snapshot.mjs` (see the README): what
+ * `GET /v1/stats` answered (null for `no-stats`) and, unless left out, every anomaly the server
+ * listed, newest first.
+ */
+export interface StatsSnapshot {
+  readonly snapshotVersion: 1;
+  readonly takenAt: string;
+  readonly stats: ReportStats | null;
+  readonly anomalies: { readonly items: readonly Anomaly[]; readonly truncated: boolean } | null;
+}
+
+/** Reads a statistics snapshot: one static JSON file, fetched once. */
+export class SnapshotStatsSource implements StatsDataSource {
+  readonly kind = 'snapshot' as const;
+  /** The loaded snapshot, once a load has finished. */
+  snapshot: StatsSnapshot | null = null;
+  private loading: Promise<StatsSnapshot> | null = null;
+
+  constructor(
+    private readonly url: string,
+    private readonly fetchImpl: typeof fetch = globalThis.fetch.bind(globalThis),
+  ) {}
+
+  private load(signal: AbortSignal): Promise<StatsSnapshot> {
+    this.loading ??= (async () => {
+      let response: Response;
+      try {
+        response = await this.fetchImpl(this.url, {
+          headers: { accept: 'application/json' },
+          signal,
+        });
+      } catch (error) {
+        throw new StatsSourceError(error instanceof Error ? error.message : String(error), null);
+      }
+      if (!response.ok)
+        throw new StatsSourceError(`Server answered ${response.status}.`, response.status);
+      const body = (await response.json()) as StatsSnapshot;
+      if (body?.snapshotVersion !== 1)
+        throw new StatsSourceError('Not a statistics snapshot (snapshotVersion 1).', null);
+      this.snapshot = body;
+      return body;
+    })();
+    // A failed or aborted load is tried again next time.
+    this.loading.catch(() => {
+      this.loading = null;
+    });
+    return this.loading;
+  }
+
+  async loadStats(signal: AbortSignal): Promise<ReportStats> {
+    const { stats } = await this.load(signal);
+    if (stats === null)
+      throw new StatsSourceError('No statistics in the snapshot.', 404, 'no-stats');
+    return stats;
+  }
+
+  async loadAnomalies(query: AnomalyQuery, signal: AbortSignal): Promise<AnomalyPage> {
+    const { anomalies } = await this.load(signal);
+    return pageOf(anomalies?.items ?? [], query);
   }
 }
