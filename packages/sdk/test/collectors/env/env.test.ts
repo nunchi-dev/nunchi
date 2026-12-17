@@ -6,11 +6,15 @@ import { hardwareCollector } from '../../../src/collectors/env/hardware.js';
 import { intlCollector } from '../../../src/collectors/env/intl.js';
 import { networkInfoCollector } from '../../../src/collectors/env/network-info.js';
 import { permissionsCollector } from '../../../src/collectors/env/permissions.js';
-import { privacyTracesCollector } from '../../../src/collectors/env/privacy-traces.js';
+import {
+  type PrivacyTracesRaw,
+  privacyTracesCollector,
+} from '../../../src/collectors/env/privacy-traces.js';
 import { screenCollector } from '../../../src/collectors/env/screen.js';
 import { storageCollector } from '../../../src/collectors/env/storage.js';
 import { uachCollector } from '../../../src/collectors/env/uach.js';
-import { fakeContext } from '../../fake-env.js';
+import { runCollector } from '../../../src/core/runner.js';
+import { fakeContext, fakeEnvironment } from '../../fake-env.js';
 
 describe('env.uach', () => {
   const navigator = (getHighEntropyValues: (hints: string[]) => Promise<unknown>) => ({
@@ -490,6 +494,86 @@ describe('env.privacy-traces', () => {
       isBrave: true,
       globalPrivacyControl: true,
       hasStorageAccess: false,
+      storageAccessError: null,
+    });
+  });
+});
+
+describe('env.privacy-traces, calls that never settle', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  function hangingScope(): Record<string, unknown> {
+    const never = () => new Promise<boolean>(() => undefined);
+    const scope: Record<string, unknown> = {
+      navigator: { brave: { isBrave: never } },
+      document: { hasStorageAccess: never, createElement: () => ({}), cookie: '' },
+    };
+    scope.top = scope;
+    return scope;
+  }
+
+  it('waits for both at once, well within the limit of 1 s (#59)', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    let raw: PrivacyTracesRaw | undefined;
+    void privacyTracesCollector.collect(fakeContext(hangingScope())).then((value) => {
+      raw = value;
+    });
+    await vi.advanceTimersByTimeAsync(500);
+    expect(raw).toMatchObject({
+      isBrave: null,
+      hasStorageAccess: null,
+      storageAccessError: { name: 'TimeoutError', message: 'hasStorageAccess exceeded 500 ms' },
+    });
+  });
+
+  it('keeps its record through the runner, on a real clock (#59)', async () => {
+    // One after the other, the two waits took 1000 ms, the collector's whole limit, and the
+    // runner recorded a timeout with no raw value.
+    const result = await runCollector(privacyTracesCollector, {
+      env: { ...fakeEnvironment(hangingScope()), now: () => performance.now() },
+      context: 'window',
+      consentTier: 'T1',
+    });
+    expect(result.ok).toBe(true);
+    expect(result.timedOut ?? false).toBe(false);
+    expect(result.ms).toBeLessThan(900);
+  });
+
+  it('stops waiting before the deadline (#59)', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    let raw: PrivacyTracesRaw | undefined;
+    // tickMs 0: the clock stays at 0, so 300 ms are left after the margin.
+    const ctx = fakeContext(hangingScope(), { deadline: 400, tickMs: 0 });
+    void privacyTracesCollector.collect(ctx).then((value) => {
+      raw = value;
+    });
+    await vi.advanceTimersByTimeAsync(299);
+    expect(raw).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(raw?.storageAccessError).toEqual({
+      name: 'TimeoutError',
+      message: 'hasStorageAccess exceeded 300 ms',
+    });
+  });
+
+  it('keeps its fixed waits when the clock reads NaN (#59 review)', async () => {
+    // A page that took the clocks away: the runner's deadline is NaN as well.
+    const later = () => new Promise<boolean>((resolve) => setTimeout(() => resolve(true), 20));
+    const scope: Record<string, unknown> = {
+      navigator: { brave: { isBrave: later } },
+      document: { hasStorageAccess: later, createElement: () => ({}), cookie: '' },
+    };
+    scope.top = scope;
+    const result = await runCollector(privacyTracesCollector, {
+      env: { ...fakeEnvironment(scope), now: () => Number.NaN },
+      context: 'window',
+      consentTier: 'T1',
+    });
+    expect(result.raw).toMatchObject({
+      isBrave: true,
+      hasStorageAccess: true,
       storageAccessError: null,
     });
   });

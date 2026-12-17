@@ -220,9 +220,9 @@ func TestFullSessionIsReplaced(t *testing.T) {
 				t.Errorf("DELETE left session %s", sid)
 			}
 		}
-		items, _, _ := h.st.Feed(ctx, "", 1000)
-		if !slices.ContainsFunc(items, func(it store.FeedItem) bool { return it.SID == old.SID && it.Type == store.FeedDeleted }) {
-			t.Error("no tombstone for the full session in the bundle feed")
+		// The feed, which names contributed sessions only, never named either.
+		if items, _, _ := h.st.Feed(ctx, "", 1000); len(items) != 0 {
+			t.Errorf("the bundle feed names a visit that was not contributed: %+v", items)
 		}
 	})
 

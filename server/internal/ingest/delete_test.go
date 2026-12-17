@@ -115,9 +115,13 @@ func TestFailedDeletionFailsAgain(t *testing.T) {
 		if rec.Code != http.StatusOK || len(cookies) != 2 || cookies[0].MaxAge >= 0 || cookies[1].MaxAge >= 0 {
 			t.Errorf("the deletion then = %d %s, cookies %v", rec.Code, rec.Body, cookies)
 		}
-		for _, sid := range sids {
-			if n := h.tombstones(sid); n != 1 || h.data(sid) {
-				t.Errorf("after deletion %d: the feed is told %d times, data %v", i, n, h.data(sid))
+		for j, sid := range sids {
+			want := 0 // the pages that loaded later were not contributed, and the feed never named them
+			if j == 0 {
+				want = 1
+			}
+			if n := h.tombstones(sid); n != want || h.data(sid) {
+				t.Errorf("after deletion %d: the feed is told %d times of %s, data %v", i, n, sid, h.data(sid))
 			}
 		}
 	}
@@ -286,8 +290,8 @@ func holdFile(t *testing.T, path string) (release func()) {
 	return func() { _ = os.Chmod(dir, 0o700) }
 }
 
-// replacedVisit is a visit that filled one session and went on in another, which its visitor
-// contributed. The store is over a backend, if there is one.
+// replacedVisit is a visit that filled one session and went on in another; its visitor contributed
+// both, so that the feed names them. The store is over a backend, if there is one.
 func replacedVisit(t *testing.T, over ...*partlyBackend) (h *harness, old, next, vid string) {
 	t.Helper()
 	h = newHarness(t, func(c *Config) {
@@ -302,6 +306,7 @@ func replacedVisit(t *testing.T, over ...*partlyBackend) (h *harness, old, next,
 	h.openConn(0x0a0a)
 	first := h.session()
 	h.fill(first)
+	vid = optIn(h, first.SID, "")
 	second := h.sessionAfter(first.SID, "")
 	if second.SID == first.SID {
 		t.Fatal("the session is not replaced")
@@ -309,7 +314,7 @@ func replacedVisit(t *testing.T, over ...*partlyBackend) (h *harness, old, next,
 	if status, _, raw := h.collect(payload(second.SID, second.Nonce, payloadOpts{payloadID: uuid(9), signals: []string{"env.navigator"}}), nil); status != http.StatusOK {
 		t.Fatalf("collect = %d %s", status, raw)
 	}
-	return h, first.SID, second.SID, optIn(h, second.SID, "")
+	return h, first.SID, second.SID, optIn(h, second.SID, vid)
 }
 
 // A session that cannot be deleted keeps none of the others: the visitor's live one goes although
@@ -387,8 +392,12 @@ func TestSessionEndsTheDeletions(t *testing.T) {
 		t.Errorf("the new session replaced %v, %v", notes[noteReplaced], err)
 	}
 	for _, sid := range []string{old, next, first} {
-		if begun, _ := h.st.Deleting(ctx, sid); begun || h.data(sid) || h.tombstones(sid) != 1 {
-			t.Errorf("session %s is marked: %v, has data: %v", sid, begun, h.data(sid))
+		want := 1
+		if sid == first { // not contributed, so the feed never named it
+			want = 0
+		}
+		if begun, _ := h.st.Deleting(ctx, sid); begun || h.data(sid) || h.tombstones(sid) != want {
+			t.Errorf("session %s is marked: %v, has data: %v, %d tombstones", sid, begun, h.data(sid), h.tombstones(sid))
 		}
 	}
 }

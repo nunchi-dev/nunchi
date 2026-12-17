@@ -8,6 +8,7 @@ import {
   type FindingId,
   type ScriptEvidence,
 } from '../findings.ts';
+import { inheritsOrigin } from '../site.ts';
 import { withoutFragment } from '../util.ts';
 
 /** Evidence indices kept per finding, for display. `count` keeps the full number. */
@@ -83,7 +84,12 @@ export function collectScripts(evidence: readonly Indexed[]): ScriptEvidence[] {
   for (const { event } of evidence) {
     const script = event.script;
     if (!script || typeof script.url !== 'string') continue;
-    const existing = byUrl.get(script.url);
+    // Two `about:blank` documents of different origins are different code.
+    const origin = inheritsOrigin(script.url) ? event.doc.origin : undefined;
+    const sandboxed = origin !== undefined && event.doc.sandboxed === true;
+    const key =
+      origin === undefined ? script.url : `${script.url} ${origin}${sandboxed ? ' sandboxed' : ''}`;
+    const existing = byUrl.get(key);
     if (existing) {
       existing.calls += 1;
       continue;
@@ -93,9 +99,11 @@ export function collectScripts(evidence: readonly Indexed[]): ScriptEvidence[] {
       inline: withoutFragment(script.url) === withoutFragment(event.doc.url),
       calls: 1,
     };
+    if (origin !== undefined) entry.origin = origin;
+    if (sandboxed) entry.sandboxed = true;
     if (typeof script.line === 'number') entry.line = script.line;
     if (typeof script.col === 'number') entry.col = script.col;
-    byUrl.set(script.url, entry);
+    byUrl.set(key, entry);
   }
   return [...byUrl.values()];
 }

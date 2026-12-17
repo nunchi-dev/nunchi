@@ -267,11 +267,11 @@ bundle writer can build the server-side `SignalResult` of each W4 signal without
 
 Derived values for `derived/network.json`, keyed by the registry `derived` names:
 
-| Output       | Algorithm           | Implementation                                                            |
-| ------------ | ------------------- | ------------------------------------------------------------------------- |
-| `natMapping` | `nat-mapping-v1`    | `stun.ClassifyMapping(stun.MappingsFromRecords(stun.jsonl))`              |
-| `cssBits`    | `css-probe-bits-v1` | `cssprobe.Decode(catalog, cssprobe.HitsFromRecords(css-probes.jsonl, …))` |
-| `ja4Quic`    | `ja4-v1`            | W3's `netfp` (protocol `q`) over the `quic-initial` capture content       |
+| Output       | Algorithm           | Implementation                                                                                                                                                                  |
+| ------------ | ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `natMapping` | `nat-mapping-v1`    | `stun.ClassifyMapping(stun.MappingsFromRecords(stun.jsonl))`                                                                                                                    |
+| `cssBits`    | `css-probe-bits-v1` | `cssprobe.DecodeCutOff(catalog, cssprobe.HitsFromRecords(css-probes.jsonl, …), cssprobe.CutOffFromRecords(css-probes.jsonl, …))`, for the catalog and version of the first load |
+| `ja4Quic`    | `ja4-v1`            | W3's `netfp` (protocol `q`) over the `quic-initial` capture content                                                                                                             |
 
 Both parsers accept whole observation lines or bare records (`probe.Data`).
 

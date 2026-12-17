@@ -30,7 +30,8 @@ export {
 } from './storage/index.js';
 
 /**
- * Every implemented collector, sorted by registry order.
+ * Every implemented collector, sorted by registry order, except the opt-in `networkCollectors`
+ * (media.ice), which a page passes itself (see the SDK README).
  *
  * Each category directory exports one `<category>Collectors` array from its `index.ts`. Adding a
  * category takes one import line and one spread line here; the order of the spreads does not
