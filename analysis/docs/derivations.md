@@ -4,8 +4,9 @@ Every value below is a pure function of the raw records of one session. Ids are 
 `main` ([versioning rules](api.md#versioning-rules)); the golden bundle
 `tests/golden/derive-v1/chrome-windows` pins the whole suite byte for byte. Suite `derive-v2` runs
 the same derivations plus the consistency rules ([rules.md](rules.md)). Suite `derive-v3` adds the
-normalizers of [suite `derive-v3`](#suite-derive-v3) (issue #84), and suite `derive-v4` the one of
-[suite `derive-v4`](#suite-derive-v4) (issue #83).
+normalizers of [suite `derive-v3`](#suite-derive-v3) (issue #84), suite `derive-v4` the one of
+[suite `derive-v4`](#suite-derive-v4) (issue #83), and suite `derive-v5` the blob hashes of
+[suite `derive-v5`](#suite-derive-v5) with rule set `rules-v2`.
 
 ## Canonical JSON (`canonical-json-v1`)
 
@@ -158,6 +159,17 @@ visit, and apart from every complete set. The bits that hit move to `bitsLoaded`
 set without the cut-off load hashes the members of `norm-css.nojs-probes-v1`.
 `tests/golden/derive-v4/cut-off` pins the suite.
 
+### Suite `derive-v5`
+
+`derive-v5` is `derive-v4` with the registry derivations `sha256-v1` (see
+[Registry-declared derivations](#registry-declared-derivations)), rule set `rules-v2` with its
+reference data `reference-v2`, and verdicts `verdicts-v2` ([rules.md](rules.md#rule-set-rules-v2)).
+Its normalizers and layer hashes are those of `derive-v4`, so the fingerprints of a session are
+the same in both suites. `tests/golden/derive-v5/consistent` (one software indicator, every
+verdict `not-detected`) and `tests/golden/derive-v5/contradictions` (a virtual machine's GPU, a
+headless brand and an Apple vendor string under a Chrome user agent) pin the suite, both with the
+canvas and audio blobs that `sha256-v1` hashes; one canvas PNG is left out, so one hash is `null`.
+
 ## L1 signal hash (`signal-hash-v1`)
 
 `digest("signal-hash-v1", {"fields": hashed, "id": signal id, "norm": normalizer id, "v": v})`
@@ -221,6 +233,8 @@ the full components.
 | ------------------------------ | ------------------ | ------------------------------------------------------------------------------------------- |
 | `env.screen:taskbarInsets`     | `screen-insets-v1` | `{top, right, bottom, left}` = screen minus available area per edge; all `null` when `isExtended` (several screens); an axis `null` without its offset or when the offset falls outside `[0, size − available]` (a screen away from the desktop's origin: `availLeft`/`availTop` are desktop coordinates) |
 | `env.screen:browserChrome`     | `window-chrome-v1` | `{width, height}` = outer minus inner window size                                           |
+| `audio.offline.compressor:pcmSha256` | `sha256-v1` | SHA-256 (lowercase hex) of the stored blob that `raw.pcmSha256` names, computed from the blob's bytes; `null` when the field is not a SHA-256, the record does not list it in `blobRefs`, or the bundle has no such blob (`derive-v5`) |
+| `render.canvas2d:variantHashes` | `sha256-v1` | one `{name, run, png, rgba}` per entry of `raw.variants`, in order: the SHA-256 of the blobs that `pngSha256` and `rgbaSha256` name, each `null` as for `pcmSha256`; `run` only for a repeated variant; entries without a string `name` left out; `null` when `variants` is not a list (`derive-v5`) |
 | `render.canvas2d:noiseVerdict` | `canvas-noise-v1`  | `per-call` (record runs or a variant's runs differ), `per-site` (runs agree but the known-answer pattern deviates: noise seeded per site or session), `none`, or `unknown` |
 
 `canvas-noise-v1` needs at least two agreeing runs (record runs, or the runs of one variant) for
@@ -231,5 +245,9 @@ their noise on, so the collector (W2) dropped that probe.
 `screen-insets-v1` and `window-chrome-v1` treat geometry outside the range of a WebIDL `long`
 as missing: no browser reports it, and the differences would leave the range of a double.
 
-Not implemented yet: `sha256-v1` (`pcmSha256`, `variantHashes`) needs blob resolution from the
-bundle, and `audio-cpu-class-v1` needs reference values per CPU class from lab fixtures.
+`sha256-v1` checks the hashes a client claims against the bytes the bundle holds: a record can only
+name blobs of its own (`blobRefs`), and a blob is read when it is asked for and hashed once per
+record. `recompute(evidence, blobs=…)` gives an in-memory `Evidence` its blob bytes; without them
+every hash is `null`.
+
+Not implemented yet: `audio-cpu-class-v1` needs reference values per CPU class from lab fixtures.

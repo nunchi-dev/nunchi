@@ -9,6 +9,20 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Suite `derive-v5`, the latest: `derive-v4` with rule set `rules-v2`, which keeps the rules of
+  `rules-v1` and adds 25 consistency rules (R26 to R50: UA-CH brands, mobile flag and versions,
+  `Sec-CH-UA` and `User-Agent` headers against JavaScript, `vendor`, `productSub`, `oscpu` and
+  Chromium-only APIs against the engine, touch and pointer against phone user agents, pixel ratio,
+  colour depth and orientation against CSS, HTTP/2 window, GREASE, missing fetch metadata and client
+  hints, PDF viewer, `window.chrome`, frozen user-agent tokens, TCP timestamps) and four indicators:
+  Firefox resistFingerprinting (`standardized-values`, label `firefox-rfp`), software hints from
+  fonts and the Windows version, virtual machines, remote desktops and emulators from the WebGL
+  renderer, and contradictions in several layers that anti-detect browsers rewrite. Reference data
+  `reference-v2` and verdicts `verdicts-v2` (labels `virtual-machine`, `remote-desktop`,
+  `emulator`, `firefox-rfp`) come with it. The suite also computes the registry derivation
+  `sha256-v1`: the SHA-256 of the audio and canvas blobs a record names, from the bytes the bundle
+  holds.
+
 - CSS probes that the SDK cut off (issue #83): when its 5 second limit removes the probes before
   their loads are over, the SDK requests the catalog version's `cutoff` URL, the capture server
   records it as a `cutoff` load, and both decoders (`decode(…, { cutOff: true })`, Go
