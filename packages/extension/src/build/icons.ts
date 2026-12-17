@@ -37,7 +37,12 @@ function shade(x: number, y: number): Rgb | undefined {
   return SCLERA;
 }
 
-export function renderIconRgba(size: number): Uint8Array {
+/**
+ * RGBA pixels of the icon at `size`. `inset` leaves that share of the size transparent on every
+ * side, as the Chrome Web Store asks of its 128 px image (96 px of artwork, 16 px of margin).
+ */
+export function renderIconRgba(size: number, inset = 0): Uint8Array {
+  const scale = 1 - 2 * inset;
   const rgba = new Uint8Array(size * size * 4);
   for (let py = 0; py < size; py++) {
     for (let px = 0; px < size; px++) {
@@ -47,10 +52,9 @@ export function renderIconRgba(size: number): Uint8Array {
       let covered = 0;
       for (let sy = 0; sy < SAMPLES; sy++) {
         for (let sx = 0; sx < SAMPLES; sx++) {
-          const colour = shade(
-            (px + (sx + 0.5) / SAMPLES) / size,
-            (py + (sy + 0.5) / SAMPLES) / size,
-          );
+          const x = ((px + (sx + 0.5) / SAMPLES) / size - inset) / scale;
+          const y = ((py + (sy + 0.5) / SAMPLES) / size - inset) / scale;
+          const colour = x < 0 || x > 1 || y < 0 || y > 1 ? undefined : shade(x, y);
           if (!colour) continue;
           red += colour[0];
           green += colour[1];
@@ -70,6 +74,6 @@ export function renderIconRgba(size: number): Uint8Array {
   return rgba;
 }
 
-export function renderIconPng(size: number): Uint8Array {
-  return encodePng(size, size, renderIconRgba(size));
+export function renderIconPng(size: number, inset = 0): Uint8Array {
+  return encodePng(size, size, renderIconRgba(size, inset));
 }

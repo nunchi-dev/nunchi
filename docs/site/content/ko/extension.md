@@ -46,7 +46,7 @@ Chrome, Edge, Firefox에서 동작하며(Manifest V3), 화면은 한국어와 �
 
 - **Chrome·Edge 119 이상**: `chrome://extensions`를 열고 개발자 모드를 켠 뒤 **압축해제된 확장 프로그램을
   로드합니다**에서 `packages/extension/dist/chrome`을 선택합니다.
-- **Firefox 128 이상**: `about:debugging#/runtime/this-firefox`에서 **임시 부가 기능 로드**를
+- **Firefox 140 이상**: `about:debugging#/runtime/this-firefox`에서 **임시 부가 기능 로드**를
   누르고 `packages/extension/dist/firefox/manifest.json`을 선택한 뒤, 요청하는 사이트 접근 권한을
   허용합니다.
 
