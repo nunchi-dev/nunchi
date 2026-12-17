@@ -9,10 +9,11 @@ import { PeerTracker, peerConnectionOf } from '../media/peer.js';
 
 export interface IceCollectorOptions {
   /**
-   * STUN/TURN servers for server-reflexive and relay candidates. Nunchi's own STUN service and its
-   * address scheme belong to track W4 (`server/internal/stun`); until that is fixed, integrators
-   * pass `RTCIceServer` objects here. Without servers only host candidates are gathered and nothing
-   * is sent to a server (browsers may still register mDNS host names on the local link).
+   * STUN/TURN servers for server-reflexive and relay candidates. A page normally leaves this to
+   * the collection plan: when the plan carries `iceServers` (the deployment's STUN and TURN
+   * service, `server/internal/stun`), `collect()` builds the collector with them
+   * (`withIceServers`). Without servers only host candidates are gathered and nothing is sent to a
+   * server (browsers may still register mDNS host names on the local link).
    */
   readonly iceServers?: readonly RTCIceServer[];
   /**

@@ -10,10 +10,14 @@ collectors for every category below. Browser signals that the registry marks `pl
 collector yet, and neither do some of those it marks `research`.
 
 `networkCollectors` (`media.ice`) is left out of the default `collectors` on purpose, and a page
-that wants it passes it: `collectors: [...collectors, ...networkCollectors]`. It is the only
-collector that connects to servers outside the page (the deployment's STUN and TURN servers), and
-the public address in its srflx candidate can be one that a VPN or proxy hides from the page's
-other requests. So the page's Content Security Policy and privacy notice have to allow for it.
+that wants it passes it: `collectors: [...collectors, ...networkCollectors]`. When the collection
+plan gives it the deployment's STUN and TURN servers, it is the only collector that connects to
+servers outside the page, and the public address in its srflx candidate can be one that a VPN or
+proxy hides from the page's other requests; without servers it gathers host candidates only, which
+can include a private address once the page holds camera or microphone access. A Content Security
+Policy cannot allow or block these connections (`connect-src` does not apply to STUN and TURN, and
+no browser implements the `webrtc` directive), so leaving `networkCollectors` out is the only way
+to turn them off, and the page's privacy notice has to cover the connection and the address.
 
 ## Concepts
 
@@ -27,12 +31,12 @@ other requests. So the page's Content Security Policy and privacy notice have to
   hashing happens on the server ([ADR 0002](../../docs/adr/0002-raw-evidence-first.md)).
 
 ```ts
-import { collectors, currentEnvironment, runCollectors } from '@nunchi/sdk';
+import { collectors, currentEnvironment, runCollectors } from "@nunchi/sdk";
 
 const report = await runCollectors(collectors, {
   env: currentEnvironment(),
-  context: 'window',
-  consentTier: 'T1',
+  context: "window",
+  consentTier: "T1",
 });
 ```
 
@@ -66,20 +70,20 @@ const report = await runCollectors(collectors, {
 Collectors are grouped by registry category. Each directory under `src/collectors/` has an
 `index.ts` that exports one array named after the category:
 
-| Directory   | Export               | Catalog                                |
-| ----------- | -------------------- | -------------------------------------- |
-| `env/`      | `envCollectors`      | B1–B12                                 |
-| `css/`      | `cssCollectors`      | C1–C5                                  |
-| `render/`   | `renderCollectors`   | R1–R9                                  |
-| `audio/`    | `audioCollectors`    | A1–A9                                  |
-| `media/`    | `mediaCollectors`    | M1–M6                                  |
-| `network/`  | `networkCollectors`  | client-side N items                    |
-| `engine/`   | `engineCollectors`   | J1–J8                                  |
-| `hardware/` | `hardwareCollectors` | H1–H3                                  |
-| `consent/`  | `consentCollectors`  | H4–H6 (T3, run only after consent)     |
-| `storage/`  | `storageCollectors`  | S1                                     |
-| `ext/`      | `extCollectors`      | E1, E2, E5                             |
-| `behavior/` | `behaviorCollectors` | K1–K5 (timings only, never key values) |
+| Directory   | Export               | Catalog                                     |
+| ----------- | -------------------- | ------------------------------------------- |
+| `env/`      | `envCollectors`      | B1–B12                                      |
+| `css/`      | `cssCollectors`      | C1–C5                                       |
+| `render/`   | `renderCollectors`   | R1–R9                                       |
+| `audio/`    | `audioCollectors`    | A1–A9                                       |
+| `media/`    | `mediaCollectors`    | M1–M6                                       |
+| `network/`  | `networkCollectors`  | M6 `media.ice`, opt-in: not in `collectors` |
+| `engine/`   | `engineCollectors`   | J1–J8                                       |
+| `hardware/` | `hardwareCollectors` | H1–H3                                       |
+| `consent/`  | `consentCollectors`  | H4–H6 (T3, run only after consent)          |
+| `storage/`  | `storageCollectors`  | S1                                          |
+| `ext/`      | `extCollectors`      | E1, E2, E5                                  |
+| `behavior/` | `behaviorCollectors` | K1–K5 (timings only, never key values)      |
 
 `src/collectors/index.ts` merges the arrays: a new category adds one import line and one spread
 line. The merged `collectors` list is sorted by registry position, so the spread order does not

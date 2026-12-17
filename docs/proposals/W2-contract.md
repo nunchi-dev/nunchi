@@ -134,18 +134,20 @@ temporary Playwright config and fixture server are gone; its fixtures live in
   these timeouts shrink.
 - **W3**: accept `application/vnd.nunchi.f32le` (item 2); per-channel PCM blobs.
 - **W4**: the STUN address scheme. media.ice is half client, half server. W4's STUN endpoint is
-  in place and the entry is `implemented`; main's registry test excludes signals with a server
-  context from its implemented-equals-registered check. When the plan carries `probes.iceServers`
+  in place; main's registry test excludes signals with a server context from its
+  implemented-equals-registered check. When the plan carries `probes.iceServers`
   (nunchi-dev/nunchi#44, derived from the page nonce), the SDK swaps in
   `createIceCollector({ iceServers })` for the page's media.ice (`withIceServers`); the default
-  instance gathers host candidates only. The collector stays out of the top-level `collectors` on
-  purpose: it is the only one that connects to servers outside the page, and its srflx candidate
-  can show an address that a VPN or proxy hides (plan §4.6), so a page opts in by passing
-  `networkCollectors`, and its CSP and privacy notice have to cover it. Without it the plan's
-  `iceServers` go unused. Session linking: match the server's STUN source address and port with the
-  client's srflx candidate. media.ice hands the servers to `RTCPeerConnection` unchanged (a TURN
-  486 answer is
-  expected; the collector records each `icecandidateerror` as `candidateErrors` with the server
+  instance gathers host candidates only and sends nothing to a server. The collector stays out of
+  the top-level `collectors` on purpose: with the plan's STUN and TURN servers it is the only one
+  that connects to servers outside the page, and its srflx candidate can show an address that a
+  VPN or proxy hides (plan §4.6). A page's CSP cannot allow or block that connection (`connect-src`
+  does not apply to STUN and TURN, and no browser has the `webrtc` directive), so a page opts in by
+  passing `networkCollectors`, and leaving them out is the only way to turn it off; its privacy
+  notice has to cover the connection and the public address. Without it the plan's `iceServers`
+  go unused. Session linking: match the server's STUN source address and port with the client's
+  srflx candidate. media.ice hands the servers to `RTCPeerConnection` unchanged (a TURN 486
+  answer is expected; the collector records each `icecandidateerror` as `candidateErrors` with the server
   URL, `errorCode` and `errorText` only, never the event's local address or port, reviews
   sdk-media-4 and sdk-media-r2-2), keeps recording URLs only, and is registered and marked
   `implemented`. Its runner timeout leaves `EVENT_LOOP_TIMEOUT_MS` over the gather deadline,

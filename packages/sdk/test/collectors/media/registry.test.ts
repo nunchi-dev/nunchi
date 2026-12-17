@@ -23,8 +23,9 @@ describe('media and network collectors match the registry', () => {
   });
 
   it('leaves media.ice out of the default collectors: a page opts in with networkCollectors', () => {
-    // It connects to servers outside the page and can show an address a VPN hides (README).
-    expect(networkCollectors.map((c) => c.id)).toEqual(['media.ice']);
+    // With the plan's STUN and TURN servers it connects outside the page, which a CSP cannot block,
+    // and can show an address a VPN hides (README). Later network probes join networkCollectors.
+    expect(networkCollectors.map((c) => c.id)).toContain('media.ice');
     expect(collectors.some((c) => c.id === 'media.ice')).toBe(false);
   });
 });
