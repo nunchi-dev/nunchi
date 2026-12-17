@@ -14,13 +14,12 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"os"
 	"strings"
 	"sync"
 	"time"
 
 	"go.opentelemetry.io/otel"
-	"go.opentelemetry.io/otel/exporters/otlp/otlpmetric/otlpmetrichttp"
-	"go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracehttp"
 	"go.opentelemetry.io/otel/metric"
 	metricnoop "go.opentelemetry.io/otel/metric/noop"
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
@@ -46,8 +45,9 @@ const scope = "github.com/nunchi-dev/nunchi/server/internal/telemetry"
 //     "http/protobuf" stops the server at start, as does an exporter other than "otlp" or "none".
 //
 // The exporters and the SDK read the rest themselves: OTEL_EXPORTER_OTLP_HEADERS,
-// OTEL_EXPORTER_OTLP_CERTIFICATE, OTEL_EXPORTER_OTLP_COMPRESSION, OTEL_SERVICE_NAME,
-// OTEL_RESOURCE_ATTRIBUTES, OTEL_TRACES_SAMPLER and OTEL_TRACES_SAMPLER_ARG,
+// OTEL_EXPORTER_OTLP_CERTIFICATE, OTEL_EXPORTER_OTLP_CLIENT_CERTIFICATE and _KEY,
+// OTEL_EXPORTER_OTLP_COMPRESSION, OTEL_EXPORTER_OTLP_TIMEOUT (each also of one signal),
+// OTEL_SERVICE_NAME, OTEL_RESOURCE_ATTRIBUTES, OTEL_TRACES_SAMPLER and OTEL_TRACES_SAMPLER_ARG,
 // OTEL_METRIC_EXPORT_INTERVAL and the like.
 type Settings struct{ Traces, Metrics bool }
 
@@ -55,7 +55,9 @@ type Settings struct{ Traces, Metrics bool }
 func Read(getenv func(string) string) (Settings, error) {
 	disabled := strings.EqualFold(strings.TrimSpace(getenv("OTEL_SDK_DISABLED")), "true")
 	signal := func(name string) (bool, error) {
-		exporter := strings.TrimSpace(getenv("OTEL_" + name + "_EXPORTER"))
+		// Enumerated values are read without regard to case, as the OpenTelemetry configuration
+		// specification asks.
+		exporter := strings.ToLower(strings.TrimSpace(getenv("OTEL_" + name + "_EXPORTER")))
 		switch exporter {
 		case "", "otlp", "none":
 		default:
@@ -64,7 +66,7 @@ func Read(getenv func(string) string) (Settings, error) {
 		endpoint := firstSet(getenv, "OTEL_EXPORTER_OTLP_"+name+"_ENDPOINT", "OTEL_EXPORTER_OTLP_ENDPOINT")
 		on := !disabled && exporter != "none" && (exporter == "otlp" || endpoint != "")
 		protocolVar := "OTEL_EXPORTER_OTLP_" + name + "_PROTOCOL"
-		protocol := firstSet(getenv, protocolVar, "OTEL_EXPORTER_OTLP_PROTOCOL")
+		protocol := strings.ToLower(firstSet(getenv, protocolVar, "OTEL_EXPORTER_OTLP_PROTOCOL"))
 		if on && protocol != "" && protocol != "http/protobuf" {
 			return false, fmt.Errorf("%s or OTEL_EXPORTER_OTLP_PROTOCOL: nunchi-server speaks OTLP over http/protobuf, not %q", protocolVar, protocol)
 		}
@@ -96,6 +98,8 @@ type Telemetry struct {
 	settings Settings
 	tp       *sdktrace.TracerProvider
 	mp       *sdkmetric.MeterProvider
+	spans    *traceExporter
+	metrics  *metricExporter
 	tracer   trace.Tracer
 	meter    metric.Meter
 
@@ -122,19 +126,19 @@ func Start(ctx context.Context, s Settings, svc Service, log *slog.Logger) (*Tel
 	}
 	otel.SetErrorHandler(newErrorLog(log))
 	if s.Traces {
-		exp, err := otlptracehttp.New(ctx)
+		cfg, err := readTraceConfig(os.Getenv)
 		if err != nil {
 			return nil, fmt.Errorf("telemetry trace exporter: %w", err)
 		}
-		t.tp = sdktrace.NewTracerProvider(sdktrace.WithBatcher(exp), sdktrace.WithResource(res))
+		t.spans = newTraceExporter(cfg)
+		t.tp = sdktrace.NewTracerProvider(sdktrace.WithBatcher(t.spans), sdktrace.WithResource(res))
 		t.tracer = t.tp.Tracer(scope)
 	}
 	if s.Metrics {
-		exp, err := otlpmetrichttp.New(ctx)
-		if err != nil {
-			return nil, errors.Join(fmt.Errorf("telemetry metric exporter: %w", err), t.shutdownTraces(ctx))
+		if t.metrics, err = newMetricExporter(ctx); err != nil {
+			return nil, errors.Join(fmt.Errorf("telemetry metric exporter: %w", err), t.Shutdown(ctx))
 		}
-		t.mp = sdkmetric.NewMeterProvider(sdkmetric.WithReader(sdkmetric.NewPeriodicReader(exp)),
+		t.mp = sdkmetric.NewMeterProvider(sdkmetric.WithReader(sdkmetric.NewPeriodicReader(t.metrics)),
 			sdkmetric.WithResource(res))
 		t.meter = t.mp.Meter(scope)
 	}
@@ -155,26 +159,30 @@ func Start(ctx context.Context, s Settings, svc Service, log *slog.Logger) (*Tel
 // Enabled reports whether t exports anything.
 func (t *Telemetry) Enabled() bool { return t != nil && (t.settings.Traces || t.settings.Metrics) }
 
-// Shutdown exports what t still holds, and stops it.
+// Shutdown exports what t still holds, and stops it. Traces and metrics go out side by side, each
+// in one request, so that a collector that cannot be reached takes no longer than one request,
+// and one signal none of the other's time.
 func (t *Telemetry) Shutdown(ctx context.Context) error {
 	if t == nil {
 		return nil
 	}
-	err := t.shutdownTraces(ctx)
-	if t.mp != nil {
-		err = errors.Join(err, t.mp.Shutdown(ctx))
-		t.mp = nil
+	if t.spans != nil {
+		t.spans.finish()
 	}
-	return err
-}
-
-func (t *Telemetry) shutdownTraces(ctx context.Context) error {
-	if t.tp == nil {
-		return nil
+	if t.metrics != nil {
+		t.metrics.finish()
 	}
-	err := t.tp.Shutdown(ctx)
-	t.tp = nil
-	return err
+	var traces, metrics error
+	var wg sync.WaitGroup
+	if tp := t.tp; tp != nil {
+		wg.Go(func() { traces = tp.Shutdown(ctx) })
+	}
+	if mp := t.mp; mp != nil {
+		wg.Go(func() { metrics = mp.Shutdown(ctx) })
+	}
+	wg.Wait()
+	t.tp, t.mp = nil, nil
+	return errors.Join(traces, metrics)
 }
 
 // errorLog logs the errors of the SDK, at most one a minute, with how many were left out.

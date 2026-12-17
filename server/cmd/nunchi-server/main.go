@@ -378,7 +378,7 @@ func run(ctx context.Context, f *serveFlags, log *slog.Logger, ready func(*insta
 	if err != nil {
 		return err
 	}
-	if err := prb.openHTTP3(st, tlsCfg, handler, svc, srv); err != nil {
+	if err := prb.openHTTP3(st, tlsCfg, handler, svc, srv, tel.Front()); err != nil {
 		return err
 	}
 

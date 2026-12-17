@@ -85,7 +85,7 @@ func (h redisHook) begin(ctx context.Context, op string, batch int) func(error) 
 			trace.WithTimestamp(start), trace.WithAttributes(attrs...))
 	}
 	return func(err error) {
-		if err != nil && !errors.Is(err, redis.Nil) {
+		if err != nil && !errors.Is(err, redis.Nil) && !scriptToLoad(op, err) {
 			kind := semconv.ErrorTypeKey.String(redisErrorType(err))
 			attrs = append(attrs, kind)
 			if span != nil {
@@ -99,6 +99,12 @@ func (h redisHook) begin(ctx context.Context, op string, batch int) func(error) 
 		h.t.redis.duration.Record(context.WithoutCancel(ctx), time.Since(start).Seconds(),
 			metric.WithAttributes(attrs...))
 	}
+}
+
+// scriptToLoad is whether err is the NOSCRIPT that Redis answers an EVALSHA with for a script that
+// it does not hold, as after a restart. It is no failure: go-redis sends the script with EVAL then.
+func scriptToLoad(op string, err error) bool {
+	return (op == "EVALSHA" || op == "EVALSHA_RO") && redis.HasErrorPrefix(err, "NOSCRIPT")
 }
 
 // redisErrorType names an error by its kind: the first word of an error that Redis answered with

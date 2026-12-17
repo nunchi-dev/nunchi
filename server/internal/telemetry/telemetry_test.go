@@ -15,10 +15,10 @@ import (
 
 	"github.com/alicebob/miniredis/v2"
 	"github.com/redis/go-redis/v9"
-	collmetric "go.opentelemetry.io/proto/otlp/collector/metrics/v1"
-	colltrace "go.opentelemetry.io/proto/otlp/collector/trace/v1"
-	commonpb "go.opentelemetry.io/proto/otlp/common/v1"
-	tracepb "go.opentelemetry.io/proto/otlp/trace/v1"
+	collmetric "go.opentelemetry.io/proto/slim/otlp/collector/metrics/v1"
+	colltrace "go.opentelemetry.io/proto/slim/otlp/collector/trace/v1"
+	commonpb "go.opentelemetry.io/proto/slim/otlp/common/v1"
+	tracepb "go.opentelemetry.io/proto/slim/otlp/trace/v1"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -95,7 +95,7 @@ func TestOffDoesNothing(t *testing.T) {
 	if tel.RedisHook() != nil || tel.Front() != nil {
 		t.Error("a Redis hook or front counters without settings")
 	}
-	tel.Front().Opened() // a nil Front counts nothing, and does not fail
+	tel.Front().Opened(TCP) // a nil Front counts nothing, and does not fail
 	if err := tel.Shutdown(context.Background()); err != nil {
 		t.Fatal(err)
 	}

@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"io"
 	"log/slog"
 	"net/http"
@@ -11,9 +12,11 @@ import (
 	"testing"
 
 	"github.com/alicebob/miniredis/v2"
-	collmetric "go.opentelemetry.io/proto/otlp/collector/metrics/v1"
-	colltrace "go.opentelemetry.io/proto/otlp/collector/trace/v1"
-	tracepb "go.opentelemetry.io/proto/otlp/trace/v1"
+	"github.com/nunchi-dev/nunchi/server/cmd/nunchi-server/front"
+	"github.com/nunchi-dev/nunchi/server/internal/quiccap"
+	collmetric "go.opentelemetry.io/proto/slim/otlp/collector/metrics/v1"
+	colltrace "go.opentelemetry.io/proto/slim/otlp/collector/trace/v1"
+	tracepb "go.opentelemetry.io/proto/slim/otlp/trace/v1"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -146,5 +149,111 @@ func TestTelemetrySettingsAreChecked(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("%s=%s: run = %v, want an error about %q", c.name, c.value, err, c.want)
 		}
+	}
+}
+
+// The front server's connections are counted by transport: each refusal of a connection or of
+// its capture, and each one that opens and closes, with what the server does with them unchanged.
+func TestConnectionsAreCounted(t *testing.T) {
+	var mu sync.Mutex
+	sums := map[string]int64{}
+	collector := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/metrics" {
+			return
+		}
+		body, _ := io.ReadAll(r.Body)
+		var req collmetric.ExportMetricsServiceRequest
+		if err := proto.Unmarshal(body, &req); err != nil {
+			t.Error(err)
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		for _, rm := range req.ResourceMetrics {
+			for _, sm := range rm.ScopeMetrics {
+				for _, m := range sm.Metrics {
+					for _, dp := range m.GetSum().GetDataPoints() {
+						for _, kv := range dp.Attributes {
+							if kv.Key == "network.transport" {
+								sums[m.Name+" "+kv.Value.GetStringValue()] = dp.GetAsInt()
+							}
+						}
+					}
+				}
+			}
+		}
+	}))
+	defer collector.Close()
+	clearOTLP(t)
+	t.Setenv("OTEL_TRACES_EXPORTER", "none")
+	t.Setenv("OTEL_EXPORTER_OTLP_ENDPOINT", collector.URL)
+	tel, err := startTelemetry(t.Context(), slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var calls []string
+	note := func(s string) { calls = append(calls, s) }
+	admit := func(remote string) (func(), bool) {
+		note("admit " + remote)
+		return func() { note("done " + remote) }, remote == "ok"
+	}
+	capture := func(_ context.Context, id, _ string, _ int) bool {
+		note("capture " + id)
+		return id == "kept"
+	}
+	tcp := front.Config{Admit: admit, AdmitCapture: capture,
+		OnOpen: func(id string) { note("open " + id) }, OnClose: func(id string) { note("close " + id) }}
+	countConnections(&tcp, tel.Front())
+	udp := quiccap.Config{Admit: admit, AdmitCapture: capture,
+		OnOpen: func(_ context.Context, id, _ string) { note("open " + id) }, OnClose: func(id string) { note("close " + id) }}
+	countQUIC(&udp, tel.Front())
+
+	ctx := context.Background()
+	for _, remote := range []string{"ok", "no", "no"} {
+		if done, ok := tcp.Admit(remote); ok != (remote == "ok") || done == nil {
+			t.Errorf("TCP admit of %s: %v", remote, ok)
+		}
+	}
+	tcp.OnOpen("a")
+	tcp.OnOpen("b")
+	tcp.OnClose("a")
+	if tcp.AdmitCapture(ctx, "dropped", "", 1) || !tcp.AdmitCapture(ctx, "kept", "", 1) {
+		t.Error("TCP capture answers changed")
+	}
+	if _, ok := udp.Admit("no"); ok {
+		t.Error("UDP admit changed")
+	}
+	udp.OnOpen(ctx, "q", "")
+	udp.OnClose("q")
+	udp.AdmitCapture(ctx, "dropped", "", 1)
+	udp.AdmitCapture(ctx, "dropped", "", 1)
+	if err := tel.Shutdown(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	want := []string{"admit ok", "admit no", "admit no", "open a", "open b", "close a", "capture dropped", "capture kept",
+		"admit no", "open q", "close q", "capture dropped", "capture dropped"}
+	if strings.Join(calls, "; ") != strings.Join(want, "; ") {
+		t.Errorf("calls %q, want %q", calls, want)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	for k, v := range map[string]int64{
+		"nunchi.front.connections.opened tcp": 2, "nunchi.front.connections.active tcp": 1,
+		"nunchi.front.connections.refused tcp": 2, "nunchi.front.captures.refused tcp": 1,
+		"nunchi.front.connections.opened udp": 1, "nunchi.front.connections.active udp": 0,
+		"nunchi.front.connections.refused udp": 1, "nunchi.front.captures.refused udp": 2,
+	} {
+		if sums[k] != v {
+			t.Errorf("%s = %d, want %d (all: %v)", k, sums[k], v, sums)
+		}
+	}
+	// Without metrics, the configuration is left as it is.
+	var plain front.Config
+	countConnections(&plain, nil)
+	var plainQUIC quiccap.Config
+	countQUIC(&plainQUIC, nil)
+	if plain.OnOpen != nil || plain.Admit != nil || plainQUIC.OnOpen != nil || plainQUIC.Admit != nil {
+		t.Error("no counts changed the configuration")
 	}
 }

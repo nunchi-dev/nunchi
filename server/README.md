@@ -101,11 +101,21 @@ connection and starts no goroutine for it.
 | `OTEL_EXPORTER_OTLP_PROTOCOL` | Only `http/protobuf`; anything else, gRPC included, stops the server at start |
 | `OTEL_TRACES_SAMPLER`, `OTEL_TRACES_SAMPLER_ARG` | Which traces are kept: every one by default. A busy server wants `parentbased_traceidratio` and a ratio such as `0.01` |
 
-The exporters read the other standard variables themselves: `OTEL_EXPORTER_OTLP_HEADERS`,
-`OTEL_EXPORTER_OTLP_CERTIFICATE`, `OTEL_EXPORTER_OTLP_COMPRESSION`, `OTEL_SERVICE_NAME` (default
-`nunchi-server`), `OTEL_RESOURCE_ATTRIBUTES`, `OTEL_METRIC_EXPORT_INTERVAL`. An exporter that cannot
-reach its collector logs it at most once a minute and drops what it could not send; the server goes
-on.
+The values of the variables are read without regard to case (`OTLP`, `HTTP/PROTOBUF`).
+The exporters also read the other standard variables, each with its `_TRACES_` or `_METRICS_` form
+over the general one: `OTEL_EXPORTER_OTLP_HEADERS`, `OTEL_EXPORTER_OTLP_COMPRESSION` (`gzip` or
+`none`), `OTEL_EXPORTER_OTLP_TIMEOUT` (milliseconds, 10 000 by default),
+`OTEL_EXPORTER_OTLP_CERTIFICATE`, `OTEL_EXPORTER_OTLP_CLIENT_CERTIFICATE` and
+`OTEL_EXPORTER_OTLP_CLIENT_KEY`, and `OTEL_SERVICE_NAME` (default `nunchi-server`),
+`OTEL_RESOURCE_ATTRIBUTES`, `OTEL_METRIC_EXPORT_INTERVAL`. A value that the traces exporter cannot use
+stops the server at start. An exporter that cannot reach its collector tries again for a while,
+logs it at most once a minute and drops what it could not send; the server goes on. When the server
+stops, it sends what it still holds with one request of each signal, side by side, for 5 seconds
+at most.
+
+The spans go out by a small OTLP/HTTP exporter of the server's own, so that gRPC and its gateway,
+which the SDK's exporter brings, stay out of the binary: it is about 21.5 MB (17.4 MB without
+telemetry, 34.4 MB with the SDK's exporter).
 
 What is exported:
 
@@ -114,10 +124,11 @@ What is exported:
   `http.server.active_requests`, with the method, the route, the status, the protocol version and
   `nunchi.listener` (`api` or `admin`).
 - **Redis** commands and pipelines: `db.client.operation.duration` by command name, and a span for
-  each under the request that made it.
+  each under the request that made it. A missing key and the `NOSCRIPT` that a script which Redis
+  does not hold yet is answered with (the client loads it then) are not errors.
 - **The front server**: `nunchi.front.connections.active`, `.opened` and `.refused`, and
   `nunchi.front.captures.refused`, the connections and captures that the limits of a network
-  refused.
+  refused, each with `network.transport`: `tcp` for HTTP/1.1 and HTTP/2, `udp` for HTTP/3.
 - **The Go runtime**: `go.goroutine.count`, `go.memory.used`, `go.memory.gc.goal`.
 
 Nothing of a visitor goes into it: no address, port, User-Agent, URL path or query, header, session

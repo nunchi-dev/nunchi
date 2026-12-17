@@ -4,17 +4,34 @@ import (
 	"context"
 	"runtime/metrics"
 
+	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/metric"
+	semconv "go.opentelemetry.io/otel/semconv/v1.45.0"
 )
 
-// Front counts the connections of the capture front server. Its methods do nothing on a nil Front.
+// Transport is how the front server's connections arrive: over TCP (HTTP/1.1 and HTTP/2) or over
+// UDP (HTTP/3 over QUIC). Each count says which, as network.transport.
+type Transport int
+
+// The transports of the front server.
+const (
+	TCP Transport = iota
+	UDP
+)
+
+// Front counts the connections of the capture front server, over both transports. Its methods do
+// nothing on a nil Front.
 type Front struct {
 	open, refused, capturesRefused metric.Int64Counter
 	active                         metric.Int64UpDownCounter
+	transport                      [2]metric.MeasurementOption
 }
 
 func newFront(m metric.Meter) (*Front, error) {
-	f := &Front{}
+	f := &Front{transport: [2]metric.MeasurementOption{
+		metric.WithAttributeSet(attribute.NewSet(semconv.NetworkTransportTCP)),
+		metric.WithAttributeSet(attribute.NewSet(semconv.NetworkTransportUDP)),
+	}}
 	var err error
 	if f.active, err = m.Int64UpDownCounter("nunchi.front.connections.active", metric.WithUnit("{connection}"),
 		metric.WithDescription("Connections that the front server has open.")); err != nil {
@@ -42,31 +59,31 @@ func (t *Telemetry) Front() *Front {
 }
 
 // Opened counts a connection that opens.
-func (f *Front) Opened() {
+func (f *Front) Opened(t Transport) {
 	if f != nil {
-		f.open.Add(context.Background(), 1)
-		f.active.Add(context.Background(), 1)
+		f.open.Add(context.Background(), 1, f.transport[t])
+		f.active.Add(context.Background(), 1, f.transport[t])
 	}
 }
 
 // Closed counts a connection that is finished.
-func (f *Front) Closed() {
+func (f *Front) Closed(t Transport) {
 	if f != nil {
-		f.active.Add(context.Background(), -1)
+		f.active.Add(context.Background(), -1, f.transport[t])
 	}
 }
 
 // Refused counts a connection that was closed before anything of it was read.
-func (f *Front) Refused() {
+func (f *Front) Refused(t Transport) {
 	if f != nil {
-		f.refused.Add(context.Background(), 1)
+		f.refused.Add(context.Background(), 1, f.transport[t])
 	}
 }
 
 // CaptureRefused counts a capture that was not stored.
-func (f *Front) CaptureRefused() {
+func (f *Front) CaptureRefused(t Transport) {
 	if f != nil {
-		f.capturesRefused.Add(context.Background(), 1)
+		f.capturesRefused.Add(context.Background(), 1, f.transport[t])
 	}
 }
 
