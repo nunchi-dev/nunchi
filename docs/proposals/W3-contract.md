@@ -281,6 +281,9 @@ never runs in the request path. Proposed for `docs/specs/demo-api.md` (operator 
 
 - Each seal appends an item of `type: "sealed"` with the new `manifest`.
 - A change of the research contribution appends `type: "contribution"`.
+- The server now leaves out the seals and deletion of a session whose visitor never opted in
+  (issue #76): the feed names a session from its opt-in on. `docs/specs/server-api.md`, _Bundle
+  feed_, is the current contract; the items below are as proposed.
 - Deletion (`DELETE /v1/report`, retention expiry) appends `type: "deleted"` with `manifest: null`.
   This is a tombstone.
 - `contributes` is the session's opt-in at that moment.
@@ -437,7 +440,8 @@ on main.
   - It deletes connections that no other session uses.
   - It deletes what the session collected, the state its plans are computed from.
   - A session without evidence goes too.
-  - Each deletion appends a `deleted` tombstone to the bundle feed.
+  - Each deletion appends a `deleted` tombstone to the bundle feed (of a session that the feed
+    names: see _Bundle feed_ above).
   - `DELETE /v1/report` will use the same deletion.
 - **Blob collection** (`-collect-every`, ten minutes):
   - Marked: the manifests of the live bundles, every file they list, and those sessions' analysis

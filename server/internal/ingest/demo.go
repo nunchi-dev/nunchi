@@ -553,10 +553,11 @@ func (s *Service) setContribution(ctx context.Context, sid string, contributes b
 		return err
 	}
 	// What a session that is contributed has in the store stays in its memory for a month, so a
-	// network keeps only so much there.
+	// network keeps only so much there. So do the items that a session whose visitor changes their
+	// mind makes in the bundle feed: an opt-in after an opt-out counts them.
 	giveBack := func() {}
 	if contributes && !was {
-		if giveBack, err = s.keepSession(ctx, sid); err != nil {
+		if giveBack, err = s.keepSession(ctx, sid, chosen); err != nil {
 			return err
 		}
 	} else if was && !contributes {

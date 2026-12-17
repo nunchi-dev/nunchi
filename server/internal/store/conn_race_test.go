@@ -385,6 +385,14 @@ func TestFailedDeletionIsRepeated(t *testing.T) {
 			}
 			return
 		}
+		// The reading of the contribution state (5) and the mark that the feed has nothing to be told
+		// (22) save an item and nothing more: the deletion goes on without them, and is whole.
+		if at == 5 || at == 22 {
+			if left := keysOf(mem, sid, nonce, conn); err != nil || len(left) > 0 {
+				t.Errorf("step %d: the deletion answers %v, and %v are left", at, err, left)
+			}
+			continue
+		}
 		if at == 3 && err != nil || at != 3 && !errors.Is(err, errStep) { // the filing is not needed
 			t.Errorf("step %d: the deletion answers %v", at, err)
 		}

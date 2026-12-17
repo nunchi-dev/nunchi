@@ -112,7 +112,9 @@ func (s *Store) SetContribution(ctx context.Context, sid string, contributes boo
 	if contributes {
 		v = []byte("1")
 	}
-	return s.b.Set(ctx, sessKey(sid, ":contributes"), v, s.opt.RetainTTL)
+	// It lives as long as the evidence, so that a deletion that the sweep makes late still finds
+	// it, and tells the feed of a session that the feed named (deleteSession).
+	return s.b.Set(ctx, sessKey(sid, ":contributes"), v, s.evidenceTTL())
 }
 
 // Contribution reports whether the visitor of a session opted in to the research dataset.

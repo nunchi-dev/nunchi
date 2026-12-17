@@ -63,12 +63,13 @@ const leastHeld = sessionBytes + nonceBytes + visitorBytes
 // that is bounded by itself: past its share an opt-in is refused, and changes nothing.
 func TestWhatANetworkContributesIsBounded(t *testing.T) {
 	ctx := context.Background()
-	h, start, choose := keptHarness(t, 2*leastHeld+2*visitorBytes+5*observationBytes)
+	h, start, choose := keptHarness(t, 2*leastHeld+2*visitorBytes+5*observationBytes+againItems*feedItemBytes)
 	first := start("192.0.2.77:1", 3)
 	if rec := choose(first, true); rec.Code != http.StatusOK {
 		t.Fatalf("the first opt-in = %d %s", rec.Code, rec.Body)
 	}
-	// A choice that goes back and forth counts once, but for the visitor ids that it issues.
+	// A choice that goes back and forth counts once, but for the visitor ids that it issues and the
+	// feed items that it makes.
 	for _, contribute := range []bool{false, true, true} {
 		if rec := choose(first, contribute); rec.Code != http.StatusOK {
 			t.Fatalf("contribute %v = %d %s", contribute, rec.Code, rec.Body)
@@ -285,7 +286,8 @@ func TestConnectionsThatAreNotKept(t *testing.T) {
 }
 
 // A session whose visitor opted out again is kept for its hour, so nothing of it is refused for
-// what its network keeps. If its visitor opts in once more, all that it has by then counts.
+// what its network keeps. If its visitor opts in once more, all that it has by then counts, and the
+// feed items of the change.
 func TestWhatIsNotContributedIsNotRefused(t *testing.T) {
 	ctx := context.Background()
 	h, start, choose := keptHarness(t, 1<<20)
@@ -325,6 +327,7 @@ func TestWhatIsNotContributedIsNotRefused(t *testing.T) {
 		t.Errorf("an opt-in with room = %d %s", rec.Code, rec.Body)
 	}
 	held, err := h.svc.heldBytes(ctx, sid)
+	held += againItems * feedItemBytes // and what the opt-out and this opt-in make in the feed
 	if got := h.kept(network); err != nil || got < held-2*nonceBytes || got > held+2*nonceBytes || got <= counted { // the harness's nonces count only when they are found
 		t.Errorf("%d bytes are kept, want %d, %v", got, held, err)
 	}

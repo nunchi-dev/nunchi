@@ -90,11 +90,13 @@ echo "--- a Redis without memory"
 memory="$(redis CONFIG GET maxmemory | sed -n 2p)"
 expect "a visit" "$(visit one POST /session)" 200
 sid="$(answered sid)"
+# whose visitor opts in: the bundle feed names only such visits, and must be told when one goes
+expect "which is contributed" "$(visit one PUT /v1/report/contribution '{"contribute":true}')" 200
 left() { redis --scan --pattern "nunchi:sess:{$sid}*" | sed 's/.*://' | sort | tr '\n' ' '; }
 redis CONFIG SET maxmemory 1 # byte
 expect "a new visit then" "$(visit two POST /session)" 500
 expect "the deletion of the first one" "$(visit one DELETE /v1/report)" 200
-expect "what is left of it until the feed is told" "$(left)" "deleting tokens "
+expect "what is left of it until the feed is told" "$(left)" "deleting tokens visitors "
 compose restart server
 compose up -d --wait server
 expect "a server that starts then answers" "$(visit two GET /healthz)" 200
