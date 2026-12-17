@@ -18,6 +18,7 @@ import {
   type PageEvent,
   type Severity,
   sameSite,
+  startedWorkers,
   TECHNIQUES,
   type Technique,
 } from '@nunchi/extension/core';
@@ -144,6 +145,11 @@ export interface ReportSite {
   droppedEvents: number;
   /** Calls the observer counted but did not record, beyond its limits: how many of each API. */
   suppressedCalls: Record<string, number>;
+  /**
+   * Workers, service workers and worklets the site's pages started (`worker.start`). The observer
+   * does not run in them, so what their code does is not known.
+   */
+  startedWorkers: number;
   /** The robots.txt decision that applied: allowed, or why the site was skipped. */
   robots: RobotsDecision;
   /** The visit's evidence was discarded because robots.txt disallows a page it reached. */
@@ -169,6 +175,8 @@ export interface ReportSummary {
   firstPartyFingerprintingSites: number;
   /** Visited sites with `droppedEvents`: one without findings may have had some. */
   sitesWithDroppedEvents: number;
+  /** Visited sites with `startedWorkers`: code ran there that the observer did not see. */
+  sitesWithWorkers: number;
   vendors: {
     id: string;
     name: string;
@@ -354,6 +362,7 @@ function failedSite(key: string, record: SiteRecord, error: unknown): ReportSite
     findings: [],
     blockedLocalRequests: Array.isArray(record.blockedRequests) ? record.blockedRequests.length : 0,
     ...lostCalls(record),
+    startedWorkers: 0,
     robots: record.robots,
     reportError: errorText(error),
     evidence: {
@@ -521,6 +530,7 @@ async function assembleSite(site: LoadedSite, ctx: AssembleContext): Promise<Rep
     findings,
     blockedLocalRequests: record.blockedRequests.length,
     ...lostCalls(record),
+    startedWorkers: startedWorkers(site.events, record.suppressed),
     robots: record.robots,
     evidence: {
       dir,
@@ -747,6 +757,7 @@ function summarize(sites: readonly ReportSite[]): ReportSummary {
       .length,
     firstPartyFingerprintingSites: sites.filter((s) => s.firstPartyFingerprinting).length,
     sitesWithDroppedEvents: sites.filter((s) => s.droppedEvents > 0).length,
+    sitesWithWorkers: sites.filter((s) => s.startedWorkers > 0).length,
     vendors: [...vendors.values()].sort((a, b) => b.sites - a.sites || compare(a.id, b.id)),
   };
 }

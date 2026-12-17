@@ -286,6 +286,24 @@ describe('extension in Chromium (English)', () => {
     await page.close();
   });
 
+  it('says in the popup that the page started workers it does not observe', async () => {
+    const page = await loaded.context.newPage();
+    await page.goto(pageUrl('workers'));
+    const tabId = await tabIdOf(loaded.worker, pageUrl('workers'));
+    const popup = await loaded.context.newPage();
+    await expect
+      .poll(
+        async () => {
+          await popup.goto(`chrome-extension://${loaded.id}/popup.html?tabId=${tabId}`);
+          return (await popup.locator('.workers').allTextContents()).join('');
+        },
+        { timeout: 10_000 },
+      )
+      .toBe('This page started 5 workers or worklets. What their code does is not observed.');
+    await popup.close();
+    await page.close();
+  });
+
   // Review finding extension-docs-2: document.open() erased the relay's listener.
   it('observes scripts in documents rebuilt with document.open() and document.write()', async () => {
     for (const name of ['open-after-load', 'iframe-open-write', 'iframe-write-only']) {

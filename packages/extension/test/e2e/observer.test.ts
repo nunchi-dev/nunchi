@@ -451,6 +451,37 @@ describe.each(engines)('observer in %s', (engine, _type, launch) => {
     );
   });
 
+  it('records the workers, service workers and worklets a page starts', async () => {
+    const { events } = await observe(browser, 'workers', { waitMs: 500 });
+    const started = events
+      .filter((e) => e.kind === 'worker.start')
+      .map((e) => ({ api: e.api, data: e.data, script: e.script?.url }));
+    const page = pageUrl('workers');
+    const w = new URL('/w.js', page).href;
+    expect(started).toEqual(
+      expect.arrayContaining([
+        { api: 'Worker', data: { type: 'dedicated', scheme: 'https', url: w }, script: page },
+        { api: 'Worker', data: { type: 'dedicated', scheme: 'blob' }, script: page },
+        {
+          api: 'SharedWorker',
+          data: { type: 'shared', scheme: 'https', url: w, module: true },
+          script: page,
+        },
+        {
+          api: 'ServiceWorkerContainer.register',
+          data: { type: 'service', scheme: 'https', url: w },
+          script: page,
+        },
+        {
+          api: 'Worklet.addModule',
+          data: { type: 'worklet', scheme: 'https', url: w },
+          script: page,
+        },
+      ]),
+    );
+    expect(started).toHaveLength(5);
+  });
+
   it('reports nothing for everyday API use', async () => {
     const { findings, shown, page } = await observe(browser, 'benign');
     expect(page.benign).toBe(true);

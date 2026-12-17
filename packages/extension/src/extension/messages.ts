@@ -62,5 +62,7 @@ export interface PageView {
   eventCount: number;
   dropped: number;
   documents: number;
+  /** Workers, service workers and worklets the page started, whose code is not observed. */
+  workers: number;
   detectorVersion: string;
 }

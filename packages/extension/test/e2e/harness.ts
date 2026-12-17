@@ -86,6 +86,9 @@ const AUDIO_LIES = `Number.isFinite = () => false; Object.defineProperty(Oscilla
 
 /** Pages with their own body: script loaders that reopen documents, and markup loads. */
 export const HTML_PAGES: Record<string, string> = {
+  // Code started outside the document: two dedicated workers, a shared one, a service worker and
+  // a worklet module.
+  workers: `<script>new Worker('/w.js'); new Worker(URL.createObjectURL(new Blob(['1']))); new SharedWorker(new URL('/w.js#s', location.href), { type: 'module' }); navigator.serviceWorker?.register('/w.js').catch(() => {}); new OfflineAudioContext(1, 128, 44100).audioWorklet.addModule('/w.js').catch(() => {});</script>`,
   // document.open() and document.write() after load replace the document in the same window.
   'open-after-load': `<script>addEventListener('load', () => { document.open(); document.write('<script src="${PROBE}"><\\/script>'); document.close(); });</script>`,
   // A "friendly iframe": a loader written into an about:blank frame.
@@ -229,6 +232,10 @@ export async function routeFixtureSite(context: BrowserContext): Promise<RouteLo
         contentType: 'text/html',
         body: '<!doctype html><html><head><title>dev server</title></head><body>local</body></html>',
       });
+      return;
+    }
+    if (url === `${SITE}/w.js`) {
+      await route.fulfill({ contentType: 'text/javascript', body: '' });
       return;
     }
     if (url === `${SITE}/slow.js`) {

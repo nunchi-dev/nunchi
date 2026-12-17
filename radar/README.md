@@ -87,6 +87,8 @@ What Radar must not do is publish a false statement about who fingerprints. So:
   limits) are in `report.json` and `report.md`, so such a visit does not read as clean. A loss
   nobody counted does not show, such as the last calls of a frame that a page removes near the end
   of its call stack.
+- Code that ran where the observer cannot look shows too: `startedWorkers` counts the workers,
+  service workers and worklets a site's pages started.
 
 The detectors pool all the calls of a page to tell whether it is fingerprinted. For each finding
 they return every event it rests on, and a party (the site, `firstPartyFingerprinting`; a vendor; a
@@ -298,7 +300,9 @@ options and hosts-file lines (`0.0.0.0 host`) are ignored and counted in the rep
 ## Limitations
 
 One visit per site, home page only, Chromium only, no consent interaction. Sites may behave
-differently for automated browsers. Workers are not observed. The observer's limits apply (see the
+differently for automated browsers. Code in workers and worklets is not observed (service workers
+are blocked): the report counts the ones a site's pages started (`startedWorkers`; events.jsonl names the
+script that started each), so a site where code ran out of view is marked. The observer's limits apply (see the
 extension README). Block-list evaluation covers network rules only; cosmetic rules and rules that
 need the response (`header=`) are not evaluated.
 

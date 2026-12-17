@@ -258,8 +258,11 @@ TypeScript support (Node 22.18+ or 24).
   tab, 1.5 MB for all tabs) and the background was restarted in between.
 - When the tab's top-level document does not answer within 300 ms, the popup shows the page stored
   for the tab, which is the previous page if the new one's announcements were lost as well.
-- Workers and service workers are not observed, and neither are `audioprocess` listeners added with
-  `addEventListener`.
+- Code in workers, service workers and worklets is not observed: a content script does not run in
+  them, and putting the observer into one would change what the page runs. The observer records
+  each one the page starts (`worker.start`: what kind, from where, by which script) and the popup
+  says how many, so a page where code ran out of view does not read as clean. `audioprocess`
+  listeners added with `addEventListener` are not observed either.
 - Audio gains are judged from what the page asked for. A gain the page sets counts as heard when a
   source plays into it, even when that source is silent itself; one scheduled to drift to zero
   (`setTargetAtTime`) counts as open from then on. A source whose end the page did not ask for (a
