@@ -260,8 +260,9 @@ Every file under `derived/` has exactly one writer:
   `serverIps`, `servers`, `mappedAddresses`), where `behavior` is RFC 4787's `endpoint-independent`,
   `address-dependent`, `address-and-port-dependent` or `endpoint-dependent`, or `unknown` when the
   probe addresses reached are too few to tell. A session without such requests gets the algorithm
-  and no value, and a session with requests and no connection lists the probe values alone. No rule
-  reads it yet.
+  and no value: its page may have run no ICE gathering (`media.ice` is not in the SDK's default
+  collection list), or run it and reached no probe, which the bundle does not tell apart. A session
+  with requests and no connection lists the probe values alone. No rule reads it yet.
 
 - **JA4H.** `ja4h` holds JA4H's sections a to c, `a_b_c`, as `ja4h-abc-v1`. They come from the
   method, the version, the header names and their order, whether there are cookies and a referer,

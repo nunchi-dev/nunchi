@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"reflect"
 	"testing"
 	"time"
 
@@ -150,6 +151,72 @@ func TestBundleClassifiesNATMapping(t *testing.T) {
 		algorithms, _ := doc["algorithms"].(map[string]any)
 		if len(algorithms) != 2 || at(doc, "values", cssBitsKey) == nil || len(verdicts(t, doc)) != 1 {
 			t.Errorf("algorithms %v, values %v", doc["algorithms"], doc["values"])
+		}
+	})
+	// The stored value is what the W4 formula gives on the bundle's own network/stun.jsonl, so a
+	// reader can recompute it from the bundle (docs/proposals/W4-contract.md).
+	t.Run("recomputed from the bundle", func(t *testing.T) {
+		const (
+			probe6A, probe6B = "[2001:db8::1]:3478", "[2001:db8::2]:3478"
+			mapped6          = "[2001:db8:1::10]:40000"
+			mapped3          = "192.0.2.10:40002"
+		)
+		ctx := context.Background()
+		h := newHarness(t, func(c *Config) { c.Probes.ICEServers = testICEServers })
+		h.openConn(0x0a0a)
+		sess := h.session()
+		second, err := h.st.IssueNonce(ctx, sess.SID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		pages := []struct {
+			nonce string
+			obs   store.Observation
+		}{
+			{sess.Nonce, stunRequest(probeA, mapped)},
+			{second, stunRequest(probe6A, mapped6)},
+			{sess.Nonce, turnAuth(probeB, mapped2, false)},
+			{second, stunRequest(probeA2, mapped2)},
+			{sess.Nonce, stunRequest(probe6B, mapped6)},
+			{second, turnAuth(probeB, mapped3, true)},
+		}
+		for _, p := range pages {
+			h.now = h.now.Add(time.Second)
+			if err := h.st.ObserveNonce(ctx, p.nonce, p.obs); err != nil {
+				t.Fatal(err)
+			}
+		}
+		doc := h.networkDoc(sess.SID)
+		var raw []byte
+		for _, f := range h.manifest(sess.SID).Files {
+			if f.Path == "network/"+probe.KindSTUN+".jsonl" {
+				if raw, err = h.st.Blobs().Get(ctx, f.SHA256); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		if raw == nil {
+			t.Fatal("the bundle has no network/stun.jsonl")
+		}
+		recomputed, err := json.Marshal(stun.ClassifyMapping(stun.MappingsFromRecords(raw)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var want []any
+		if err := json.Unmarshal(recomputed, &want); err != nil {
+			t.Fatal(err)
+		}
+		got := verdicts(t, doc)
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("natMapping %v, recomputed %v", got, want)
+		}
+		// Both families, with the behaviours that the requests give.
+		behaviours := map[any]any{}
+		for _, v := range got {
+			behaviours[at(v.(map[string]any), "family")] = at(v.(map[string]any), "behavior")
+		}
+		if len(got) != 2 || behaviours["ipv4"] != stun.MappingAddressAndPortDependent || behaviours["ipv6"] != stun.MappingEndpointIndependent {
+			t.Errorf("natMapping %v", got)
 		}
 	})
 	// The report still reads the connection's values beside the natMapping list.

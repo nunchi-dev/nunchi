@@ -17,6 +17,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -34,6 +35,7 @@ import (
 	"github.com/nunchi-dev/nunchi/server/internal/contract"
 	"github.com/nunchi-dev/nunchi/server/internal/ingest"
 	"github.com/nunchi-dev/nunchi/server/internal/store"
+	"github.com/nunchi-dev/nunchi/server/internal/stun"
 )
 
 const (
@@ -463,6 +465,26 @@ func TestVisitWithProbes(t *testing.T) {
 				t.Errorf("%s lacks %s:\n%.2000s", path, want, files[path])
 			}
 		}
+	}
+	// natMapping is the W4 formula over the bundle's own network/stun.jsonl, and its values are
+	// those of the visit: fireProbes asks each of the two listeners of the one probe IP from a
+	// socket of its own, so each saw another mapped address, as a port-dependent NAT would map.
+	var derived struct {
+		Values struct {
+			NATMapping []stun.MappingVerdict `json:"natMapping"`
+		} `json:"values"`
+	}
+	if err := json.Unmarshal(files["derived/network.json"], &derived); err != nil {
+		t.Fatal(err)
+	}
+	natMapping := derived.Values.NATMapping
+	if recomputed := stun.ClassifyMapping(stun.MappingsFromRecords(files["network/stun.jsonl"])); !reflect.DeepEqual(natMapping, recomputed) {
+		t.Errorf("natMapping %+v, recomputed from network/stun.jsonl %+v", natMapping, recomputed)
+	}
+	wantMapping := []stun.MappingVerdict{{Algo: stun.MappingAlgo, Transport: "udp", Family: "ipv4", Behavior: stun.MappingAddressAndPortDependent,
+		ServerIPs: 1, Servers: len(s.probes.stunConns), MappedAddresses: len(s.probes.stunConns)}}
+	if !reflect.DeepEqual(natMapping, wantMapping) {
+		t.Errorf("natMapping %+v, want %+v", natMapping, wantMapping)
 	}
 	// Both listeners of the STUN probe were reached.
 	for _, c := range s.probes.stunConns {
