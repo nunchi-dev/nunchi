@@ -145,15 +145,16 @@ suite `derive-v4` hashes such a set as its catalog, version and that it was cut 
 over when Resource Timing lists every plain background image and a candidate of every `image-set()`
 that loads one in this browser, and no probe font is loading, both before the limit and at it. A set
 loads one when a candidate has no type (a set by resolution) or has a type that CSS takes. The SDK
-asks CSS from memory, with no load: an element whose `content` is an `image-set()` of a one-pixel
-sample of the type and a PNG of another width shows the sample where CSS takes the type. Where it
-shows neither, as where the page's policy forbids `data:` images, the SDK decodes the sample instead
-(`createImageBitmap` of a `Blob`) and takes a type that decodes. A set of types that the browser
-does not take loads nothing and is left out. A set whose types it cannot tell (no sample, or neither
-way works) counts only when the last listed load came less than a round trip of the stylesheet
-before the limit. A cut-off request that is cancelled or comes after the payload is not recorded,
-and that set decodes as one that was not cut off. Firefox lists no image that a stylesheet of
-another origin loads, so its cut-off images are not detected and still read false.
+asks CSS from memory, with no load: an element whose `content` is an `image-set()` of a small sample
+of the type and a PNG of another width shows the sample where CSS takes the type, as its width tells
+beside an element that shows the PNG alone. Where it shows neither, as where the page's policy
+forbids `data:` images, the SDK decodes the sample instead (`createImageBitmap` of a `Blob`) and
+takes a type that decodes. A set of types that the browser does not take loads nothing and is left
+out. A set whose types it cannot tell (no sample, or neither way works) counts only when the last
+listed load came less than a round trip of the stylesheet before the limit. A cut-off request that
+is cancelled or comes after the payload is not recorded, and that set decodes as one that was not
+cut off. Firefox lists no image that a stylesheet of another origin loads, so its cut-off images are
+not detected and still read false.
 
 A page that sets a Content Security Policy has to allow the probes, or they fail as the policy's
 own console errors:
@@ -163,7 +164,8 @@ own console errors:
 - `style-src`, `img-src` and `font-src`: `<API base>/cp/`, the CSS probe stylesheet and the hit
   URLs it refers to.
 - `img-src`: `data:`, for the samples that tell which image types CSS takes. Without it each sample
-  is one more console error, and the SDK decodes the samples instead.
+  and the PNG beside them is one more violation: a console error, and a report to the policy's
+  `report-uri` or `report-to` where it names one. The SDK then decodes the samples instead.
 
 ### Environment summary and `envDigest`
 

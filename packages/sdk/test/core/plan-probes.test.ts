@@ -663,6 +663,12 @@ describe('the CSS probes', () => {
     const choosing = (
       scope: { document: { createElement(tag: string): FakeNode } },
       ...types: string[]
+    ) => choosingAt(1, scope, ...types);
+    /** As `choosing`, on a page that a zoom or a scale makes `scale` times as large. */
+    const choosingAt = (
+      scale: number,
+      scope: { document: { createElement(tag: string): FakeNode } },
+      ...types: string[]
     ) => {
       const create = scope.document.createElement.bind(scope.document);
       scope.document.createElement = (tag: string) =>
@@ -670,7 +676,9 @@ describe('the CSS probes', () => {
           getBoundingClientRect(this: FakeNode) {
             const content = this.styles.get('content') ?? '';
             if (!content.startsWith('image-set(')) return { width: 0 };
-            return { width: types.some((type) => content.includes(`type("${type}")`)) ? 1 : 3 };
+            return {
+              width: (types.some((type) => content.includes(`type("${type}")`)) ? 1 : 3) * scale,
+            };
           },
         });
     };
@@ -692,6 +700,25 @@ describe('the CSS probes', () => {
       expect((await promise).cssProbeUrls).toEqual([CSS_URL, hit(0)]);
       expect(at.images()).toEqual([]);
       expect(at.left()).toEqual([]);
+    });
+
+    it('tell the type CSS takes on a page three times as large', async () => {
+      // Fifth review of #94: there a 1-pixel sample is as wide as the 3-pixel PNG at its own size.
+      const at = withImageSet(`image-set(url("${hit(1)}") 1x type("image/avif"))`);
+      decoding(at.scope);
+      choosingAt(3, at.scope, 'image/avif');
+      const { promise } = run(
+        at.scope,
+        { cssProbeStylesheetUrl: CSS },
+        withMarkup({ limitMs: 900 }),
+      );
+      await turn();
+      at.links()[0]?.fire('load');
+      await turn(500);
+      at.end(hit(0));
+      await turn(500);
+      at.images()[0]?.fire('error');
+      expect((await promise).cssProbeUrls).toEqual([CSS_URL, hit(0), CUT_URL]);
     });
 
     it('are when an image-set() of a type CSS takes loaded nothing, though not decoded', async () => {

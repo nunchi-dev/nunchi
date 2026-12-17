@@ -33,9 +33,10 @@ const CSS_CUT_OFF_PATH = 'cutoff';
 const CSS_CUT_MIN_MS = 400;
 const CSS_CUT_MAX_MS = 2000;
 /**
- * A white pixel of each type that an image-set() probe of the catalog names. The browser decodes
- * one only when it has its type, as it then loads a candidate of that type: so a probe's missing
- * load of a type it has is one the limit cut off, and of a type it lacks no load at all.
+ * A small white image of each type that an image-set() probe of the catalog names (1 pixel wide,
+ * JPEG XL's 8). The browser decodes one only when it has its type, as it then loads a candidate of
+ * that type: so a probe's missing load of a type it has is one the limit cut off, and of a type it
+ * lacks no load at all.
  */
 export const TYPE_SAMPLES: Readonly<Record<string, string>> = {
   'image/avif':
@@ -45,11 +46,14 @@ export const TYPE_SAMPLES: Readonly<Record<string, string>> = {
 };
 /**
  * A white PNG of 3 by 3 pixels: the other candidate of the image-set() that asks CSS whether it
- * takes a type (`typeChoice`). The samples are 1 or 8 pixels wide, so the width tells which won.
+ * takes a type (`typeChoice`). The samples are 1 or 8 pixels wide, so the width tells which won,
+ * measured against an element that shows this PNG alone (`TYPE_REFERENCE`): a zoom or a scale of
+ * the page changes both alike.
  */
 export const TYPE_FALLBACK =
   'iVBORw0KGgoAAAANSUhEUgAAAAMAAAADCAAAAABzQ+pjAAAAD0lEQVR42mP8z8DAxADBAAslAQUlTV8lAAAAAElFTkSuQmCC';
-const TYPE_FALLBACK_WIDTH = 3;
+/** The `content` of the element that shows the PNG alone, in the same way. */
+export const TYPE_REFERENCE = `image-set(url("data:image/png;base64,${TYPE_FALLBACK}") 1x type("image/png"))`;
 /**
  * The `content` that shows the sample of `type` where CSS takes its type in an image-set(), and
  * the PNG where it does not: the browser picks a candidate before it loads any, by its type.
@@ -572,15 +576,19 @@ function typeSupport(scope: object, document: Document, types: readonly string[]
   const atob = readProp(scope, 'atob') as typeof globalThis.atob | undefined;
   const decodes =
     typeof decode === 'function' && typeof Blob === 'function' && typeof atob === 'function';
-  for (const type of new Set(types)) {
-    const sample = TYPE_SAMPLES[type];
-    const content = typeChoice(type);
-    if (sample === undefined || content === undefined) continue;
+  /** An element of the host at the size of the image that `content` shows. */
+  const showing = (content: string) => {
     const element = document.createElement('nunchi-type');
     for (const [name, value] of AT_IMAGE_SIZE) element.style.setProperty(name, value, 'important');
     element.style.setProperty('content', content, 'important');
     host.append(element);
-    shown.set(type, element);
+    return element;
+  };
+  for (const type of new Set(types)) {
+    const sample = TYPE_SAMPLES[type];
+    const content = typeChoice(type);
+    if (sample === undefined || content === undefined) continue;
+    shown.set(type, showing(content));
     if (!decodes) continue;
     try {
       const bytes = Uint8Array.from(atob(sample), (char) => char.charCodeAt(0));
@@ -595,21 +603,32 @@ function typeSupport(scope: object, document: Document, types: readonly string[]
       // Unknown, as without the API.
     }
   }
+  const reference = shown.size > 0 ? showing(TYPE_REFERENCE) : undefined;
   if (shown.size > 0) document.documentElement.append(host);
-  /** Whether CSS showed the sample, or the PNG; `undefined` while it shows neither. */
+  /**
+   * Whether CSS showed the sample, or the PNG; `undefined` while it shows neither or the reference
+   * shows nothing. The sample is a third or 8 thirds as wide as the PNG, at any scale.
+   */
   const chosen = (type: string): boolean | undefined => {
-    const element = shown.get(type);
-    const measure = readProp(element, 'getBoundingClientRect') as
-      | (() => { width: number })
-      | undefined;
-    if (typeof measure !== 'function') return undefined;
-    const width = Math.round(Number(measure.call(element).width));
-    return width > 0 ? width !== TYPE_FALLBACK_WIDTH : undefined;
+    const png = widthOf(reference);
+    const width = widthOf(shown.get(type));
+    if (!(png > 0 && width > 0)) return undefined;
+    return Math.abs(width - png) > png / 3;
   };
   return {
     get: (type) => chosen(type) ?? decoded.get(type),
     remove: () => host.remove(),
   };
+}
+
+/** The width of an element on the screen, 0 where it cannot be measured. */
+function widthOf(element: HTMLElement | undefined): number {
+  const measure = readProp(element, 'getBoundingClientRect') as
+    | (() => { width: number })
+    | undefined;
+  if (typeof measure !== 'function') return 0;
+  const width = Number(measure.call(element).width);
+  return Number.isFinite(width) ? width : 0;
 }
 
 /** The font families that they ask for. */
