@@ -4,12 +4,16 @@ import (
 	"context"
 	"errors"
 	"time"
+
+	"github.com/nunchi-dev/nunchi/server/internal/match"
 )
 
 // Re-visit tests (docs/specs/demo-api.md, "POST /v1/revisit-tests"): a test saves the fingerprint
 // of a session for 15 minutes, never past the session's retention. It keeps no raw values: each
 // identifier layer's algorithm, missing components and value, each signal's L1 hash with its
-// normalisation and version, and digests of what "changed" compares.
+// normalisation and version, digests of what "changed" compares, and the session's matching
+// profile sealed (match.Profile.Seal): digests but for three values that match-v0 compares by more
+// than their equality.
 
 // LayerPrint is an identifier layer as a re-visit test saves it.
 type LayerPrint struct {
@@ -38,6 +42,9 @@ type RevisitTest struct {
 	IPDigest      string                 `json:"ipDigest,omitempty"`
 	PrefixDigest  string                 `json:"prefixDigest,omitempty"`
 	UADigest      string                 `json:"uaDigest,omitempty"`
+	// Profile is nil when the session had no bundle or analysis to build one, and in a test saved
+	// before match-v0 answered tests.
+	Profile *match.Profile `json:"profile,omitempty"`
 }
 
 // RevisitState says whether a test is open, expired (its fingerprint is deleted) or unknown.

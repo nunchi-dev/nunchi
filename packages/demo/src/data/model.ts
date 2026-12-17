@@ -383,14 +383,19 @@ export type RevisitLayer = (typeof REVISIT_LAYERS)[number];
 
 export interface RevisitResult {
   readonly testId: string;
-  /** Comparison algorithm, for example `revisit-layers-v1`. */
+  /** Comparison algorithm: `match-v0`, else `revisit-layers-v1`. */
   readonly algorithm: string;
-  /** browserFP same: same visitor; else deviceFP same: probable link; else new visitor. */
+  /**
+   * match-v0: link, probable or new. revisit-layers-v1: browserFP same: same visitor; else
+   * deviceFP same: probable link; else new visitor.
+   */
   readonly outcome: RevisitOutcome;
   readonly layers: { readonly [K in RevisitLayer]: LayerMatch };
   /** Matching score and thresholds τ_low, τ_high (plan §5.5); null for the layer comparison. */
   readonly score: number | null;
   readonly thresholds: { readonly low: number; readonly high: number } | null;
+  /** Why match-v0 did not link (`hardware-noise:canvas`, `score`, …); null for the layer comparison. */
+  readonly held: readonly string[] | null;
   readonly elapsedSeconds: number;
   /** What differs between the two visits. */
   readonly changed: {

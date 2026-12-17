@@ -34,6 +34,8 @@ const (
 	SchemaReportStats    = "urn:nunchi:schema:report-stats:1"
 	// SchemaAnomalyPage is report-stats' $defs/anomalyPage: {items, next}.
 	SchemaAnomalyPage = SchemaReportStats + "#/$defs/anomalyPage"
+	// SchemaRevisitResult is visitor-report's $defs/revisitResult, a re-visit test's result.
+	SchemaRevisitResult = SchemaVisitorReport + "#/$defs/revisitResult"
 )
 
 // Validator validates documents against the contract schemas (JSON Schema 2020-12, formats
@@ -72,6 +74,9 @@ func NewValidator() (*Validator, error) {
 	v := &Validator{schemas: make(map[string]*jsonschema.Schema, len(ids))}
 	if slices.Contains(ids, SchemaReportStats) {
 		ids = append(ids, SchemaAnomalyPage)
+	}
+	if slices.Contains(ids, SchemaVisitorReport) {
+		ids = append(ids, SchemaRevisitResult)
 	}
 	for _, id := range ids {
 		sch, err := c.Compile(id)

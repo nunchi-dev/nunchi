@@ -15,6 +15,7 @@ import (
 	"github.com/nunchi-dev/nunchi/server/internal/canonjson"
 	"github.com/nunchi-dev/nunchi/server/internal/contract"
 	"github.com/nunchi-dev/nunchi/server/internal/ingest/ipintel"
+	"github.com/nunchi-dev/nunchi/server/internal/match"
 	"github.com/nunchi-dev/nunchi/server/internal/store"
 )
 
@@ -122,6 +123,12 @@ func payloadWith(sid, nonce, payloadID string, records []map[string]any) []byte 
 // IP lookup and a DNS probe, and returns the session id.
 func (h *harness) visitBrowser(n int) string {
 	h.t.Helper()
+	return h.visitWith(n, browserRecords())
+}
+
+// visitWith is visitBrowser with the given client records.
+func (h *harness) visitWith(n int, records []map[string]any) string {
+	h.t.Helper()
 	ctx := context.Background()
 	conn := h.openConn(0x0a0a)
 	sess := h.session()
@@ -132,7 +139,7 @@ func (h *harness) visitBrowser(n int) string {
 	_ = h.st.ObserveConn(ctx, conn, store.Observation{Kind: ipintel.Kind, Signal: ipintel.Signal, Data: data})
 	_ = h.st.ObserveNonce(ctx, sess.Nonce, store.Observation{Kind: store.ObservationDNS, Signal: "net.dns.resolver",
 		Data: json.RawMessage(`{"type":"query","instance":"lab-1","seq":1,"resolver":"192.0.2.53:41000","qname":"n1.probe.example","edns":{"version":0,"options":[{"code":8,"data":"00011800c63364","ecs":{"address":"198.51.100.0","sourcePrefix":24}}]}}`)})
-	if status, _, raw := h.collect(payloadWith(sess.SID, sess.Nonce, uuid(n), browserRecords()), nil); status != http.StatusOK {
+	if status, _, raw := h.collect(payloadWith(sess.SID, sess.Nonce, uuid(n), records), nil); status != http.StatusOK {
 		h.t.Fatalf("collect = %d %s", status, raw)
 	}
 	return sess.SID
@@ -142,6 +149,14 @@ func (h *harness) visitBrowser(n int) string {
 // and #43's example verdicts, uniqueness and adapters.
 func (h *harness) analyse(sid string, layers map[string]string, signals map[string]string) {
 	h.t.Helper()
+	h.analyseSuite(sid, layers, signals, false, "per-site")
+}
+
+// analyseSuite is analyse; with signalHash, the signals are hashed as signal-hash-v1 does, under
+// their own normalisations, which gives match-v0 the canvas and audio hashes. noise is the canvas
+// noise verdict.
+func (h *harness) analyseSuite(sid string, layers map[string]string, signals map[string]string, signalHash bool, noise string) {
+	h.t.Helper()
 	example := exampleReport(h.t)
 	fpLayers := map[string]any{}
 	for name, value := range layers {
@@ -149,8 +164,16 @@ func (h *harness) analyse(sid string, layers map[string]string, signals map[stri
 		fpLayers[name] = map[string]any{"algo": algo, "complete": true, "components": map[string]any{}, "missing": []any{}, "value": value}
 	}
 	fpSignals := map[string]any{}
+	algorithms := map[string]any{"browserFP": "browser-fp-v1"}
 	for id, hash := range signals {
-		fpSignals[id] = map[string]any{"window": map[string]any{"hash": hash, "norm": "norm-generic-v1", "ok": true, "v": 1}}
+		norm := "norm-generic-v1"
+		if signalHash {
+			norm = "norm-" + id + "-v1"
+		}
+		fpSignals[id] = map[string]any{"window": map[string]any{"hash": hash, "norm": norm, "ok": true, "v": 1}}
+	}
+	if signalHash {
+		algorithms["signalHash"] = match.SignalHash
 	}
 	var clientAndModels []any
 	for _, a := range example["adapters"].([]any) {
@@ -160,8 +183,8 @@ func (h *harness) analyse(sid string, layers map[string]string, signals map[stri
 	}
 	parts := map[string][]byte{
 		DerivedFingerprintsPath: line(h.t, map[string]any{
-			"algorithms": map[string]any{"browserFP": "browser-fp-v1"}, "derivedVersion": 1, "layers": fpLayers, "signals": fpSignals,
-			"derived":   map[string]any{"render.canvas2d": map[string]any{"noiseVerdict": map[string]any{"algo": "canvas-noise-v1", "value": "per-site"}}},
+			"algorithms": algorithms, "derivedVersion": 1, "layers": fpLayers, "signals": fpSignals,
+			"derived":   map[string]any{"render.canvas2d": map[string]any{"noiseVerdict": map[string]any{"algo": "canvas-noise-v1", "value": noise}}},
 			"sessionId": sid, "suite": "derive-v2",
 		}),
 		DerivedAnomaliesPath: line(h.t, map[string]any{

@@ -358,8 +358,8 @@ if (revisit.algorithm === 'revisit-layers-v1') {
   if (revisit.outcome !== outcome) {
     fail(`revisit-result example: layers give ${outcome}, not ${revisit.outcome}`);
   }
-  if (revisit.score !== null || revisit.thresholds !== null) {
-    fail('revisit-result example: revisit-layers-v1 has no score or thresholds');
+  if (revisit.score !== null || revisit.thresholds !== null || revisit.held !== null) {
+    fail('revisit-result example: revisit-layers-v1 has no score, thresholds or held');
   }
 }
 
