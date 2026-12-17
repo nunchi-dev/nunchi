@@ -22,7 +22,6 @@ import (
 	"github.com/nunchi-dev/nunchi/server/internal/bundle"
 	"github.com/nunchi-dev/nunchi/server/internal/canonjson"
 	"github.com/nunchi-dev/nunchi/server/internal/contract"
-	"github.com/nunchi-dev/nunchi/server/internal/cssprobe"
 	"github.com/nunchi-dev/nunchi/server/internal/netfp"
 	"github.com/nunchi-dev/nunchi/server/internal/probe"
 	"github.com/nunchi-dev/nunchi/server/internal/store"
@@ -744,11 +743,25 @@ func (s *Service) addNetwork(ctx context.Context, b *builder, conns []store.Conn
 			return nil, err
 		}
 	}
-	cssAlgo, css := cssBits(s.cfg.Probes.CSSCatalogs, byKind[probe.KindCSSProbes])
-	if len(derived) == 0 && css == nil {
+	var probes []probeValue
+	if algo, css := cssBits(s.cfg.Probes.CSSCatalogs, byKind[probe.KindCSSProbes]); algo != "" {
+		pv := probeValue{key: cssBitsKey, algo: algo}
+		if css != nil {
+			pv.value = css
+		}
+		probes = append(probes, pv)
+	}
+	if algo, nat := natMapping(s.cfg.Probes.ICEServers != nil, byKind[probe.KindSTUN]); algo != "" {
+		pv := probeValue{key: natMappingKey, algo: algo}
+		if nat != nil {
+			pv.value = nat
+		}
+		probes = append(probes, pv)
+	}
+	if len(derived) == 0 && !slices.ContainsFunc(probes, func(p probeValue) bool { return p.value != nil }) {
 		return nil, nil
 	}
-	doc, algorithms, err := networkDerived(derived, cssAlgo, css)
+	doc, algorithms, err := networkDerived(derived, probes)
 	if err != nil {
 		return nil, err
 	}
@@ -785,14 +798,22 @@ func (s *Service) addDropped(ctx context.Context, b *builder, sid string, conns 
 	return b.add(DroppedPath, "application/json", bundle.RoleNetworkRaw, doc, 0)
 }
 
+// probeValue is a value of derived/network.json that the observations of one of the server's
+// probes give: key is its registry derived name, and value is nil when the session has nothing
+// for it, which lists the algorithm alone.
+type probeValue struct {
+	key, algo string
+	value     any
+}
+
 // networkDerived builds derived/network.json: every enabled adapter's algorithm, and its value
 // from the session's primary connection for that adapter, the first connection of the adapter's
 // transport (TCP, or QUIC for ja4Quic), in network/connections.jsonl order, whose captures give
-// the adapter a value. cssAlgo and css are the decoded CSS probe loads (cssBits), listed when the
-// server serves CSS probes (cssAlgo is not empty) and given a value when css is not nil. A session
-// without connections, which has derived/network.json only for its CSS probe loads, lists no
-// adapter: there is nothing for them to compute from.
-func networkDerived(conns []connEvidence, cssAlgo string, css *cssprobe.Result) ([]byte, map[string]string, error) {
+// the adapter a value. probes are the values derived from the observations of the server's probes
+// (cssBits, natMapping), each listed when the server runs its probe. A session without
+// connections, which has derived/network.json only for its probe values, lists no adapter: there
+// is nothing for them to compute from.
+func networkDerived(conns []connEvidence, probes []probeValue) ([]byte, map[string]string, error) {
 	algorithms := map[string]string{}
 	if len(conns) > 0 {
 		algorithms = netfp.Algorithms()
@@ -811,10 +832,10 @@ func networkDerived(conns []connEvidence, cssAlgo string, css *cssprobe.Result) 
 			}
 		}
 	}
-	if cssAlgo != "" {
-		algorithms[cssBitsKey] = cssAlgo
-		if css != nil {
-			values[cssBitsKey] = css
+	for _, p := range probes {
+		algorithms[p.key] = p.algo
+		if p.value != nil {
+			values[p.key] = p.value
 		}
 	}
 	doc, err := canonjson.Line(map[string]any{"algorithms": algorithms, "derivedVersion": 1, "values": values})
