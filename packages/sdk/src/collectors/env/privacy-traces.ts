@@ -1,4 +1,4 @@
-import { errorOf, settle } from '../../core/probe.js';
+import { errorOf, settle, waitBudget } from '../../core/probe.js';
 import { asBoolean, asNumber, asString, readProp } from '../../core/read.js';
 import type { Collector, SignalError } from '../../core/types.js';
 import { crossOriginAncestor } from './frames.js';
@@ -33,6 +33,10 @@ export interface PrivacyTracesRaw {
   readonly privateMode: null;
   /** `document.hasStorageAccess()`: false in partitioned or blocked third-party contexts. */
   readonly hasStorageAccess: boolean | null;
+  /**
+   * Rejection of `hasStorageAccess()` as thrown, or `TimeoutError` when it did not settle within
+   * 500 ms, or within the shorter wait the collector's time limit left (`message` gives the wait).
+   */
   readonly storageAccessError: SignalError | null;
 }
 
@@ -60,6 +64,9 @@ function attributionSourceId(document: Document | undefined): string | number | 
   }
 }
 
+/** Upper bound for `isBrave()` and `hasStorageAccess()`, which can stay pending. */
+const CALL_TIMEOUT_MS = 500;
+
 export const privacyTracesCollector: Collector<PrivacyTracesRaw> = {
   id: 'env.privacy-traces',
   version: 1,
@@ -68,25 +75,25 @@ export const privacyTracesCollector: Collector<PrivacyTracesRaw> = {
   cost: 'cheap',
   contexts: ['window'],
   timeoutMs: 1000,
-  async collect({ env }) {
+  async collect({ env, deadline }) {
     const scope = env.global;
     const navigator = readProp(scope, 'navigator');
     const brave = readProp(navigator, 'brave');
     const isBraveFn = readProp(brave, 'isBrave');
-    const isBrave =
-      typeof isBraveFn === 'function'
-        ? await settle((isBraveFn as () => Promise<boolean>).call(brave), 500, 'isBrave')
-        : null;
     const document = readProp(scope, 'document') as Document | undefined;
     const hasAccessFn = readProp(document, 'hasStorageAccess');
-    const access =
+    // Both calls are awaited at once, each for at most CALL_TIMEOUT_MS and never past the run's
+    // deadline. One after the other, two calls that never settle took 500 + 500 ms, the whole
+    // limit of 1 s, and the runner then dropped the record with everything read so far (#59).
+    const wait = waitBudget(deadline, env.now, CALL_TIMEOUT_MS);
+    const [isBrave, access] = await Promise.all([
+      typeof isBraveFn === 'function'
+        ? settle((isBraveFn as () => Promise<boolean>).call(brave), wait, 'isBrave')
+        : null,
       typeof hasAccessFn === 'function'
-        ? await settle(
-            (hasAccessFn as () => Promise<boolean>).call(document),
-            500,
-            'hasStorageAccess',
-          )
-        : null;
+        ? settle((hasAccessFn as () => Promise<boolean>).call(document), wait, 'hasStorageAccess')
+        : null,
+    ]);
     return {
       brave: brave !== undefined,
       isBrave: isBrave?.ok ? asBoolean(isBrave.value) : null,

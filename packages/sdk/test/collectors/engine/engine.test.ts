@@ -332,6 +332,37 @@ describe('engine.microbench, its workers', () => {
     expect(workers.every(({ terminated }) => terminated)).toBe(true);
   });
 
+  it('get only what is left of the run, and the loops keep their times (#59)', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    const { scope, workers } = benchScope();
+    const started = Date.now();
+    const ctx = fakeContext(scope, { deadline: 500 });
+    // A clock on which the loops took no time: the deadline leaves 400 ms after the margin.
+    const pending = microbenchCollector.collect({
+      ...ctx,
+      env: { ...ctx.env, now: () => Date.now() - started },
+    });
+    await vi.advanceTimersByTimeAsync(399);
+    expect(workers.some(({ terminated }) => terminated)).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    const raw = await pending;
+    expect(raw.ops).toHaveLength(5);
+    expect(raw.workerError).toEqual({ name: 'TimeoutError', message: 'bench worker timed out' });
+    expect(workers.every(({ terminated }) => terminated)).toBe(true);
+  });
+
+  it('do not start when the loops took the whole run (#59)', async () => {
+    const { scope, workers } = benchScope();
+    const raw = await microbenchCollector.collect(fakeContext(scope, { deadline: 50 }));
+    expect(raw.ops).toHaveLength(5);
+    expect(raw.workerScaling).toBeNull();
+    expect(raw.workerError).toEqual({
+      name: 'TimeoutError',
+      message: 'no time was left for the worker rounds',
+    });
+    expect(workers).toHaveLength(0);
+  });
+
   it('are timed together, and end with the last round', async () => {
     const { scope, workers } = benchScope((worker) =>
       queueMicrotask(() => worker.onmessage?.({ data: { id: worker.id } })),

@@ -145,8 +145,9 @@ temporary Playwright config and fixture server are gone; its fixtures live in
   URL, `errorCode` and `errorText` only, never the event's local address or port, reviews
   sdk-media-4 and sdk-media-r2-2), keeps recording URLs only, and is registered and marked
   `implemented`. Its runner timeout leaves `EVENT_LOOP_TIMEOUT_MS` over the gather deadline,
-  because collect() can start that late (review sdk-media-5); a deadline passed in
-  `CollectContext` by W1's runner would let that headroom go (nunchi-dev/nunchi#59). To agree:
+  because collect() could start that late (review sdk-media-5). W1's runner now starts each limit
+  as collect() is called and passes it as `CollectContext.deadline` (nunchi-dev/nunchi#59), so the
+  headroom only covers a main thread that is blocked when gathering ends. To agree:
   W4's proposed `params { realm, credentialLifetimeSeconds, attributionWindowSeconds, relay }` for
   media.ice cannot share the entry's `params` block, which must equal the collector's own
   (`iceServers`, `gatherTimeoutMs`, `dataChannel`); the server settings need their own place.
