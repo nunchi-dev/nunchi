@@ -1,0 +1,17 @@
+{
+ "lowerEntropy": {
+  "AUDIO": false,
+  "CANVAS": false,
+  "FONTS": false,
+  "SCREEN": true,
+  "TIME_ZONE": false,
+  "WEBGL": false,
+  "IFRAME_SCREEN": true
+ },
+ "isBrave": false,
+ "braveMode": {},
+ "braveFingerprintingBlocking": false,
+ "privacyResistFingerprinting": false,
+ "creepHash": "287218c28de5025d725e41447d68154b07fb2f540009dd3f868439cd05f32e70",
+ "fpId": "287218c28de5025d725e41447d68154b07fb2f540009dd3f868439cd05f32e70"
+}
