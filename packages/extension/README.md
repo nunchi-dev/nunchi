@@ -5,7 +5,8 @@ fingerprints your browser. It watches the page's API calls, groups them per page
 it saw with the script that did it. It observes only: it never blocks, alters or fakes anything
 ([ADR 0004](../../docs/adr/0004-scope-guard.md)).
 
-**Status: pre-alpha.** Not published in any extension store; load it unpacked.
+**Status: pre-alpha.** Not published in any extension store; load it unpacked. What the stores
+need, and how to package for them, is in [store/](store/README.md).
 
 ## What it detects
 
@@ -226,7 +227,7 @@ pnpm --filter @nunchi/extension build
 
 - **Chrome or Edge** (Chrome 119+): open `chrome://extensions` (`edge://extensions`), enable
   developer mode, choose **Load unpacked** and select `packages/extension/dist/chrome`.
-- **Firefox** (128+): open `about:debugging#/runtime/this-firefox`, choose **Load Temporary
+- **Firefox** (140+): open `about:debugging#/runtime/this-firefox`, choose **Load Temporary
   Add-on** and select `packages/extension/dist/firefox/manifest.json`. Grant the site access the
   add-on asks for.
 
@@ -238,6 +239,7 @@ pnpm --filter @nunchi/extension test           # unit tests (no browser)
 pnpm --filter @nunchi/extension build
 pnpm exec playwright install chromium firefox  # once per machine
 pnpm --filter @nunchi/extension test:browser   # builds, then runs the browser tests
+pnpm --filter @nunchi/extension package        # store archives in dist/store (store/README.md)
 ```
 
 The browser tests serve a fixture site from memory through Playwright routing and launch the

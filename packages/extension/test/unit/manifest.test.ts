@@ -62,7 +62,7 @@ describe('buildManifest', () => {
     expect(firefox.browser_specific_settings).toMatchObject({
       gecko: {
         id: 'extension@nunchi-dev',
-        strict_min_version: '128.0',
+        strict_min_version: '140.0',
         data_collection_permissions: { required: ['none'] },
       },
     });

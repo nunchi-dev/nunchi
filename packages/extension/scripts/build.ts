@@ -6,6 +6,8 @@
  *
  * Every script is bundled as a classic script (IIFE): content scripts cannot be modules, and a
  * classic background script works in both Chromium service workers and Firefox event pages.
+ * Each build carries the project's LICENSE and NOTICE and the licences of the libraries bundled
+ * into it (THIRD_PARTY_NOTICES.txt).
  */
 
 import { cp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
@@ -20,8 +22,10 @@ import {
   TARGETS,
   type Target,
 } from '../src/build/manifest.ts';
+import { bundledPackages, renderNotices } from '../src/build/notices.ts';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
+const repoRoot = join(root, '..', '..');
 
 const ENTRIES: Record<string, string> = {
   'main-world': 'src/main-world/entry-extension.ts',
@@ -35,18 +39,31 @@ async function buildTarget(target: Target, version: string): Promise<void> {
   const out = join(root, 'dist', target);
   await rm(out, { recursive: true, force: true });
   await mkdir(join(out, 'icons'), { recursive: true });
+  const modules = new Set<string>();
   for (const [name, entry] of Object.entries(ENTRIES)) {
-    await build({
+    const result = await build({
       input: join(root, entry),
+      // The bundles name each module by its path from here, so the output does not depend on the
+      // directory the build is started from.
+      cwd: root,
       platform: 'browser',
       logLevel: 'warn',
       transform: {
-        target: target === 'chrome' ? `chrome${MINIMUM_VERSIONS.chrome}` : 'firefox128',
+        target:
+          target === 'chrome'
+            ? `chrome${MINIMUM_VERSIONS.chrome}`
+            : `firefox${MINIMUM_VERSIONS.firefox.split('.')[0]}`,
       },
       output: { file: join(out, `${name}.js`), format: 'iife', comments: { legal: false } },
     });
+    for (const chunk of result.output) {
+      if (chunk.type === 'chunk') for (const id of Object.keys(chunk.modules)) modules.add(id);
+    }
   }
   await cp(join(root, 'static'), out, { recursive: true });
+  await cp(join(repoRoot, 'LICENSE'), join(out, 'LICENSE.txt'));
+  await cp(join(repoRoot, 'NOTICE'), join(out, 'NOTICE.txt'));
+  await writeFile(join(out, 'THIRD_PARTY_NOTICES.txt'), renderNotices(bundledPackages(modules)));
   const manifest = buildManifest(target, version);
   await writeFile(join(out, 'manifest.json'), `${JSON.stringify(manifest, null, 2)}\n`);
   for (const size of ICON_SIZES) {
