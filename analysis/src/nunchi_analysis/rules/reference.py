@@ -9,13 +9,13 @@ from lab bundles. Tests inject their own tables to exercise the rule logic.
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from types import MappingProxyType
 from typing import Final
 
 from nunchi_analysis.rules.zones import TZDATA_VERSION, ZONE_COUNTRIES
 
-__all__ = ["REFERENCE_V1", "TZDATA_VERSION", "Reference"]
+__all__ = ["REFERENCE_V1", "REFERENCE_V2", "TZDATA_VERSION", "Reference"]
 
 
 def _frozen(mapping: Mapping) -> Mapping:  # type: ignore[type-arg]
@@ -38,6 +38,10 @@ class Reference:
     exclusive_fonts: Mapping[str, frozenset[str]] = field(default_factory=dict)
     timezone_aliases: Mapping[str, str] = field(default_factory=dict)
     zone_countries: Mapping[str, frozenset[str]] = field(default_factory=dict)
+    # reference-v2 (rules-v2) onwards:
+    h2_window_increments: Mapping[str, int] = field(default_factory=dict)
+    rfp_cores: tuple[tuple[int, Mapping[str, int]], ...] = ()
+    software_fonts: Mapping[str, frozenset[str]] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         for name in (
@@ -49,8 +53,13 @@ class Reference:
             "exclusive_fonts",
             "timezone_aliases",
             "zone_countries",
+            "h2_window_increments",
+            "software_fonts",
         ):
             object.__setattr__(self, name, _frozen(getattr(self, name)))
+        object.__setattr__(
+            self, "rfp_cores", tuple((since, _frozen(by_os)) for since, by_os in self.rfp_cores)
+        )
 
 
 # First stable release that shipped each built-in (Chromium, Firefox, Safari).
@@ -133,3 +142,39 @@ REFERENCE_V1: Final = Reference(
     # IANA tzdata (TZDATA_VERSION): the countries that use each zone, links included.
     zone_countries={zone: frozenset(codes.split()) for zone, codes in ZONE_COUNTRIES.items()},
 )
+
+REFERENCE_V2: Final = replace(
+    REFERENCE_V1,
+    name="reference-v2",
+    # The connection-level WINDOW_UPDATE increment each engine sends after its SETTINGS
+    # (Akamai HTTP/2 fingerprint, second field). WebKit's changed between releases: not listed.
+    h2_window_increments={"blink": 15663105, "gecko": 12517377},
+    # navigator.hardwareConcurrency under Firefox's resistFingerprinting, newest version first:
+    # 2 until Firefox 142; from 143, 8 on macOS and 4 elsewhere (Mozilla bug 1984333).
+    rfp_cores=((143, {"macos": 8, "*": 4}), (0, {"*": 2})),
+    # Fonts of render.fonts' probe list that an application installs, not the OS (I05).
+    software_fonts={
+        "microsoft-office": frozenset({"MS Outlook", "MS Reference Specialty", "MT Extra"}),
+        "adobe": frozenset({"ZWAdobeF", "MYRIAD PRO", "Minion Pro", "ARNO PRO", "TRAJAN PRO"}),
+        "hancom-office": frozenset(
+            {
+                "HCR Batang",
+                "함초롬바탕",
+                "HCR Dotum",
+                "함초롬돋움",
+                "HYGothic-Extra",
+                "HY견고딕",
+                "HYHeadLine-Medium",
+                "HY헤드라인M",
+                "HYMyeongJo-Extra",
+                "HY견명조",
+                "HYGungSo-Bold",
+                "HYSinMyeongJo-Medium",
+                "HYGraphic-Medium",
+                "HYPost-Medium",
+                "Hancom Gothic",
+            }
+        ),
+    },
+)
+"""Reference data of ``rules-v2``: ``reference-v1`` plus the tables of R39, I04 and I05."""

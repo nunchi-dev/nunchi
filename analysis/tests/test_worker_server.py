@@ -81,7 +81,7 @@ def test_the_report_gets_its_verdicts_adapters_and_uniqueness(
         assert first.report()["browser"] is not None
         report = analysed(first)
         assert schema_problems(report, "visitor-report") == []
-        assert report["algorithms"]["verdicts"] == "verdicts-v1"
+        assert report["algorithms"]["verdicts"] == "verdicts-v2"
         assert report["verdicts"]["bot"]["outcome"] == "not-detected"
         values = {adapter["id"]: adapter["value"] for adapter in report["adapters"]}
         assert values["fingerprintjs-v1"] and values["thumbmarkjs-v1"] and values["clientjs-v1"]
