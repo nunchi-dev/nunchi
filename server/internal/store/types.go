@@ -5,6 +5,8 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"io"
+	"sync/atomic"
 	"time"
 )
 
@@ -75,10 +77,27 @@ type Observation struct {
 // NewID returns prefix + "_" + 32 random lowercase hex characters (128 bits).
 func NewID(prefix string) string {
 	var b [16]byte
-	if _, err := rand.Read(b[:]); err != nil {
+	if src := idSource.Load(); src != nil {
+		if _, err := io.ReadFull(*src, b[:]); err != nil {
+			panic("store: the ID source failed: " + err.Error())
+		}
+	} else if _, err := rand.Read(b[:]); err != nil {
 		panic("store: crypto/rand failed: " + err.Error())
 	}
 	return prefix + "_" + hex.EncodeToString(b[:])
+}
+
+// idSource is where NewID reads its bits instead of crypto/rand (SetIDSource); nil means
+// crypto/rand.
+var idSource atomic.Pointer[io.Reader]
+
+// SetIDSource makes NewID read its bits from r instead of crypto/rand until the returned function
+// restores crypto/rand. It is for tests that keep the bundles they seal, so that sealing them again
+// gives the same ids and the same files. r must be safe for concurrent reads. A server never calls
+// it: its ids must be unpredictable.
+func SetIDSource(r io.Reader) (restore func()) {
+	idSource.Store(&r)
+	return func() { idSource.Store(nil) }
 }
 
 // SeriesRecorder is a Recorder whose store numbers and bounds a nonce's series of observations

@@ -310,6 +310,7 @@ func openProbes(s *probeSettings, rec store.Recorder, tlsPort int, log *slog.Log
 			version = max(version, c.Version)
 		}
 		p.params.Stylesheet = func(nonce string) string { return p.css.PlanStylesheetPath(nonce, version) }
+		p.params.CSSCatalogs = s.cssCatalogs // bundles decode the loads into cssBits
 	}
 	if s.flags.h3Listen != "" {
 		if p.h3Conn, err = net.ListenPacket("udp", s.flags.h3Listen); err != nil {

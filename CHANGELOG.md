@@ -15,6 +15,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `DecodeCutOff`) give values only for the probes that loaded instead of reading the rest as false.
   Suite `derive-v4`, the latest, is `derive-v3` with the normalizer `norm-css.nojs-probes-v2`,
   which hashes a cut-off set as its catalog, version and `cutOff`.
+- `cssBits` in `derived/network.json`: the capture server decodes the session's CSS probe loads
+  with the catalog it serves (`css-probe-bits-v1`, Go `DecodeCutOff`) when it seals the bundle.
+  Before, only `nunchi-probes lab` decoded them, so rule R25 skipped every bundle that
+  `nunchi-server` sealed. The visitor report reads the adapters' text values beside it.
 - Collect payload and SDK contract: the `sharedworker` execution context (payload `ctx` and
   registry `contexts`), `skipped[].ctx` for skips outside the window, the tagged form of JavaScript
   values JSON cannot carry (`$js`, schema `$defs/jsTagged`, including strings with unpaired

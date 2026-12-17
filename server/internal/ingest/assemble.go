@@ -22,7 +22,9 @@ import (
 	"github.com/nunchi-dev/nunchi/server/internal/bundle"
 	"github.com/nunchi-dev/nunchi/server/internal/canonjson"
 	"github.com/nunchi-dev/nunchi/server/internal/contract"
+	"github.com/nunchi-dev/nunchi/server/internal/cssprobe"
 	"github.com/nunchi-dev/nunchi/server/internal/netfp"
+	"github.com/nunchi-dev/nunchi/server/internal/probe"
 	"github.com/nunchi-dev/nunchi/server/internal/store"
 	"github.com/nunchi-dev/nunchi/server/internal/syncap"
 )
@@ -735,10 +737,11 @@ func (s *Service) addNetwork(ctx context.Context, b *builder, conns []store.Conn
 			return nil, err
 		}
 	}
-	if len(derived) == 0 {
+	cssAlgo, css := cssBits(s.cfg.Probes.CSSCatalogs, byKind[probe.KindCSSProbes])
+	if len(derived) == 0 && css == nil {
 		return nil, nil
 	}
-	doc, algorithms, err := networkDerived(derived)
+	doc, algorithms, err := networkDerived(derived, cssAlgo, css)
 	if err != nil {
 		return nil, err
 	}
@@ -778,9 +781,15 @@ func (s *Service) addDropped(ctx context.Context, b *builder, sid string, conns 
 // networkDerived builds derived/network.json: every enabled adapter's algorithm, and its value
 // from the session's primary connection for that adapter, the first connection of the adapter's
 // transport (TCP, or QUIC for ja4Quic), in network/connections.jsonl order, whose captures give
-// the adapter a value.
-func networkDerived(conns []connEvidence) ([]byte, map[string]string, error) {
-	algorithms := netfp.Algorithms()
+// the adapter a value. cssAlgo and css are the decoded CSS probe loads (cssBits), listed when the
+// server serves CSS probes (cssAlgo is not empty) and given a value when css is not nil. A session
+// without connections, which has derived/network.json only for its CSS probe loads, lists no
+// adapter: there is nothing for them to compute from.
+func networkDerived(conns []connEvidence, cssAlgo string, css *cssprobe.Result) ([]byte, map[string]string, error) {
+	algorithms := map[string]string{}
+	if len(conns) > 0 {
+		algorithms = netfp.Algorithms()
+	}
 	values := map[string]any{}
 	for id := range algorithms {
 		a, _ := netfp.Lookup(id)
@@ -793,6 +802,12 @@ func networkDerived(conns []connEvidence) ([]byte, map[string]string, error) {
 				values[id] = *r.Value
 				break
 			}
+		}
+	}
+	if cssAlgo != "" {
+		algorithms[cssBitsKey] = cssAlgo
+		if css != nil {
+			values[cssBitsKey] = css
 		}
 	}
 	doc, err := canonjson.Line(map[string]any{"algorithms": algorithms, "derivedVersion": 1, "values": values})

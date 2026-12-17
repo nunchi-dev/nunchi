@@ -99,11 +99,18 @@ func (s *Service) evidence(ctx context.Context, m *contract.BundleManifest) (*ev
 	if data, ok, err := s.readFile(ctx, m, NetworkDerivedPath); err != nil {
 		return nil, err
 	} else if ok {
+		// The adapters' values are text; cssBits, the decoded CSS probe loads, is an object that
+		// the report does not show.
 		var doc struct {
-			Values map[string]string `json:"values"`
+			Values map[string]json.RawMessage `json:"values"`
 		}
-		if json.Unmarshal(data, &doc) == nil && doc.Values != nil {
-			ev.derived = doc.Values
+		if json.Unmarshal(data, &doc) == nil {
+			for name, raw := range doc.Values {
+				var text string
+				if json.Unmarshal(raw, &text) == nil {
+					ev.derived[name] = text
+				}
+			}
 		}
 	}
 	if data, ok, err := s.readFile(ctx, m, DroppedPath); err != nil {
