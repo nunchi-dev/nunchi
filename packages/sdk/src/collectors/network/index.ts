@@ -14,7 +14,10 @@ export {
 
 /**
  * Client-side network probes. media.ice (catalog M6) is registered under the media category but
- * lives here with the other probes that send packets (plan §7.1). The default instance gathers host
- * candidates only; pass STUN servers with `createIceCollector` once W4 publishes the endpoint.
+ * lives here with the other probes that send packets (plan §7.1). These are not part of the default
+ * `collectors`: a page opts in by passing them, because they connect to servers outside the page
+ * and media.ice can show an address that a VPN or proxy hides (see the SDK README). The default
+ * instance gathers host candidates only. When the collection plan carries `iceServers`, `collect()`
+ * swaps in `createIceCollector` with them (`withIceServers`).
  */
 export const networkCollectors: readonly Collector[] = [iceCollector];

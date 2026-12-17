@@ -6,11 +6,14 @@ Browser SDK that collects raw, reproducible fingerprinting signals declared in
 **Status: pre-alpha.** Not published to npm. Its payloads go to the capture server in
 [`server`](../../server), as the [demo](../demo) sends them; the tests here use a mock one. The
 runner, the scheduler, the transport and duplicate-collection prevention are in place, with
-collectors for every category below. Two limits:
+collectors for every category below. Browser signals that the registry marks `planned` have no
+collector yet, and neither do some of those it marks `research`.
 
-- `networkCollectors` (`media.ice`) is not part of the default `collectors`; pass it yourself.
-- Browser signals that the registry marks `planned` have no collector yet, and neither do some of
-  those it marks `research`.
+`networkCollectors` (`media.ice`) is left out of the default `collectors` on purpose, and a page
+that wants it passes it: `collectors: [...collectors, ...networkCollectors]`. It is the only
+collector that connects to servers outside the page (the deployment's STUN and TURN servers), and
+the public address in its srflx candidate can be one that a VPN or proxy hides from the page's
+other requests. So the page's Content Security Policy and privacy notice have to allow for it.
 
 ## Concepts
 

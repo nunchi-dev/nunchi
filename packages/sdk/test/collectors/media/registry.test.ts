@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { EVENT_LOOP_TIMEOUT_MS } from '../../../src/collectors/_shared/util.js';
+import { collectors } from '../../../src/collectors/index.js';
 import { mediaCollectors } from '../../../src/collectors/media/index.js';
 import { networkCollectors } from '../../../src/collectors/network/index.js';
 import { registryMetadataSuite } from '../_shared/registry.js';
@@ -19,5 +20,11 @@ describe('media and network collectors match the registry', () => {
       expect(collector?.tier, id).toBe('T1');
       expect(collector?.timeoutMs, id).toBeGreaterThanOrEqual(EVENT_LOOP_TIMEOUT_MS);
     }
+  });
+
+  it('leaves media.ice out of the default collectors: a page opts in with networkCollectors', () => {
+    // It connects to servers outside the page and can show an address a VPN hides (README).
+    expect(networkCollectors.map((c) => c.id)).toEqual(['media.ice']);
+    expect(collectors.some((c) => c.id === 'media.ice')).toBe(false);
   });
 });
