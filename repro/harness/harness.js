@@ -85,16 +85,20 @@ function envCheck() {
   };
 }
 
-/** Median of five fetches from the loopback server: the round trip a network scenario adds. */
-async function fetchRtt() {
+/** Times of `count` fetches from the loopback server, sorted: the round trips a scenario adds. */
+async function fetchTimes(count = 5) {
   const times = [];
-  for (let i = 0; i < 5; i++) {
+  for (let i = 0; i < count; i++) {
     const started = performance.now();
     await (await fetch('/index.html', { cache: 'no-store' })).arrayBuffer();
     times.push(performance.now() - started);
   }
-  times.sort((a, b) => a - b);
-  return times[2];
+  return times.sort((a, b) => a - b);
+}
+
+/** Median of five fetches from the loopback server. */
+async function fetchRtt() {
+  return (await fetchTimes(5))[2];
 }
 
 function loadClassicScript(url) {
@@ -120,4 +124,4 @@ async function runScript({ url, format, globalName, body }) {
   return new AsyncFunction('mod', body)(mod);
 }
 
-window.nunchiHarness = { envCheck, fetchRtt, runSdk, runScript };
+window.nunchiHarness = { envCheck, fetchRtt, fetchTimes, runSdk, runScript };

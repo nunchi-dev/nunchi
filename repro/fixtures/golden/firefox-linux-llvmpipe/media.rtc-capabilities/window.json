@@ -1,0 +1,310 @@
+{
+  "fixtureVersion": 1,
+  "signal": "media.rtc-capabilities",
+  "ctx": "window",
+  "sha256": "9702c3843fd0952fbfa8420d765493a04f78a75653f93271f393b318c908b9ab",
+  "record": {
+    "v": 1,
+    "ok": true,
+    "err": null,
+    "raw": {
+      "sender": {
+        "audio": {
+          "codecs": [
+            {
+              "mimeType": "audio/opus",
+              "clockRate": 48000,
+              "channels": 2,
+              "sdpFmtpLine": "maxplaybackrate=48000;stereo=1;useinbandfec=1",
+              "scalabilityModes": null
+            },
+            {
+              "mimeType": "audio/G722",
+              "clockRate": 8000,
+              "channels": 1,
+              "sdpFmtpLine": null,
+              "scalabilityModes": null
+            },
+            {
+              "mimeType": "audio/PCMU",
+              "clockRate": 8000,
+              "channels": 1,
+              "sdpFmtpLine": null,
+              "scalabilityModes": null
+            },
+            {
+              "mimeType": "audio/PCMA",
+              "clockRate": 8000,
+              "channels": 1,
+              "sdpFmtpLine": null,
+              "scalabilityModes": null
+            },
+            {
+              "mimeType": "audio/telephone-event",
+              "clockRate": 8000,
+              "channels": 1,
+              "sdpFmtpLine": "0-15",
+              "scalabilityModes": null
+            }
+          ],
+          "headerExtensions": [
+            {
+              "uri": "urn:ietf:params:rtp-hdrext:ssrc-audio-level",
+              "direction": null
+            },
+            {
+              "uri": "urn:ietf:params:rtp-hdrext:sdes:mid",
+              "direction": null
+            },
+            {
+              "uri": "http://www.ietf.org/id/draft-holmer-rmcat-transport-wide-cc-extensions-01",
+              "direction": null
+            }
+          ]
+        },
+        "video": {
+          "codecs": [
+            {
+              "mimeType": "video/VP8",
+              "clockRate": 90000,
+              "channels": null,
+              "sdpFmtpLine": "max-fs=12288;max-fr=60",
+              "scalabilityModes": null
+            },
+            {
+              "mimeType": "video/rtx",
+              "clockRate": 90000,
+              "channels": null,
+              "sdpFmtpLine": null,
+              "scalabilityModes": null
+            },
+            {
+              "mimeType": "video/VP9",
+              "clockRate": 90000,
+              "channels": null,
+              "sdpFmtpLine": "max-fs=12288;max-fr=60",
+              "scalabilityModes": null
+            },
+            {
+              "mimeType": "video/H264",
+              "clockRate": 90000,
+              "channels": null,
+              "sdpFmtpLine": "profile-level-id=42e01f;level-asymmetry-allowed=1;packetization-mode=1",
+              "scalabilityModes": null
+            },
+            {
+              "mimeType": "video/H264",
+              "clockRate": 90000,
+              "channels": null,
+              "sdpFmtpLine": "profile-level-id=42001f;level-asymmetry-allowed=1;packetization-mode=1",
+              "scalabilityModes": null
+            },
+            {
+              "mimeType": "video/AV1",
+              "clockRate": 90000,
+              "channels": null,
+              "sdpFmtpLine": "profile=0;level-idx=9;tier=0",
+              "scalabilityModes": null
+            },
+            {
+              "mimeType": "video/ulpfec",
+              "clockRate": 90000,
+              "channels": null,
+              "sdpFmtpLine": null,
+              "scalabilityModes": null
+            },
+            {
+              "mimeType": "video/red",
+              "clockRate": 90000,
+              "channels": null,
+              "sdpFmtpLine": null,
+              "scalabilityModes": null
+            }
+          ],
+          "headerExtensions": [
+            {
+              "uri": "urn:ietf:params:rtp-hdrext:sdes:mid",
+              "direction": null
+            },
+            {
+              "uri": "http://www.webrtc.org/experiments/rtp-hdrext/abs-send-time",
+              "direction": null
+            },
+            {
+              "uri": "urn:ietf:params:rtp-hdrext:toffset",
+              "direction": null
+            },
+            {
+              "uri": "http://www.ietf.org/id/draft-holmer-rmcat-transport-wide-cc-extensions-01",
+              "direction": null
+            },
+            {
+              "uri": "urn:3gpp:video-orientation",
+              "direction": null
+            }
+          ]
+        }
+      },
+      "receiver": {
+        "audio": {
+          "codecs": [
+            {
+              "mimeType": "audio/opus",
+              "clockRate": 48000,
+              "channels": 2,
+              "sdpFmtpLine": "maxplaybackrate=48000;stereo=1;useinbandfec=1",
+              "scalabilityModes": null
+            },
+            {
+              "mimeType": "audio/G722",
+              "clockRate": 8000,
+              "channels": 1,
+              "sdpFmtpLine": null,
+              "scalabilityModes": null
+            },
+            {
+              "mimeType": "audio/PCMU",
+              "clockRate": 8000,
+              "channels": 1,
+              "sdpFmtpLine": null,
+              "scalabilityModes": null
+            },
+            {
+              "mimeType": "audio/PCMA",
+              "clockRate": 8000,
+              "channels": 1,
+              "sdpFmtpLine": null,
+              "scalabilityModes": null
+            },
+            {
+              "mimeType": "audio/telephone-event",
+              "clockRate": 8000,
+              "channels": 1,
+              "sdpFmtpLine": "0-15",
+              "scalabilityModes": null
+            }
+          ],
+          "headerExtensions": [
+            {
+              "uri": "urn:ietf:params:rtp-hdrext:ssrc-audio-level",
+              "direction": null
+            },
+            {
+              "uri": "urn:ietf:params:rtp-hdrext:csrc-audio-level",
+              "direction": null
+            },
+            {
+              "uri": "urn:ietf:params:rtp-hdrext:sdes:mid",
+              "direction": null
+            },
+            {
+              "uri": "http://www.ietf.org/id/draft-holmer-rmcat-transport-wide-cc-extensions-01",
+              "direction": null
+            }
+          ]
+        },
+        "video": {
+          "codecs": [
+            {
+              "mimeType": "video/VP8",
+              "clockRate": 90000,
+              "channels": null,
+              "sdpFmtpLine": "max-fs=12288;max-fr=60",
+              "scalabilityModes": null
+            },
+            {
+              "mimeType": "video/rtx",
+              "clockRate": 90000,
+              "channels": null,
+              "sdpFmtpLine": null,
+              "scalabilityModes": null
+            },
+            {
+              "mimeType": "video/VP9",
+              "clockRate": 90000,
+              "channels": null,
+              "sdpFmtpLine": "max-fs=12288;max-fr=60",
+              "scalabilityModes": null
+            },
+            {
+              "mimeType": "video/H264",
+              "clockRate": 90000,
+              "channels": null,
+              "sdpFmtpLine": "profile-level-id=42e01f;level-asymmetry-allowed=1;packetization-mode=1",
+              "scalabilityModes": null
+            },
+            {
+              "mimeType": "video/H264",
+              "clockRate": 90000,
+              "channels": null,
+              "sdpFmtpLine": "profile-level-id=42e01f;level-asymmetry-allowed=1",
+              "scalabilityModes": null
+            },
+            {
+              "mimeType": "video/H264",
+              "clockRate": 90000,
+              "channels": null,
+              "sdpFmtpLine": "profile-level-id=42001f;level-asymmetry-allowed=1;packetization-mode=1",
+              "scalabilityModes": null
+            },
+            {
+              "mimeType": "video/H264",
+              "clockRate": 90000,
+              "channels": null,
+              "sdpFmtpLine": "profile-level-id=42001f;level-asymmetry-allowed=1",
+              "scalabilityModes": null
+            },
+            {
+              "mimeType": "video/AV1",
+              "clockRate": 90000,
+              "channels": null,
+              "sdpFmtpLine": "profile=0;level-idx=9;tier=0",
+              "scalabilityModes": null
+            },
+            {
+              "mimeType": "video/ulpfec",
+              "clockRate": 90000,
+              "channels": null,
+              "sdpFmtpLine": null,
+              "scalabilityModes": null
+            },
+            {
+              "mimeType": "video/red",
+              "clockRate": 90000,
+              "channels": null,
+              "sdpFmtpLine": null,
+              "scalabilityModes": null
+            }
+          ],
+          "headerExtensions": [
+            {
+              "uri": "urn:ietf:params:rtp-hdrext:sdes:mid",
+              "direction": null
+            },
+            {
+              "uri": "http://www.webrtc.org/experiments/rtp-hdrext/abs-send-time",
+              "direction": null
+            },
+            {
+              "uri": "urn:ietf:params:rtp-hdrext:toffset",
+              "direction": null
+            },
+            {
+              "uri": "http://www.webrtc.org/experiments/rtp-hdrext/playout-delay",
+              "direction": null
+            },
+            {
+              "uri": "http://www.ietf.org/id/draft-holmer-rmcat-transport-wide-cc-extensions-01",
+              "direction": null
+            },
+            {
+              "uri": "urn:3gpp:video-orientation",
+              "direction": null
+            }
+          ]
+        }
+      }
+    },
+    "runs": 1
+  }
+}
