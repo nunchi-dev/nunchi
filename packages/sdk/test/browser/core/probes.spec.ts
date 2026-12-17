@@ -2,7 +2,7 @@ import { createSocket } from 'node:dgram';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import type { Page } from '@playwright/test';
-import { TYPE_SAMPLES } from '../../../src/core/plan-probes.js';
+import { TYPE_SAMPLES, typeChoice } from '../../../src/core/plan-probes.js';
 import type { NunchiOptions, ProbeReport } from '../../../src/index.js';
 import { expect, test } from '../harness.js';
 
@@ -416,4 +416,51 @@ test('the samples of image types decode where an image of their type loads', asy
   for (const { decodes, shows } of Object.values(found)) expect(decodes).toBe(shows);
   // Every engine that runs the tests has WebP.
   expect(found['image/webp']).toEqual({ decodes: true, shows: true });
+});
+
+test('CSS shows the sample of a type in an image-set() where the browser decodes it', async ({
+  page,
+  browserName,
+}) => {
+  // Fourth review of #94: the SDK asks CSS which types it takes (typeChoice), and decodes only
+  // where CSS shows neither image. Where it shows one, it must agree with the decoder here.
+  await page.setContent('<p>choices</p>');
+  const choices = Object.fromEntries(
+    Object.keys(TYPE_SAMPLES).map((type) => [type, typeChoice(type)]),
+  );
+  const found = await page.evaluate(
+    async ({ samples, choices }) => {
+      const decodes = async (type: string, base64: string) => {
+        const bytes = Uint8Array.from(atob(base64), (char) => char.charCodeAt(0));
+        try {
+          (await createImageBitmap(new Blob([bytes], { type }))).close();
+          return true;
+        } catch {
+          return false;
+        }
+      };
+      const out: Record<string, { decodes: boolean; width: number }> = {};
+      for (const [type, base64] of Object.entries(samples)) {
+        const element = document.createElement('nunchi-type');
+        element.style.setProperty('position', 'absolute');
+        element.style.setProperty('display', 'inline-block');
+        element.style.setProperty('content', String(choices[type]));
+        document.body.append(element);
+        let width = 0;
+        for (let tries = 0; tries < 50 && width === 0; tries += 1) {
+          await new Promise((resolve) => setTimeout(resolve, 20));
+          width = Math.round(element.getBoundingClientRect().width);
+        }
+        out[type] = { decodes: await decodes(type, base64), width };
+      }
+      return out;
+    },
+    { samples: TYPE_SAMPLES, choices },
+  );
+  for (const [type, { decodes, width }] of Object.entries(found)) {
+    if (width > 0) expect(width !== 3, type).toBe(decodes);
+  }
+  // Chromium shows an image as an element's content; WebP is in every engine.
+  if (browserName === 'chromium') expect(found['image/webp']?.width).toBe(1);
+  console.log(browserName, JSON.stringify(found));
 });

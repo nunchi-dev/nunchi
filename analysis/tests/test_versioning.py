@@ -66,6 +66,7 @@ def test_the_adapters_of_a_suite_are_pinned() -> None:
             "fingerprint-pro-matching-v1",
         ),
         "derive-v3": SUITES["derive-v2"].adapters,
+        "derive-v4": SUITES["derive-v2"].adapters,
     }
     for suite in SUITES.values():
         assert [get_adapter(adapter).id for adapter in suite.adapters] == list(suite.adapters)

@@ -13,8 +13,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   their loads are over, the SDK requests the catalog version's `cutoff` URL, the capture server
   records it as a `cutoff` load, and both decoders (`decode(…, { cutOff: true })`, Go
   `DecodeCutOff`) give values only for the probes that loaded instead of reading the rest as false.
-  The normalizer `norm-css.nojs-probes-v2`, which suite `derive-v3` uses, hashes a cut-off set as
-  its catalog, version and `cutOff`.
+  Suite `derive-v4`, the latest, is `derive-v3` with the normalizer `norm-css.nojs-probes-v2`,
+  which hashes a cut-off set as its catalog, version and `cutOff`.
 - Collect payload and SDK contract: the `sharedworker` execution context (payload `ctx` and
   registry `contexts`), `skipped[].ctx` for skips outside the window, the tagged form of JavaScript
   values JSON cannot carry (`$js`, schema `$defs/jsTagged`, including strings with unpaired

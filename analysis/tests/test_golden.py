@@ -108,12 +108,26 @@ def build_per_visit(root: Path) -> None:
     write_one_page(root, client, server, "s_golden_per_visit")
 
 
+def build_cut_off(root: Path) -> None:
+    """The page cut the CSS probe loads off after two hit (issue #83), which derive-v4 hashes as
+    the catalog, its version and ``cutOff`` alone; the client sends what derive-v3 normalizes."""
+    client, server = consistent_session(client={**per_visit_raws(0), **generic_per_visit_raws(0)})
+    (probes,) = (record for record in server if record["id"] == "css.nojs-probes")
+    loads = probes["raw"]["loads"]
+    path = loads[0]["path"].rsplit("/", 1)[0] + "/cutoff"
+    loads.append(
+        {**{k: v for k, v in loads[-1].items() if k != "bit"}, "type": "cutoff", "path": path}
+    )
+    write_one_page(root, client, server, "s_golden_cut_off")
+
+
 BUNDLES = {
     "derive-v1/chrome-windows": ("derive-v1", build_chrome_windows),
     "derive-v1/digest-record": ("derive-v1", build_digest_record),
     "derive-v2/consistent": ("derive-v2", build_consistent),
     "derive-v2/spoofed": ("derive-v2", build_spoofed),
     "derive-v3/per-visit": ("derive-v3", build_per_visit),
+    "derive-v4/cut-off": ("derive-v4", build_cut_off),
 }
 
 

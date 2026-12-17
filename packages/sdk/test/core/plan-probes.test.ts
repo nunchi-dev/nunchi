@@ -656,6 +656,62 @@ describe('the CSS probes', () => {
       expect(at.images()).toEqual([]);
     });
 
+    /**
+     * Shows CSS's choice in an image-set() of each sample and the 3-pixel PNG: the sample where it
+     * takes the type (one of those given), the PNG where it does not.
+     */
+    const choosing = (
+      scope: { document: { createElement(tag: string): FakeNode } },
+      ...types: string[]
+    ) => {
+      const create = scope.document.createElement.bind(scope.document);
+      scope.document.createElement = (tag: string) =>
+        Object.assign(create(tag), {
+          getBoundingClientRect(this: FakeNode) {
+            const content = this.styles.get('content') ?? '';
+            if (!content.startsWith('image-set(')) return { width: 0 };
+            return { width: types.some((type) => content.includes(`type("${type}")`)) ? 1 : 3 };
+          },
+        });
+    };
+
+    it('are not when an image-set() of a type CSS does not take loaded nothing, though decoded', async () => {
+      // Fourth review of #94: the browser decodes the type, and CSS takes no candidate of it.
+      const at = withImageSet(`image-set(url("${hit(1)}") 1x type("image/avif"))`);
+      decoding(at.scope, 'image/avif');
+      choosing(at.scope);
+      const { promise } = run(
+        at.scope,
+        { cssProbeStylesheetUrl: CSS },
+        withMarkup({ limitMs: 900 }),
+      );
+      await turn(300);
+      at.links()[0]?.fire('load');
+      await turn(500);
+      at.end(hit(0));
+      expect((await promise).cssProbeUrls).toEqual([CSS_URL, hit(0)]);
+      expect(at.images()).toEqual([]);
+      expect(at.left()).toEqual([]);
+    });
+
+    it('are when an image-set() of a type CSS takes loaded nothing, though not decoded', async () => {
+      const at = withImageSet(`image-set(url("${hit(1)}") 1x type("image/jxl"))`);
+      decoding(at.scope, 'image/avif');
+      choosing(at.scope, 'image/jxl');
+      const { promise } = run(
+        at.scope,
+        { cssProbeStylesheetUrl: CSS },
+        withMarkup({ limitMs: 900 }),
+      );
+      await turn();
+      at.links()[0]?.fire('load');
+      await turn(500);
+      at.end(hit(0));
+      await turn(500);
+      at.images()[0]?.fire('error');
+      expect((await promise).cssProbeUrls).toEqual([CSS_URL, hit(0), CUT_URL]);
+    });
+
     it('are not when the loads were over', async () => {
       const { scope, links, images, end } = page();
       const { promise } = run(scope, { cssProbeStylesheetUrl: CSS }, withMarkup({ limitMs: 2000 }));

@@ -43,6 +43,42 @@ export const TYPE_SAMPLES: Readonly<Record<string, string>> = {
   'image/webp': 'UklGRh4AAABXRUJQVlA4TBEAAAAvAAAAAAfQ//73v/+BiOh/AAA=',
   'image/jxl': '/wpBQCQIAgEAVABLGIsVwklBXiACgP4AAAAAAAAAAAA=',
 };
+/**
+ * A white PNG of 3 by 3 pixels: the other candidate of the image-set() that asks CSS whether it
+ * takes a type (`typeChoice`). The samples are 1 or 8 pixels wide, so the width tells which won.
+ */
+export const TYPE_FALLBACK =
+  'iVBORw0KGgoAAAANSUhEUgAAAAMAAAADCAAAAABzQ+pjAAAAD0lEQVR42mP8z8DAxADBAAslAQUlTV8lAAAAAElFTkSuQmCC';
+const TYPE_FALLBACK_WIDTH = 3;
+/**
+ * The `content` that shows the sample of `type` where CSS takes its type in an image-set(), and
+ * the PNG where it does not: the browser picks a candidate before it loads any, by its type.
+ */
+export function typeChoice(type: string): string | undefined {
+  const sample = TYPE_SAMPLES[type];
+  if (sample === undefined) return undefined;
+  return (
+    `image-set(url("data:${type};base64,${sample}") 1x type("${type}"), ` +
+    `url("data:image/png;base64,${TYPE_FALLBACK}") 1x type("image/png"))`
+  );
+}
+/** Lets an element that shows an image take the image's own size, whatever the page's rules. */
+const AT_IMAGE_SIZE = [
+  ['position', 'absolute'],
+  ['left', '0'],
+  ['top', '0'],
+  ['display', 'inline-block'],
+  ['width', 'auto'],
+  ['height', 'auto'],
+  ['min-width', '0'],
+  ['min-height', '0'],
+  ['max-width', 'none'],
+  ['max-height', 'none'],
+  ['margin', '0'],
+  ['padding', '0'],
+  ['border', '0'],
+  ['box-sizing', 'content-box'],
+] as const;
 /** How long after a failed image its policy violation may be reported. */
 const VIOLATION_MS = 50;
 
@@ -345,6 +381,8 @@ async function loadCssProbes(
         ({ status, family }) =>
           status === 'loading' && familyNames(String(family)).some((name) => families.has(name)),
       );
+  /** Which types of image the browser takes in an image-set(). */
+  let supported: TypeSupport | undefined;
   /** The limit took the probes off while their loads were not over. */
   let cut = false;
   let took = 0;
@@ -373,16 +411,18 @@ async function loadCssProbes(
       imageSets.push(...imageSetsOf(window, window.document, below));
       for (const name of familiesOf(window, window.document)) families.add(name);
     }
-    // Decoded from memory while the loads run: no load, and no policy of the page applies.
-    const supported = typeSupport(
+    // Told from memory while the loads run: no load leaves the page.
+    supported = typeSupport(
       scope,
+      document,
       imageSets.flatMap(({ candidates }) => candidates.flatMap(({ type }) => type ?? [])),
     );
+    const types = supported;
     const seen = (urls: readonly string[]) => urls.some((image) => listed.has(image));
     const urlsOf = (set: ImageSet) => set.candidates.map(({ url }) => url);
     /** The image-set() backgrounds that load a candidate in this browser, and those that may. */
-    const loading = () => imageSets.filter((set) => loads(set, supported) === true);
-    const maybe = () => imageSets.filter((set) => loads(set, supported) === undefined);
+    const loading = () => imageSets.filter((set) => loads(set, types) === true);
+    const maybe = () => imageSets.filter((set) => loads(set, types) === undefined);
     const quiet = Math.max(CSS_QUIET_MS, took * CSS_QUIET_ROUNDS);
     quietSince = Date.now();
     // Some load in every browser, so where it lists none, or leaves some of the images out, that
@@ -422,6 +462,7 @@ async function loadCssProbes(
     for (const stop of watching) stop();
     link.remove();
     host.remove();
+    supported?.remove();
   }
   // After the probes are off the page, which ends the loads still under way and frees the
   // connections they held. The payload waits for it: once the payload uses the nonce up, the
@@ -499,43 +540,76 @@ function imageSetsOf(window: object, root: ParentNode | undefined, below: string
  * it decodes, always does; one with only types that it lacks never does. `undefined` where that
  * is not known (yet).
  */
-function loads(set: ImageSet, supported: ReadonlyMap<string, boolean>): boolean | undefined {
+function loads(set: ImageSet, supported: TypeSupport): boolean | undefined {
   const known = set.candidates.map(({ type }) => (type === undefined ? true : supported.get(type)));
   if (known.includes(true)) return true;
   return known.every((has) => has === false) ? false : undefined;
 }
 
+interface TypeSupport {
+  /** Whether the browser takes `type` in an image-set(), or `undefined` while that is not known. */
+  get(type: string): boolean | undefined;
+  /** Takes what tells it off the page. */
+  remove(): void;
+}
+
 /**
- * Whether the browser decodes each of the types that has a sample, filled in as each decode ends.
- * A type without a sample, or a browser without `createImageBitmap`, stays unknown.
+ * Whether the browser takes each of the types that has a sample in an image-set(), filled in as it
+ * finds out. CSS itself tells, where it shows an image as an element's `content`: an image-set()
+ * of the sample and a PNG of another width shows the sample where CSS takes its type
+ * (`typeChoice`). Where that shows nothing (no such `content`, or a policy of the page against
+ * `data:` images), the browser takes a type that it decodes (`createImageBitmap` of a `Blob`).
+ * Without either, or for a type without a sample, it stays unknown.
  */
-function typeSupport(scope: object, types: readonly string[]): ReadonlyMap<string, boolean> {
-  const supported = new Map<string, boolean>();
+function typeSupport(scope: object, document: Document, types: readonly string[]): TypeSupport {
+  const decoded = new Map<string, boolean>();
+  const shown = new Map<string, HTMLElement>();
+  const host = hiddenHost(document);
   const decode = readProp(scope, 'createImageBitmap') as
     | ((image: Blob) => Promise<ImageBitmap>)
     | undefined;
   const Blob = readProp(scope, 'Blob') as typeof globalThis.Blob | undefined;
   const atob = readProp(scope, 'atob') as typeof globalThis.atob | undefined;
-  if (typeof decode !== 'function' || typeof Blob !== 'function' || typeof atob !== 'function') {
-    return supported;
-  }
+  const decodes =
+    typeof decode === 'function' && typeof Blob === 'function' && typeof atob === 'function';
   for (const type of new Set(types)) {
     const sample = TYPE_SAMPLES[type];
-    if (sample === undefined) continue;
+    const content = typeChoice(type);
+    if (sample === undefined || content === undefined) continue;
+    const element = document.createElement('nunchi-type');
+    for (const [name, value] of AT_IMAGE_SIZE) element.style.setProperty(name, value, 'important');
+    element.style.setProperty('content', content, 'important');
+    host.append(element);
+    shown.set(type, element);
+    if (!decodes) continue;
     try {
       const bytes = Uint8Array.from(atob(sample), (char) => char.charCodeAt(0));
       decode.call(scope, new Blob([bytes], { type })).then(
         (bitmap) => {
           bitmap.close?.();
-          supported.set(type, true);
+          decoded.set(type, true);
         },
-        () => supported.set(type, false),
+        () => decoded.set(type, false),
       );
     } catch {
       // Unknown, as without the API.
     }
   }
-  return supported;
+  if (shown.size > 0) document.documentElement.append(host);
+  /** Whether CSS showed the sample, or the PNG; `undefined` while it shows neither. */
+  const chosen = (type: string): boolean | undefined => {
+    const element = shown.get(type);
+    const measure = readProp(element, 'getBoundingClientRect') as
+      | (() => { width: number })
+      | undefined;
+    if (typeof measure !== 'function') return undefined;
+    const width = Math.round(Number(measure.call(element).width));
+    return width > 0 ? width !== TYPE_FALLBACK_WIDTH : undefined;
+  };
+  return {
+    get: (type) => chosen(type) ?? decoded.get(type),
+    remove: () => host.remove(),
+  };
 }
 
 /** The font families that they ask for. */

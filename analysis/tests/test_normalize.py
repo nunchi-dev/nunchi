@@ -1,3 +1,4 @@
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -675,9 +676,16 @@ def test_derive_v3_hashes_one_browser_alike_at_each_visit(tmp_path: Path) -> Non
         assert (
             get_normalizer(get_suite("derive-v3").normalizer_for(name)).algo != GENERIC_NORMALIZER
         )
-    # Every other signal hashes as in derive-v2, but the CSS probes, whose cut-off sets hash alike
-    # (issue #83).
+    # Every other signal hashes as in derive-v2.
     v2, v3 = get_suite("derive-v2").normalizers, get_suite("derive-v3").normalizers
-    assert v3["css.nojs-probes"] == "norm-css.nojs-probes-v2"
-    others = {name: algo for name, algo in v3.items() if name not in names}
-    assert {**others, "css.nojs-probes": v2["css.nojs-probes"]} == dict(v2)
+    assert {name: algo for name, algo in v3.items() if name not in names} == dict(v2)
+
+
+def test_derive_v4_is_derive_v3_with_cut_off_css_probe_sets_alike() -> None:
+    # Issue #83: derive-v3 is frozen on main, so the normalizer comes in a new suite.
+    v3, v4 = get_suite("derive-v3").normalizers, get_suite("derive-v4").normalizers
+    assert v3["css.nojs-probes"] == "norm-css.nojs-probes-v1"
+    assert dict(v4) == {**v3, "css.nojs-probes": "norm-css.nojs-probes-v2"}
+    assert replace(get_suite("derive-v4"), name="derive-v3", normalizers=v3) == get_suite(
+        "derive-v3"
+    )

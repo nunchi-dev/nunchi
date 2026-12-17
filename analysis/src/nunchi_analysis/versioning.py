@@ -227,19 +227,25 @@ _DERIVE_V3: Final = replace(
                 "hw.motion-sensors",
             )
         },
-        "css.nojs-probes": "norm-css.nojs-probes-v2",
     },
 )
 """derive-v2, with the lists of ``env.api-surface`` and ``render.webgpu`` as sets, and normalizers
 that hash only what the browser or the device decides of signals that also hold a count, a time, a
 sample or a random value of the visit: ``engine.timers``, ``media.sdp``, ``env.storage``,
-``hw.device-list``, ``hw.generic-sensors`` and ``hw.motion-sensors`` (issue #84). A set of
-``css.nojs-probes`` that the page cut off hashes alike on every visit (issue #83)."""
+``hw.device-list``, ``hw.generic-sensors`` and ``hw.motion-sensors`` (issue #84)."""
+
+_DERIVE_V4: Final = replace(
+    _DERIVE_V3,
+    name="derive-v4",
+    normalizers={**_DERIVE_V3.normalizers, "css.nojs-probes": "norm-css.nojs-probes-v2"},
+)
+"""derive-v3, with a set of ``css.nojs-probes`` that the page cut off hashed alike on every visit
+(issue #83)."""
 
 SUITES: Final[Mapping[str, Suite]] = MappingProxyType(
-    {suite.name: suite for suite in (_DERIVE_V1, _DERIVE_V2, _DERIVE_V3)}
+    {suite.name: suite for suite in (_DERIVE_V1, _DERIVE_V2, _DERIVE_V3, _DERIVE_V4)}
 )
-LATEST_SUITE: Final = "derive-v3"
+LATEST_SUITE: Final = "derive-v4"
 
 
 def get_suite(name: str | None = None) -> Suite:
