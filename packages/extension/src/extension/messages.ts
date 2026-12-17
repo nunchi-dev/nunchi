@@ -26,6 +26,11 @@ export interface BatchMessage {
   batch: ObserverBatch;
   relayDocId: string;
   top: boolean;
+  /**
+   * The document's origin as the relay reads it in the isolated world, where the page cannot
+   * change it. The background prefers the browser's own word (`MessageSender.origin`, Chromium).
+   */
+  origin?: string;
 }
 
 /** Asked by the popup. */

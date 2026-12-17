@@ -8,6 +8,7 @@ import {
   batchSource,
   budgetStoredPrevious,
   countLost,
+  documentOrigin,
   MAX_PAGE_CHARS,
   MAX_PAGE_EVENTS,
   MAX_PAGE_FRAMES,
@@ -41,6 +42,55 @@ const batch = (events: ObserverBatch['events'], doc = DOC): ObserverBatch => ({
 const top = { relayDocId: 'relay-1', top: true };
 
 describe('page store', () => {
+  // Issue #64.
+  it('puts the origin from the browser or the relay on a document, never the one of the batch', () => {
+    const state = newPage(7, PAGE, 'relay-1', 1000);
+    state.frames.push('relay-2');
+    const canvas = {
+      canvas: 1,
+      method: 'toDataURL',
+      context: '2d',
+      width: 220,
+      height: 30,
+      text: true,
+      connected: false,
+      offscreen: false,
+    };
+    const blank = { id: '0123456789abcdef', url: 'about:blank', top: false };
+    const claimed = { ...blank, origin: 'https://shop.example' } as typeof blank;
+    const frame = { relayDocId: 'relay-2', top: false };
+    addBatch(state, batch([event('canvas.readback', canvas, { script: 'about:blank' })], claimed), {
+      ...frame,
+      origin: 'https://widget.example',
+    });
+    expect(state.events[0]?.doc).toEqual({ ...blank, origin: 'https://widget.example' });
+    expect(state.findings[0]?.scripts).toEqual([
+      expect.objectContaining({ url: 'about:blank', origin: 'https://widget.example' }),
+    ]);
+    // Without a known origin the document has none, whatever the batch said.
+    addBatch(
+      state,
+      batch([event('canvas.readback', canvas, { script: 'about:blank' })], claimed),
+      frame,
+    );
+    expect(state.events[1]?.doc).toEqual(blank);
+    // Kept through storage.
+    const restored = restorePage(JSON.parse(JSON.stringify(toStored(state))));
+    expect(restored?.events.map((e) => e.doc.origin)).toEqual([
+      'https://widget.example',
+      undefined,
+    ]);
+  });
+
+  it('takes the origin of the browser first, then of the relay, and only a serialized one', () => {
+    expect(documentOrigin('https://a.example', 'https://b.example')).toBe('https://a.example');
+    expect(documentOrigin(undefined, 'https://b.example')).toBe('https://b.example');
+    expect(documentOrigin('null', 'https://b.example')).toBe('null');
+    expect(documentOrigin('about:blank', 'https://b.example:8443')).toBe('https://b.example:8443');
+    expect(documentOrigin(42, 'https://b.example/x')).toBeUndefined();
+    expect(documentOrigin(`https://${'a'.repeat(3000)}.example`, undefined)).toBeUndefined();
+  });
+
   it('derives findings, badge and view from batches', () => {
     const state = newPage(7, PAGE, 'relay-1', 1000);
     expect(addBatch(state, batch(hiddenAudio()), top)).toBe(true);

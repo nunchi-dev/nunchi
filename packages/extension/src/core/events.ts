@@ -88,6 +88,13 @@ export interface DocRef {
   id: string;
   url: string;
   top: boolean;
+  /**
+   * The document's origin (`https://widget.example`, or `null` when it is opaque), as the browser
+   * or the extension's isolated world tells it, never as the page does: the observer's batches do
+   * not carry it and `validateBatch` drops it. Only the extension's background sets it. It tells
+   * whose code runs in a document without a URL of its own (`about:blank`, `about:srcdoc`).
+   */
+  origin?: string;
 }
 
 export interface ObserverBatch {

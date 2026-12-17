@@ -63,6 +63,7 @@ describe('parseStack (SpiderMonkey)', () => {
       'probe@https://cdn.tracker.example/loader.js line 7 > eval:1:20',
       '@https://a.example/x.js line 2 > Function:1:1',
       'nested@https://b.example/y.js line 3 > eval line 1 > eval:1:1',
+      '@about:blank line 1 > injectedScript:1:26',
       '',
     ].join('\n');
     expect(parseStack(stack)).toEqual([
@@ -72,6 +73,7 @@ describe('parseStack (SpiderMonkey)', () => {
       { fn: 'probe', url: 'https://cdn.tracker.example/loader.js', line: 7 },
       { url: 'https://a.example/x.js', line: 2 },
       { fn: 'nested', url: 'https://b.example/y.js', line: 3 },
+      { url: 'about:blank', line: 1 },
     ]);
     expect(firstPageFrame(parseStack(stack), [])?.fn).toBe('collect');
   });

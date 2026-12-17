@@ -57,7 +57,7 @@ class FakeWindow {
   }
 }
 
-function setup(options: { prerendering?: boolean; top?: boolean } = {}) {
+function setup(options: { prerendering?: boolean; top?: boolean; origin?: string } = {}) {
   const document = new FakeDocument();
   document.prerendering = options.prerendering === true;
   const window = new FakeWindow();
@@ -72,6 +72,7 @@ function setup(options: { prerendering?: boolean; top?: boolean } = {}) {
       window: window as unknown as Pick<EventTarget, 'addEventListener'>,
       document,
       location: { href: 'https://shop.example/' },
+      ...(options.origin === undefined ? {} : { origin: () => options.origin }),
       Event,
       now: () => now,
       setTimeout: (fn, ms) => {
@@ -127,6 +128,23 @@ const sendBatch = (channel: EventTarget, n = 1) =>
   channel.dispatchEvent(new CustomEvent(OBSERVER_DOM_EVENT, { detail: batchJson(n) }));
 
 describe('relay', () => {
+  // Issue #64: the background tells whose code a blank or srcdoc document holds by its origin,
+  // which the relay reads in its own world and the page cannot change or put into a batch.
+  it('sends the origin of its document with each batch, not one the batch claims', () => {
+    const { document, posted } = setup({ origin: 'https://widget.example' });
+    const { channel } = offerChannel(document);
+    const forged = JSON.parse(batchJson()) as { doc: Record<string, unknown> };
+    forged.doc.origin = 'https://shop.example';
+    channel.dispatchEvent(new CustomEvent(OBSERVER_DOM_EVENT, { detail: JSON.stringify(forged) }));
+    const sent = posted.filter((m) => m.type === 'nunchi:batch');
+    expect(sent.map((m) => m.origin)).toEqual(['https://widget.example']);
+    expect(sent[0]?.batch.doc).not.toHaveProperty('origin');
+    // A relay that cannot read its origin sends none.
+    const without = setup();
+    sendBatch(offerChannel(without.document).channel);
+    expect(without.posted.find((m) => m.type === 'nunchi:batch')).not.toHaveProperty('origin');
+  });
+
   it('connects through the channel the observer offers, not through the document', () => {
     const { document, posted, hello } = setup();
     expect(hello).toEqual(['hello']);

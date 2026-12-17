@@ -104,6 +104,40 @@ describe('toAnonymousContribution', () => {
     expect(sitesOf('blob:https://cdn.frames.example/1a2b')).toEqual(['frames.example']);
   });
 
+  // Issue #64: a blank or srcdoc document is the site's of the origin it has.
+  it('gives the code of a blank or srcdoc document to the site of its origin', () => {
+    const canvas = {
+      canvas: 1,
+      method: 'toDataURL',
+      context: '2d',
+      width: 220,
+      height: 30,
+      text: true,
+      connected: false,
+      offscreen: false,
+    };
+    const sitesOf = (url: string, origin: string, docUrl = url) => {
+      const doc = { id: '0123456789abcdef', url: docUrl, top: false, origin };
+      const found = analyze({
+        pageUrl: PAGE,
+        events: [event('canvas.readback', canvas, { script: url, doc })],
+      });
+      return toAnonymousContribution({ url: PAGE, findings: found }, new Date())?.findings[0]
+        ?.scriptSites;
+    };
+    for (const url of ['about:srcdoc', 'about:blank']) {
+      expect(sitesOf(url, 'https://www.shop.example.co.uk'), url).toEqual(['inline']);
+      expect(sitesOf(url, 'https://widget.frames.example'), url).toEqual(['frames.example']);
+      expect(sitesOf(url, 'null'), url).toEqual(['unknown']);
+      // Reported by the frame that made it (a realm the observer reached through that frame).
+      expect(
+        sitesOf(url, 'https://widget.frames.example', 'https://widget.frames.example/w.html'),
+        url,
+      ).toEqual(['frames.example']);
+      expect(sitesOf(url, 'https://www.shop.example.co.uk', PAGE), url).toEqual(['inline']);
+    }
+  });
+
   it('does not name the customer of a shared host', () => {
     const contribution = toAnonymousContribution(
       { url: 'https://jane-doe.github.io/', findings: findings() },

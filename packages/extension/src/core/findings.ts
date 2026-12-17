@@ -92,6 +92,11 @@ export interface ScriptEvidence {
    * be a cross-site frame: compare `url`, which is then the frame's URL, with the page URL.
    */
   inline: boolean;
+  /**
+   * For code in a document without a URL of its own (`about:blank`, `about:srcdoc`), the origin of
+   * the document that reported it, when known: whose code it is (see `DocRef.origin`).
+   */
+  origin?: string;
   /** Evidence events attributed to this script. */
   calls: number;
 }

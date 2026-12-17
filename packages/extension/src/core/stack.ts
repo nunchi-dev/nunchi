@@ -1,7 +1,8 @@
 /**
  * Stack trace parsing for script attribution. Handles V8 (Chrome, Edge) and SpiderMonkey
  * (Firefox) formats, including code created by `eval` and `new Function`, which is attributed to
- * the script that created it.
+ * the script that created it, and script elements Firefox reads as injected, which are attributed
+ * to their document.
  */
 
 import type { ScriptRef } from './events.ts';
@@ -16,7 +17,8 @@ export interface StackFrame {
 const V8_FRAME = /^\s*at (?:async )?(?:(.*?) \((.*)\)|(.*))$/;
 const LOCATION = /^(.*?):(\d+)(?::(\d+))?$/;
 const V8_EVAL_ORIGIN = /eval at [^(]*\((.*?)\)(?:, |$)/;
-const SM_EVAL = /^(.*?) line (\d+) > (?:eval|Function)/;
+// Firefox names a script element's text `<document> line N > injectedScript`.
+const SM_EVAL = /^(.*?) line (\d+) > (?:eval|Function|injectedScript)/;
 
 export function parseStack(stack: string): StackFrame[] {
   const frames: StackFrame[] = [];

@@ -20,6 +20,9 @@ const relay = startRelay(
     window,
     document: document as Document & { prerendering?: boolean },
     location,
+    // This world's own global, which page scripts cannot reach. An `about:blank` or `srcdoc`
+    // document has the origin of the document that made it, which its URL does not tell.
+    origin: () => (typeof self.origin === 'string' ? self.origin : undefined),
     Event,
     now: () => Date.now(),
     // The page can cancel every timer of its document, this world's too, but not a task.

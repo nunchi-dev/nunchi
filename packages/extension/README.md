@@ -269,8 +269,11 @@ TypeScript support (Node 22.18+ or 24).
 - Chromium does not prerender while a test driver is attached, so one browser test, of where a
   prerendered page's frames are placed, drives the browser without one; how such a page's requests
   wait is covered by unit tests only.
-- Code in `about:blank` and `about:srcdoc` frames counts as the page's own, also when a third-party
-  frame made them: the observer does not record a document's origin.
+- Code in `about:blank` and `about:srcdoc` frames belongs to the origin the browser gives that
+  document, which is the origin of the frame that made it: a third-party frame's blank documents
+  are shown as that party's, and a sandboxed one's as neither the page's nor a site's. The browser
+  tests check this in Chromium; in Firefox, where the test driver cannot load extensions, they
+  check only that the observer names such code by its document, and unit tests cover the rest.
 - Local-network detection works on the host the page asked for. Public names that resolve to
   private addresses are not recognised.
 - Thresholds (16×16 canvases, 20 font families) follow published measurements and will produce
