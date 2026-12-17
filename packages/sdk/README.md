@@ -31,12 +31,12 @@ to turn them off, and the page's privacy notice has to cover the connection and 
   hashing happens on the server ([ADR 0002](../../docs/adr/0002-raw-evidence-first.md)).
 
 ```ts
-import { collectors, currentEnvironment, runCollectors } from "@nunchi/sdk";
+import { collectors, currentEnvironment, runCollectors } from '@nunchi/sdk';
 
 const report = await runCollectors(collectors, {
   env: currentEnvironment(),
-  context: "window",
-  consentTier: "T1",
+  context: 'window',
+  consentTier: 'T1',
 });
 ```
 
