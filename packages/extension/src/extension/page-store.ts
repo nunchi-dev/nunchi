@@ -28,6 +28,12 @@ export const MAX_PAGE_CHARS = 1_500_000;
  */
 export const MAX_PAGE_FRAMES = 500;
 /**
+ * Documents (observer document ids) remembered per page, with the owner each one's first batch
+ * had. The ids are the page's own, so a page that keeps making new ones would otherwise grow the
+ * list without end; the least recently used are forgotten first.
+ */
+export const MAX_PAGE_DOCUMENTS = 2 * MAX_PAGE_FRAMES;
+/**
  * Pages kept per tab besides the current one, for a return from the back/forward cache, which
  * keeps about as many documents per tab.
  */
@@ -59,6 +65,7 @@ export interface PageState {
   events: PageEvent[];
   dropped: number;
   suppressed: Record<string, number>;
+  /** Observer document ids the page's batches came from, oldest use first (`MAX_PAGE_DOCUMENTS`). */
   documents: string[];
   /**
    * The relay and owner (origin, sandboxed) each document's first batch had, by document id. A
@@ -259,8 +266,15 @@ export function addBatch(
     );
     delete state.chars;
   }
-  if (!state.documents.includes(doc.id)) {
-    state.documents.push(doc.id);
+  const seen = state.documents.includes(doc.id);
+  if (!seen && state.documents.length >= MAX_PAGE_DOCUMENTS) {
+    // A forgotten document's events stay; a later batch of it counts its document again.
+    for (const id of state.documents.splice(0, state.documents.length - MAX_PAGE_DOCUMENTS + 1)) {
+      delete state.owners[id];
+    }
+  }
+  touch(state.documents, doc.id, MAX_PAGE_DOCUMENTS);
+  if (!seen) {
     state.chars = (state.chars ?? pageChars(state.events)) + JSON.stringify(doc).length;
   }
   addEvents(state, events);
@@ -374,7 +388,15 @@ export function restorePage(raw: unknown): PageState | undefined {
   const state = { ...rest, events } as PageState;
   if (!Array.isArray(state.frames)) state.frames = [];
   if (!Array.isArray(state.documentIds)) state.documentIds = [];
+  if (!Array.isArray(state.documents)) state.documents = [];
+  if (state.documents.length > MAX_PAGE_DOCUMENTS) {
+    state.documents = state.documents.slice(-MAX_PAGE_DOCUMENTS);
+  }
   if (typeof state.owners !== 'object' || state.owners === null) delete state.owners;
+  else {
+    const kept = new Set(state.documents);
+    for (const id of Object.keys(state.owners)) if (!kept.has(id)) delete state.owners[id];
+  }
   return state;
 }
 

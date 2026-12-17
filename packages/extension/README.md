@@ -138,7 +138,9 @@ calls with the calling script  ────channel────▶            ─
   page: a frame replaced on the page shown, or the page being left, which is kept (Chromium gives
   a top-level document it unloads another frame id; the background knows it by its document id). A
   page remembers the 500 frame documents that reported most recently; in Chromium, events of a
-  frame of the shown page that it no longer knows are counted as lost. Requests that only
+  frame of the shown page that it no longer knows are counted as lost. It also remembers the
+  origin of the 1000 observer documents (top-level, frame, `about:blank` and srcdoc) that reported
+  most recently; a forgotten one keeps its events and takes the origin of its next batch. Requests that only
   `webRequest` sees (elements from markup, `setAttribute` or `innerHTML`) are classified like the
   observer's and are counted once; those made before their document announced itself wait up to 10
   s (5 minutes for a prerendering page), stored in session storage too.

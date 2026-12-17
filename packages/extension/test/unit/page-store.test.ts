@@ -11,6 +11,7 @@ import {
   documentOrigin,
   documentOwner,
   MAX_PAGE_CHARS,
+  MAX_PAGE_DOCUMENTS,
   MAX_PAGE_EVENTS,
   MAX_PAGE_FRAMES,
   MAX_PREVIOUS_PAGES,
@@ -221,6 +222,34 @@ describe('page store', () => {
     expect(state.documentIds).toContain('top-document');
     expect(state.documentIds).toContain(`frame-document-${2 * MAX_PAGE_FRAMES - 1}`);
     expect(state.documentIds).not.toContain('frame-document-0');
+  });
+
+  // Review finding: the page makes document ids, so it could grow the list of documents without end.
+  it('forgets the least recently used documents and their owners', () => {
+    const state = newPage(7, PAGE, 'relay-1', 1000);
+    const doc = (i: number) => ({ id: i.toString(16).padStart(16, '0'), url: PAGE, top: true });
+    const source = { ...top, origin: 'https://example.test' };
+    for (let i = 0; i < MAX_PAGE_DOCUMENTS; i++) addBatch(state, batch([], doc(i)), source);
+    // The first document still reports, so the second is now the least recently used.
+    addBatch(state, batch([], doc(0)), source);
+    addBatch(state, batch([], doc(MAX_PAGE_DOCUMENTS)), source);
+    expect(state.documents).toHaveLength(MAX_PAGE_DOCUMENTS);
+    expect(Object.keys(state.owners ?? {})).toHaveLength(MAX_PAGE_DOCUMENTS);
+    expect(state.documents).toContain(doc(0).id);
+    expect(state.documents).not.toContain(doc(1).id);
+    expect(state.owners?.[doc(1).id]).toBeUndefined();
+    expect(state.owners?.[doc(MAX_PAGE_DOCUMENTS).id]).toEqual({
+      relay: 'relay-1',
+      origin: 'https://example.test',
+    });
+    // A page stored with more documents, or owners of forgotten ones, is trimmed when restored.
+    const stored = JSON.parse(JSON.stringify(toStored(state)));
+    stored.documents.unshift('ffffffffffffffff');
+    stored.owners.ffffffffffffffff = { relay: 'relay-1' };
+    stored.owners[doc(1).id] = { relay: 'relay-1' };
+    const restored = restorePage(stored);
+    expect(restored?.documents).toEqual(state.documents);
+    expect(Object.keys(restored?.owners ?? {}).sort()).toEqual([...state.documents].sort());
   });
 
   it('counts the events of a batch the page has no place for', () => {
