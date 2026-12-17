@@ -406,7 +406,9 @@ def build_parser() -> argparse.ArgumentParser:
     verify = sub.add_parser(
         "verify", help="check file digests, the Merkle root and the signature of a bundle"
     )
-    verify.add_argument("bundle", type=Path)
+    verify.add_argument(
+        "bundle", type=Path, help="bundle directory, or a .tar / .tar.zst archive of one"
+    )
     verify.add_argument("--json", action="store_true")
     verify.add_argument(
         "--pubkey",
@@ -417,7 +419,12 @@ def build_parser() -> argparse.ArgumentParser:
     verify.set_defaults(func=cmd_verify)
 
     rec = sub.add_parser("recompute", help="rebuild derived files and compare them bit-for-bit")
-    rec.add_argument("--bundle", required=True, type=Path)
+    rec.add_argument(
+        "--bundle",
+        required=True,
+        type=Path,
+        help="bundle directory, or a .tar / .tar.zst archive of one",
+    )
     rec.add_argument(
         "--algo",
         action="append",
@@ -441,8 +448,12 @@ def build_parser() -> argparse.ArgumentParser:
     rec.set_defaults(func=cmd_recompute)
 
     diff = sub.add_parser("diff", help="compare two bundles signal by signal")
-    diff.add_argument("before", type=Path)
-    diff.add_argument("after", type=Path)
+    diff.add_argument(
+        "before", type=Path, help="bundle directory, or a .tar / .tar.zst archive of one"
+    )
+    diff.add_argument(
+        "after", type=Path, help="bundle directory, or a .tar / .tar.zst archive of one"
+    )
     diff.add_argument("--include-timing", action="store_true", help="also compare ms")
     diff.add_argument("--json", action="store_true")
     diff.set_defaults(func=cmd_diff)
@@ -450,8 +461,18 @@ def build_parser() -> argparse.ArgumentParser:
     rep = sub.add_parser(
         "replay", help="re-ingest the stored payloads and compare the client part of the bundle"
     )
-    rep.add_argument("--bundle", required=True, type=Path)
-    rep.add_argument("--out", type=Path, help="write the rebuilt client part here, as a bundle")
+    rep.add_argument(
+        "--bundle",
+        required=True,
+        type=Path,
+        help="bundle directory, or a .tar / .tar.zst archive of one",
+    )
+    rep.add_argument(
+        "--out",
+        type=Path,
+        help="write the rebuilt client part here, as a bundle (a name ending in .tar.zst or .tar "
+        "writes an archive)",
+    )
     rep.set_defaults(func=cmd_replay)
 
     sim = sub.add_parser("simulate", help="generate a synthetic cohort (payloads and truth)")
@@ -488,7 +509,12 @@ def build_parser() -> argparse.ArgumentParser:
         "--plan",
         help="one multi-segment bundle, e.g. full,delta:env.navigator,heartbeat (a run per step)",
     )
-    run.add_argument("--out", required=True, type=Path)
+    run.add_argument(
+        "--out",
+        required=True,
+        type=Path,
+        help="output directory; with --plan, a name ending in .tar.zst or .tar writes an archive",
+    )
     run.set_defaults(func=cmd_run)
 
     golden = sub.add_parser("golden", help="regenerate golden fixtures and compare them")
