@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -136,6 +137,91 @@ func TestBundleDecodesCSSProbeLoads(t *testing.T) {
 	t.Run("no CSS probes served", func(t *testing.T) {
 		doc := visit(t, nil, cssLoad("nunchi-css", 1, 0))
 		if at(doc, "algorithms", cssBitsKey) != nil || at(doc, "values", cssBitsKey) != nil {
+			t.Errorf("algorithms %v, values %v", doc["algorithms"], doc["values"])
+		}
+	})
+	// pages opens a second page nonce for the session and records each load on the page that
+	// pageOf names, a second apart, so that the loads keep their order in the bundle.
+	pages := func(t *testing.T, catalogs []*cssprobe.Catalog, pageOf []int, loads ...store.Observation) map[string]any {
+		ctx := context.Background()
+		h := newHarness(t, func(c *Config) { c.Probes.CSSCatalogs = catalogs })
+		h.openConn(0x0a0a)
+		sess := h.session()
+		second, err := h.st.IssueNonce(ctx, sess.SID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if nonces, err := h.st.SessionNonces(ctx, sess.SID); err != nil || !slices.Contains(nonces, second) {
+			t.Fatalf("the session's nonces %v (%v)", nonces, err)
+		}
+		nonces := []string{sess.Nonce, second}
+		for i, o := range loads {
+			h.now = h.now.Add(time.Second)
+			if err := h.st.ObserveNonce(ctx, nonces[pageOf[i]], o); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return h.networkDoc(sess.SID)
+	}
+	bitsOf := func(t *testing.T, doc map[string]any) string {
+		t.Helper()
+		bits, _ := at(doc, "values", cssBitsKey, "bits").(string)
+		if len(bits) != len(catalog.Bits) {
+			t.Fatalf("cssBits %v", at(doc, "values", cssBitsKey))
+		}
+		return bits
+	}
+	// A visitor that opens two pages of the site loads probes from both: one bit string.
+	t.Run("two pages", func(t *testing.T) {
+		doc := pages(t, served, []int{0, 1, 1},
+			cssLoad("nunchi-css", 1, bit("control.background")), cssLoad("nunchi-css", 1, dark), cssLoad("nunchi-css", 1, bit("control.font")))
+		bits := bitsOf(t, doc)
+		if bits[bit("control.background")] != '1' || bits[bit("control.font")] != '1' || bits[dark] != '1' || bits[light] != '0' {
+			t.Errorf("bits %q", bits)
+		}
+		if at(doc, "values", cssBitsKey, "cutOff") != nil {
+			t.Errorf("cssBits %v", at(doc, "values", cssBitsKey))
+		}
+	})
+	t.Run("cut off on the other page", func(t *testing.T) {
+		doc := pages(t, served, []int{0, 1}, cssLoad("nunchi-css", 1, bit("control.background")), cssLoad("nunchi-css", 1, -1))
+		if at(doc, "values", cssBitsKey, "cutOff") != true {
+			t.Errorf("cssBits %v", at(doc, "values", cssBitsKey))
+		}
+	})
+	// The server serves two versions of the catalog while it moves to the newer one.
+	v2 := *catalog
+	v2.Version = 2
+	both := []*cssprobe.Catalog{catalog, &v2}
+	t.Run("other version left out", func(t *testing.T) {
+		doc := pages(t, both, []int{0, 1}, cssLoad("nunchi-css", 1, bit("control.background")), cssLoad("nunchi-css", 2, dark))
+		if at(doc, "values", cssBitsKey, "version") != float64(1) {
+			t.Errorf("cssBits %v", at(doc, "values", cssBitsKey))
+		}
+		if bits := bitsOf(t, doc); bits[bit("control.background")] != '1' || bits[dark] != '0' {
+			t.Errorf("bits %q", bits)
+		}
+	})
+	t.Run("first load picks the version", func(t *testing.T) {
+		doc := pages(t, both, []int{1, 0}, cssLoad("nunchi-css", 2, dark), cssLoad("nunchi-css", 1, bit("control.background")))
+		if at(doc, "values", cssBitsKey, "version") != float64(2) {
+			t.Errorf("cssBits %v", at(doc, "values", cssBitsKey))
+		}
+		if bits := bitsOf(t, doc); bits[bit("control.background")] != '0' || bits[dark] != '1' {
+			t.Errorf("bits %q", bits)
+		}
+	})
+	// A session with no connection has derived/network.json only for its CSS probe loads, and
+	// lists no network fingerprint that has nothing to compute from.
+	t.Run("no connection", func(t *testing.T) {
+		h := newHarness(t, func(c *Config) { c.Probes.CSSCatalogs = served })
+		sess := h.session()
+		if err := h.st.ObserveNonce(context.Background(), sess.Nonce, cssLoad("nunchi-css", 1, 0)); err != nil {
+			t.Fatal(err)
+		}
+		doc := h.networkDoc(sess.SID)
+		algorithms, _ := doc["algorithms"].(map[string]any)
+		if len(algorithms) != 1 || algorithms[cssBitsKey] != cssprobe.DecodeAlgo || at(doc, "values", cssBitsKey) == nil {
 			t.Errorf("algorithms %v, values %v", doc["algorithms"], doc["values"])
 		}
 	})

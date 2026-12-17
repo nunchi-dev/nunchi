@@ -782,9 +782,14 @@ func (s *Service) addDropped(ctx context.Context, b *builder, sid string, conns 
 // from the session's primary connection for that adapter, the first connection of the adapter's
 // transport (TCP, or QUIC for ja4Quic), in network/connections.jsonl order, whose captures give
 // the adapter a value. cssAlgo and css are the decoded CSS probe loads (cssBits), listed when the
-// server serves CSS probes (cssAlgo is not empty) and given a value when css is not nil.
+// server serves CSS probes (cssAlgo is not empty) and given a value when css is not nil. A session
+// without connections, which has derived/network.json only for its CSS probe loads, lists no
+// adapter: there is nothing for them to compute from.
 func networkDerived(conns []connEvidence, cssAlgo string, css *cssprobe.Result) ([]byte, map[string]string, error) {
-	algorithms := netfp.Algorithms()
+	algorithms := map[string]string{}
+	if len(conns) > 0 {
+		algorithms = netfp.Algorithms()
+	}
 	values := map[string]any{}
 	for id := range algorithms {
 		a, _ := netfp.Lookup(id)

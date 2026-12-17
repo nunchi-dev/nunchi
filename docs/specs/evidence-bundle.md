@@ -249,7 +249,8 @@ Every file under `derived/` has exactly one writer:
   decode result, an object where the other values are text). It decodes the catalog and version
   of the session's first load, with the hits of every page nonce, and marks the set cut off when
   any page requested its `cutoff` URL. A session without loads, or whose loads name a catalog
-  version the server does not serve, gets the algorithm and no value. Rule R25 reads it.
+  version the server does not serve, gets the algorithm and no value. A session with loads and no
+  connection lists `cssBits` alone. Rule R25 reads it.
 
 - **JA4H.** `ja4h` holds JA4H's sections a to c, `a_b_c`, as `ja4h-abc-v1`. They come from the
   method, the version, the header names and their order, whether there are cookies and a referer,
