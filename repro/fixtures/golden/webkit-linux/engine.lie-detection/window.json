@@ -1,0 +1,500 @@
+{
+  "fixtureVersion": 1,
+  "signal": "engine.lie-detection",
+  "ctx": "window",
+  "sha256": "b4a4401fb0172c7bff7de9efef411980e45d09a66915f8c6083413bf48da533b",
+  "record": {
+    "v": 1,
+    "ok": true,
+    "err": null,
+    "raw": {
+      "members": [
+        {
+          "member": "Navigator.prototype.userAgent",
+          "present": true,
+          "native": true,
+          "name": "get userAgent",
+          "length": 0,
+          "hasPrototype": false,
+          "shadowedOnInstance": false,
+          "foreignReceiver": {
+            "name": "TypeError",
+            "message": "The Navigator.userAgent getter can only be used on instances of Navigator"
+          },
+          "stackNamesExtension": false
+        },
+        {
+          "member": "Navigator.prototype.appVersion",
+          "present": true,
+          "native": true,
+          "name": "get appVersion",
+          "length": 0,
+          "hasPrototype": false,
+          "shadowedOnInstance": false,
+          "foreignReceiver": {
+            "name": "TypeError",
+            "message": "The Navigator.appVersion getter can only be used on instances of Navigator"
+          },
+          "stackNamesExtension": false
+        },
+        {
+          "member": "Navigator.prototype.platform",
+          "present": true,
+          "native": true,
+          "name": "get platform",
+          "length": 0,
+          "hasPrototype": false,
+          "shadowedOnInstance": false,
+          "foreignReceiver": {
+            "name": "TypeError",
+            "message": "The Navigator.platform getter can only be used on instances of Navigator"
+          },
+          "stackNamesExtension": false
+        },
+        {
+          "member": "Navigator.prototype.vendor",
+          "present": true,
+          "native": true,
+          "name": "get vendor",
+          "length": 0,
+          "hasPrototype": false,
+          "shadowedOnInstance": false,
+          "foreignReceiver": {
+            "name": "TypeError",
+            "message": "The Navigator.vendor getter can only be used on instances of Navigator"
+          },
+          "stackNamesExtension": false
+        },
+        {
+          "member": "Navigator.prototype.language",
+          "present": true,
+          "native": true,
+          "name": "get language",
+          "length": 0,
+          "hasPrototype": false,
+          "shadowedOnInstance": false,
+          "foreignReceiver": {
+            "name": "TypeError",
+            "message": "The Navigator.language getter can only be used on instances of Navigator"
+          },
+          "stackNamesExtension": false
+        },
+        {
+          "member": "Navigator.prototype.languages",
+          "present": true,
+          "native": true,
+          "name": "get languages",
+          "length": 0,
+          "hasPrototype": false,
+          "shadowedOnInstance": false,
+          "foreignReceiver": {
+            "name": "TypeError",
+            "message": "The Navigator.languages getter can only be used on instances of Navigator"
+          },
+          "stackNamesExtension": false
+        },
+        {
+          "member": "Navigator.prototype.hardwareConcurrency",
+          "present": true,
+          "native": true,
+          "name": "get hardwareConcurrency",
+          "length": 0,
+          "hasPrototype": false,
+          "shadowedOnInstance": false,
+          "foreignReceiver": {
+            "name": "TypeError",
+            "message": "The Navigator.hardwareConcurrency getter can only be used on instances of Navigator"
+          },
+          "stackNamesExtension": false
+        },
+        {
+          "member": "Navigator.prototype.deviceMemory",
+          "present": false,
+          "native": null,
+          "name": null,
+          "length": null,
+          "hasPrototype": null,
+          "shadowedOnInstance": null,
+          "foreignReceiver": null,
+          "stackNamesExtension": false
+        },
+        {
+          "member": "Navigator.prototype.maxTouchPoints",
+          "present": true,
+          "native": true,
+          "name": "get maxTouchPoints",
+          "length": 0,
+          "hasPrototype": false,
+          "shadowedOnInstance": false,
+          "foreignReceiver": {
+            "name": "TypeError",
+            "message": "The Navigator.maxTouchPoints getter can only be used on instances of Navigator"
+          },
+          "stackNamesExtension": false
+        },
+        {
+          "member": "Navigator.prototype.webdriver",
+          "present": true,
+          "native": true,
+          "name": "get webdriver",
+          "length": 0,
+          "hasPrototype": false,
+          "shadowedOnInstance": false,
+          "foreignReceiver": {
+            "name": "TypeError",
+            "message": "The Navigator.webdriver getter can only be used on instances of Navigator"
+          },
+          "stackNamesExtension": false
+        },
+        {
+          "member": "Navigator.prototype.plugins",
+          "present": true,
+          "native": true,
+          "name": "get plugins",
+          "length": 0,
+          "hasPrototype": false,
+          "shadowedOnInstance": false,
+          "foreignReceiver": {
+            "name": "TypeError",
+            "message": "The Navigator.plugins getter can only be used on instances of Navigator"
+          },
+          "stackNamesExtension": false
+        },
+        {
+          "member": "Navigator.prototype.userAgentData",
+          "present": false,
+          "native": null,
+          "name": null,
+          "length": null,
+          "hasPrototype": null,
+          "shadowedOnInstance": null,
+          "foreignReceiver": null,
+          "stackNamesExtension": false
+        },
+        {
+          "member": "Screen.prototype.width",
+          "present": true,
+          "native": true,
+          "name": "get width",
+          "length": 0,
+          "hasPrototype": false,
+          "shadowedOnInstance": false,
+          "foreignReceiver": {
+            "name": "TypeError",
+            "message": "The Screen.width getter can only be used on instances of Screen"
+          },
+          "stackNamesExtension": false
+        },
+        {
+          "member": "Screen.prototype.height",
+          "present": true,
+          "native": true,
+          "name": "get height",
+          "length": 0,
+          "hasPrototype": false,
+          "shadowedOnInstance": false,
+          "foreignReceiver": {
+            "name": "TypeError",
+            "message": "The Screen.height getter can only be used on instances of Screen"
+          },
+          "stackNamesExtension": false
+        },
+        {
+          "member": "Screen.prototype.availWidth",
+          "present": true,
+          "native": true,
+          "name": "get availWidth",
+          "length": 0,
+          "hasPrototype": false,
+          "shadowedOnInstance": false,
+          "foreignReceiver": {
+            "name": "TypeError",
+            "message": "The Screen.availWidth getter can only be used on instances of Screen"
+          },
+          "stackNamesExtension": false
+        },
+        {
+          "member": "Screen.prototype.availHeight",
+          "present": true,
+          "native": true,
+          "name": "get availHeight",
+          "length": 0,
+          "hasPrototype": false,
+          "shadowedOnInstance": false,
+          "foreignReceiver": {
+            "name": "TypeError",
+            "message": "The Screen.availHeight getter can only be used on instances of Screen"
+          },
+          "stackNamesExtension": false
+        },
+        {
+          "member": "Screen.prototype.colorDepth",
+          "present": true,
+          "native": true,
+          "name": "get colorDepth",
+          "length": 0,
+          "hasPrototype": false,
+          "shadowedOnInstance": false,
+          "foreignReceiver": {
+            "name": "TypeError",
+            "message": "The Screen.colorDepth getter can only be used on instances of Screen"
+          },
+          "stackNamesExtension": false
+        },
+        {
+          "member": "HTMLCanvasElement.prototype.toDataURL",
+          "present": true,
+          "native": true,
+          "name": "toDataURL",
+          "length": 0,
+          "hasPrototype": false,
+          "shadowedOnInstance": null,
+          "foreignReceiver": {
+            "name": "TypeError",
+            "message": "Can only call HTMLCanvasElement.toDataURL on instances of HTMLCanvasElement"
+          },
+          "stackNamesExtension": false
+        },
+        {
+          "member": "HTMLCanvasElement.prototype.toBlob",
+          "present": true,
+          "native": true,
+          "name": "toBlob",
+          "length": 1,
+          "hasPrototype": false,
+          "shadowedOnInstance": null,
+          "foreignReceiver": {
+            "name": "TypeError",
+            "message": "Can only call HTMLCanvasElement.toBlob on instances of HTMLCanvasElement"
+          },
+          "stackNamesExtension": false
+        },
+        {
+          "member": "HTMLCanvasElement.prototype.getContext",
+          "present": true,
+          "native": true,
+          "name": "getContext",
+          "length": 1,
+          "hasPrototype": false,
+          "shadowedOnInstance": null,
+          "foreignReceiver": {
+            "name": "TypeError",
+            "message": "Can only call HTMLCanvasElement.getContext on instances of HTMLCanvasElement"
+          },
+          "stackNamesExtension": false
+        },
+        {
+          "member": "CanvasRenderingContext2D.prototype.getImageData",
+          "present": true,
+          "native": true,
+          "name": "getImageData",
+          "length": 4,
+          "hasPrototype": false,
+          "shadowedOnInstance": null,
+          "foreignReceiver": {
+            "name": "TypeError",
+            "message": "Can only call CanvasRenderingContext2D.getImageData on instances of CanvasRenderingContext2D"
+          },
+          "stackNamesExtension": false
+        },
+        {
+          "member": "CanvasRenderingContext2D.prototype.measureText",
+          "present": true,
+          "native": true,
+          "name": "measureText",
+          "length": 1,
+          "hasPrototype": false,
+          "shadowedOnInstance": null,
+          "foreignReceiver": {
+            "name": "TypeError",
+            "message": "Can only call CanvasRenderingContext2D.measureText on instances of CanvasRenderingContext2D"
+          },
+          "stackNamesExtension": false
+        },
+        {
+          "member": "CanvasRenderingContext2D.prototype.fillText",
+          "present": true,
+          "native": true,
+          "name": "fillText",
+          "length": 3,
+          "hasPrototype": false,
+          "shadowedOnInstance": null,
+          "foreignReceiver": {
+            "name": "TypeError",
+            "message": "Can only call CanvasRenderingContext2D.fillText on instances of CanvasRenderingContext2D"
+          },
+          "stackNamesExtension": false
+        },
+        {
+          "member": "WebGLRenderingContext.prototype.getParameter",
+          "present": true,
+          "native": true,
+          "name": "getParameter",
+          "length": 1,
+          "hasPrototype": false,
+          "shadowedOnInstance": null,
+          "foreignReceiver": {
+            "name": "TypeError",
+            "message": "Can only call WebGLRenderingContext.getParameter on instances of WebGLRenderingContext"
+          },
+          "stackNamesExtension": false
+        },
+        {
+          "member": "WebGLRenderingContext.prototype.readPixels",
+          "present": true,
+          "native": true,
+          "name": "readPixels",
+          "length": 7,
+          "hasPrototype": false,
+          "shadowedOnInstance": null,
+          "foreignReceiver": {
+            "name": "TypeError",
+            "message": "Can only call WebGLRenderingContext.readPixels on instances of WebGLRenderingContext"
+          },
+          "stackNamesExtension": false
+        },
+        {
+          "member": "WebGL2RenderingContext.prototype.getParameter",
+          "present": true,
+          "native": true,
+          "name": "getParameter",
+          "length": 1,
+          "hasPrototype": false,
+          "shadowedOnInstance": null,
+          "foreignReceiver": {
+            "name": "TypeError",
+            "message": "Can only call WebGL2RenderingContext.getParameter on instances of WebGL2RenderingContext"
+          },
+          "stackNamesExtension": false
+        },
+        {
+          "member": "AudioBuffer.prototype.getChannelData",
+          "present": true,
+          "native": true,
+          "name": "getChannelData",
+          "length": 1,
+          "hasPrototype": false,
+          "shadowedOnInstance": null,
+          "foreignReceiver": {
+            "name": "TypeError",
+            "message": "Can only call AudioBuffer.getChannelData on instances of AudioBuffer"
+          },
+          "stackNamesExtension": false
+        },
+        {
+          "member": "AnalyserNode.prototype.getFloatFrequencyData",
+          "present": true,
+          "native": true,
+          "name": "getFloatFrequencyData",
+          "length": 1,
+          "hasPrototype": false,
+          "shadowedOnInstance": null,
+          "foreignReceiver": {
+            "name": "TypeError",
+            "message": "Can only call AnalyserNode.getFloatFrequencyData on instances of AnalyserNode"
+          },
+          "stackNamesExtension": false
+        },
+        {
+          "member": "Element.prototype.getBoundingClientRect",
+          "present": true,
+          "native": true,
+          "name": "getBoundingClientRect",
+          "length": 0,
+          "hasPrototype": false,
+          "shadowedOnInstance": null,
+          "foreignReceiver": {
+            "name": "TypeError",
+            "message": "Can only call Element.getBoundingClientRect on instances of Element"
+          },
+          "stackNamesExtension": false
+        },
+        {
+          "member": "Element.prototype.getClientRects",
+          "present": true,
+          "native": true,
+          "name": "getClientRects",
+          "length": 0,
+          "hasPrototype": false,
+          "shadowedOnInstance": null,
+          "foreignReceiver": {
+            "name": "TypeError",
+            "message": "Can only call Element.getClientRects on instances of Element"
+          },
+          "stackNamesExtension": false
+        },
+        {
+          "member": "Date.prototype.getTimezoneOffset",
+          "present": true,
+          "native": true,
+          "name": "getTimezoneOffset",
+          "length": 0,
+          "hasPrototype": false,
+          "shadowedOnInstance": null,
+          "foreignReceiver": {
+            "name": "TypeError",
+            "message": "Type error"
+          },
+          "stackNamesExtension": false
+        },
+        {
+          "member": "Intl.DateTimeFormat.prototype.resolvedOptions",
+          "present": true,
+          "native": true,
+          "name": "resolvedOptions",
+          "length": 0,
+          "hasPrototype": false,
+          "shadowedOnInstance": null,
+          "foreignReceiver": {
+            "name": "TypeError",
+            "message": "Intl.DateTimeFormat.prototype.resolvedOptions called on value that's not a DateTimeFormat"
+          },
+          "stackNamesExtension": false
+        },
+        {
+          "member": "Function.prototype.toString",
+          "present": true,
+          "native": true,
+          "name": "toString",
+          "length": 0,
+          "hasPrototype": false,
+          "shadowedOnInstance": null,
+          "foreignReceiver": {
+            "name": "TypeError",
+            "message": "Type error"
+          },
+          "stackNamesExtension": false
+        },
+        {
+          "member": "Permissions.prototype.query",
+          "present": true,
+          "native": true,
+          "name": "query",
+          "length": 1,
+          "hasPrototype": false,
+          "shadowedOnInstance": null,
+          "foreignReceiver": "promise",
+          "stackNamesExtension": false
+        },
+        {
+          "member": "MediaDevices.prototype.enumerateDevices",
+          "present": true,
+          "native": true,
+          "name": "enumerateDevices",
+          "length": 0,
+          "hasPrototype": false,
+          "shadowedOnInstance": null,
+          "foreignReceiver": "promise",
+          "stackNamesExtension": false
+        }
+      ],
+      "toStringNative": true,
+      "cleanFrameMismatches": [
+        "screen.width",
+        "screen.height"
+      ],
+      "cleanFrameError": null
+    },
+    "runs": 1
+  }
+}

@@ -37,6 +37,7 @@ from nunchi_repro.runner.host import (
     find_image,
     find_repo_root,
     run_job,
+    run_local_job,
     sdk_build,
     sdk_payload,
 )
@@ -142,28 +143,50 @@ class _Context:
         self.repo = find_repo_root(args.repo)
         self.env = EnvSpec.load(args.env)
         self.env.require_runner()
-        self.image = find_image(self.env, self.repo / "repro" / "images")
+        # Runner local-playwright uses the host's browsers: no image.
+        self.image = (
+            None
+            if self.env.runner == "local-playwright"
+            else find_image(self.env, self.repo / "repro" / "images")
+        )
         self.docker = args.docker
+        self.python = getattr(args, "python", "python3")
         self.sdk_dist = args.sdk_dist or self.repo / "packages" / "sdk" / "dist"
         self.image_id = ""
 
+    @property
+    def image_tag(self) -> str | None:
+        return self.image.tag if self.image else None
+
     def ensure_image(self) -> str:
-        self.image_id = ensure_image(self.image, docker=self.docker)
+        if self.image is not None:
+            self.image_id = ensure_image(self.image, docker=self.docker)
         return self.image_id
 
     def run(self, probes: Sequence[dict[str, Any]], runs: int, vendor: Path | None = None) -> dict:
-        self.ensure_image()
-        result = run_job(
-            self.env,
-            self.image,
-            self.image.tag,
-            repo_root=self.repo,
-            probes=probes,
-            runs=runs,
-            sdk_dist=self.sdk_dist,
-            vendor=vendor,
-            docker=self.docker,
-        )
+        if self.image is None:
+            result = run_local_job(
+                self.env,
+                repo_root=self.repo,
+                probes=probes,
+                runs=runs,
+                sdk_dist=self.sdk_dist,
+                vendor=vendor,
+                python=self.python,
+            )
+        else:
+            self.ensure_image()
+            result = run_job(
+                self.env,
+                self.image,
+                self.image.tag,
+                repo_root=self.repo,
+                probes=probes,
+                runs=runs,
+                sdk_dist=self.sdk_dist,
+                vendor=vendor,
+                docker=self.docker,
+            )
         for run in result["runs"]:
             drift = check_observed(self.env, run["envCheck"])
             drift += check_network(self.env, run.get("network", {}))
@@ -178,8 +201,8 @@ class _Context:
         """Environment provenance; free of timestamps so that regeneration is byte-stable."""
         return {
             "env": self.env.name,
-            "image": {"tag": self.image.tag, "id": self.image_id, "info": runtime.get("image")},
-            "browser": {"engine": self.image.engine, "version": runtime["browserVersion"]},
+            "image": {"tag": self.image_tag, "id": self.image_id, "info": runtime.get("image")},
+            "browser": {"engine": self.env.engine, "version": runtime["browserVersion"]},
             "playwright": runtime["playwright"],
             "generatedBy": f"nunchi-repro {__version__} (nunchi golden --update)",
         }
@@ -219,7 +242,7 @@ def cmd_run(args: argparse.Namespace) -> int:
     result = ctx.run([SDK_PROBE], len(steps) if steps else args.runs)
     runtime = result["runtime"]
     server = {"version": f"nunchi-repro {__version__}", "buildHash": "dev"}
-    env = ctx.env.resolved(runtime["browserVersion"], ctx.image.tag)
+    env = ctx.env.resolved(runtime["browserVersion"], ctx.image_tag)
     outputs = [run["probes"]["sdk"]["output"] for run in result["runs"]]
     if steps is None:
         args.out.mkdir(parents=True, exist_ok=True)
@@ -258,7 +281,8 @@ def cmd_golden(args: argparse.Namespace) -> int:
     ctx = _Context(args)
     fixtures = (args.fixtures or ctx.repo / "repro" / "fixtures" / "golden") / ctx.env.name
     result = ctx.run([SDK_PROBE], args.runs)
-    sets = [golden_set(run["probes"]["sdk"]["output"]["outputs"]) for run in result["runs"]]
+    outputs = [run["probes"]["sdk"]["output"]["outputs"] for run in result["runs"]]
+    sets = [golden_set(output, engine=ctx.env.engine) for output in outputs]
     first = sets[0]
     unstable = False
     for index, observed in enumerate(sets[1:], start=2):
@@ -306,7 +330,7 @@ def cmd_probe(args: argparse.Namespace) -> int:
         "probe": probe.job()["package"] | {"name": probe.name},
         "env": ctx.env.name,
         "browser": result["runtime"]["browserVersion"],
-        "image": ctx.image.tag,
+        "image": ctx.image_tag,
         "runs": len(outputs),
         "identicalAcrossRuns": identical,
         "output": outputs[0]["output"],
@@ -406,7 +430,9 @@ def build_parser() -> argparse.ArgumentParser:
     verify = sub.add_parser(
         "verify", help="check file digests, the Merkle root and the signature of a bundle"
     )
-    verify.add_argument("bundle", type=Path)
+    verify.add_argument(
+        "bundle", type=Path, help="bundle directory, or a .tar / .tar.zst archive of one"
+    )
     verify.add_argument("--json", action="store_true")
     verify.add_argument(
         "--pubkey",
@@ -417,7 +443,12 @@ def build_parser() -> argparse.ArgumentParser:
     verify.set_defaults(func=cmd_verify)
 
     rec = sub.add_parser("recompute", help="rebuild derived files and compare them bit-for-bit")
-    rec.add_argument("--bundle", required=True, type=Path)
+    rec.add_argument(
+        "--bundle",
+        required=True,
+        type=Path,
+        help="bundle directory, or a .tar / .tar.zst archive of one",
+    )
     rec.add_argument(
         "--algo",
         action="append",
@@ -441,8 +472,12 @@ def build_parser() -> argparse.ArgumentParser:
     rec.set_defaults(func=cmd_recompute)
 
     diff = sub.add_parser("diff", help="compare two bundles signal by signal")
-    diff.add_argument("before", type=Path)
-    diff.add_argument("after", type=Path)
+    diff.add_argument(
+        "before", type=Path, help="bundle directory, or a .tar / .tar.zst archive of one"
+    )
+    diff.add_argument(
+        "after", type=Path, help="bundle directory, or a .tar / .tar.zst archive of one"
+    )
     diff.add_argument("--include-timing", action="store_true", help="also compare ms")
     diff.add_argument("--json", action="store_true")
     diff.set_defaults(func=cmd_diff)
@@ -450,8 +485,18 @@ def build_parser() -> argparse.ArgumentParser:
     rep = sub.add_parser(
         "replay", help="re-ingest the stored payloads and compare the client part of the bundle"
     )
-    rep.add_argument("--bundle", required=True, type=Path)
-    rep.add_argument("--out", type=Path, help="write the rebuilt client part here, as a bundle")
+    rep.add_argument(
+        "--bundle",
+        required=True,
+        type=Path,
+        help="bundle directory, or a .tar / .tar.zst archive of one",
+    )
+    rep.add_argument(
+        "--out",
+        type=Path,
+        help="write the rebuilt client part here, as a bundle (a name ending in .tar.zst or .tar "
+        "writes an archive)",
+    )
     rep.set_defaults(func=cmd_replay)
 
     sim = sub.add_parser("simulate", help="generate a synthetic cohort (payloads and truth)")
@@ -473,6 +518,11 @@ def build_parser() -> argparse.ArgumentParser:
         command.add_argument("--repo", type=Path, help="repository root (default: search upwards)")
         command.add_argument("--sdk-dist", type=Path, help="SDK build (default packages/sdk/dist)")
         command.add_argument("--docker", default="docker")
+        command.add_argument(
+            "--python",
+            default="python3",
+            help="interpreter with Playwright and its browsers (runner local-playwright)",
+        )
 
     image = sub.add_parser("image", help="print (and with --build, build) the pinned image tag")
     image.add_argument("--env", required=True, type=Path, help="repro/envs/<name>.yaml")
@@ -488,7 +538,12 @@ def build_parser() -> argparse.ArgumentParser:
         "--plan",
         help="one multi-segment bundle, e.g. full,delta:env.navigator,heartbeat (a run per step)",
     )
-    run.add_argument("--out", required=True, type=Path)
+    run.add_argument(
+        "--out",
+        required=True,
+        type=Path,
+        help="output directory; with --plan, a name ending in .tar.zst or .tar writes an archive",
+    )
     run.set_defaults(func=cmd_run)
 
     golden = sub.add_parser("golden", help="regenerate golden fixtures and compare them")

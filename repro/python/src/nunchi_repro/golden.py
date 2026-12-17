@@ -25,6 +25,7 @@ from nunchi_repro.diff import Change, json_changes
 
 __all__ = [
     "FIXTURE_VERSION",
+    "UNORDERED_RAW",
     "UNPINNED_RAW",
     "GoldenComparison",
     "GoldenError",
@@ -65,6 +66,14 @@ UNPINNED_RAW = {
 }
 
 
+# Raw lists whose order an engine does not keep from run to run, so that golden records hold them
+# sorted for that engine. Firefox lists the global object's own properties in the order its lazy
+# globals were first resolved, which follows what ran before the collector.
+UNORDERED_RAW = {
+    "firefox": {"env.api-surface": ("globalInterfaces",)},
+}
+
+
 class GoldenError(ValueError):
     """Raised for malformed fixtures or runs that cannot be compared."""
 
@@ -97,13 +106,30 @@ def _without(value: Any, path: str) -> Any:
     return {key: item for key, item in value.items() if key != name}
 
 
+def _sorted_at(value: Any, path: str) -> Any:
+    """A copy of ``value`` whose list at ``path`` is sorted, as :data:`UNORDERED_RAW` writes it."""
+    name, _, rest = path.partition("/")
+    if not isinstance(value, dict) or name not in value:
+        return value
+    if rest:
+        return value | {name: _sorted_at(value[name], rest)}
+    item = value[name]
+    if isinstance(item, list) and all(isinstance(entry, str) for entry in item):
+        return value | {name: sorted(item)}
+    return value
+
+
 def golden_record(
-    result: Mapping[str, Any], blobs: Mapping[str, Mapping[str, Any]] | None = None
+    result: Mapping[str, Any],
+    blobs: Mapping[str, Mapping[str, Any]] | None = None,
+    engine: str | None = None,
 ) -> GoldenRecord:
     """Projects a collector result (``SignalResult``) onto its deterministic part."""
     record = {key: value for key, value in result.items() if key not in {"id", "ctx", "ms"}}
     for path in UNPINNED_RAW.get(result["id"], ()):
         record["raw"] = _without(record["raw"], path)
+    for path in UNORDERED_RAW.get(engine or "", {}).get(result["id"], ()):
+        record["raw"] = _sorted_at(record["raw"], path)
     refs = record.pop("blobRefs", None)
     if refs:
         resolved = []
@@ -129,11 +155,16 @@ class GoldenSet:
         return {f"{s}@{c}": r.digest for (s, c), r in sorted(self.records.items())}
 
 
-def golden_set(runs: Sequence[Mapping[str, Any]], scope: Iterable[str] | None = None) -> GoldenSet:
+def golden_set(
+    runs: Sequence[Mapping[str, Any]],
+    scope: Iterable[str] | None = None,
+    engine: str | None = None,
+) -> GoldenSet:
     """Golden records of one browser run: a sequence of SDK outputs, one per context.
 
     Each output holds ``signals``, ``skipped`` and optionally ``blobs`` as the collect payload
-    does. ``scope`` defaults to :func:`golden_signal_ids`.
+    does. ``scope`` defaults to :func:`golden_signal_ids`; ``engine`` (the Playwright engine of
+    the run) selects the lists of :data:`UNORDERED_RAW` that are sorted.
     """
     wanted = tuple(scope) if scope is not None else golden_signal_ids()
     wanted_set = set(wanted)
@@ -145,7 +176,7 @@ def golden_set(runs: Sequence[Mapping[str, Any]], scope: Iterable[str] | None = 
         for signal in output.get("signals", ()):
             if signal["id"] not in wanted_set:
                 continue
-            record = golden_record(signal, blobs)
+            record = golden_record(signal, blobs, engine)
             key = (record.signal, record.ctx)
             if key in result.records:
                 raise GoldenError(f"{key[0]} reported twice in context {key[1]}")

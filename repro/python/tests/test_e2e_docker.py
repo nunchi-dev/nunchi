@@ -1,6 +1,8 @@
 """End-to-end: the pinned image regenerates the stored golden fixtures (needs Docker).
 
 Run with ``uv run pytest -m docker`` after building the SDK (``pnpm --filter @nunchi/sdk build``).
+The network scenarios shape the container's loopback with ``tc netem``; a kernel without the netem
+and prio qdiscs fails them.
 """
 
 import shutil
@@ -11,7 +13,8 @@ from conftest import REPO_ROOT
 
 from nunchi_repro.cli import main
 
-ENV = REPO_ROOT / "repro" / "envs" / "chromium-linux-swiftshader.yaml"
+ENVS = REPO_ROOT / "repro" / "envs"
+ENV = ENVS / "chromium-linux-swiftshader.yaml"
 SDK_DIST = REPO_ROOT / "packages" / "sdk" / "dist" / "index.js"
 
 
@@ -43,5 +46,17 @@ def test_network_latency_scenario(tmp_path) -> None:
     slow.write_text(yaml.safe_dump(data), encoding="utf-8")
     # `run` fails with status 2 when the measured loopback round trip misses the declared latency.
     args = ["run", "--env", str(slow), "--repo", str(REPO_ROOT), "--out", str(tmp_path / "out")]
+    assert main(args) == 0
+    assert (tmp_path / "out" / "run-1" / "manifest.json").is_file()
+
+
+@pytest.mark.parametrize(
+    "scenario", ["chromium-linux-proxy", "chromium-linux-vpn", "chromium-linux-lossy"]
+)
+def test_network_scenarios(tmp_path, scenario: str) -> None:
+    # `run` fails with status 2 when a measured network property misses the spec: the page's
+    # round trip, the qdisc's jitter and loss, the server's TCP segment size, the proxy's use.
+    env = ENVS / f"{scenario}.yaml"
+    args = ["run", "--env", str(env), "--repo", str(REPO_ROOT), "--out", str(tmp_path / "out")]
     assert main(args) == 0
     assert (tmp_path / "out" / "run-1" / "manifest.json").is_file()

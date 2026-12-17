@@ -9,6 +9,7 @@ dependencies = [
     "cryptography>=50.0.2",
     "nunchi-analysis",
     "pyyaml>=6.0.2",
+    "zstandard>=0.23 ; python_full_version < '3.14'",
 ]
 
 [project.scripts]

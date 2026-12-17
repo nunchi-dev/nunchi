@@ -7,6 +7,7 @@ from conftest import REPO_ROOT, navigator_result
 from nunchi_analysis.contract import SIGNALS
 
 from nunchi_repro.golden import (
+    UNORDERED_RAW,
     UNPINNED_RAW,
     GoldenError,
     compare,
@@ -93,6 +94,18 @@ def test_the_unpinned_members_are_those_of_golden_signals() -> None:
             assert f" name: {member}," in entry, (signal, member)
             for name in nested:  # members of an object's items, which its description lists
                 assert re.search(rf"description: \"{{[^}}]*\b{name}\b", entry), (signal, name)
+
+
+def test_lists_an_engine_builds_in_no_fixed_order_are_sorted() -> None:
+    # Firefox resolves some globals lazily, so the order Object.getOwnPropertyNames reports varies
+    # from one run to the next while the set stays the same.
+    first = {"id": "env.api-surface", "ctx": "window", "raw": {"globalInterfaces": ["b", "a"]}}
+    second = first | {"raw": {"globalInterfaces": ["a", "b"]}}
+    assert golden_record(first, engine="firefox") == golden_record(second, engine="firefox")
+    assert golden_record(first, engine="chromium") != golden_record(second, engine="chromium")
+    assert golden_record(first).record["raw"] == {"globalInterfaces": ["b", "a"]}
+    for signals in UNORDERED_RAW.values():
+        assert set(signals) <= set(golden_signal_ids())
 
 
 def test_golden_set_tracks_contexts_skips_and_pending() -> None:

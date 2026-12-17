@@ -1,0 +1,69 @@
+{
+  "fixtureVersion": 1,
+  "signal": "render.webgl-image",
+  "ctx": "window",
+  "sha256": "5987faa0830e17d9d0fcf72556c285d40425a7e44e5a4816aac593bc5ae7dbd8",
+  "record": {
+    "v": 1,
+    "ok": true,
+    "err": null,
+    "raw": {
+      "contextType": "webgl",
+      "variants": [
+        {
+          "name": "blend-triangles",
+          "width": 128,
+          "height": 64,
+          "rowOrder": "bottom-up",
+          "pngSha256": "a70a9540de24fb6c75028d4097de3d95933b950aa529209fdc6622fdee8e353d",
+          "rgbaSha256": "f7df62b7ff72fb1752536ea4a88e305c1bc15d4fa27f77b9aa551568135f2323",
+          "antialias": true,
+          "error": null
+        },
+        {
+          "name": "thumbmark",
+          "run": 0,
+          "width": 200,
+          "height": 100,
+          "rgbaSha256": "826cf3c544d978dc4f5a5ac089db6c317fdb5968328b527b4e3d9a89ca58cb2e",
+          "rowOrder": "bottom-up",
+          "error": null
+        },
+        {
+          "name": "thumbmark",
+          "run": 1,
+          "width": 200,
+          "height": 100,
+          "rgbaSha256": "826cf3c544d978dc4f5a5ac089db6c317fdb5968328b527b4e3d9a89ca58cb2e",
+          "rowOrder": "bottom-up",
+          "error": null
+        },
+        {
+          "name": "thumbmark",
+          "run": 2,
+          "width": 200,
+          "height": 100,
+          "rgbaSha256": "826cf3c544d978dc4f5a5ac089db6c317fdb5968328b527b4e3d9a89ca58cb2e",
+          "rowOrder": "bottom-up",
+          "error": null
+        }
+      ]
+    },
+    "runs": 2,
+    "stableAcrossRuns": true,
+    "blobs": [
+      {
+        "sha256": "826cf3c544d978dc4f5a5ac089db6c317fdb5968328b527b4e3d9a89ca58cb2e",
+        "mediaType": "application/vnd.nunchi.rgba8"
+      },
+      {
+        "sha256": "a70a9540de24fb6c75028d4097de3d95933b950aa529209fdc6622fdee8e353d",
+        "mediaType": "image/png"
+      },
+      {
+        "sha256": "f7df62b7ff72fb1752536ea4a88e305c1bc15d4fa27f77b9aa551568135f2323",
+        "mediaType": "application/vnd.nunchi.rgba8"
+      }
+    ]
+  }
+}

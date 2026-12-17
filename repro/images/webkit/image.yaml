@@ -1,0 +1,9 @@
+# Pinned browser image used by the runner (`nunchi run`, `nunchi golden`, `nunchi probe`).
+# The local tag is a content hash of the Docker build inputs in this directory, so editing any of
+# them builds a new image instead of reusing a stale one. This file holds runner settings only.
+name: webkit
+envs: [webkit-linux]
+engine: webkit
+# CPUs the container may use (--cpuset-cpus 0-3). WebKit reports the affinity mask as
+# navigator.hardwareConcurrency.
+cpus: 4

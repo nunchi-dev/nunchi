@@ -9,6 +9,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Reproducibility tools: pinned Firefox (Mesa llvmpipe on Xvfb) and WebKit images with their own
+  golden fixtures, checked in CI next to Chromium; runner `local-playwright` for the host's own
+  browsers; `.tar` and `.tar.zst` evidence bundles in `nunchi verify`, `recompute`, `diff`,
+  `replay` and `run --out`; env spec `network.jitterMs`, `lossPercent`, `mtu` and `proxy: http`,
+  with proxy, VPN and lossy-link scenarios in `repro/envs/`.
 - CSS probes that the SDK cut off (issue #83): when its 5 second limit removes the probes before
   their loads are over, the SDK requests the catalog version's `cutoff` URL, the capture server
   records it as a `cutoff` load, and both decoders (`decode(…, { cutOff: true })`, Go

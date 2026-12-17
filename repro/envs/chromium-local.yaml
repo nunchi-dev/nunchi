@@ -1,0 +1,18 @@
+# Runner local-playwright: the host's own Playwright browsers, no container. Use it where Docker
+# is unavailable or to look at a host's real fonts and GPU stack. The browser build, fonts and GPU
+# follow the host, so runs document that host and are not comparable with the pinned images; the
+# browser context (screen, locale, time zone, theme) and, on Linux, the CPU count are pinned.
+specVersion: 1
+name: chromium-local
+runner: local-playwright
+os: { family: linux, version: host, arch: x86_64 }
+browser: { name: chromium, version: host-playwright }
+locale: en-US
+timezone: UTC
+screen: { width: 1920, height: 1080, devicePixelRatio: 1, colorDepth: 24 }
+theme: { colorScheme: light }
+hardware: { cpus: 2 }
+notes: >-
+  Needs `pip install playwright` and `playwright install chromium` for the interpreter given with
+  --python. Edit os to match the host; the runner refuses a spec whose os family or architecture
+  differs from the host's. Network scenarios need runner docker-playwright.

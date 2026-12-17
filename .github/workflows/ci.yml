@@ -528,17 +528,27 @@ jobs:
       - run: uv run ruff check .
       - run: uv run pytest -m "not docker"
 
-  # The pinned Chromium image must regenerate the golden fixtures identically in three fresh
-  # browsers (repro/README.md). The image's base is pinned by digest, its packages by an Ubuntu
-  # snapshot and its tag is a content hash of the build inputs. It runs whenever repro/ or the
-  # TypeScript workspace changes, pull requests included: an SDK change that alters a golden
-  # value has to ship with its regenerated fixtures instead of turning main red after the merge.
+  # Each pinned image must regenerate its golden fixtures identically in three fresh browsers
+  # (repro/README.md). An image's base is pinned by digest, its packages by an Ubuntu snapshot
+  # and its tag is a content hash of the build inputs. It runs whenever repro/ or the TypeScript
+  # workspace changes, pull requests included: an SDK change that alters a golden value has to
+  # ship with its regenerated fixtures instead of turning main red after the merge.
   golden:
-    name: golden fixtures
+    name: golden fixtures (${{ matrix.image }})
     needs: changes
     if: needs.changes.outputs.repro == 'true' || needs.changes.outputs.ts == 'true'
-    runs-on: ubuntu-latest # 4 vCPUs: the image pins CPUs 0-3
+    runs-on: ubuntu-latest # 4 vCPUs: the images pin CPUs 0-3
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - image: chromium
+            env: chromium-linux-swiftshader
+          - image: firefox
+            env: firefox-linux-llvmpipe
+          - image: webkit
+            env: webkit-linux
     steps:
       - uses: actions/checkout@v7
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
@@ -548,16 +558,16 @@ jobs:
       - name: Pinned image tag
         id: image
         working-directory: repro/python
-        run: echo "tag=$(uv run nunchi image --env ../envs/chromium-linux-swiftshader.yaml)" >> "$GITHUB_OUTPUT"
+        run: echo "tag=$(uv run nunchi image --env ../envs/${{ matrix.env }}.yaml)" >> "$GITHUB_OUTPUT"
       - uses: docker/setup-buildx-action@v4
       - name: Build the pinned image
         uses: docker/build-push-action@v7
         with:
-          context: repro/images/chromium
+          context: repro/images/${{ matrix.image }}
           load: true
           tags: ${{ steps.image.outputs.tag }}
-          cache-from: type=gha,scope=repro-chromium
-          cache-to: type=gha,mode=max,scope=repro-chromium
+          cache-from: type=gha,scope=repro-${{ matrix.image }}
+          cache-to: type=gha,mode=max,scope=repro-${{ matrix.image }}
       - uses: pnpm/action-setup@v6
       - uses: actions/setup-node@v7
         with:
@@ -567,8 +577,11 @@ jobs:
       - run: pnpm --filter @nunchi/sdk build
       - name: Golden fixtures, three runs
         working-directory: repro/python
-        run: uv run nunchi golden --env ../envs/chromium-linux-swiftshader.yaml --runs 3
+        run: uv run nunchi golden --env ../envs/${{ matrix.env }}.yaml --runs 3
+      # Network scenarios shape the container's loopback with tc netem, which GitHub's runner
+      # kernel provides; they run on the Chromium image.
       - name: End-to-end tests
+        if: matrix.image == 'chromium'
         working-directory: repro/python
         run: uv run pytest -m docker
 
