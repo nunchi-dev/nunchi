@@ -146,8 +146,8 @@ temporary Playwright config and fixture server are gone; its fixtures live in
   passing `networkCollectors`, and leaving them out is the only way to turn it off; its privacy
   notice has to cover the connection and the public address. Without it the plan's `iceServers`
   go unused. Session linking: match the server's STUN source address and port with the client's
-  srflx candidate. media.ice hands the servers to `RTCPeerConnection` unchanged (a TURN 486
-  answer is expected; the collector records each `icecandidateerror` as `candidateErrors` with the server
+  srflx candidate. media.ice hands the servers to `RTCPeerConnection` unchanged (a TURN 486 answer
+  is expected; the collector records each `icecandidateerror` as `candidateErrors` with the server
   URL, `errorCode` and `errorText` only, never the event's local address or port, reviews
   sdk-media-4 and sdk-media-r2-2), keeps recording URLs only, and is registered and marked
   `implemented`. Its runner timeout leaves `EVENT_LOOP_TIMEOUT_MS` over the gather deadline,
