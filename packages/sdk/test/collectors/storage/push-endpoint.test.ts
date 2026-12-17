@@ -1,9 +1,19 @@
+import { createHash } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
-import { pushEndpointCollector } from '../../../src/collectors/storage/push-endpoint.js';
+import {
+  endpointHash,
+  PUSH_ENDPOINT_HASH_PREFIX,
+  pushEndpointCollector,
+} from '../../../src/collectors/storage/push-endpoint.js';
 import { skipReason } from '../../../src/core/runner.js';
 import { fakeContext, fakeEnvironment } from '../../fake-env.js';
 
 const ENDPOINT = 'https://fcm.googleapis.com/fcm/send/abc:def';
+const PAGE = 'https://example.test';
+const expectedHash = (origin: string, endpoint: string) =>
+  createHash('sha256')
+    .update(`${PUSH_ENDPOINT_HASH_PREFIX}\n${origin}\n${endpoint}`, 'utf8')
+    .digest('hex');
 
 function registration(scope: string, subscription: unknown, subscribed: string[]) {
   return {
@@ -37,6 +47,7 @@ describe('storage.push-endpoint', () => {
     const subscribed: string[] = [];
     const raw = await pushEndpointCollector.collect(
       fakeContext({
+        location: { origin: PAGE },
         PushManager: { supportedContentEncodings: ['aes128gcm', 'aesgcm'] },
         navigator: {
           serviceWorker: {
@@ -54,13 +65,33 @@ describe('storage.push-endpoint', () => {
     );
     expect(raw).toEqual({
       registrations: [
-        { scope: 'https://example.test/', endpoint: ENDPOINT, expirationTime: null },
-        { scope: 'https://example.test/app/', endpoint: null, expirationTime: null },
+        {
+          scope: 'https://example.test/',
+          pushService: 'https://fcm.googleapis.com',
+          endpointSha256: expectedHash(PAGE, ENDPOINT),
+          expirationTime: null,
+        },
+        {
+          scope: 'https://example.test/app/',
+          pushService: null,
+          endpointSha256: null,
+          expirationTime: null,
+        },
       ],
       supportedContentEncodings: ['aes128gcm', 'aesgcm'],
       errors: {},
     });
+    expect(JSON.stringify(raw)).not.toContain('abc:def');
     expect(subscribed).toEqual([]);
+  });
+
+  it('keys the endpoint hash by the page origin', async () => {
+    const here = await endpointHash(PAGE, ENDPOINT);
+    expect(here).toBe(expectedHash(PAGE, ENDPOINT));
+    expect(here).toMatch(/^[0-9a-f]{64}$/);
+    expect(await endpointHash(PAGE, ENDPOINT)).toBe(here);
+    expect(await endpointHash('https://other.test', ENDPOINT)).not.toBe(here);
+    expect(await endpointHash(PAGE, `${ENDPOINT}x`)).not.toBe(here);
   });
 
   it('records the failing calls and keeps the rest', async () => {
@@ -78,8 +109,13 @@ describe('storage.push-endpoint', () => {
       }),
     );
     expect(raw.registrations).toEqual([
-      { scope: 'https://example.test/', endpoint: null, expirationTime: null },
-      { scope: 'x', endpoint: null, expirationTime: null },
+      {
+        scope: 'https://example.test/',
+        pushService: null,
+        endpointSha256: null,
+        expirationTime: null,
+      },
+      { scope: 'x', pushService: null, endpointSha256: null, expirationTime: null },
     ]);
     expect(raw.errors['getSubscription[0]']).toMatchObject({ name: 'NotAllowedError' });
     expect(raw.supportedContentEncodings).toBeNull();
