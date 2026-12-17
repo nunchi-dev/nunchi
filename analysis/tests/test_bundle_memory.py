@@ -13,9 +13,10 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from synthetic import signal, write_bundle
+from synthetic import css_probe, page_payload, signal, write_bundle
 
 from nunchi_analysis import evidence as evidence_module
+from nunchi_analysis.adapters.evidence import RawEvidence
 from nunchi_analysis.evidence import (
     BundleFormatError,
     BundleTooLargeError,
@@ -65,6 +66,8 @@ def test_envelopes_keep_only_the_fields_analysis_reads(tmp_path: Path) -> None:
     payload["page"] = {"origin": "https://lab.example", "path": "/", "extra": [1, 2]}
     payload["extra"] = [{"": 0}] * 1000  # a member the schema does not name
     root = write_bundle(tmp_path / "b", [signal("env.intl", {})], envelopes=[payload])
+    from_payloads = RawEvidence.from_payloads([payload])  # review #105 T4: the same fields
+    assert from_payloads.page == RawEvidence.from_bundle(root).page
     for evidence in (load_bundle(root), evidence_from_payloads([payload])):
         (kept,) = evidence.envelopes
         assert dict(kept) == {
@@ -142,6 +145,7 @@ SHAPES = {
     "wide strings": "[" + ",".join('"a\U0001f600"' for _ in range(100_000)) + "]",
     "escaped strings": "[" + ",".join('"\\\\\\"\\u00e9"' for _ in range(100_000)) + "]",
     "numbers": "[" + ",".join(str(1000 + i) + ".5" for i in range(100_000)) + "]",
+    "mostly whitespace": "[" + " " * 3_000_000 + "1]",  # review #105 T1: the str's header
     "a record": json.dumps(
         signal("env.navigator", {"plugins": [{"name": "PDF Viewer", "n": i} for i in range(5000)]})
     ),
@@ -192,10 +196,14 @@ def test_a_memory_budget_counts_what_earlier_files_hold(tmp_path: Path) -> None:
         [signal("env.navigator", {"x": [{"": 0}] * 20_000})],
         network={"x": [{"": 0}] * 20_000},
     )
-    client = parse_cost((root / "client" / "signals.jsonl").read_bytes())
+    client_data = (root / "client" / "signals.jsonl").read_bytes()
+    client = parse_cost(client_data)
     network = parse_cost((root / "derived" / "network.json").read_bytes())
+    # Each file alone fits (the client file while its line parses), but the client record stays
+    # held while the network values parse.
+    alone = max(client + len(client_data), network) + 64 * 1024
     with pytest.raises(BundleTooLargeError, match=r"network\.json"):
-        load_bundle(root, memory_budget=client + network)
+        load_bundle(root, memory_budget=alone)
     load_bundle(root, memory_budget=3 * (client + network))
 
 
@@ -204,3 +212,173 @@ def test_a_memory_budget_is_a_positive_number_of_bytes(tmp_path: Path, budget: A
     root = write_bundle(tmp_path / "b", [signal("env.intl", {})])
     with pytest.raises(ValueError, match="memory_budget"):
         load_bundle(root, memory_budget=budget)
+
+
+MiB = 1024 * 1024
+
+
+def _peak(call: Any) -> int:
+    """The most memory ``call`` allocated at once."""
+    gc.collect()
+    tracemalloc.start()
+    try:
+        call()
+        return tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+
+
+def _estimate(root: Path, monkeypatch: pytest.MonkeyPatch) -> int:
+    """The most memory the budget expected ``load_bundle`` to take at once: the least budget
+    that loads ``root``."""
+    most = [0]
+    check = evidence_module._Budget._check
+
+    def recorded(budget: Any, path: Path, total: int) -> None:
+        most[0] = max(most[0], total)
+        check(budget, path, total)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(evidence_module._Budget, "_check", recorded)
+        load_bundle(root, memory_budget=1 << 62)
+    return most[0]
+
+
+def _payloads(count: int, **fields: Any) -> list[dict[str, Any]]:
+    return [
+        page_payload(f"p{n:02}", f"n{n}", [], startedAt=f"2026-12-02T09:{n:02}:00.000Z", **fields)
+        for n in range(count)
+    ]
+
+
+def _skip_reasons(tmp_path: Path) -> Path:
+    """Envelopes whose skipped entries hold long reasons (review #105 M1)."""
+    skipped = [{"id": "render.webgpu", "reason": "r" * (MiB // 8)} for _ in range(8)]
+    return write_bundle(
+        tmp_path / "skips", [signal("env.intl", {})], envelopes=_payloads(12, skipped=skipped)
+    )
+
+
+def _record_ids(tmp_path: Path) -> Path:
+    """Envelopes whose records have long, distinct ids (review #105 M1)."""
+    envelopes = [
+        page_payload(
+            f"p{n:02}",
+            f"n{n}",
+            [{"id": f"{n}-{k}-" + "q" * (MiB // 8), "ctx": "window"} for k in range(8)],
+            startedAt=f"2026-12-02T09:{n:02}:00.000Z",
+        )
+        for n in range(12)
+    ]
+    return write_bundle(tmp_path / "ids", [signal("env.intl", {})], envelopes=envelopes)
+
+
+@pytest.mark.parametrize("make", [_skip_reasons, _record_ids])
+def test_a_memory_budget_counts_what_envelopes_leave_behind(
+    tmp_path: Path, make: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review #105 M1: a skip or a recorded id counted 120 bytes whatever its length, so twelve
+    envelopes, each of which fit alone, held 12 MiB of strings past a budget of 4 MiB."""
+    root = make(tmp_path)
+    one = max(parse_cost(p.read_bytes()) for p in (root / "client" / "payloads").iterdir())
+    budget = 2 * one
+    assert _peak(lambda: load_bundle(root)) > budget  # loading it whole would go past
+    with pytest.raises(BundleTooLargeError, match=r"payloads/p\d+\.json"):
+        load_bundle(root, memory_budget=budget)
+    assert _estimate(root, monkeypatch) >= _peak(lambda: load_bundle(root))
+
+
+def _registered_records(tmp_path: Path) -> Path:
+    lines = [signal("env.navigator", {"x": [{"": 0}] * 20_000}) for _ in range(10)]
+    return write_bundle(tmp_path / "registered", lines)
+
+
+def _unregistered_records(tmp_path: Path) -> Path:
+    unknown = {"id": "made.up", "v": 1, "ctx": "window", "ok": True, "ms": 1}
+    lines = [dict(unknown, raw=[{"": 0}] * 20_000) for _ in range(20)]
+    return write_bundle(tmp_path / "unregistered", [signal("env.intl", {}), *lines])
+
+
+def _css_probes(tmp_path: Path) -> Path:
+    probes = [css_probe(f"n{b % 7}", b, catalog=f"c{b % 3}") for b in range(60_000)]
+    return write_bundle(tmp_path / "css", [signal("env.intl", {})], css_probes=probes)
+
+
+def _network_values(tmp_path: Path) -> Path:
+    values = {"x": ["ab"] * 100_000}
+    return write_bundle(tmp_path / "network", [signal("env.intl", {})], network=values)
+
+
+def _wide_skips(tmp_path: Path) -> Path:
+    skipped = [{"id": f"x{k}", "reason": "\U0001f600" * 1000, "ctx": "worker"} for k in range(500)]
+    return write_bundle(
+        tmp_path / "wide", [signal("env.intl", {})], envelopes=_payloads(3, skipped=skipped)
+    )
+
+
+@pytest.mark.parametrize(
+    "make",
+    [
+        _skip_reasons,
+        _record_ids,
+        _registered_records,
+        _unregistered_records,
+        _css_probes,
+        _network_values,
+        _wide_skips,
+    ],
+)
+def test_the_budget_expects_at_least_what_loading_takes(
+    tmp_path: Path, make: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The least budget that loads a bundle is at least the most ``load_bundle`` allocates at
+    once, and a budget below it refuses the bundle."""
+    root = make(tmp_path)
+    least = _estimate(root, monkeypatch)
+    assert least >= _peak(lambda: load_bundle(root))
+    load_bundle(root, memory_budget=least)
+    with pytest.raises(BundleTooLargeError):
+        load_bundle(root, memory_budget=least - 1)
+
+
+def test_records_read_line_by_line_need_a_budget_of_about_what_they_take(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review #105 L2: the records of unregistered ids hold about their text, but the budget
+    counted the parse of the whole file, 19 times what loading took."""
+    root = _unregistered_records(tmp_path)
+    least = _estimate(root, monkeypatch)
+    assert least < 2 * _peak(lambda: load_bundle(root))
+    text = (root / "client" / "signals.jsonl").read_bytes()
+    assert least < parse_cost(text) / 4
+
+
+def test_a_memory_budget_refuses_a_file_before_reading_it(tmp_path: Path) -> None:
+    """Review #105 L1: a file was read whole, at twice its size while its chunks were joined,
+    before the budget was checked."""
+    root = write_bundle(tmp_path / "b", [signal("env.navigator", {"x": "y" * (8 * MiB)})])
+    with pytest.raises(BundleTooLargeError, match=r"signals\.jsonl"):
+        load_bundle(root, memory_budget=4 * MiB)
+    assert _peak(lambda: _refused(root, 4 * MiB)) < MiB
+
+
+def _refused(root: Path, budget: int) -> None:
+    with pytest.raises(BundleTooLargeError):
+        load_bundle(root, memory_budget=budget)
+
+
+def test_a_file_is_read_into_one_buffer_of_its_size(tmp_path: Path) -> None:
+    """Review #105 L1: joining chunks of 1 MiB took twice the file while it was read."""
+    big = tmp_path / "big.bin"
+    big.write_bytes(bytes(range(256)) * (16 * 4096))  # 16 MiB
+    data: list[bytes] = []
+    peak = _peak(lambda: data.append(evidence_module.read_bundle_file(tmp_path, big) or b""))
+    assert data[0] == big.read_bytes()
+    assert peak < 17 * MiB
+
+
+def test_a_refusal_gives_the_sizes_in_mib(tmp_path: Path) -> None:
+    """Review #105 T5."""
+    root = write_bundle(tmp_path / "b", [signal("env.navigator", {"x": [{"": 0}] * 50_000})])
+    with pytest.raises(BundleTooLargeError, match=r"bytes \(\d+\.\d MiB\) of memory, more than"):
+        load_bundle(root, memory_budget=2 * MiB)

@@ -65,7 +65,7 @@ import math
 import os
 import re
 import stat
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from types import MappingProxyType
@@ -250,11 +250,13 @@ def read_json(text: str | bytes) -> Any:
     return value
 
 
-# Upper bounds, in bytes, of what CPython 3.11 to 3.13 holds for one token of parsed JSON,
-# measured with ``tracemalloc`` while ``read_json`` runs (its member hook builds a list of pairs
-# before the dict). An object takes up to 192 bytes, a member up to 160 more while the pairs and
-# the dict both exist, an array 64, a value's slot and its number 56, and a string 49 bytes plus
-# 1, 2 or 4 per character: CPython stores a str at the width of its widest character.
+# Upper bounds, in bytes, of what CPython holds for one token of parsed JSON, measured with
+# ``tracemalloc`` on CPython 3.12 and 3.13 while ``read_json`` runs (its member hook builds a list
+# of pairs before the dict); the tests that hold ``parse_cost`` above what parsing takes run on
+# every CPython the package supports (3.11 to 3.14 in CI). An object takes up to 192 bytes, a
+# member up to 160 more while the pairs and the dict both exist, an array 64, a value's slot and
+# its number 56, and a string 49 bytes plus 1, 2 or 4 per character: CPython stores a str at the
+# width of its widest character.
 _OBJECT_COST: Final = 200
 _MEMBER_COST: Final = 160
 _ARRAY_COST: Final = 72
@@ -262,6 +264,8 @@ _VALUE_COST: Final = 56
 _STRING_COST: Final = 64
 _STRING_BYTE_COST: Final = 4
 """Bytes per character of a string, at most (a character beyond U+FFFF makes it 4)."""
+_PARSE_OVERHEAD: Final = 16 * 1024
+"""What one parse takes whatever the text: the str's header, the decoder's frames and lists."""
 _COST_SLICE: Final = 1024 * 1024
 _WIDE: Final = re.compile(rb"[\xf0-\xff]|\\u[dD][89abAB]")
 """A character beyond U+FFFF: its UTF-8 lead byte, or the escape of a high surrogate."""
@@ -284,9 +288,18 @@ def parse_cost(data: bytes) -> int:
 
     Parsed JSON takes 1 to 40 times the memory of its text, by its shape. The estimate counts
     the objects, arrays, members and values outside strings and the bytes of the strings, and
-    weighs each by the most CPython gives it: about twice to three times what parsing takes, and
-    more for text that is mostly ``null`` or escapes.
+    weighs each by the most CPython gives it, so it is above what parsing takes by a factor that
+    depends on the shape: about 1.0 for text made of long strings, 2 to 3.5 for the records in
+    the golden bundles, and up to about 8 for text made of tiny values such as empty objects or
+    one-character strings.
     """
+    text, value = _costs(data)
+    return text + value + _PARSE_OVERHEAD
+
+
+def _costs(data: bytes) -> tuple[int, int]:
+    """The two parts of ``parse_cost`` but its fixed overhead: the text (the bytes, and the str
+    ``json.loads`` decodes them to) and the value parsed from it, which is what stays held."""
     # Without escaped backslashes and quotes, every quote left opens or closes a string.
     text = data.replace(b"\\\\", b"").replace(b'\\"', b"")
     escapes = len(data) - len(text)
@@ -305,9 +318,8 @@ def parse_cost(data: bytes) -> int:
         string_bytes += len(piece) - len(outside) - (len(parts) - 1)
         if len(parts) % 2 == 0:
             inside = not inside
-    return (
-        (1 + width) * len(data)  # the bytes, and the str ``json.loads`` decodes them to
-        + _OBJECT_COST * objects
+    return (1 + width) * len(data), (
+        _OBJECT_COST * objects
         + _MEMBER_COST * members
         + _ARRAY_COST * arrays
         + _VALUE_COST * (commas + objects + arrays + 1)
@@ -316,11 +328,22 @@ def parse_cost(data: bytes) -> int:
     )
 
 
+def _str_cost(value: str) -> int:
+    """Bytes a str holds, at most: one per character when it is ASCII (CPython knows without
+    looking at the characters), else up to four."""
+    return _STRING_COST + (1 if value.isascii() else _STRING_BYTE_COST) * len(value)
+
+
+def _mib(size: int) -> str:
+    return f"{size} bytes ({size / (1024 * 1024):.1f} MiB)"
+
+
 class _Budget:
-    """The memory ``load_bundle`` may take (``memory_budget``), checked against ``parse_cost``
-    before each file is parsed: what earlier files left behind, plus what this one takes while it
-    is parsed. ``None`` checks nothing (the default: readers accept every file within the limits
-    of the contract)."""
+    """The memory ``load_bundle`` may take (``memory_budget``): what it holds to the end, plus
+    what the step it is about to take needs, never more than the limit. Each file's size is
+    checked before it is read and each parse before it starts, against ``parse_cost``; a file
+    read one line at a time is checked line by line. ``None`` checks nothing (the default:
+    readers accept every file within the limits of the contract)."""
 
     def __init__(self, limit: int | None) -> None:
         if limit is not None and (type(limit) is not int or limit <= 0):
@@ -328,23 +351,50 @@ class _Budget:
         self.limit = limit
         self.held = 0
 
+    @property
+    def active(self) -> bool:
+        return self.limit is not None
+
+    def _check(self, path: Path, total: int) -> None:
+        if self.limit is not None and total > self.limit:
+            raise BundleTooLargeError(
+                f"{path}: reading the bundle would take about {_mib(total)} of memory,"
+                f" more than the memory budget of {_mib(self.limit)}"
+            )
+
+    def take(self, path: Path, cost: int) -> None:
+        """Check a step that needs ``cost`` bytes on top of what is held, and holds nothing."""
+        self._check(path, self.held + cost)
+
+    def read(self, root: Path, path: Path) -> bytes | None:
+        """``read_bundle_file``, refused before the file is read when its bytes would not fit;
+        the bytes stay held until ``release``."""
+        data = _read_file(root, path, lambda size: self.take(path, size))
+        if data is not None:
+            self.hold(path, len(data))
+        return data
+
     def parse(self, path: Path, data: bytes, *, keeps: bool) -> None:
-        """Check ``data`` before it is parsed; ``keeps``: what it parses to is held to the end."""
+        """Check ``data``, which is held, before it is parsed whole; ``keeps``: the value it
+        parses to is held to the end."""
         if self.limit is None:
             return
-        cost = parse_cost(data)
-        if self.held + cost > self.limit:
-            raise BundleTooLargeError(
-                f"{path}: reading the bundle would take about {self.held + cost} bytes of memory,"
-                f" more than the memory budget of {self.limit}"
-            )
+        text, value = _costs(data)
+        self.take(path, text - len(data) + value + _PARSE_OVERHEAD)
         if keeps:
-            self.held += cost
+            self.held += value
 
-    def hold(self, size: int) -> None:
-        """Count ``size`` bytes held to the end, such as the fields kept of an envelope."""
+    def hold(self, path: Path, size: int) -> None:
+        """Hold ``size`` more bytes to the end, such as the fields kept of an envelope; refused
+        when they do not fit."""
         if self.limit is not None:
             self.held += size
+            self._check(path, self.held)
+
+    def release(self, size: int) -> None:
+        """Stop holding ``size`` bytes, such as a file's once it is parsed."""
+        if self.limit is not None:
+            self.held -= size
 
 
 class StoredRecord(Mapping[str, Any]):
@@ -653,12 +703,25 @@ def _held(envelope: Mapping[str, Any]) -> int:
     size = 232  # the dict
     for value in envelope.values():
         if isinstance(value, Mapping):
-            size += 232 + sum(_STRING_COST + _STRING_BYTE_COST * len(v) for v in value.values())
+            size += 232 + sum(map(_str_cost, value.values()))
         elif isinstance(value, str):
-            size += _STRING_COST + _STRING_BYTE_COST * len(value)
+            size += _str_cost(value)
         else:
             size += _VALUE_COST
     return size
+
+
+def _skip_cost(skip: Skip) -> int:
+    """Bytes a ``Skip`` holds, at most: the object, a list slot and its strings (the payload id
+    is the envelope's, held once, and the default context is one str for all)."""
+    ctx = 0 if skip.ctx is _WINDOW else _str_cost(skip.ctx)
+    return 80 + _str_cost(skip.signal_id) + _str_cost(skip.reason) + ctx
+
+
+def _pair_cost(pair: tuple[str, str]) -> int:
+    """Bytes a (signal id, context) pair of ``_recorded`` holds, at most: the tuple, a list slot
+    and its strings."""
+    return 80 + _str_cost(pair[0]) + _str_cost(pair[1])
 
 
 def _recorded(payload: Mapping[str, Any]) -> list[tuple[str, str]]:
@@ -785,9 +848,14 @@ def read_bundle_file(root: Path, path: Path) -> bytes | None:
     Bundles are untrusted, and extracting an archive can recreate FIFOs, devices and links. The
     file must be a regular file inside the bundle directory once symlinks are resolved, of at most
     ``MAX_BUNDLE_FILE_BYTES``; anything else is a ``BundleFormatError``, so a bundle can neither
-    block the reader nor make it read without end. The file is read in chunks of 1 MiB, so the
-    memory used follows the file's size, not the limit.
+    block the reader nor make it read without end. The file is read into one buffer of its size,
+    so the memory used follows the file's size, not the limit, and is no more than the file.
     """
+    return _read_file(root, path)
+
+
+def _read_file(root: Path, path: Path, before: Callable[[int], None] | None = None) -> bytes | None:
+    """``read_bundle_file``; ``before`` is given the file's size before it is read."""
     if not path.exists() and not path.is_symlink():
         return None
     try:
@@ -799,18 +867,43 @@ def read_bundle_file(root: Path, path: Path) -> bytes | None:
         raise BundleFormatError(f"{path} leads outside the bundle directory")
     if not stat.S_ISREG(resolved.stat().st_mode):
         raise BundleFormatError(f"{path} is not a regular file")
-    chunks: list[bytes] = []
-    size = 0
+    too_large = f"{path} is larger than {MAX_BUNDLE_FILE_BYTES} bytes"
     try:
-        with resolved.open("rb") as handle:
-            while chunk := handle.read(_READ_CHUNK):
-                size += len(chunk)
-                if size > MAX_BUNDLE_FILE_BYTES:  # also a file that grows while it is read
-                    raise BundleFormatError(f"{path} is larger than {MAX_BUNDLE_FILE_BYTES} bytes")
+        with resolved.open("rb", buffering=0) as handle:
+            size = os.fstat(handle.fileno()).st_size
+            if size > MAX_BUNDLE_FILE_BYTES:
+                raise BundleFormatError(too_large)
+            if before is not None:
+                before(size)
+            chunks = [handle.read(size)]  # one buffer of the file's size, filled by one read
+            total = len(chunks[0])
+            # A short read, or a file that grows while it is read: the rest in chunks. A read
+            # of one byte asks first, as a read of a chunk allocates the chunk.
+            while (chunk := handle.read(1)) and (chunk := chunk + handle.read(_READ_CHUNK)):
+                total += len(chunk)
+                if total > MAX_BUNDLE_FILE_BYTES:
+                    raise BundleFormatError(too_large)
                 chunks.append(chunk)
     except OSError as error:
         raise BundleFormatError(f"cannot read {path}: {error}") from error
-    return b"".join(chunks)
+    return chunks[0] if len(chunks) == 1 else b"".join(chunks)
+
+
+_STORED_COST: Final = 120
+"""Bytes a ``StoredRecord`` holds besides its line: the object, the bytes' header, a list slot."""
+
+
+def _lines(data: bytes) -> Iterator[tuple[int, bytes]]:
+    """The lines of ``data`` and their numbers, as ``data.split(b"\\n")`` gives them, one at a
+    time: a list of every line would hold a second copy of the file."""
+    start = 0
+    for number in itertools.count(1):
+        end = data.find(b"\n", start)
+        if end < 0:
+            yield number, data[start:]
+            return
+        yield number, data[start:end]
+        start = end + 1
 
 
 def _read_jsonl(
@@ -818,24 +911,34 @@ def _read_jsonl(
 ) -> tuple[list[SignalResult], list[Mapping[str, Any]]]:
     """One record per line, and apart the records of unregistered ids (rule 4), kept as their
     stored line (``StoredRecord``). Lines end at ``\\n`` only: canonical JSON writes U+2028, U+2029
-    and U+0085 literally inside strings, where ``str.splitlines`` would cut a record apart."""
-    if budget is not None:
-        budget.parse(path, data, keeps=True)
+    and U+0085 literally inside strings, where ``str.splitlines`` would cut a record apart.
+
+    With a ``budget``, each line is checked before it is parsed, and what is kept of it is held:
+    a registered record's value, an unregistered one's line."""
     records: list[SignalResult] = []
     unknown: list[Mapping[str, Any]] = []
-    for number, line in enumerate(data.split(b"\n"), start=1):
+    checks = budget if budget is not None and budget.active else None
+    for number, line in _lines(data):
         if not line.strip():
             continue
+        value_cost = 0
+        if checks is not None:
+            text_cost, value_cost = _costs(line)
+            checks.take(path, text_cost + value_cost + _PARSE_OVERHEAD)
         try:
             value = read_json(line.decode("utf-8"))
             if not isinstance(value, dict):
                 raise ContractError("a line must hold one JSON object")
             if not _registered(value):
                 unknown.append(StoredRecord(line))
+                if checks is not None:
+                    checks.hold(path, len(line) + _STORED_COST)
                 continue
             records.append(SignalResult.from_dict(value))
         except (ValueError, TypeError, KeyError, ContractError) as error:
             raise BundleFormatError(f"{path}:{number}: {_describe(error)}") from error
+        if checks is not None:
+            checks.hold(path, value_cost)
     return records, unknown
 
 
@@ -878,13 +981,16 @@ def _read_envelopes(
     skips: dict[str, list[Skip]] = {}
     recorded: dict[str, list[tuple[str, str]]] = {}
     for path in sorted(folder.glob("*.json")):
-        raw = read_bundle_file(root, path)
+        raw = read_bundle_file(root, path) if budget is None else budget.read(root, path)
         if raw is None:  # removed while listing
             continue
         if budget is not None:
             budget.parse(path, raw, keeps=False)
         envelope = _parse_object(path, raw)
+        size = len(raw)
         del raw
+        if budget is not None:
+            budget.release(size)
         if envelope.get("payloadId") != path.stem:
             raise BundleFormatError(f"{path}: payloadId does not match the file name")
         kept = _envelope(envelope)
@@ -892,11 +998,12 @@ def _read_envelopes(
             skips[path.stem] = skips_from_envelope(envelope)
         except (ContractError, TypeError, KeyError) as error:
             raise BundleFormatError(f"{path}: {error}") from error
-        recorded[path.stem] = list(dict.fromkeys(_recorded(envelope)))  # the last of each wins
+        recorded[path.stem] = list(dict.fromkeys(_recorded(envelope)))  # the first of each stays
         del envelope
         envelopes[path.stem] = kept
-        if budget is not None:
-            budget.hold(_held(kept) + 120 * len(skips[path.stem]) + 120 * len(recorded[path.stem]))
+        if budget is not None:  # the parse was checked, and these are parts of what it made
+            held = _held(kept) + sum(map(_skip_cost, skips[path.stem]))
+            budget.hold(path, held + sum(map(_pair_cost, recorded[path.stem])))
     missing = False
     if manifest is not None and manifest.segments:
         order = [segment.payload_id for segment in manifest.segments]
@@ -914,14 +1021,19 @@ def _read_envelopes(
     return ordered, in_order, nonces
 
 
-def _css_hits(path: Path, data: bytes) -> dict[str, frozenset[tuple[str, int, int]]]:
+def _css_hits(
+    path: Path, data: bytes, budget: _Budget | None = None
+) -> dict[str, frozenset[tuple[str, int, int]]]:
     """The (catalog, version, bit) of the CSS probe URLs requested under each page nonce
     (``network/css-probes.jsonl``). A line of another shape, such as a stylesheet request, is
-    none."""
+    none. With a ``budget``, each line is checked before it is parsed, and the hits are held."""
     hits: dict[str, set[tuple[str, int, int]]] = {}
-    for number, line in enumerate(data.split(b"\n"), start=1):
+    checks = budget if budget is not None and budget.active else None
+    for number, line in _lines(data):
         if not line.strip():
             continue
+        if checks is not None:
+            checks.take(path, parse_cost(line))
         try:
             item = read_json(line.decode("utf-8"))
         except ValueError as error:
@@ -933,7 +1045,15 @@ def _css_hits(path: Path, data: bytes) -> dict[str, frozenset[tuple[str, int, in
         version, bit = load.get("version"), load.get("bit")
         named = isinstance(nonce, str) and isinstance(catalog, str)
         if named and type(version) is int and type(bit) is int:
-            hits.setdefault(nonce, set()).add((catalog, version, bit))
+            bits = hits.get(nonce)
+            if bits is None:
+                bits = hits[nonce] = set()
+                if checks is not None:  # the nonce, its dict slot, its set, the frozenset after
+                    checks.hold(path, _str_cost(nonce) + 2 * 232 + 104)
+            size = len(bits)
+            bits.add((catalog, version, bit))
+            if checks is not None and len(bits) > size:  # the tuple, its ints, two set slots
+                checks.hold(path, _str_cost(catalog) + 72 + 2 * _VALUE_COST + 2 * 64)
     return {nonce: frozenset(bits) for nonce, bits in hits.items()}
 
 
@@ -959,11 +1079,12 @@ def load_bundle(path: str | os.PathLike[str], *, memory_budget: int | None = Non
     3.14 cannot read Zstandard.
 
     ``memory_budget``, in bytes, bounds the memory reading the bundle may take, for a bundle that
-    did not come from your own capture server: before each file is parsed, ``parse_cost``
-    estimates what it takes while it is parsed and holds after, and a bundle whose files would
-    need more than the budget together raises ``BundleTooLargeError`` before that file is parsed.
-    The estimate is an upper bound, so a budget can refuse a bundle that would just fit. ``None``,
-    the default, checks nothing: readers accept every file within the limits of the contract.
+    did not come from your own capture server: before each file is read, its size is checked,
+    and before it is parsed, ``parse_cost`` estimates what parsing takes and what stays held (a
+    file of one record per line, line by line), so a bundle that would need more than the budget
+    raises ``BundleTooLargeError`` before the step that would go over. The estimate is an upper
+    bound, so a budget can refuse a bundle that would just fit. ``None``, the default, checks
+    nothing: readers accept every file within the limits of the contract.
     """
     budget = _Budget(memory_budget)
     root = Path(path)
@@ -971,10 +1092,11 @@ def load_bundle(path: str | os.PathLike[str], *, memory_budget: int | None = Non
         raise BundleFormatError(f"{root} is not a bundle directory")
     manifest = None
     manifest_file = root / "manifest.json"
-    manifest_raw = read_bundle_file(root, manifest_file)
+    manifest_raw = budget.read(root, manifest_file)
     if manifest_raw is not None:
         budget.parse(manifest_file, manifest_raw, keeps=True)
         manifest_data = _parse_object(manifest_file, manifest_raw)
+        budget.release(len(manifest_raw))
         del manifest_raw
         try:
             manifest = BundleManifest.from_dict(manifest_data)
@@ -985,12 +1107,11 @@ def load_bundle(path: str | os.PathLike[str], *, memory_budget: int | None = Non
 
     def read(relative: str) -> bytes | None:
         """A file analysis reads; one the manifest lists must be there (a bundle whose raw files
-        were deleted, or a partial copy, cannot be recomputed)."""
-        data = read_bundle_file(root, root / relative)
+        were deleted, or a partial copy, cannot be recomputed). Its bytes stay held until
+        released."""
+        data = budget.read(root, root / relative)
         if data is None and relative in listed:
             raise BundleFormatError(f"{root / relative} is missing although the manifest lists it")
-        if data is not None:
-            budget.hold(len(data))
         return data
 
     client = root / "client" / "signals.jsonl"
@@ -1005,10 +1126,12 @@ def load_bundle(path: str | os.PathLike[str], *, memory_budget: int | None = Non
     client_records, client_unknown = (
         _read_jsonl(client, client_data, budget) if client_data else ([], [])
     )
+    budget.release(len(client_data or b""))
     del client_data
     server_records, server_unknown = (
         _read_jsonl(server, server_data, budget) if server_data else ([], [])
     )
+    budget.release(len(server_data or b""))
     del server_data
     records, refused = _by_source(client_records, server_records)
     network: dict[str, Any] = {}
@@ -1020,6 +1143,7 @@ def load_bundle(path: str | os.PathLike[str], *, memory_budget: int | None = Non
             document = read_json(network_data)
         except ValueError as error:
             raise BundleFormatError(f"cannot read {network_file}: {error}") from error
+        budget.release(len(network_data))
         del network_data
         values = document.get("values", {}) if isinstance(document, dict) else None
         if not isinstance(values, dict):
@@ -1028,15 +1152,16 @@ def load_bundle(path: str | os.PathLike[str], *, memory_budget: int | None = Non
     dropped_data = read(DROPPED_OBSERVATIONS)
     dropped: dict[str, int] = {}
     if dropped_data is not None:
-        budget.parse(root / DROPPED_OBSERVATIONS, dropped_data, keeps=False)
+        budget.parse(root / DROPPED_OBSERVATIONS, dropped_data, keeps=True)
         dropped = _dropped_counts(root / DROPPED_OBSERVATIONS, dropped_data)
+        budget.release(len(dropped_data))
         del dropped_data
     css_data = read(CSS_PROBES)
     css_hits: dict[str, frozenset[tuple[str, int, int]]] = {}
     if css_data is not None:
-        # One line at a time; the hits kept take less than the text of their lines.
-        budget.parse(root / CSS_PROBES, css_data, keeps=False)
-        css_hits = _css_hits(root / CSS_PROBES, css_data)
+        css_hits = _css_hits(root / CSS_PROBES, css_data, budget)
+        budget.release(len(css_data))
+        del css_data
     session_id = manifest.session_id if manifest is not None else root.name
     return Evidence(
         session_id=session_id,
