@@ -147,12 +147,13 @@ export function decode(
         intervals.set(b.group, (intervals.get(b.group) ?? 0) + (loaded[b.bit] ? 1 : 0));
       }
     }
+    // Before `unstable`, as in version 1's output: settling changes the same object.
+    if (Object.keys(values).length > 0) result.values = values;
     const unstable = [...intervals].filter(([, n]) => n > 1).map(([group]) => group);
     if (unstable.length > 0) {
       result.unstable = unstable;
       if (algo === DECODE_ALGO_V2) result.settled = settle(catalog.bits, unstable, last, values);
     }
-    if (Object.keys(values).length > 0) result.values = values;
   }
   if (unknown.size > 0) result.unknownBits = [...unknown].sort((a, b) => a - b);
   return result;

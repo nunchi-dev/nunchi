@@ -97,6 +97,20 @@ describe('decode', () => {
     expect(r.values?.['measure.serif-ch.860-920']).toBe(true);
     expect(r.values?.['measure.scrollbar.84-86']).toBe(true);
     expect(r.settled).toBeUndefined();
+    // Its keys keep their order from before version 2: `values`, then `unstable`.
+    expect(Object.keys(r)).toEqual([
+      'algo',
+      'catalog',
+      'version',
+      'bits',
+      'loaded',
+      'controlsLoaded',
+      'canaryHits',
+      'allBits',
+      'preload',
+      'values',
+      'unstable',
+    ]);
     // One interval per measurement, or measurements whose control did not load: nothing to report.
     expect(
       decode(doc, [bit('control.background'), bit('measure.serif-ch.790-810')]).unstable,
@@ -140,6 +154,16 @@ describe('decode', () => {
     const repeated = decode(doc, [...hits, bit('measure.serif-ch.860-920')]);
     expect(repeated.settled?.['measure.serif-ch']).toBe('measure.serif-ch.860-920');
     expect(repeated.values?.['measure.serif-ch.790-810']).toBe(false);
+    // The limit of reading the order: a document asks for an image once, so a layout that goes
+    // back to the interval it left (790-810, 860-920, 790-810) reads as the one in between. The
+    // measurement stays unstable, which tells that the value is not a sure one.
+    const back = decode(doc, [
+      bit('control.background'),
+      bit('measure.serif-ch.790-810'),
+      bit('measure.serif-ch.860-920'),
+    ]);
+    expect(back.settled?.['measure.serif-ch']).toBe('measure.serif-ch.860-920');
+    expect(back.unstable).toEqual(['measure.serif-ch']);
     // Nothing unstable: the result is version 1's but for its algo.
     const stable = [bit('control.background'), bit('measure.serif-ch.790-810')];
     expect({ ...decode(doc, stable), algo: DECODE_ALGO_V1 }).toEqual(

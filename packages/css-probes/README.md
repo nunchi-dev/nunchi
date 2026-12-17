@@ -64,7 +64,11 @@ two intervals for `measure.serif-ch` and `measure.monospace-ch` in 9 of 9 runs; 
 with `und`. Later pages loaded one interval each. CSS cannot hold the first layout's load back
 without a delay that a mail client would cut short, so the decoder settles such a measurement
 instead: `decode` lists it as unstable and, from `css-probe-bits-v2`, reads it as the interval
-whose last load came last, the final layout's.
+whose last load came last, the final layout's. It cannot tell two cases apart from that one. A
+document asks for an image once, so a layout that goes back to an interval it left (A, B, A) reads
+as B. And the server reads the loads of a session's pages together, so a later page that closed
+before its final layout can win over an earlier page's final one. A settled measurement that is
+still listed as unstable is therefore a likely value, not a sure one.
 
 The scrollbar is measured in a frame, an `<iframe srcdoc>` in the markup with a document of its
 own. A host's global `::-webkit-scrollbar` rule reaches every scrollable element of the page and

@@ -708,10 +708,6 @@
         "canaryHits": [],
         "allBits": false,
         "preload": false,
-        "unstable": [
-          "measure.serif-ch",
-          "measure.monospace-ch"
-        ],
         "values": {
           "media.prefers-color-scheme.light": false,
           "media.prefers-color-scheme.dark": false,
@@ -914,7 +910,11 @@
           "measure.safe-area-top.30-45": false,
           "measure.safe-area-top.45-55": false,
           "measure.safe-area-top.ge-55": false
-        }
+        },
+        "unstable": [
+          "measure.serif-ch",
+          "measure.monospace-ch"
+        ]
       }
     },
     {
@@ -1938,14 +1938,6 @@
         "canaryHits": [],
         "allBits": false,
         "preload": false,
-        "unstable": [
-          "measure.serif-ch",
-          "measure.monospace-ch"
-        ],
-        "settled": {
-          "measure.serif-ch": "measure.serif-ch.790-810",
-          "measure.monospace-ch": "measure.monospace-ch.lt-850"
-        },
         "values": {
           "media.prefers-color-scheme.light": false,
           "media.prefers-color-scheme.dark": false,
@@ -2148,6 +2140,14 @@
           "measure.safe-area-top.30-45": false,
           "measure.safe-area-top.45-55": false,
           "measure.safe-area-top.ge-55": false
+        },
+        "unstable": [
+          "measure.serif-ch",
+          "measure.monospace-ch"
+        ],
+        "settled": {
+          "measure.serif-ch": "measure.serif-ch.790-810",
+          "measure.monospace-ch": "measure.monospace-ch.lt-850"
         }
       }
     },
@@ -2175,14 +2175,6 @@
         "canaryHits": [],
         "allBits": false,
         "preload": false,
-        "unstable": [
-          "measure.serif-ch",
-          "measure.monospace-ch"
-        ],
-        "settled": {
-          "measure.serif-ch": "measure.serif-ch.860-920",
-          "measure.monospace-ch": "measure.monospace-ch.850-900"
-        },
         "values": {
           "media.prefers-color-scheme.light": false,
           "media.prefers-color-scheme.dark": false,
@@ -2385,6 +2377,14 @@
           "measure.safe-area-top.30-45": false,
           "measure.safe-area-top.45-55": false,
           "measure.safe-area-top.ge-55": false
+        },
+        "unstable": [
+          "measure.serif-ch",
+          "measure.monospace-ch"
+        ],
+        "settled": {
+          "measure.serif-ch": "measure.serif-ch.860-920",
+          "measure.monospace-ch": "measure.monospace-ch.850-900"
         }
       }
     },
@@ -2413,14 +2413,6 @@
         "canaryHits": [],
         "allBits": false,
         "preload": false,
-        "unstable": [
-          "measure.serif-ch",
-          "measure.monospace-ch"
-        ],
-        "settled": {
-          "measure.serif-ch": "measure.serif-ch.860-920",
-          "measure.monospace-ch": "measure.monospace-ch.lt-850"
-        },
         "values": {
           "media.prefers-color-scheme.light": false,
           "media.prefers-color-scheme.dark": false,
@@ -2623,6 +2615,14 @@
           "measure.safe-area-top.30-45": false,
           "measure.safe-area-top.45-55": false,
           "measure.safe-area-top.ge-55": false
+        },
+        "unstable": [
+          "measure.serif-ch",
+          "measure.monospace-ch"
+        ],
+        "settled": {
+          "measure.serif-ch": "measure.serif-ch.860-920",
+          "measure.monospace-ch": "measure.monospace-ch.lt-850"
         }
       }
     },
@@ -2649,17 +2649,17 @@
         "allBits": false,
         "preload": false,
         "cutOff": true,
-        "unstable": [
-          "measure.serif-ch"
-        ],
-        "settled": {
-          "measure.serif-ch": "measure.serif-ch.790-810"
-        },
         "values": {
           "measure.serif-ch.790-810": true,
           "measure.serif-ch.860-920": false,
           "measure.sans-serif-ch.880-888": true,
           "measure.monospace-ch.850-900": true
+        },
+        "unstable": [
+          "measure.serif-ch"
+        ],
+        "settled": {
+          "measure.serif-ch": "measure.serif-ch.790-810"
         }
       }
     },

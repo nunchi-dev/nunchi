@@ -165,10 +165,13 @@ set without the cut-off load hashes the members of `norm-css.nojs-probes-v1`.
 `derive-v5` is `derive-v4` with `norm-css.nojs-probes-v3` for `css.nojs-probes` (issue #50).
 Firefox can lay a text measurement out once before its fonts are ready and then again, so the
 page loads two intervals of one measurement (`measure.serif-ch`, `measure.monospace-ch`), and
-which one comes first varies from visit to visit. The normalizer keeps, of each such measurement,
-the interval whose last load came last in the capture server's record order, as W4's decoding
-algorithm `css-probe-bits-v2` settles it; the bits that hit stay whole in `bitsLoaded`, which is
-aux. The measurements and canaries of catalog `nunchi-css` v1 are a pinned table, checked against
+whether the first layout's interval reaches the network varies from visit to visit. The
+normalizer keeps, of each such measurement, the interval whose last load came last in the capture
+server's record order, as W4's decoding algorithm `css-probe-bits-v2` settles it; the bits that
+hit stay whole in `bitsLoaded`, which is aux. A layout that goes back to an interval it left
+(A, B, A) records A once, before B, and settles on B; and the records of a session's pages come
+together, so a later page closed before its final layout can settle on its first. Such a value is
+wrong without a sign beyond `unstable`, which stays in the decoded set. The measurements and canaries of catalog `nunchi-css` v1 are a pinned table, checked against
 the generated catalog and W4's decode vectors. A set with no such measurement hashes as in
 `norm-css.nojs-probes-v2`. `tests/golden/derive-v5/settled` pins the suite.
 
