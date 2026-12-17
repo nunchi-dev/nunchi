@@ -91,6 +91,36 @@ describe('page store', () => {
       'https://widget.example',
       undefined,
     ]);
+    // The pinned origin outlives the events that carried it, and storage.
+    if (!restored) throw new Error('not restored');
+    restored.events = [];
+    delete restored.chars;
+    addBatch(
+      restored,
+      batch([event('canvas.readback', canvas, { script: 'about:blank' })], claimed),
+      { ...frame, origin: 'https://other.example' },
+    );
+    expect(restored.events[0]?.doc.origin).toBe('https://widget.example');
+    // The page makes document ids, so the same id through another relay keeps its own origin.
+    state.frames.push('relay-3');
+    addBatch(state, batch([event('canvas.readback', canvas, { script: 'about:blank' })], claimed), {
+      relayDocId: 'relay-3',
+      top: false,
+      origin: 'https://other.example',
+    });
+    expect(state.events[3]?.doc).toEqual({ ...blank, origin: 'https://other.example' });
+    expect(state.owners?.[blank.id]).toEqual({
+      relay: 'relay-2',
+      origin: 'https://widget.example',
+    });
+    const again = restorePage(JSON.parse(JSON.stringify(toStored(state))));
+    expect(toStored(state).docs).toHaveLength(3);
+    expect(again?.events.map((e) => e.doc.origin)).toEqual([
+      'https://widget.example',
+      'https://widget.example',
+      undefined,
+      'https://other.example',
+    ]);
   });
 
   it('gives a sandboxed srcdoc document to the frame that holds it', () => {

@@ -95,6 +95,12 @@ const BLANK_CHILD = `<iframe id="b"></iframe><script>document.getElementById('b'
 const SRCDOC_CHILD = `<iframe srcdoc="<script>${INLINE_PROBE}</script>"></iframe>`;
 /** A sandboxed `srcdoc` (no `allow-same-origin`), whose own origin is opaque. */
 const SANDBOXED_SRCDOC_CHILD = `<iframe sandbox="allow-scripts" srcdoc="<script>${INLINE_PROBE}</script>"></iframe>`;
+/**
+ * A blank frame that a `data:` frame made: it has that frame's opaque origin, and nothing says
+ * whose it is (review of PR #104). Chromium gives a blank frame that a sandboxed srcdoc makes an
+ * origin of its own that its maker cannot write to, so a `data:` frame stands in for one.
+ */
+const OPAQUE_BLANK_CHILD = `<iframe src="data:text/html,${encodeURIComponent(BLANK_CHILD)}"></iframe>`;
 /** A blank frame in a blank frame: the inner one has the origin of the outer one, its maker's. */
 const NESTED_BLANK_CHILD = `<iframe id="b"></iframe><script>const b = document.getElementById('b').contentDocument; b.body.innerHTML = '<iframe id="c"></iframe>'; b.getElementById('c').contentDocument.body.innerHTML = ${JSON.stringify(`<img src="data:," onerror="${INLINE_PROBE}">`)};</script>`;
 
@@ -171,6 +177,7 @@ const d = document.getElementById('f').contentDocument; plant(d); d.${REOPEN}</s
   'widget-blank': `<iframe src="${TRACKER}/widget-blank.html"></iframe>`,
   'widget-srcdoc': `<iframe src="${TRACKER}/widget-srcdoc.html"></iframe>`,
   'own-sandboxed-srcdoc': SANDBOXED_SRCDOC_CHILD,
+  'own-opaque-blank': OPAQUE_BLANK_CHILD,
   'widget-sandboxed-srcdoc': `<iframe src="${TRACKER}/widget-sandboxed-srcdoc.html"></iframe>`,
   'widget-nested-blank': `<iframe src="${TRACKER}/widget-nested-blank.html"></iframe>`,
   'local-markup': `<img src="http://192.168.0.1/favicon.ico"><img id="later" alt=""><div id="holder"></div><script src="${SITE}/local-markup.js"></script>`,

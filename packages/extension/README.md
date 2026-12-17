@@ -274,13 +274,14 @@ TypeScript support (Node 22.18+ or 24).
   also those nested in other blank ones, are shown as that party's. A sandboxed `srcdoc` document
   has no origin of its own, but only the frame that holds it can write it, so its code is that
   frame's, shown as inline in a sandboxed frame when it is the page's. A blank document made in a
-  sandboxed frame, a `data:` frame or a window a sandboxed frame opened is shown as of a sandboxed
-  or unknown-origin frame, neither the page's nor a site's. A blank frame that a third-party script
-  running in the page itself makes, such as an ad tag's "friendly iframe", has the page's origin, so
-  the code written into it still counts as the page's: nothing the browser tells shows who wrote it.
-  The browser tests check blank, nested blank, `srcdoc` and sandboxed `srcdoc` frames in Chromium;
-  in Firefox, where the test driver cannot load extensions, they check only that the observer names
-  such code by its document, and unit tests cover the rest.
+  `data:` frame or in a window a sandboxed frame opened, and a sandboxed `srcdoc` inside another
+  sandboxed frame, are shown as of a sandboxed or unknown-origin frame, neither the page's nor a
+  site's. A blank frame that a third-party script running in the page itself makes, such as an ad
+  tag's "friendly iframe", has the page's origin, so the code written into it still counts as the
+  page's: nothing the browser tells shows who wrote it. The browser tests check blank, nested blank,
+  `srcdoc`, sandboxed `srcdoc` and a `data:` frame's blank frames in Chromium; in Firefox, where the
+  test driver cannot load extensions, they check only that the observer names such code by its
+  document, and unit tests cover the rest.
 - Local-network detection works on the host the page asked for. Public names that resolve to
   private addresses are not recognised.
 - Thresholds (16×16 canvases, 20 font families) follow published measurements and will produce

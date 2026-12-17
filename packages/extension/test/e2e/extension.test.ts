@@ -316,6 +316,13 @@ describe('extension in Chromium (English)', () => {
         sandboxed: true,
         party: third,
       },
+      // Review of PR #104: a blank frame that an opaque frame made has an opaque origin too.
+      {
+        name: 'own-opaque-blank',
+        url: 'about:blank',
+        origin: 'null',
+        party: 'inline in a sandboxed or unknown-origin frame',
+      },
     ];
     for (const { name, url, origin, sandboxed, party } of cases) {
       const page = await loaded.context.newPage();

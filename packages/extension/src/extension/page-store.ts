@@ -60,11 +60,23 @@ export interface PageState {
   dropped: number;
   suppressed: Record<string, number>;
   documents: string[];
+  /**
+   * The relay and owner (origin, sandboxed) each document's first batch had, by document id. A
+   * document keeps them, so that it is one document, stored and counted once.
+   */
+  owners?: Record<string, DocumentOwner>;
   findings: Finding[];
   /** Finding ids already announced by a notification for this page. */
   notified: string[];
   /** Characters of JSON the events and their documents take (see `MAX_PAGE_CHARS`). */
   chars?: number;
+}
+
+/** The relay a document's first batch came through, and the origin the browser or relay gave it. */
+export interface DocumentOwner {
+  relay: string;
+  origin?: string;
+  sandboxed?: true;
 }
 
 /** A page as it is stored: its events name their document by its place in `docs`. */
@@ -78,13 +90,18 @@ function eventChars(event: PageEvent): number {
   return JSON.stringify({ ...event, doc: undefined }).length;
 }
 
+/** One document as stored: the same id through another relay is another document. */
+function docKey(doc: DocRef): string {
+  return `${doc.id} ${doc.url} ${doc.origin ?? ''}${doc.sandboxed ? ' sandboxed' : ''}`;
+}
+
 /** JSON characters of a page's events and, once each, their documents. */
 function pageChars(events: readonly PageEvent[]): number {
   const docs = new Set<string>();
   let chars = 0;
   for (const event of events) {
     chars += eventChars(event);
-    const key = `${event.doc.id} ${event.doc.url}`;
+    const key = docKey(event.doc);
     if (!docs.has(key)) {
       docs.add(key);
       chars += JSON.stringify(event.doc).length;
@@ -213,9 +230,20 @@ export function addBatch(
   }
   state.dropped += batch.dropped ?? 0;
   // The document's origin comes from the browser or the relay, never from the batch. A document
-  // keeps the one its first batch had, so that it is one document, stored and counted once.
-  const known = state.events.find((e) => e.doc.id === batch.doc.id)?.doc;
-  const owner = known ?? source;
+  // keeps the one its first batch had, so that it is one document, stored and counted once, but
+  // only for batches through the same relay: the id is the page's own.
+  state.owners ??= {};
+  const known = Object.hasOwn(state.owners, batch.doc.id) ? state.owners[batch.doc.id] : undefined;
+  // The same id through another relay is another document, with its own owner and its own size.
+  const other = known !== undefined && known.relay !== source.relayDocId;
+  let owner: { origin?: string | undefined; sandboxed?: true | undefined } = source;
+  if (known !== undefined && !other) owner = known;
+  else if (known === undefined) {
+    const entry: DocumentOwner = { relay: source.relayDocId };
+    if (source.origin !== undefined) entry.origin = source.origin;
+    if (source.sandboxed) entry.sandboxed = true;
+    state.owners[batch.doc.id] = entry;
+  }
   const doc: DocRef = { id: batch.doc.id, url: batch.doc.url, top: batch.doc.top };
   if (owner.origin !== undefined) doc.origin = owner.origin;
   if (owner.sandboxed && owner.origin !== undefined) doc.sandboxed = true;
@@ -236,6 +264,7 @@ export function addBatch(
     state.chars = (state.chars ?? pageChars(state.events)) + JSON.stringify(doc).length;
   }
   addEvents(state, events);
+  if (other) delete state.chars;
   return true;
 }
 
@@ -312,7 +341,7 @@ export function toStored(state: PageState): StoredPage {
   const docs: DocRef[] = [];
   const places = new Map<string, number>();
   const events = state.events.map((event) => {
-    const key = `${event.doc.id} ${event.doc.url}`;
+    const key = docKey(event.doc);
     let place = places.get(key);
     if (place === undefined) {
       place = docs.push(event.doc) - 1;
@@ -345,6 +374,7 @@ export function restorePage(raw: unknown): PageState | undefined {
   const state = { ...rest, events } as PageState;
   if (!Array.isArray(state.frames)) state.frames = [];
   if (!Array.isArray(state.documentIds)) state.documentIds = [];
+  if (typeof state.owners !== 'object' || state.owners === null) delete state.owners;
   return state;
 }
 
