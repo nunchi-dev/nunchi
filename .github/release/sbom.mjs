@@ -199,7 +199,8 @@ function goSbom(options) {
   const version = options.version;
   const ref = golangPurl(info.Main.Path, `v${version}`);
   const settings = new Map((info.Settings ?? []).map(({ Key, Value }) => [Key, Value]));
-  const properties = ['GOOS', 'GOARCH', 'CGO_ENABLED', '-trimpath', '-ldflags']
+  // Go leaves -ldflags out of the build information under -trimpath; the commit is in vcs.revision.
+  const properties = ['GOOS', 'GOARCH', 'CGO_ENABLED', '-trimpath', 'vcs.revision', 'vcs.modified']
     .filter((key) => settings.has(key))
     .map((key) => ({ name: `nunchi:go:build:${key}`, value: settings.get(key) }));
   properties.push({ name: 'nunchi:go:toolchain', value: info.GoVersion });

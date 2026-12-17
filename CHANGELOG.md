@@ -33,8 +33,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   that builds the npm packages, the `nunchi-server` binaries, the Python package and the extension
   archives reproducibly, writes a CycloneDX 1.6 SBOM for each artifact, signs every file with
   Sigstore and attests its SLSA build provenance. Publishing to GitHub Releases (as a draft), npm
-  and PyPI stays off until a repository variable turns it on; pull requests run it as a dry run. A
-  weekly OpenSSF Scorecard workflow reports to code scanning.
+  and PyPI stays off until a repository variable turns it on; only a tag pushed on a commit of
+  `main` releases, and every other run is a dry run. An OpenSSF Scorecard workflow (pushes to
+  `main`, weekly and on branch protection changes) reports to code scanning. The Python package
+  carries the classifier `Private :: Do Not Upload` until its first release.
 
 ### Changed
 

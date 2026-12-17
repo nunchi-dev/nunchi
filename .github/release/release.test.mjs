@@ -30,7 +30,7 @@ const FILES = {
 const read = (path) => FILES[path];
 
 test('a branch or a pull request is a dry run of every component', () => {
-  const result = plan({ ref: 'refs/heads/main', sha: 'abcdef0123456789', read });
+  const result = plan({ event: 'push', ref: 'refs/heads/main', sha: 'abcdef0123456789', read });
   assert.equal(result.release, false);
   assert.deepEqual(
     result.npm.map((p) => [p.component, p.version]),
@@ -47,28 +47,77 @@ test('a branch or a pull request is a dry run of every component', () => {
 });
 
 test('a release tag builds its component only', () => {
-  const sdk = plan({ ref: 'refs/tags/sdk-v0.1.0', sha: 'x', read });
+  const sdk = plan({ event: 'push', ref: 'refs/tags/sdk-v0.1.0', onMain: true, sha: 'x', read });
   assert.equal(sdk.release, true);
   assert.equal(sdk.component, 'sdk');
   assert.deepEqual(sdk.npm, [{ component: 'sdk', dir: 'packages/sdk', version: '0.1.0' }]);
   assert.equal(sdk.go || sdk.python || sdk.extension, false);
 
-  const server = plan({ ref: 'refs/tags/server/v1.2.3-rc.1', sha: 'x', read });
+  const server = plan({
+    event: 'push',
+    ref: 'refs/tags/server/v1.2.3-rc.1',
+    onMain: true,
+    sha: 'x',
+    read,
+  });
   assert.equal(server.component, 'server');
   assert.equal(server.serverVersion, '1.2.3-rc.1');
   assert.deepEqual(server.npm, []);
   assert.equal(server.go, true);
 
-  assert.equal(plan({ ref: 'refs/tags/analysis-v0.3.0rc1', sha: 'x', read }).python, true);
-  assert.equal(plan({ ref: 'refs/tags/extension-v0.2.0', sha: 'x', read }).extension, true);
+  assert.equal(
+    plan({ event: 'push', ref: 'refs/tags/analysis-v0.3.0rc1', onMain: true, sha: 'x', read })
+      .python,
+    true,
+  );
+  assert.equal(
+    plan({ event: 'push', ref: 'refs/tags/extension-v0.2.0', onMain: true, sha: 'x', read })
+      .extension,
+    true,
+  );
 });
 
 test('a release tag must name the manifest version, in its ecosystem form', () => {
-  assert.throws(() => plan({ ref: 'refs/tags/sdk-v0.2.0', read }), /holds 0\.1\.0/);
-  assert.throws(() => plan({ ref: 'refs/tags/analysis-v0.3.0-rc.1', read }), /not a valid python/);
-  assert.throws(() => plan({ ref: 'refs/tags/extension-v0.2.0-beta', read }), /not a valid/);
-  assert.throws(() => plan({ ref: 'refs/tags/server/v1.2', read }), /not a valid go/);
-  assert.throws(() => plan({ ref: 'refs/tags/v0.1.0', read }), /names no component/);
+  assert.throws(
+    () => plan({ event: 'push', ref: 'refs/tags/sdk-v0.2.0', onMain: true, read }),
+    /holds 0\.1\.0/,
+  );
+  assert.throws(
+    () => plan({ event: 'push', ref: 'refs/tags/analysis-v0.3.0-rc.1', onMain: true, read }),
+    /not a valid python/,
+  );
+  assert.throws(
+    () => plan({ event: 'push', ref: 'refs/tags/extension-v0.2.0-beta', onMain: true, read }),
+    /not a valid/,
+  );
+  assert.throws(
+    () => plan({ event: 'push', ref: 'refs/tags/server/v1.2', onMain: true, read }),
+    /not a valid go/,
+  );
+  assert.throws(
+    () => plan({ event: 'push', ref: 'refs/tags/v0.1.0', onMain: true, read }),
+    /names no component/,
+  );
+});
+
+test('only a pushed tag releases; a manual run or a pull request on a tag is a dry run', () => {
+  for (const event of ['workflow_dispatch', 'pull_request', 'schedule']) {
+    const result = plan({ event, ref: 'refs/tags/sdk-v9.9.9', sha: 'abc', onMain: true, read });
+    assert.equal(result.release, false, event);
+    assert.equal(result.tag, '');
+    assert.equal(result.go, true);
+  }
+});
+
+test('a release tag must be on a commit of main', () => {
+  assert.throws(
+    () => plan({ event: 'push', ref: 'refs/tags/sdk-v0.1.0', sha: 'x', onMain: false, read }),
+    /main does not contain/,
+  );
+  assert.throws(
+    () => plan({ event: 'push', ref: 'refs/tags/sdk-v0.1.0', sha: 'x', read }),
+    /main does not contain/,
+  );
 });
 
 test('the Python version is the [project] table', () => {

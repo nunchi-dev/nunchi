@@ -2,10 +2,12 @@
 // Works out what the release workflow builds from the git ref it runs for, and checks that a release
 // tag names the version its component's manifest holds (docs/releasing.md).
 //
-//   node .github/release/versions.mjs --ref refs/tags/sdk-v0.1.0 --sha <commit> [--github-output <file>]
+//   node .github/release/versions.mjs --event push --ref refs/tags/sdk-v0.1.0 --sha <commit> \
+//     --on-main true [--github-output <file>]
 //
-// A release tag builds one component. Any other ref (a branch, a pull request, a manual run) is a
-// dry run that builds every component with the versions in their manifests and publishes nothing.
+// A release tag, pushed, builds one component; its commit must be on main (--on-main true). Any
+// other run (a branch, a pull request, a schedule, a manual run, even one on a tag) is a dry run that
+// builds every component with the versions in their manifests and publishes nothing.
 import { appendFileSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -58,12 +60,15 @@ export function manifestVersion(name, read = (path) => readFileSync(join(ROOT, p
 }
 
 /**
- * What to build for a ref: one component for a release tag, every component otherwise. Throws for a
- * tag that is no release tag, or one whose version is not the manifest's.
+ * What to build for a run: one component for a pushed release tag, every component otherwise. Throws
+ * for a pushed tag that is no release tag, one whose version is not the manifest's, or one whose
+ * commit is not on main (onMain, which the workflow works out with git).
  */
-export function plan({ ref, sha, read }) {
+export function plan({ event, ref, sha, onMain = false, read }) {
   const short = (sha ?? '').slice(0, 12) || 'unknown';
-  const tag = ref?.startsWith('refs/tags/') ? ref.slice('refs/tags/'.length) : undefined;
+  // Only a tag push releases: a manual run on a tag is a dry run, like every other manual run.
+  const tag =
+    event === 'push' && ref?.startsWith('refs/tags/') ? ref.slice('refs/tags/'.length) : undefined;
   let release;
   if (tag !== undefined) {
     const entry = Object.entries(COMPONENTS).find(([, c]) => tag.startsWith(c.prefix));
@@ -84,6 +89,10 @@ export function plan({ ref, sha, read }) {
       throw new Error(
         `tag ${tag} names ${version}, but ${component.dir} holds ${inManifest}; bump the manifest first`,
       );
+    }
+    // A tag on a commit that was never merged would get this workflow's signature all the same.
+    if (!onMain) {
+      throw new Error(`tag ${tag} is on a commit that main does not contain; tag a commit of main`);
     }
     release = { name, version };
   }
@@ -124,7 +133,12 @@ function args(argv) {
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   try {
     const options = args(process.argv.slice(2));
-    const result = plan({ ref: options.ref, sha: options.sha });
+    const result = plan({
+      event: options.event,
+      ref: options.ref,
+      sha: options.sha,
+      onMain: options['on-main'] === 'true',
+    });
     const lines = Object.entries(result).map(
       ([key, value]) => `${key}=${typeof value === 'string' ? value : JSON.stringify(value)}`,
     );
