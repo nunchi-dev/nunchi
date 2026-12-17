@@ -15,8 +15,11 @@ first.
 
 A tag names one component and the version its manifest holds. The workflow refuses a tag whose
 version differs from the manifest, and a tag on a commit that `main` does not contain, so bump the
-manifest in a pull request first, then tag the merged commit on `main`. A rule that lets only
-maintainers create these tags (a tag ruleset) is one of the [open decisions](#open-decisions).
+manifest in a pull request first, then tag the merged commit on `main`. That check guards against
+mistakes only: a tag push runs the workflow of the tagged commit, so a commit that is not on `main`
+can carry a workflow without the check and still be built and signed. What stops that is a rule
+that lets only maintainers create release tags (a tag ruleset), one of the
+[open decisions](#open-decisions); environment rules still hold back the publishing jobs.
 
 | Component            | Manifest                           | Tag                            | Artifacts                                                                                            |
 | -------------------- | ---------------------------------- | ------------------------------ | ---------------------------------------------------------------------------------------------------- |
@@ -42,8 +45,8 @@ There is no container image yet: `deploy/server.Dockerfile` is built by CI but n
    ([`.github/release/sbom.mjs`](../.github/release/sbom.mjs)). An SBOM lists what the artifact
    carries: runtime npm dependencies, the Go modules linked into the binary (read from the binary
    itself), the Python requirements outside the dev group, and the libraries bundled into the
-   extension. The extension's source archive and the Python sdist are the source itself and have
-   none; the wheel's SBOM describes the sdist's requirements too.
+   extension. The wheel and the sdist each get one, listing the same requirements. The extension's
+   source archive (the one addons.mozilla.org asks for) is the source itself and has none.
 3. **collect** validates every SBOM against the CycloneDX 1.6 schema, writes `SHA256SUMS` and
    uploads everything as the `release-dist` workflow artifact.
 4. **sign and attest** (release tags, or a manual run on a branch with _sign_) writes one SLSA v1 build
@@ -79,6 +82,16 @@ commit again gives the same bytes:
   (`packageManager`), and hatchling with its requirements in
   [`.github/release/build-constraints.txt`](../.github/release/build-constraints.txt);
 - release builds restore no caches, so nothing from an earlier run reaches a signed artifact.
+
+Dependabot updates the pinned actions but not these tool versions, so they are bumped by hand. Before
+tagging a release, move `NODE_VERSION`, `GO_VERSION` and `UV_VERSION` in the workflow to their
+current patch releases (the Go standard library's security fixes reach the server binary only this
+way) and regenerate the build constraints:
+
+```sh
+echo 'hatchling==<version>' > /tmp/hatchling.in
+uv pip compile /tmp/hatchling.in --no-header --no-annotate --python-version 3.11
+```
 
 To check a release, check out its tag and run the same commands as the workflow job with the
 same tool versions, then compare the hashes with `SHA256SUMS`.
