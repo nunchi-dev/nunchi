@@ -22,7 +22,7 @@ import {
   observedTechniques,
   type Technique,
 } from './findings.ts';
-import { coarseSiteOf, ownScript } from './site.ts';
+import { coarseSiteOf, inheritsOrigin, isTupleOrigin, ownScript } from './site.ts';
 import { uniqueSorted } from './util.ts';
 import { DETECTOR_VERSION } from './version.ts';
 
@@ -86,11 +86,14 @@ export function toAnonymousContribution(
       confidence: finding.confidence,
       scriptSites: uniqueSorted(
         finding.scripts.map((s) =>
-          s.inline && ownScript(s.url, page.url)
+          (s.inline || inheritsOrigin(s.url)) && ownScript(s.url, page.url, s.origin)
             ? 'inline'
             : /^(?:https?|blob):/.test(s.url)
               ? (coarseSiteOf(s.url) ?? 'unknown')
-              : 'unknown',
+              : // Code in a blank document a third-party frame made is that frame's site's.
+                s.origin !== undefined && isTupleOrigin(s.origin) && /^https?:/.test(s.origin)
+                ? (coarseSiteOf(s.origin) ?? 'unknown')
+                : 'unknown',
         ),
       ),
       facts: safeFacts(finding.facts),

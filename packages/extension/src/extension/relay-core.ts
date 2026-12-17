@@ -45,6 +45,13 @@ export interface RelayHost {
   window: Pick<EventTarget, 'addEventListener'>;
   document: EventTarget & { prerendering?: boolean };
   location: { href: string };
+  /** The document's origin, read in the isolated world (`self.origin`); the page cannot change it. */
+  origin?(): string | undefined;
+  /**
+   * For a sandboxed `srcdoc` document, the origin of the frame that holds it, read in the isolated
+   * world (`location.ancestorOrigins`); undefined for any other document or where it is not told.
+   */
+  parentOrigin?(): string | undefined;
   Event: typeof Event;
   now(): number;
   setTimeout(fn: () => void, ms: number): unknown;
@@ -186,8 +193,14 @@ export function startRelay(host: RelayHost, options: RelayOptions): Relay {
     channel?.dispatchEvent(new host.Event(OBSERVER_ACK_EVENT));
     arm();
     const batch = parseBatch((event as CustomEvent<unknown>).detail);
-    if (batch) enqueue({ type: 'nunchi:batch', batch, relayDocId, top });
-    else pump();
+    if (batch) {
+      const message: BatchMessage = { type: 'nunchi:batch', batch, relayDocId, top };
+      const origin = host.origin?.();
+      if (typeof origin === 'string') message.origin = origin;
+      const parentOrigin = host.parentOrigin?.();
+      if (typeof parentOrigin === 'string') message.parentOrigin = parentOrigin;
+      enqueue(message);
+    } else pump();
   };
   // The first channel offered is the observer's: both run before any page script.
   host.document.addEventListener(

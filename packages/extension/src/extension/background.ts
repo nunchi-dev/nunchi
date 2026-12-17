@@ -41,6 +41,8 @@ import {
   batchSource,
   budgetStoredPrevious,
   countLost,
+  documentOrigin,
+  documentOwner,
   type PageState,
   pendingNotifications,
   previousPageOf,
@@ -553,23 +555,27 @@ async function hold(tabId: number, request: LocalRequest): Promise<void> {
 async function onBatch(
   tabId: number,
   frameId: number,
-  sender: { documentId?: string; documentLifecycle?: string; url?: string },
+  sender: { documentId?: string; documentLifecycle?: string; url?: string; origin?: string },
   message: ExtensionMessage,
 ) {
   if (message.type !== 'nunchi:batch') return;
   const batch = validateBatch(message.batch);
   if (!batch) return;
+  const owner = documentOwner(documentOrigin(sender.origin, message.origin), message.parentOrigin);
   const documentId = sender.documentId;
   // Its document is still being placed.
   await placing.get(String(message.relayDocId))?.catch(() => {});
   await serialize(tabId, async () => {
     const tab = tabOf(tabId);
     let state = await load(tabId);
-    const source = batchSource(
-      tab,
-      { frameId, documentId, lifecycle: sender.documentLifecycle },
-      String(message.relayDocId),
-    );
+    const source = {
+      ...batchSource(
+        tab,
+        { frameId, documentId, lifecycle: sender.documentLifecycle },
+        String(message.relayDocId),
+      ),
+      ...owner,
+    };
     if (showsUnannouncedDocument(tab, source)) {
       // The tab shows a top-level document nobody announced: its announcement was lost, or the
       // page started before the background knew the tab.
