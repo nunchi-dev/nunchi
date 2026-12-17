@@ -136,6 +136,26 @@ which only the frame document's Resource Timing shows: the frame is a `srcdoc` d
 page's origin, so the SDK reads them through `iframe.contentWindow.performance`. Evidence that
 arrives after the payload was accepted may be dropped.
 
+The probes get 5 seconds. When that time runs out while the CSS probe loads are not over, the SDK
+takes the probes off the page and requests the version's cut-off URL
+(`<prefix><nonce>-<tag>/<version>/cutoff`, issue #83) before it sends the payload, waiting at most
+two round trips of the stylesheet (0.4 to 2 seconds) for its answer. The server records it, and the
+decoders then leave out the probes that did not load instead of reading them as false; analysis
+suite `derive-v4` hashes such a set as its catalog, version and that it was cut off. The loads are
+over when Resource Timing lists every plain background image and a candidate of every `image-set()`
+that loads one in this browser, and no probe font is loading, both before the limit and at it. A set
+loads one when a candidate has no type (a set by resolution) or has a type that CSS takes. The SDK
+asks CSS from memory, with no load: an element whose `content` is an `image-set()` of a small sample
+of the type and a PNG of another width shows the sample where CSS takes the type, as its width tells
+beside an element that shows the PNG alone. Where it shows neither, as where the page's policy
+forbids `data:` images, the SDK decodes the sample instead (`createImageBitmap` of a `Blob`) and
+takes a type that decodes. A set of types that the browser does not take loads nothing and is left
+out. A set whose types it cannot tell (no sample, or neither way works) counts only when the last
+listed load came less than a round trip of the stylesheet before the limit. A cut-off request that
+is cancelled or comes after the payload is not recorded, and that set decodes as one that was not
+cut off. Firefox lists no image that a stylesheet of another origin loads, so its cut-off images are
+not detected and still read false.
+
 A page that sets a Content Security Policy has to allow the probes, or they fail as the policy's
 own console errors:
 
@@ -143,6 +163,9 @@ own console errors:
   fetched).
 - `style-src`, `img-src` and `font-src`: `<API base>/cp/`, the CSS probe stylesheet and the hit
   URLs it refers to.
+- `img-src`: `data:`, for the samples that tell which image types CSS takes. Without it each sample
+  and the PNG beside them is one more violation: a console error, and a report to the policy's
+  `report-uri` or `report-to` where it names one. The SDK then decodes the samples instead.
 
 ### Environment summary and `envDigest`
 

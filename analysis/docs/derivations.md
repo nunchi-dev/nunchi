@@ -4,7 +4,8 @@ Every value below is a pure function of the raw records of one session. Ids are 
 `main` ([versioning rules](api.md#versioning-rules)); the golden bundle
 `tests/golden/derive-v1/chrome-windows` pins the whole suite byte for byte. Suite `derive-v2` runs
 the same derivations plus the consistency rules ([rules.md](rules.md)). Suite `derive-v3` adds the
-normalizers of [suite `derive-v3`](#suite-derive-v3) (issue #84).
+normalizers of [suite `derive-v3`](#suite-derive-v3) (issue #84), and suite `derive-v4` the one of
+[suite `derive-v4`](#suite-derive-v4) (issue #83).
 
 ## Canonical JSON (`canonical-json-v1`)
 
@@ -98,6 +99,7 @@ connection and visit.
 | `norm-net.http.headers-v1`                                                                                     | `protocol`, `method`, `lineEnding`; `headerNames` (wire order and letter case, pseudo-headers included) without cookies, referrers, origins, credentials, body and range headers, cache validators and controls, Fetch metadata, prefetch markers, the SDK's `Nunchi-Nonce` and client hints beyond `sec-ch-ua`, `-mobile` and `-platform`; `headerValues` (by lower-case name, the first value of User-Agent, Accept, Accept-Encoding, Accept-Language, those three client hints, Upgrade-Insecure-Requests, DNT, Sec-GPC)                                                                                      | `target`, `headers`, `complete`, bookkeeping                                                                                                                                                                                          |
 | `norm-net.ip.intel-v1`                                                                                         | `asn`, `asnType`, `country`, `tor`, `vpn`, `proxy`, `hosting`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          | the address, `ipVersion`, `prefix`, `asOrg`, `asNetwork`, city, coordinates, accuracy, `sources` (refreshed files), bookkeeping                                                                                                       |
 | `norm-css.nojs-probes-v1`                                                                                      | `catalog`, `version`, `bits` (the bits of the probe loads that hit, sorted)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            | `loads` (paths with the page's nonce, client addresses, request headers)                                                                                                                                                              |
+| `norm-css.nojs-probes-v2`                                                                                      | as v1; when a load is the page's `cutoff` load (issue #83), `catalog`, `version` and `cutOff` only, so that every cut-off set hashes alike (`derive-v4`)                                                                                                                                                                                                                                                                                                                                                                                                                               | as v1, and `bitsLoaded` (the bits that hit before the cut)                                                                                                                                                                            |
 | `norm-net.rtt-v1`, `norm-net.dns.resolver-v1`, `norm-net.http3.quic-v1`, `norm-storage.session-correlation-v1`, `norm-media.ice-v1` | nothing: per-visit observations hash their presence until stable members are declared (QUIC is fingerprinted by `ja4Quic` in `derived/network.json`)                                                                                                                                                                                                                                                                                                                                                                                                                                   | everything                                                                                                                                                                                                                            |
 
 ### Suite `derive-v3`
@@ -145,6 +147,16 @@ it `minStepMs` follow the page's COOP and COEP headers, and `policyAllowed` its 
 One browser hashes alike on pages that send the same headers. With Firefox's fingerprinting
 protection the timer steps are coarse enough that `minStepMs` can be `null` (no step within the
 collector's 25 ms) at one visit and a number at the next. Neither was measured on real browsers.
+
+### Suite `derive-v4`
+
+`derive-v4` is `derive-v3` with `norm-css.nojs-probes-v2` for `css.nojs-probes` (issue #83). When
+the SDK's time limit removes the CSS probes before their loads are over, it requests the catalog
+version's `cutoff` URL. How many loads came before that depends on the link, not on the browser, so
+a set with that load hashes as its catalog, version and `cutOff` alone: alike on every cut-off
+visit, and apart from every complete set. The bits that hit move to `bitsLoaded`, which is aux. A
+set without the cut-off load hashes the members of `norm-css.nojs-probes-v1`.
+`tests/golden/derive-v4/cut-off` pins the suite.
 
 ## L1 signal hash (`signal-hash-v1`)
 

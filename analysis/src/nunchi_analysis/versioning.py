@@ -234,10 +234,18 @@ that hash only what the browser or the device decides of signals that also hold 
 sample or a random value of the visit: ``engine.timers``, ``media.sdp``, ``env.storage``,
 ``hw.device-list``, ``hw.generic-sensors`` and ``hw.motion-sensors`` (issue #84)."""
 
-SUITES: Final[Mapping[str, Suite]] = MappingProxyType(
-    {suite.name: suite for suite in (_DERIVE_V1, _DERIVE_V2, _DERIVE_V3)}
+_DERIVE_V4: Final = replace(
+    _DERIVE_V3,
+    name="derive-v4",
+    normalizers={**_DERIVE_V3.normalizers, "css.nojs-probes": "norm-css.nojs-probes-v2"},
 )
-LATEST_SUITE: Final = "derive-v3"
+"""derive-v3, with a set of ``css.nojs-probes`` that the page cut off hashed alike on every visit
+(issue #83)."""
+
+SUITES: Final[Mapping[str, Suite]] = MappingProxyType(
+    {suite.name: suite for suite in (_DERIVE_V1, _DERIVE_V2, _DERIVE_V3, _DERIVE_V4)}
+)
+LATEST_SUITE: Final = "derive-v4"
 
 
 def get_suite(name: str | None = None) -> Suite:

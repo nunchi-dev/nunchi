@@ -17,11 +17,18 @@ export interface DecodeResult {
   canaryHits: string[];
   /** Every bit loaded. */
   allBits: boolean;
+  /**
+   * The page cut the loads off before they were over (issue #83): the SDK removes the probes after
+   * a time limit and then loads the version's cut-off URL (`CUT_OFF_PATH`). A bit that did not load may then have been
+   * cut off instead of false, so `values` holds only the probes whose URL loaded. Absent when the
+   * loads were not cut off.
+   */
+  cutOff?: true;
   /** A canary loaded: the client loads URLs regardless of conditions, so the bits mean nothing. */
   preload: boolean;
   /**
-   * Condition values of the probe bits whose control loaded; absent when preloading was detected
-   * or no control loaded.
+   * Condition values of the probe bits whose control loaded (of a cut-off set, only those whose own
+   * URL loaded too); absent when preloading was detected or no value was read.
    */
   values?: Record<string, boolean>;
   /**
@@ -41,8 +48,29 @@ export interface DecodableCatalog {
   bits: BitInfo[];
 }
 
-/** Restores the bit set from the bits whose URLs loaded (any order, repetitions allowed). */
-export function decode(catalog: DecodableCatalog, hits: Iterable<number>): DecodeResult {
+/**
+ * The path, below the stylesheet's `<prefix><nonce>[-<tag>]/<version>/`, that a page loads once
+ * when it cut the probes' loads off: it takes the probes off the page before they were over, as
+ * the SDK does after its time limit. The server records the load (`type: "cutoff"`), and decode()
+ * then reads only the bits that loaded.
+ */
+export const CUT_OFF_PATH = 'cutoff';
+
+export interface DecodeOptions {
+  /** The loads were cut off: the cut-off URL of the catalog version loaded (`CUT_OFF_PATH`). */
+  cutOff?: boolean | undefined;
+}
+
+/**
+ * Restores the bit set from the bits whose URLs loaded (any order, repetitions allowed). A bit that
+ * did not load reads as a condition that does not hold (for `font-local`, an installed font),
+ * unless the loads were cut off (`options.cutOff`): then its value is unknown and left out.
+ */
+export function decode(
+  catalog: DecodableCatalog,
+  hits: Iterable<number>,
+  options: DecodeOptions = {},
+): DecodeResult {
   const loaded = new Array<boolean>(catalog.bits.length).fill(false);
   const unknown = new Set<number>();
   for (const h of hits) {
@@ -61,6 +89,8 @@ export function decode(catalog: DecodableCatalog, hits: Iterable<number>): Decod
     allBits: loaded.every(Boolean),
     preload: false,
   };
+  const cutOff = options.cutOff === true;
+  if (cutOff) result.cutOff = true;
   for (const b of catalog.bits) {
     if (b.role === 'control') result.controlsLoaded &&= loaded[b.bit] === true;
     if (b.role === 'canary' && loaded[b.bit]) result.canaryHits.push(b.id);
@@ -73,6 +103,7 @@ export function decode(catalog: DecodableCatalog, hits: Iterable<number>): Decod
     for (const b of catalog.bits) {
       const control = byId.get(b.control);
       if (b.role !== 'probe' || control === undefined || !loaded[control]) continue;
+      if (cutOff && !loaded[b.bit]) continue;
       values[b.id] = loaded[b.bit] === b.onLoad;
       if (b.kind === 'container') {
         intervals.set(b.group, (intervals.get(b.group) ?? 0) + (loaded[b.bit] ? 1 : 0));

@@ -1,3 +1,4 @@
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -255,6 +256,46 @@ def test_css_probes_hash_the_bits_that_hit() -> None:
     assert norm.hashed == {"catalog": "nunchi-css", "version": 1, "bits": [2, 7]}
     fewer = {**raw, "loads": [load for load in raw["loads"] if load.get("bit") != 7]}
     assert l1("css.nojs-probes", fewer) != l1("css.nojs-probes", raw)
+
+
+def _cut_off_load(catalog: str = "nunchi-css", version: int = 1) -> dict[str, Any]:
+    return {"type": "cutoff", "catalog": catalog, "version": version, "path": "/api/cp/n/1/cutoff"}
+
+
+def _css_v2(raw: object) -> tuple[Any, str]:
+    norm = normalize_raw("css.nojs-probes", raw, ctx="server", algo="norm-css.nojs-probes-v2")
+    return norm, signal_hash("signal-hash-v1", "css.nojs-probes", 1, norm.algo, norm.hashed)
+
+
+def test_css_probes_v2_hash_a_cut_off_set_without_the_bits_that_came() -> None:
+    # Issue #83: how far the loads got before the page cut them off depends on the link.
+    raw = _server()["css.nojs-probes"]
+    cut = {**raw, "loads": [*raw["loads"], _cut_off_load()]}
+    norm, digest = _css_v2(cut)
+    assert norm.hashed == {"catalog": "nunchi-css", "version": 1, "cutOff": True}
+    assert norm.get("bitsLoaded") == [2, 7]
+    fewer = {**cut, "loads": [load for load in cut["loads"] if load.get("bit") != 7]}
+    assert _css_v2(fewer)[1] == digest
+    assert _css_v2(raw)[1] != digest
+
+
+def test_css_probes_v2_hash_a_whole_set_as_v1() -> None:
+    raw = _server()["css.nojs-probes"]
+    v1 = normalize_raw("css.nojs-probes", raw, ctx="server", algo="norm-css.nojs-probes-v1")
+    assert _css_v2(raw)[0].hashed == v1.hashed
+    # A cut-off load of another catalog version says nothing of this one.
+    other = {**raw, "loads": [*raw["loads"], _cut_off_load(version=2)]}
+    assert _css_v2(other)[0].hashed == v1.hashed
+
+
+def test_css_probes_v1_still_read_a_cut_off_load_as_nothing() -> None:
+    # derive-v1 and derive-v2 are frozen: the cut-off load is not a hit there.
+    raw = _server()["css.nojs-probes"]
+    cut = {**raw, "loads": [*raw["loads"], _cut_off_load()]}
+    v1 = "norm-css.nojs-probes-v1"
+    assert normalize_raw("css.nojs-probes", cut, ctx="server", algo=v1).hashed == (
+        normalize_raw("css.nojs-probes", raw, ctx="server", algo=v1).hashed
+    )
 
 
 def test_per_visit_server_observations_hash_presence_only() -> None:
@@ -638,3 +679,13 @@ def test_derive_v3_hashes_one_browser_alike_at_each_visit(tmp_path: Path) -> Non
     # Every other signal hashes as in derive-v2.
     v2, v3 = get_suite("derive-v2").normalizers, get_suite("derive-v3").normalizers
     assert {name: algo for name, algo in v3.items() if name not in names} == dict(v2)
+
+
+def test_derive_v4_is_derive_v3_with_cut_off_css_probe_sets_alike() -> None:
+    # Issue #83: derive-v3 is frozen on main, so the normalizer comes in a new suite.
+    v3, v4 = get_suite("derive-v3").normalizers, get_suite("derive-v4").normalizers
+    assert v3["css.nojs-probes"] == "norm-css.nojs-probes-v1"
+    assert dict(v4) == {**v3, "css.nojs-probes": "norm-css.nojs-probes-v2"}
+    assert replace(get_suite("derive-v4"), name="derive-v3", normalizers=v3) == get_suite(
+        "derive-v3"
+    )

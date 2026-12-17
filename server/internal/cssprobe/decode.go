@@ -28,11 +28,17 @@ type Result struct {
 	CanaryHits []string `json:"canaryHits"`
 	// AllBits reports that every bit loaded.
 	AllBits bool `json:"allBits"`
+	// CutOff reports that the page cut the loads off before they were over (issue #83): the SDK
+	// takes the probes off the page after its time limit and then loads the version's cut URL
+	// (TypeCutOff). A bit that did not load may then have been cut off instead of false, so Values
+	// holds only the probes whose URL loaded. Absent when the loads were not cut off.
+	CutOff bool `json:"cutOff,omitempty"`
 	// Preload reports unconditional loading: a canary loaded, so the bits say nothing about the
 	// conditions.
 	Preload bool `json:"preload"`
 	// Values maps probe ids to the value of their condition, for the probes whose control bit
-	// loaded (every control when a bit names none). It is empty when preloading was detected.
+	// loaded (every control when a bit names none) and, when CutOff, whose own URL loaded too. It is
+	// empty when preloading was detected.
 	Values map[string]bool `json:"values,omitempty"`
 	// Unstable lists the measurements (groups of KindContainer probes, one-hot) that loaded more
 	// than one interval, in catalog order. Each loaded interval still reads true in Values, but
@@ -44,8 +50,14 @@ type Result struct {
 }
 
 // Decode restores the bit set of a session from the bits whose URLs loaded (in any order, with
-// repetitions).
-func Decode(c *Catalog, hits []int) Result {
+// repetitions). A bit that did not load reads as a condition that does not hold (for a font-local
+// probe, an installed font).
+func Decode(c *Catalog, hits []int) Result { return DecodeCutOff(c, hits, false) }
+
+// DecodeCutOff is Decode for a session whose page may have cut the loads off: when cutOff is true, a bit
+// that did not load has no known value and is left out of Values. CutOffFromRecords tells whether
+// the page did.
+func DecodeCutOff(c *Catalog, hits []int, cutOff bool) Result {
 	loaded := make([]bool, len(c.Bits))
 	unknown := map[int]bool{}
 	for _, h := range hits {
@@ -62,6 +74,7 @@ func Decode(c *Catalog, hits []int) Result {
 		ControlsLoaded: true,
 		CanaryHits:     []string{},
 		AllBits:        true,
+		CutOff:         cutOff,
 	}
 	var bits strings.Builder
 	for i, b := range c.Bits {
@@ -87,7 +100,7 @@ func Decode(c *Catalog, hits []int) Result {
 		intervals := map[string]int{} // loaded intervals per measurement
 		var groups []string           // the measurements in catalog order
 		for i, b := range c.Bits {
-			if b.Role != RoleProbe || !controlLoaded(c, loaded, b, r.ControlsLoaded) {
+			if b.Role != RoleProbe || !controlLoaded(c, loaded, b, r.ControlsLoaded) || (cutOff && !loaded[i]) {
 				continue
 			}
 			if r.Values == nil {
@@ -135,6 +148,18 @@ func HitsFromRecords(jsonl []byte, catalog string, version int) []int {
 		}
 	}
 	return hits
+}
+
+// CutOffFromRecords reports whether the page cut the loads of one catalog version off, from
+// network/css-probes.jsonl lines of one session: whether its cut-off URL was requested.
+func CutOffFromRecords(jsonl []byte, catalog string, version int) bool {
+	for _, line := range bytes.Split(jsonl, []byte("\n")) {
+		var r Record
+		if json.Unmarshal(probe.Data(line), &r) == nil && r.Type == TypeCutOff && r.Catalog == catalog && r.Version == version {
+			return true
+		}
+	}
+	return false
 }
 
 // controlLoaded reports whether the control bit b depends on loaded; without a named control,

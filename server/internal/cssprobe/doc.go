@@ -9,6 +9,10 @@
 // store.Recorder.ObserveNonce as a "css-probes" observation (network/css-probes.jsonl) that also
 // carries the request's connection id. Decode restores the bit set from the recorded loads.
 //
+// A page that cuts the loads off before they are over (issue #83) then requests
+// <prefix><nonce>-<tag>/<version>/cutoff, recorded as a "cutoff" observation. DecodeCutOff then
+// gives values only for the probes that loaded, so a load that never arrived is not read as false.
+//
 // New returns a module for nunchi-server (Name, RegisterRoutes).
 //
 // Every catalog has control bits, which load unconditionally, and canary bits, whose conditions

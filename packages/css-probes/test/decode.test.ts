@@ -103,6 +103,49 @@ describe('decode', () => {
     expect(decode(doc, everything).unstable).toBeUndefined();
   });
 
+  // Issue #83: the SDK takes the probes off the page after its time limit and loads the version's
+  // cut-off URL. A bit that did not load may have been cut off, so its value is unknown.
+  it('reads only the bits that loaded when the loads were cut off', () => {
+    const hits = [
+      bit('control.background'),
+      bit('control.font'),
+      bit('media.prefers-color-scheme.dark'),
+      bit('font.local.calibri'),
+      bit('measure.serif-ch.790-810'),
+    ];
+    const whole = decode(doc, hits);
+    const cut = decode(doc, hits, { cutOff: true });
+    expect(whole.cutOff).toBeUndefined();
+    expect(cut).toMatchObject({ cutOff: true, bits: whole.bits, loaded: 5, controlsLoaded: false });
+    expect(cut.values).toEqual({
+      'media.prefers-color-scheme.dark': true,
+      'font.local.calibri': false,
+      'measure.serif-ch.790-810': true,
+    });
+    // Without the cut, every probe whose control loaded reads, the missing loads as false.
+    expect(whole.values?.['media.prefers-color-scheme.light']).toBe(false);
+    expect(whole.values?.['font.local.arial']).toBe(true);
+    expect(decode(doc, hits, { cutOff: false })).toEqual(whole);
+  });
+
+  it('still reports what a cut-off set shows', () => {
+    const twice = [
+      bit('control.background'),
+      bit('measure.serif-ch.790-810'),
+      bit('measure.serif-ch.860-920'),
+    ];
+    expect(decode(doc, twice, { cutOff: true }).unstable).toEqual(['measure.serif-ch']);
+    const all = decode(
+      doc,
+      doc.bits.map((b) => b.bit),
+      { cutOff: true },
+    );
+    expect(all).toMatchObject({ cutOff: true, preload: true });
+    expect(all.values).toBeUndefined();
+    // Nothing loaded, nothing read.
+    expect(decode(doc, [], { cutOff: true }).values).toBeUndefined();
+  });
+
   it('reports loads outside the catalog', () => {
     expect(decode(doc, [0, 100000, -1, 1.5]).unknownBits).toEqual([-1, 1.5, 100000]);
   });

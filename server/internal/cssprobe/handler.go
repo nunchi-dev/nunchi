@@ -25,7 +25,15 @@ var DefaultSessionBudget = probe.Budget{Records: 4096, Bytes: 4 << 20}
 const (
 	TypeStylesheet = "stylesheet"
 	TypeHit        = "hit"
+	// TypeCutOff records a request for <version>/cutoff: the page took the probes off before their loads
+	// were over (the SDK does after its time limit), so a bit that did not load may have been cut
+	// off rather than false (DecodeCutOff).
+	TypeCutOff = "cutoff"
 )
+
+// CutOffPath is the last path segment of the URL a page loads once it has cut the probes' loads off,
+// below <prefix><nonce>-<tag>/<version>/ (the TypeScript package's CUT_OFF_PATH).
+const CutOffPath = "cutoff"
 
 // recordedHeaders are the request headers kept with every load. Mail clients and image proxies
 // identify themselves here (User-Agent, Via), and Accept and Sec-Fetch-Dest differ by browser
@@ -91,8 +99,8 @@ type Config struct {
 	Now func() time.Time
 }
 
-// Handler serves <prefix><nonce>-<tag>/<version>/s.css and <prefix><nonce>-<tag>/<version>/h/<bit>,
-// where <nonce> is the page nonce and <tag> its CSS channel tag. Requests without a valid tag get
+// Handler serves <prefix><nonce>-<tag>/<version>/s.css, <prefix><nonce>-<tag>/<version>/h/<bit> and
+// <prefix><nonce>-<tag>/<version>/cutoff, where <nonce> is the page nonce and <tag> its CSS channel tag. Requests without a valid tag get
 // 404 before any store lookup.
 type Handler struct {
 	cfg      Config
@@ -239,7 +247,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Access-Control-Allow-Origin", "*")
 	switch {
 	case len(parts) == 3 && parts[2] == "s.css":
-		h.record(nonce, r, c, nil)
+		h.record(nonce, r, c, nil, TypeStylesheet)
 		w.Header().Set("Content-Type", "text/css; charset=utf-8")
 		_, _ = w.Write([]byte(c.Stylesheet))
 	case len(parts) == 4 && parts[2] == "h":
@@ -248,7 +256,10 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			http.NotFound(w, r)
 			return
 		}
-		h.record(nonce, r, c, &bit)
+		h.record(nonce, r, c, &bit, TypeHit)
+		w.WriteHeader(http.StatusNoContent)
+	case len(parts) == 3 && parts[2] == CutOffPath:
+		h.record(nonce, r, c, nil, TypeCutOff)
 		w.WriteHeader(http.StatusNoContent)
 	default:
 		http.NotFound(w, r)
@@ -265,9 +276,9 @@ func (h *Handler) knownNonce(ctx context.Context, nonce string) bool {
 // Dropped returns how many loads were not recorded because their nonce's budget was spent.
 func (h *Handler) Dropped() uint64 { return h.gate.Dropped() }
 
-func (h *Handler) record(nonce string, r *http.Request, c *Catalog, bit *int) {
+func (h *Handler) record(nonce string, r *http.Request, c *Catalog, bit *int, typ string) {
 	rec := Record{
-		Type:     TypeStylesheet,
+		Type:     typ,
 		Instance: h.cfg.Instance,
 		Catalog:  c.Name,
 		Version:  c.Version,
@@ -275,9 +286,6 @@ func (h *Handler) record(nonce string, r *http.Request, c *Catalog, bit *int) {
 		Client:   r.RemoteAddr,
 		Proto:    r.Proto,
 		Headers:  map[string]string{},
-	}
-	if bit != nil {
-		rec.Type = TypeHit
 	}
 	rec.Path = rec.Cut.String("path", r.URL.EscapedPath(), maxPath)
 	for _, name := range recordedHeaders {

@@ -2,6 +2,7 @@ import { createSocket } from 'node:dgram';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import type { Page } from '@playwright/test';
+import { TYPE_REFERENCE, TYPE_SAMPLES, typeChoice } from '../../../src/core/plan-probes.js';
 import type { NunchiOptions, ProbeReport } from '../../../src/index.js';
 import { expect, test } from '../harness.js';
 
@@ -382,4 +383,101 @@ test('probes end before the payload is sent', async ({ harness, page }) => {
   // The page's hit and the frame's, which only the frame's own Resource Timing lists.
   expect(order).toEqual(expect.arrayContaining(['stylesheet', '/h/1', '/h/2']));
   expect(order.at(-1)).toBe('payload');
+});
+
+test('the samples of image types decode where an image of their type loads', async ({ page }) => {
+  // The CSS probes count a missing image-set() load of a type the browser decodes as cut off
+  // (issue #83): a sample that failed where the type is there would hide that, one that decoded
+  // where it is not would mark every set.
+  await page.setContent('<p>samples</p>');
+  const found = await page.evaluate(async (samples) => {
+    const decodes = async (type: string, base64: string) => {
+      const bytes = Uint8Array.from(atob(base64), (char) => char.charCodeAt(0));
+      try {
+        (await createImageBitmap(new Blob([bytes], { type }))).close();
+        return true;
+      } catch {
+        return false;
+      }
+    };
+    const shows = (type: string, base64: string) =>
+      new Promise<boolean>((resolve) => {
+        const image = new Image();
+        image.onload = () => resolve(image.naturalWidth > 0);
+        image.onerror = () => resolve(false);
+        image.src = `data:${type};base64,${base64}`;
+      });
+    const out: Record<string, { decodes: boolean; shows: boolean }> = {};
+    for (const [type, base64] of Object.entries(samples)) {
+      out[type] = { decodes: await decodes(type, base64), shows: await shows(type, base64) };
+    }
+    return out;
+  }, TYPE_SAMPLES);
+  for (const { decodes, shows } of Object.values(found)) expect(decodes).toBe(shows);
+  // Every engine that runs the tests has WebP.
+  expect(found['image/webp']).toEqual({ decodes: true, shows: true });
+});
+
+test('CSS shows the sample of a type in an image-set() where the browser decodes it', async ({
+  page,
+  browserName,
+}) => {
+  // Fourth review of #94: the SDK asks CSS which types it takes (typeChoice), and decodes only
+  // where CSS shows neither image. Where it shows one, it must agree with the decoder here, also
+  // on a page that a zoom makes three times as large (fifth review).
+  await page.setContent('<p>choices</p>');
+  const choices = Object.fromEntries(
+    Object.keys(TYPE_SAMPLES).map((type) => [type, typeChoice(type)]),
+  );
+  const found = await page.evaluate(
+    async ({ samples, choices, reference }) => {
+      const decodes = async (type: string, base64: string) => {
+        const bytes = Uint8Array.from(atob(base64), (char) => char.charCodeAt(0));
+        try {
+          (await createImageBitmap(new Blob([bytes], { type }))).close();
+          return true;
+        } catch {
+          return false;
+        }
+      };
+      const widthOf = async (content: string) => {
+        const element = document.createElement('nunchi-type');
+        element.style.setProperty('position', 'absolute');
+        element.style.setProperty('display', 'inline-block');
+        element.style.setProperty('content', content);
+        document.body.append(element);
+        let width = 0;
+        for (let tries = 0; tries < 50 && width === 0; tries += 1) {
+          await new Promise((resolve) => setTimeout(resolve, 20));
+          width = element.getBoundingClientRect().width;
+        }
+        element.remove();
+        return width;
+      };
+      const out: Record<string, { decodes: boolean; widths: number[]; pngs: number[] }> = {};
+      for (const [type, base64] of Object.entries(samples)) {
+        out[type] = { decodes: await decodes(type, base64), widths: [], pngs: [] };
+      }
+      for (const zoom of ['1', '3']) {
+        document.documentElement.style.setProperty('zoom', zoom);
+        const png = await widthOf(reference);
+        for (const type of Object.keys(samples)) {
+          out[type]?.widths.push(await widthOf(String(choices[type])));
+          out[type]?.pngs.push(png);
+        }
+      }
+      return out;
+    },
+    { samples: TYPE_SAMPLES, choices, reference: TYPE_REFERENCE },
+  );
+  for (const [type, { decodes, widths, pngs }] of Object.entries(found)) {
+    widths.forEach((width, at) => {
+      const png = pngs[at] ?? 0;
+      // The rule of typeSupport: the sample is a third or 8 thirds as wide as the PNG.
+      if (width > 0 && png > 0) expect(Math.abs(width - png) > png / 3, type).toBe(decodes);
+    });
+  }
+  // Chromium shows an image as an element's content; WebP is in every engine.
+  if (browserName === 'chromium') expect(found['image/webp']?.widths[0]).toBe(1);
+  console.log(browserName, JSON.stringify(found));
 });
