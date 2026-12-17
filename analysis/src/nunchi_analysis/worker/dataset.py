@@ -481,14 +481,15 @@ class Dataset:
                 sid,
                 replace(due, attempts=attempts, failed=failed, given_up=given_up, at=now + delay),
             )
-            was_crowded = sid in self._crowded
-            if given_up and crowded:
+            # Who was given up for want of room stays counted so until it is measured, sealed
+            # again, forgotten or given up for good: that the server failed with it once since
+            # does not make room for it.
+            newly_crowded = given_up and crowded and sid not in self._crowded
+            if newly_crowded:
                 self._crowded.add(sid)
-            else:
-                self._crowded.discard(sid)
             if given_up:
                 self._await_no_more(sid)
-                if not due.given_up or was_crowded != crowded:
+                if not due.given_up or newly_crowded:
                     # A restart is not to wait for it either, nor to forget why it was given up.
                     with self._transaction():
                         self._save(sid, self._sessions[sid])

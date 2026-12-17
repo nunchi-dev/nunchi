@@ -666,23 +666,39 @@ def test_a_restart_gives_up_no_more_sessions_for_want_of_room(
         dataset.close()
 
 
-def test_a_session_given_up_for_another_reason_is_not_counted_as_crowded(
-    tmp_path: Path, clock: list[float]
+@pytest.mark.parametrize("own_fault", [False, True])
+def test_a_server_failure_does_not_make_room_for_one_given_up_for_want_of_it(
+    tmp_path: Path, clock: list[float], own_fault: bool
 ) -> None:
+    """Retried, it may meet a failure of the server: it is still given up for want of room, and
+    no other is given up in its place, also after a restart (#95 second review)."""
     dataset = Dataset(tmp_path)
     dataset.apply([item(f"s_{number}") for number in range(3)], "c")
     dataset.caught_up()
     starved(dataset, clock, "s_2", steps=400)
     (crowded,) = dataset._crowded
-    dataset.unmeasured(crowded, own_fault=True)  # the server failed with it, say
+    dataset.unmeasured(crowded, own_fault=own_fault)
+    assert dataset._crowded == {crowded}
+    dataset.close()
+    dataset = Dataset(tmp_path)
+    assert dataset._crowded == {crowded} and dataset._due[crowded].given_up
+    dataset.caught_up()
+    starved(dataset, clock, "s_2", steps=400)
+    assert dataset._crowded == {crowded} and not dataset.usable
+    dataset.unmeasured(crowded, lasting=True)  # given up for good: it counts no more
+    assert not dataset._crowded
+    dataset.close()
+
+
+def test_a_session_given_up_for_another_reason_is_not_counted_as_crowded(tmp_path: Path) -> None:
+    dataset = Dataset(tmp_path)
+    dataset.apply([item(f"s_{number}") for number in range(3)], "c")
+    dataset.caught_up()
+    dataset.unmeasured("s_0", own_fault=True)
     assert not dataset._crowded
     dataset.close()
     dataset = Dataset(tmp_path)
-    assert not dataset._crowded and dataset._due[crowded].given_up
-    dataset.caught_up()
-    starved(dataset, clock, "s_2", steps=400)
-    # The room it no longer took lets another be given up for want of room.
-    assert len(dataset._crowded - {crowded}) == 1
+    assert not dataset._crowded and dataset._due["s_0"].given_up
     dataset.close()
 
 
