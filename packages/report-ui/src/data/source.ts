@@ -145,30 +145,41 @@ export class SnapshotStatsSource implements StatsDataSource {
     private readonly fetchImpl: typeof fetch = globalThis.fetch.bind(globalThis),
   ) {}
 
-  private load(signal: AbortSignal): Promise<StatsSnapshot> {
+  /** Fetches the file once for every caller; a failed fetch is tried again on the next call. */
+  private fetchSnapshot(): Promise<StatsSnapshot> {
     this.loading ??= (async () => {
       let response: Response;
       try {
-        response = await this.fetchImpl(this.url, {
-          headers: { accept: 'application/json' },
-          signal,
-        });
+        response = await this.fetchImpl(this.url, { headers: { accept: 'application/json' } });
       } catch (error) {
         throw new StatsSourceError(error instanceof Error ? error.message : String(error), null);
       }
       if (!response.ok)
         throw new StatsSourceError(`Server answered ${response.status}.`, response.status);
-      const body = (await response.json()) as StatsSnapshot;
+      const body = (await response.json().catch(() => null)) as StatsSnapshot | null;
       if (body?.snapshotVersion !== 1)
         throw new StatsSourceError('Not a statistics snapshot (snapshotVersion 1).', null);
       this.snapshot = body;
       return body;
     })();
-    // A failed or aborted load is tried again next time.
     this.loading.catch(() => {
       this.loading = null;
     });
     return this.loading;
+  }
+
+  /**
+   * The snapshot for one caller. The shared fetch does not take the caller's signal, so one
+   * caller's abort ends only its own wait, with the signal's reason, and not the others'.
+   */
+  private load(signal: AbortSignal): Promise<StatsSnapshot> {
+    if (signal.aborted) return Promise.reject(signal.reason);
+    const shared = this.fetchSnapshot();
+    return new Promise((resolve, reject) => {
+      const abort = () => reject(signal.reason);
+      signal.addEventListener('abort', abort, { once: true });
+      shared.then(resolve, reject).finally(() => signal.removeEventListener('abort', abort));
+    });
   }
 
   async loadStats(signal: AbortSignal): Promise<ReportStats> {

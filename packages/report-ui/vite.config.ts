@@ -1,7 +1,7 @@
 import { defineConfig, loadEnv, type Plugin } from 'vite';
 import { readConfig } from './src/config.js';
 import { contentSecurityPolicy } from './src/csp.js';
-import { adminProxy } from './src/dev-proxy.js';
+import { adminRelay } from './src/dev-proxy.js';
 
 function csp(apiBase: string, snapshotUrl: string): Plugin {
   return {
@@ -23,14 +23,13 @@ function csp(apiBase: string, snapshotUrl: string): Plugin {
 export default defineConfig(({ mode, command }) => {
   const config = readConfig(loadEnv(mode, process.cwd(), 'NUNCHI_REPORT_'));
   // NUNCHI_ADMIN_* stay in this process: envPrefix keeps them out of the page.
-  const proxy =
+  const relay =
     command === 'serve'
-      ? adminProxy(loadEnv(mode, process.cwd(), 'NUNCHI_ADMIN_'), config.apiBase)
+      ? adminRelay(loadEnv(mode, process.cwd(), 'NUNCHI_ADMIN_'), config.apiBase)
       : null;
   return {
     envPrefix: 'NUNCHI_REPORT_',
-    plugins: [csp(config.apiBase, config.snapshotUrl)],
+    plugins: [csp(config.apiBase, config.snapshotUrl), ...(relay ? [relay] : [])],
     build: { target: 'es2022', sourcemap: true },
-    ...(proxy ? { server: { proxy }, preview: { proxy } } : {}),
   };
 });

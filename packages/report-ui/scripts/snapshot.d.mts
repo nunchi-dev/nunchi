@@ -12,3 +12,16 @@ export function takeSnapshot(options: {
 }): Promise<StatsSnapshot>;
 export function writeSnapshot(path: string, snapshot: StatsSnapshot): void;
 export function summary(snapshot: StatsSnapshot): string;
+export function snapshotEnv(mode?: string): Promise<Record<string, string>>;
+export function snapshotOptions(
+  args: string[],
+  env?: Record<string, string | undefined>,
+): {
+  out: string | undefined;
+  options: {
+    adminUrl: string;
+    token: string | undefined;
+    anomalies: boolean;
+    maxAnomalies: number;
+  };
+};

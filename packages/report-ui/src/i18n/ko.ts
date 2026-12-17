@@ -19,6 +19,8 @@ export const ko: Messages = {
     snapshotBanner: (taken: string) =>
       `${taken}(UTC)에 저장한 서버 통계 스냅숏입니다. 갱신되지 않으므로 아래 수치와 이상 판정은 모두 그때 기준입니다.`,
     snapshotNoAnomalies: '이 스냅숏에는 이상 판정 목록을 넣지 않았습니다.',
+    snapshotAnomaliesFrozen:
+      '저장한 뒤 방문자가 철회하거나 삭제한 세션도 이 스냅숏의 이상 판정 목록에는 남아 있습니다.',
     snapshotTruncated: (n: string) => `이 스냅숏에는 최근 이상 판정 ${n}건만 들어 있습니다.`,
   },
   filters: {
@@ -39,6 +41,8 @@ export const ko: Messages = {
     noPair: (pairs: string) => `${pairs}쌍 중 같은 쌍 없음`,
     noStats:
       '아직 계산된 통계가 없습니다. 분석이 처음 실행되면 나타납니다. 아래 이상 판정 목록은 이와 관계없이 볼 수 있습니다.',
+    snapshotNoStats:
+      '이 스냅숏을 저장할 때 서버에 통계가 없었습니다. 아래 이상 판정 목록은 이와 관계없이 볼 수 있습니다.',
     noCohorts: (k: string) =>
       `이 기간에는 브라우저가 ${k}개 이상인 운영체제가 아직 없어 보여 드릴 코호트 수치가 없습니다. 아래 이상 판정 목록은 이와 관계없이 볼 수 있습니다.`,
     bits: (n: string) => `${n}비트`,

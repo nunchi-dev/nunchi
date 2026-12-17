@@ -40,8 +40,11 @@ function sourceBanner(source: StatsDataSource, { t, f }: I18n): Child {
   const { anomalies } = snapshot;
   const parts = [t.common.snapshotBanner(f.dateTime(snapshot.takenAt))];
   if (anomalies === null) parts.push(t.common.snapshotNoAnomalies);
-  else if (anomalies.truncated)
-    parts.push(t.common.snapshotTruncated(f.number(anomalies.items.length)));
+  else {
+    parts.push(t.common.snapshotAnomaliesFrozen);
+    if (anomalies.truncated)
+      parts.push(t.common.snapshotTruncated(f.number(anomalies.items.length)));
+  }
   return h('p', { class: 'sample-banner' }, parts.join(' '));
 }
 
@@ -98,6 +101,8 @@ export function startDashboard(
   // The anomaly list does not wait for the statistics: it has no k-threshold of its own, and it
   // lists operating systems that have no cohort row.
   const loadAnomalies = async (append: boolean) => {
+    // Statistics that failed to load are tried again with the list, as the source allows.
+    if (state.phase === 'error') void loadStats();
     anomalyController.abort();
     anomalyController = new AbortController();
     const signal = anomalyController.signal;
@@ -224,7 +229,11 @@ export function startDashboard(
         const { t, f } = s.i18n;
         // No statistics yet, or no operating system with enough browsers: say so instead of
         // showing nothing.
-        if (s.phase === 'empty') return overviewNotice(s.i18n, t.overview.noStats);
+        if (s.phase === 'empty')
+          return overviewNotice(
+            s.i18n,
+            source.kind === 'snapshot' ? t.overview.snapshotNoStats : t.overview.noStats,
+          );
         if (s.stats?.cohorts.length === 0)
           return overviewNotice(s.i18n, t.overview.noCohorts(f.number(s.stats.minCount)));
         return withCohort(s, (stats) => {

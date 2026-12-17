@@ -4,20 +4,28 @@
 // nothing but themselves; host them where only operators can read them.
 //
 //   NUNCHI_ADMIN_URL=http://127.0.0.1:9443 [NUNCHI_ADMIN_TOKEN=…] \
-//     pnpm --filter @nunchi/report-ui build:snapshot [--no-anomalies] [--max-anomalies N]
+//     pnpm --filter @nunchi/report-ui build:snapshot [--with-anomalies] [--max-anomalies N]
+//
+// NUNCHI_ADMIN_* may come from the package's .env files too. A NUNCHI_REPORT_API_BASE there (as
+// the dev server uses it) is ignored for this build; one in the process environment is refused.
 
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { snapshotOptions, summary, takeSnapshot, writeSnapshot } from './snapshot.mjs';
+import { snapshotEnv, snapshotOptions, summary, takeSnapshot, writeSnapshot } from './snapshot.mjs';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 const FILE = 'snapshot.json';
 
 try {
-  const { out, options } = snapshotOptions(process.argv.slice(2));
-  if (out) throw new Error('build:snapshot writes dist/snapshot.json; use snapshot.mjs for --out');
   if (process.env.NUNCHI_REPORT_API_BASE?.trim())
     throw new Error('unset NUNCHI_REPORT_API_BASE: a snapshot build reads no API');
+  const env = await snapshotEnv();
+  const { out, options } = snapshotOptions(process.argv.slice(2), env);
+  if (out) throw new Error('build:snapshot writes dist/snapshot.json; use snapshot.mjs for --out');
+  if (env.NUNCHI_REPORT_API_BASE?.trim())
+    console.log('build:snapshot: ignoring NUNCHI_REPORT_API_BASE from the .env files');
+  // The process environment wins over .env files in Vite, so this empty value switches the API off.
+  process.env.NUNCHI_REPORT_API_BASE = '';
   // First, so that a server that does not answer stops the build before it starts.
   const snapshot = await takeSnapshot(options);
   process.env.NUNCHI_REPORT_SNAPSHOT_URL = FILE;

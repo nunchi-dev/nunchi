@@ -1,6 +1,6 @@
-import type { IncomingMessage } from 'node:http';
+import type { IncomingMessage, ServerResponse } from 'node:http';
 import { describe, expect, it, vi } from 'vitest';
-import { takeSnapshot } from '../scripts/snapshot.mjs';
+import { snapshotOptions, takeSnapshot } from '../scripts/snapshot.mjs';
 import { readConfig } from '../src/config.js';
 import { contentSecurityPolicy } from '../src/csp.js';
 import type { Anomaly } from '../src/data/model.js';
@@ -10,7 +10,13 @@ import {
   type StatsSnapshot,
   StatsSourceError,
 } from '../src/data/source.js';
-import { adminProxy, loopbackHost, OPERATOR_PATHS } from '../src/dev-proxy.js';
+import {
+  adminRelay,
+  adminRelayMiddleware,
+  loopbackAddress,
+  loopbackHost,
+  relayPath,
+} from '../src/dev-proxy.js';
 import { syntheticAnomalies, syntheticStats } from '../src/mock/synthetic.js';
 
 const signal = new AbortController().signal;
@@ -54,6 +60,7 @@ describe('takeSnapshot', () => {
     const snapshot = await takeSnapshot({
       adminUrl: 'http://127.0.0.1:9443/ignored/path',
       token: 'a'.repeat(32),
+      anomalies: true,
       fetchImpl: server.fetchImpl,
       now,
     });
@@ -72,6 +79,7 @@ describe('takeSnapshot', () => {
     const server = fakeServer();
     const snapshot = await takeSnapshot({
       adminUrl: 'http://127.0.0.1:9443',
+      anomalies: true,
       maxAnomalies: 30,
       fetchImpl: server.fetchImpl,
       now,
@@ -79,11 +87,10 @@ describe('takeSnapshot', () => {
     expect(snapshot.anomalies).toEqual({ items: anomalies.slice(0, 30), truncated: true });
   });
 
-  it('keeps no-stats as an empty state and can leave the anomalies out', async () => {
+  it('keeps no-stats as an empty state and leaves the anomalies out by default', async () => {
     const server = fakeServer({ stats: null });
     const snapshot = await takeSnapshot({
       adminUrl: 'http://127.0.0.1:9443',
-      anomalies: false,
       fetchImpl: server.fetchImpl,
       now,
     });
@@ -107,6 +114,54 @@ describe('takeSnapshot', () => {
     ).rejects.toThrow(/401 unauthorized.*NUNCHI_ADMIN_TOKEN/);
     await expect(takeSnapshot({ adminUrl: '' })).rejects.toThrow(/NUNCHI_ADMIN_URL/);
     await expect(takeSnapshot({ adminUrl: 'file:///etc/passwd' })).rejects.toThrow(/http\(s\)/);
+  });
+
+  it('says where and why a request failed', async () => {
+    const refused = (async () => {
+      throw new TypeError('fetch failed', { cause: { code: 'ECONNREFUSED' } });
+    }) as unknown as typeof fetch;
+    await expect(
+      takeSnapshot({ adminUrl: 'http://127.0.0.1:9443', fetchImpl: refused }),
+    ).rejects.toThrow('GET http://127.0.0.1:9443/v1/stats: fetch failed (ECONNREFUSED)');
+  });
+
+  it('stops when the server repeats a cursor or pages nothing', async () => {
+    const pager = (page: (cursor: string | null) => unknown) =>
+      (async (input: RequestInfo | URL) => {
+        const url = new URL(String(input));
+        if (url.pathname === '/v1/stats') return json(stats);
+        return json(page(url.searchParams.get('cursor')));
+      }) as unknown as typeof fetch;
+    const item = anomalies[0];
+    await expect(
+      takeSnapshot({
+        adminUrl: 'http://127.0.0.1:9443',
+        anomalies: true,
+        fetchImpl: pager(() => ({ items: [item], next: 'same' })),
+      }),
+    ).rejects.toThrow(/repeated a cursor/);
+    await expect(
+      takeSnapshot({
+        adminUrl: 'http://127.0.0.1:9443',
+        anomalies: true,
+        fetchImpl: pager(() => ({ items: [], next: 'more' })),
+      }),
+    ).rejects.toThrow(/empty page with a cursor/);
+  });
+
+  it('reads its settings from the environment, anomalies only on request', () => {
+    const env = { NUNCHI_ADMIN_URL: ' http://127.0.0.1:9443 ', NUNCHI_ADMIN_TOKEN: ' tok ' };
+    expect(snapshotOptions(['--out', 'x.json'], env)).toEqual({
+      out: 'x.json',
+      options: {
+        adminUrl: 'http://127.0.0.1:9443',
+        token: 'tok',
+        anomalies: false,
+        maxAnomalies: 10_000,
+      },
+    });
+    expect(snapshotOptions(['--with-anomalies'], env).options.anomalies).toBe(true);
+    expect(() => snapshotOptions(['--no-anomalies'], env)).toThrow();
   });
 });
 
@@ -143,6 +198,29 @@ describe('SnapshotStatsSource', () => {
     expect(await source.loadAnomalies({}, signal)).toEqual({ items: [], next: null });
   });
 
+  it('ends only the aborted caller wait, not the shared load', async () => {
+    let release: (response: Response) => void = () => undefined;
+    const fetchImpl = vi.fn(
+      (_url: RequestInfo | URL, init?: RequestInit) =>
+        new Promise<Response>((resolve) => {
+          expect(init?.signal).toBeUndefined();
+          release = resolve;
+        }),
+    );
+    const source = new SnapshotStatsSource('s.json', fetchImpl as unknown as typeof fetch);
+    const first = new AbortController();
+    const aborted = source.loadStats(first.signal);
+    const kept = source.loadAnomalies({}, signal);
+    first.abort(new DOMException('gone', 'AbortError'));
+    await expect(aborted).rejects.toMatchObject({ name: 'AbortError' });
+    release(json(snapshot));
+    expect((await kept).items).toEqual(anomalies.slice(0, PAGE_SIZE));
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    const late = new AbortController();
+    late.abort(new DOMException('late', 'AbortError'));
+    await expect(source.loadStats(late.signal)).rejects.toMatchObject({ name: 'AbortError' });
+  });
+
   it('fails on a missing file or another document, and tries again later', async () => {
     let answer = json({}, 404);
     const source = new SnapshotStatsSource(
@@ -175,39 +253,175 @@ describe('snapshot configuration', () => {
   });
 });
 
-describe('adminProxy', () => {
-  const request = (method: string, host?: string) =>
-    ({ method, headers: host ? { host } : {} }) as IncomingMessage;
+describe('adminRelay', () => {
+  const TOKEN = 't'.repeat(40);
+  const upstream = () => {
+    const calls: [string, RequestInit | undefined][] = [];
+    const fetchImpl = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      calls.push([String(input), init]);
+      return json({ ok: true });
+    }) as unknown as typeof fetch;
+    return { calls, fetchImpl };
+  };
+  /** Runs the middleware on a request as a client sent it, before any normalisation. */
+  const send = (
+    middleware: ReturnType<typeof adminRelayMiddleware>,
+    url: string,
+    { method = 'GET', host = 'localhost:5173', peer = '127.0.0.1' } = {},
+  ) =>
+    new Promise<{ status: number; body: string; next: boolean; headers: Record<string, string> }>(
+      (resolve) => {
+        const headers: Record<string, string> = {};
+        const res = {
+          statusCode: 200,
+          headersSent: false,
+          setHeader: (name: string, value: string) => {
+            headers[name] = value;
+          },
+          end: (body?: Buffer | string) =>
+            resolve({ status: res.statusCode, body: String(body ?? ''), next: false, headers }),
+        };
+        const req = {
+          url,
+          method,
+          headers: host ? { host } : {},
+          socket: { remoteAddress: peer },
+        } as unknown as IncomingMessage;
+        middleware(req, res as unknown as ServerResponse, () =>
+          resolve({ status: 0, body: '', next: true, headers }),
+        );
+      },
+    );
 
   it('is off without NUNCHI_ADMIN_URL', () => {
-    expect(adminProxy({}, '')).toBeNull();
-    expect(adminProxy({ NUNCHI_ADMIN_URL: ' ' }, '/')).toBeNull();
-  });
-
-  it('forwards the operator endpoints with the token, to loopback GETs only', () => {
-    const proxy = adminProxy(
-      { NUNCHI_ADMIN_URL: 'http://127.0.0.1:9443/x', NUNCHI_ADMIN_TOKEN: ' secret ' },
-      '/',
-    );
-    expect(Object.keys(proxy ?? {})).toEqual([...OPERATOR_PATHS]);
-    const entry = proxy?.['/v1/stats'];
-    expect(entry?.target).toBe('http://127.0.0.1:9443');
-    expect(entry?.headers).toEqual({ authorization: 'Bearer secret' });
-    const bypass = entry?.bypass;
-    expect(bypass?.(request('GET', 'localhost:5173'), undefined, entry ?? {})).toBeUndefined();
-    expect(bypass?.(request('GET', '192.168.1.20:5173'), undefined, entry ?? {})).toBe(false);
-    expect(bypass?.(request('PUT', 'localhost:5173'), undefined, entry ?? {})).toBe(false);
-    expect(bypass?.(request('GET'), undefined, entry ?? {})).toBe(false);
-    expect(
-      adminProxy({ NUNCHI_ADMIN_URL: 'http://127.0.0.1:9443' }, '/')?.['/v1/stats']?.headers,
-    ).toBeUndefined();
+    expect(adminRelay({}, '')).toBeNull();
+    expect(adminRelay({ NUNCHI_ADMIN_URL: ' ' }, '/')).toBeNull();
   });
 
   it('needs the API on the page origin and an http(s) target', () => {
-    expect(() => adminProxy({ NUNCHI_ADMIN_URL: 'http://127.0.0.1:9443' }, '')).toThrow(
+    expect(() => adminRelay({ NUNCHI_ADMIN_URL: 'http://127.0.0.1:9443' }, '')).toThrow(
       /NUNCHI_REPORT_API_BASE=\//,
     );
-    expect(() => adminProxy({ NUNCHI_ADMIN_URL: 'ftp://127.0.0.1' }, '/')).toThrow(/http\(s\)/);
+    expect(() => adminRelay({ NUNCHI_ADMIN_URL: 'ftp://127.0.0.1' }, '/')).toThrow(/http\(s\)/);
+    expect(adminRelay({ NUNCHI_ADMIN_URL: 'http://127.0.0.1:9443' }, '/')?.apply).toBe('serve');
+  });
+
+  it('requests exactly the two endpoints, with the token and only their own parameters', async () => {
+    const { calls, fetchImpl } = upstream();
+    const relay = adminRelayMiddleware('http://127.0.0.1:9443', TOKEN, fetchImpl);
+    const stats = await send(relay, '/v1/stats');
+    expect(stats.status).toBe(200);
+    expect(stats.body).toBe('{"ok":true}');
+    expect(stats.headers['cache-control']).toBe('no-store');
+    await send(relay, '/v1/anomalies?os=linux&limit=20&cursor=a%2Fb');
+    await send(relay, '/v1/stats?minCount=10&fingerprint=browserFP');
+    expect(calls.map(([url]) => url)).toEqual([
+      'http://127.0.0.1:9443/v1/stats',
+      'http://127.0.0.1:9443/v1/anomalies?os=linux&limit=20&cursor=a%2Fb',
+      'http://127.0.0.1:9443/v1/stats?minCount=10&fingerprint=browserFP',
+    ]);
+    expect(calls[0]?.[1]?.headers).toEqual({
+      accept: 'application/json',
+      authorization: `Bearer ${TOKEN}`,
+    });
+    expect(calls[0]?.[1]?.redirect).toBe('manual');
+  });
+
+  it('answers 404 to every other path under the endpoints and sends nothing upstream', async () => {
+    const { calls, fetchImpl } = upstream();
+    const relay = adminRelayMiddleware('http://127.0.0.1:9443', TOKEN, fetchImpl);
+    for (const url of [
+      '/v1/stats/../../admin/v1/bundles',
+      '/v1/anomalies/../../admin/v1/analysis/pending',
+      '/v1/stats/%2e%2e/%2e%2e/admin/v1/analysis/pending',
+      '/v1/stats/%2E%2E/admin/v1/bundles',
+      '/v1/stats/',
+      '/v1/stats%2f..%2fadmin',
+      '/v1/statsX',
+      '/v1/stats/./',
+      '/v1/stats?from=2026-11-01&from=2026-11-02',
+      '/v1/stats?os=linux',
+      '/v1/anomalies?limit=1&admin=1',
+    ]) {
+      const answer = await send(relay, url);
+      expect([url, answer.status, answer.next]).toEqual([url, 404, false]);
+      expect(answer.headers['content-type']).toBe('application/problem+json');
+    }
+    expect(calls).toEqual([]);
+  });
+
+  it('answers only GETs from this machine, whatever Host another machine sends', async () => {
+    const { calls, fetchImpl } = upstream();
+    const relay = adminRelayMiddleware('http://127.0.0.1:9443', TOKEN, fetchImpl);
+    for (const options of [
+      { peer: '192.0.2.2' },
+      { peer: '192.0.2.2', host: '127.0.0.1' },
+      { peer: '::ffff:192.0.2.2' },
+      { host: '192.0.2.1:5173' },
+      { host: '' },
+      { method: 'PUT' },
+      { method: 'HEAD' },
+      { method: 'POST' },
+    ])
+      expect((await send(relay, '/v1/stats', options)).status).toBe(404);
+    expect(calls).toEqual([]);
+    expect((await send(relay, '/v1/stats', { peer: '::1', host: '[::1]:5173' })).status).toBe(200);
+    expect((await send(relay, '/v1/stats', { peer: '::ffff:127.0.0.1' })).status).toBe(200);
+  });
+
+  it('leaves the rest to Vite', async () => {
+    const { calls, fetchImpl } = upstream();
+    const relay = adminRelayMiddleware('http://127.0.0.1:9443', TOKEN, fetchImpl);
+    for (const url of ['/', '/index.html', '/admin/v1/bundles', '/v1/bundles', '/src/main.ts'])
+      expect((await send(relay, url)).next).toBe(true);
+    expect(calls).toEqual([]);
+  });
+
+  it('turns redirects and failures of the admin listener into 502', async () => {
+    const redirect = adminRelayMiddleware(
+      'http://127.0.0.1:9443',
+      TOKEN,
+      (async () =>
+        new Response(null, {
+          status: 302,
+          headers: { location: 'http://elsewhere.invalid/' },
+        })) as unknown as typeof fetch,
+    );
+    expect((await send(redirect, '/v1/stats')).status).toBe(502);
+    const down = adminRelayMiddleware('http://127.0.0.1:9443', TOKEN, (async () => {
+      throw new TypeError('fetch failed');
+    }) as unknown as typeof fetch);
+    expect((await send(down, '/v1/stats')).status).toBe(502);
+  });
+
+  it('passes the listener answer and status through', async () => {
+    const relay = adminRelayMiddleware('http://127.0.0.1:9443', undefined, (async () =>
+      noStats()) as unknown as typeof fetch);
+    const answer = await send(relay, '/v1/stats');
+    expect(answer.status).toBe(404);
+    expect(answer.headers['content-type']).toBe('application/problem+json');
+    expect(JSON.parse(answer.body).code).toBe('no-stats');
+  });
+
+  it('keeps an endpoint path as sent', () => {
+    expect(relayPath('/v1/stats')).toBe('/v1/stats');
+    expect(relayPath('/v1/stats?')).toBe('/v1/stats');
+    expect(relayPath('/v1/anomalies?kind=bot&severity=high')).toBe(
+      '/v1/anomalies?kind=bot&severity=high',
+    );
+    expect(relayPath('/v1/stats/..')).toBeNull();
+    expect(relayPath('/V1/stats')).toBeNull();
+    expect(relayPath('/v1/stats#x')).toBeNull();
+    expect(relayPath('/v1/anomalies?__proto__=1')).toBeNull();
+    expect(relayPath('/constructor')).toBeNull();
+    expect(relayPath(undefined)).toBeNull();
+  });
+
+  it('knows loopback peer addresses', () => {
+    for (const address of ['127.0.0.1', '127.1.2.3', '::1', '::ffff:127.0.0.1'])
+      expect(loopbackAddress(address)).toBe(true);
+    for (const address of [undefined, '', '10.0.0.1', '::ffff:10.0.0.1', '::2', '0.0.0.0'])
+      expect(loopbackAddress(address)).toBe(false);
   });
 
   it('knows loopback hosts the way the admin listener does', () => {

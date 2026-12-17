@@ -243,6 +243,23 @@ describe('the anomaly list', () => {
     expect(column(2)).toEqual(['s_cc']);
   });
 
+  it('tries failed statistics again when the anomaly list reloads', async () => {
+    let fail = true;
+    const source: StatsDataSource = {
+      ...stubSource(sample, [anomaly('linux', 's_rt')]),
+      loadStats: async () => {
+        if (fail) throw new StatsSourceError('Server answered 502.', 502);
+        return sample;
+      },
+    };
+    await mount('?lang=en&os=linux', source);
+    expect(text('[role="alert"]')).toContain('The statistics could not be loaded');
+    fail = false;
+    change('anomaly-severity', 'high');
+    await vi.waitFor(() => expect(document.querySelector('#tile-pair-label')).not.toBeNull());
+    expect(document.querySelector('#overview [role="alert"]')).toBeNull();
+  });
+
   it('shows the session and the rule parameters of each hit, as text', async () => {
     const hit = {
       ...anomaly('linux', 's_0123456789abcdef'),
@@ -342,6 +359,28 @@ describe('the page around the panels', () => {
       /^Snapshot of a server's statistics taken .*12\/18\/26.* \(UTC\)\. .* The snapshot holds only the newest 1 anomalies\.$/,
     );
     expect(column(2)).toEqual(['s_snap']);
+    expect(text('.sample-banner')).toContain(
+      'Sessions whose visitors withdrew or deleted them after it was taken are still in its anomaly list.',
+    );
+  });
+
+  it('says that a snapshot without statistics was taken before there were any', async () => {
+    const body = {
+      snapshotVersion: 1,
+      takenAt: '2026-12-18T01:02:03.000Z',
+      stats: null,
+      anomalies: null,
+    };
+    const source = new SnapshotStatsSource(
+      'snapshot.json',
+      (async () => new Response(JSON.stringify(body))) as unknown as typeof fetch,
+    );
+    await mount('?lang=en', source);
+    expect(text('#overview .note')).toBe(
+      'There were no statistics on the server when this snapshot was taken. The anomaly list below does not depend on them.',
+    );
+    expect(text('.sample-banner')).toContain('The snapshot leaves out the anomaly list.');
+    expect(text('.sample-banner')).not.toContain('withdrew');
   });
 });
 
