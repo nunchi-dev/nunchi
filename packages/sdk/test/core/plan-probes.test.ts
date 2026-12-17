@@ -558,7 +558,7 @@ describe('the CSS probes', () => {
       expect(images()).toEqual([]);
     });
 
-    it('are not when an image-set() of types alone loaded nothing, a round trip after the rest', async () => {
+    it('are not when an image-set() of types it cannot tell loaded nothing, a round trip after', async () => {
       // The browser may have none of its types: then it is no load to wait for.
       const { scope, links, images, end } = withImageSet(
         `image-set(url("${hit(1)}") type("image/avif"))`,
@@ -572,7 +572,7 @@ describe('the CSS probes', () => {
       expect(images()).toEqual([]);
     });
 
-    it('are when an image-set() of types alone loaded nothing, and the last load was late', async () => {
+    it('are when an image-set() of types it cannot tell loaded nothing, and the last load was late', async () => {
       // The stylesheet took about 300 ms, and the last load came 100 ms before the limit.
       const { scope, links, images, end } = withImageSet(
         `image-set(url("${hit(1)}") type("image/avif"))`,
@@ -585,6 +585,75 @@ describe('the CSS probes', () => {
       await turn(300);
       images()[0]?.fire('error');
       expect((await promise).cssProbeUrls).toEqual([CSS_URL, hit(0), CUT_URL]);
+    });
+
+    it('wait for a candidate of an image-set() by resolution before they end', async () => {
+      // Third review of #94: they ended once the plain images were in and it was quiet.
+      const { scope, links, images, end } = withImageSet(`image-set(url("${hit(1)}") 1x)`);
+      const { promise, done } = run(
+        scope,
+        { cssProbeStylesheetUrl: CSS },
+        withMarkup({ limitMs: 2000 }),
+      );
+      await turn();
+      links()[0]?.fire('load');
+      end(hit(0));
+      await turn(800);
+      expect(done()).toBe(false);
+      end(hit(1));
+      expect((await promise).cssProbeUrls).toEqual([CSS_URL, hit(0), hit(1)]);
+      expect(images()).toEqual([]);
+    });
+
+    /** Decodes the types given, and fails to decode any other, as a browser that lacks it. */
+    const decoding = (scope: object, ...types: string[]) => {
+      const decoded: string[] = [];
+      Object.assign(scope, {
+        Blob: globalThis.Blob,
+        atob: globalThis.atob,
+        createImageBitmap: async (blob: Blob) => {
+          decoded.push(blob.type);
+          if (!types.includes(blob.type)) throw new DOMException('', 'InvalidStateError');
+          return { close: () => undefined };
+        },
+      });
+      return decoded;
+    };
+
+    it('are when an image-set() of a type the browser decodes loaded nothing', async () => {
+      // Third review of #94: a late load of a type it has read as one it lacks.
+      const at = withImageSet(`image-set(url("${hit(1)}") 1x type("image/avif"))`);
+      const decoded = decoding(at.scope, 'image/avif');
+      const { promise } = run(
+        at.scope,
+        { cssProbeStylesheetUrl: CSS },
+        withMarkup({ limitMs: 900 }),
+      );
+      await turn();
+      at.links()[0]?.fire('load');
+      await turn(500);
+      at.end(hit(0));
+      await turn(500);
+      at.images()[0]?.fire('error');
+      expect((await promise).cssProbeUrls).toEqual([CSS_URL, hit(0), CUT_URL]);
+      expect(decoded).toEqual(['image/avif']);
+    });
+
+    it('are not when an image-set() of a type the browser lacks loaded nothing', async () => {
+      // The last load came 100 ms before the limit, less than a round trip of the stylesheet.
+      const at = withImageSet(`image-set(url("${hit(1)}") 1x type("image/jxl"))`);
+      decoding(at.scope, 'image/avif');
+      const { promise } = run(
+        at.scope,
+        { cssProbeStylesheetUrl: CSS },
+        withMarkup({ limitMs: 900 }),
+      );
+      await turn(300);
+      at.links()[0]?.fire('load');
+      await turn(500);
+      at.end(hit(0));
+      expect((await promise).cssProbeUrls).toEqual([CSS_URL, hit(0)]);
+      expect(at.images()).toEqual([]);
     });
 
     it('are not when the loads were over', async () => {

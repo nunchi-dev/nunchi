@@ -140,10 +140,13 @@ The probes get 5 seconds. When that time runs out while the CSS probe loads are 
 takes the probes off the page and requests the version's cut-off URL
 (`<prefix><nonce>-<tag>/<version>/cutoff`, issue #83) before it sends the payload, waiting at most
 two round trips of the stylesheet (0.4 to 2 seconds) for its answer. The server records it, and the
-decoders then leave out the probes that did not load instead of reading them as false. The loads
-are over when Resource Timing lists every plain background image, a candidate of every
-`image-set()` by resolution (one always loads) and no probe font is loading. An `image-set()` of
-types alone loads nothing where the browser has none of its types, so its missing load only counts
+decoders then leave out the probes that did not load instead of reading them as false. The loads are
+over when Resource Timing lists every plain background image and a candidate of every `image-set()`
+that loads one in this browser, and no probe font is loading, both before the limit and at it. A set
+loads one when a candidate has no type (a set by resolution) or has a type that the browser decodes:
+the SDK decodes a one-pixel sample of each type that the catalog names from memory
+(`createImageBitmap` of a `Blob`, no load). A set of types that the browser lacks loads nothing and
+is left out. A set whose types it cannot tell (no sample, or no `createImageBitmap`) counts only
 when the last listed load came less than a round trip of the stylesheet before the limit. A cut-off
 request that is cancelled or comes after the payload is not recorded, and that set decodes as one
 that was not cut off. Firefox lists no image that a stylesheet of another origin loads, so its

@@ -32,6 +32,17 @@ const CSS_CUT_OFF_PATH = 'cutoff';
 /** How long the cut URL may take, at least and at most; in between, two stylesheet round trips. */
 const CSS_CUT_MIN_MS = 400;
 const CSS_CUT_MAX_MS = 2000;
+/**
+ * A white pixel of each type that an image-set() probe of the catalog names. The browser decodes
+ * one only when it has its type, as it then loads a candidate of that type: so a probe's missing
+ * load of a type it has is one the limit cut off, and of a type it lacks no load at all.
+ */
+export const TYPE_SAMPLES: Readonly<Record<string, string>> = {
+  'image/avif':
+    'AAAAIGZ0eXBhdmlmAAAAAGF2aWZtaWYxbWlhZk1BMUIAAADrbWV0YQAAAAAAAAAhaGRscgAAAAAAAAAAcGljdAAAAAAAAAAAAAAAAAAAAAAOcGl0bQAAAAAAAQAAAB5pbG9jAAAAAEQAAAEAAQAAAAEAAAETAAAAIAAAAChpaW5mAAAAAAABAAAAGmluZmUCAAAAAAEAAGF2MDFDb2xvcgAAAABqaXBycAAAAEtpcGNvAAAAFGlzcGUAAAAAAAAAAQAAAAEAAAAQcGl4aQAAAAADCAgIAAAADGF2MUOBAAwAAAAAE2NvbHJuY2x4AAEADQAGgAAAABdpcG1hAAAAAAAAAAEAAQQBAoMEAAAAKG1kYXQSAAoIGAAGiAhoNCAyEh7Hh4VZ3///4sAAAJA1jjx9Nw==',
+  'image/webp': 'UklGRh4AAABXRUJQVlA4TBEAAAAvAAAAAAfQ//73v/+BiOh/AAA=',
+  'image/jxl': '/wpBQCQIAgEAVABLGIsVwklBXiACgP4AAAAAAAAAAAA=',
+};
 /** How long after a failed image its policy violation may be reported. */
 const VIOLATION_MS = 50;
 
@@ -362,6 +373,16 @@ async function loadCssProbes(
       imageSets.push(...imageSetsOf(window, window.document, below));
       for (const name of familiesOf(window, window.document)) families.add(name);
     }
+    // Decoded from memory while the loads run: no load, and no policy of the page applies.
+    const supported = typeSupport(
+      scope,
+      imageSets.flatMap(({ candidates }) => candidates.flatMap(({ type }) => type ?? [])),
+    );
+    const seen = (urls: readonly string[]) => urls.some((image) => listed.has(image));
+    const urlsOf = (set: ImageSet) => set.candidates.map(({ url }) => url);
+    /** The image-set() backgrounds that load a candidate in this browser, and those that may. */
+    const loading = () => imageSets.filter((set) => loads(set, supported) === true);
+    const maybe = () => imageSets.filter((set) => loads(set, supported) === undefined);
     const quiet = Math.max(CSS_QUIET_MS, took * CSS_QUIET_ROUNDS);
     quietSince = Date.now();
     // Some load in every browser, so where it lists none, or leaves some of the images out, that
@@ -369,30 +390,30 @@ async function loadCssProbes(
     const over = () =>
       listed.size > 0 &&
       images.every((image) => listed.has(image)) &&
+      loading().every((set) => seen(urlsOf(set))) &&
       !loadingFonts() &&
       Date.now() - quietSince >= quiet;
     while (!limit.reached && !over()) await pause(CSS_POLL_MS);
     // When the time ran out, the loads count as cut off unless what the browser lists of them is
-    // over: every image the probes ask for listed, a candidate of every image-set() that always
-    // loads one (a set by resolution), and no font of theirs loading. That leaves out the images
-    // where it lists none of them: Firefox lists no image of another origin, whose page would
-    // otherwise always be cut, so a Firefox page whose images were cut off is not marked, and
-    // their probes still read false. Where an engine that lists images has none, the background
-    // control is missing too, and the decoder reads none of its probes anyway. An image-set() of
-    // types alone loads nothing where the browser has none of them, so its missing load may be no
-    // load at all: it was asked for with the other backgrounds, and once they are all in, one more
-    // round trip of the stylesheet since the last load lets it come.
+    // over: every image the probes ask for listed, a candidate of every image-set() that loads one
+    // here (one by resolution, or one of a type that the browser decodes), and no font of theirs
+    // loading. That leaves out the images where it lists none of them: Firefox lists no image of
+    // another origin, whose page would otherwise always be cut, so a Firefox page whose images
+    // were cut off is not marked, and their probes still read false. Where an engine that lists
+    // images has none, the background control is missing too, and the decoder reads none of its
+    // probes anyway. An image-set() of types that the browser lacks loads nothing, and is left
+    // out. One whose types it could not tell may load nothing: it was asked for with the other
+    // backgrounds, and once they are all in, one more round trip of the stylesheet since the last
+    // load lets it come.
     const settled = () => {
-      const seen = (urls: readonly string[]) => urls.some((image) => listed.has(image));
-      const observed = seen(images) || imageSets.some(({ urls }) => seen(urls));
-      const untyped = imageSets.filter(({ typed }) => !typed);
-      const typedMissing = imageSets.some(({ typed, urls }) => typed && !seen(urls));
+      const observed = seen(images) || imageSets.some((set) => seen(urlsOf(set)));
+      const unsure = maybe().some((set) => !seen(urlsOf(set)));
       return (
         listed.size > 0 &&
         (!observed ||
           (images.every((image) => listed.has(image)) &&
-            untyped.every(({ urls }) => seen(urls)) &&
-            (!typedMissing || Date.now() - quietSince >= took))) &&
+            loading().every((set) => seen(urlsOf(set))) &&
+            (!unsure || Date.now() - quietSince >= took))) &&
         !loadingFonts()
       );
     };
@@ -450,25 +471,71 @@ function imagesOf(window: object, root: ParentNode | undefined, below: string): 
   });
 }
 
-/**
- * The image-set() backgrounds of the probes: the URLs of their candidates, and whether every
- * candidate names a type, in which case the browser loads none when it has none of the types.
- */
-function imageSetsOf(
-  window: object,
-  root: ParentNode | undefined,
-  below: string,
-): { urls: string[]; typed: boolean }[] {
+/** An image-set() background of a probe: its candidates below the probes' path. */
+interface ImageSet {
+  readonly candidates: readonly { readonly url: string; readonly type?: string }[];
+}
+
+/** The image-set() backgrounds of the probes. */
+function imageSetsOf(window: object, root: ParentNode | undefined, below: string): ImageSet[] {
   return stylesOf(window, root).flatMap(({ backgroundImage }) => {
     const value = backgroundImage ?? '';
     if (!/image-set\(/i.test(value)) return [];
-    const urls = [...value.matchAll(/url\((["']?)(.*?)\1\)/g)]
-      .map((match) => match[2] ?? '')
-      .filter((url) => url.startsWith(below));
-    if (urls.length === 0) return [];
-    const types = value.match(/\btype\(/gi)?.length ?? 0;
-    return [{ urls, typed: types >= urls.length }];
+    const urls = [...value.matchAll(/url\((["']?)(.*?)\1\)/g)];
+    const candidates = urls
+      .map((match, at) => {
+        // What follows a candidate's URL up to the next one: its resolution and type.
+        const rest = value.slice((match.index ?? 0) + match[0].length, urls[at + 1]?.index);
+        const type = /\btype\((["'])(.*?)\1\)/i.exec(rest)?.[2]?.toLowerCase();
+        return { url: match[2] ?? '', ...(type === undefined ? {} : { type }) };
+      })
+      .filter(({ url }) => url.startsWith(below));
+    return candidates.length === 0 ? [] : [{ candidates }];
   });
+}
+
+/**
+ * Whether an image-set() loads a candidate in this browser: one without a type, or of a type that
+ * it decodes, always does; one with only types that it lacks never does. `undefined` where that
+ * is not known (yet).
+ */
+function loads(set: ImageSet, supported: ReadonlyMap<string, boolean>): boolean | undefined {
+  const known = set.candidates.map(({ type }) => (type === undefined ? true : supported.get(type)));
+  if (known.includes(true)) return true;
+  return known.every((has) => has === false) ? false : undefined;
+}
+
+/**
+ * Whether the browser decodes each of the types that has a sample, filled in as each decode ends.
+ * A type without a sample, or a browser without `createImageBitmap`, stays unknown.
+ */
+function typeSupport(scope: object, types: readonly string[]): ReadonlyMap<string, boolean> {
+  const supported = new Map<string, boolean>();
+  const decode = readProp(scope, 'createImageBitmap') as
+    | ((image: Blob) => Promise<ImageBitmap>)
+    | undefined;
+  const Blob = readProp(scope, 'Blob') as typeof globalThis.Blob | undefined;
+  const atob = readProp(scope, 'atob') as typeof globalThis.atob | undefined;
+  if (typeof decode !== 'function' || typeof Blob !== 'function' || typeof atob !== 'function') {
+    return supported;
+  }
+  for (const type of new Set(types)) {
+    const sample = TYPE_SAMPLES[type];
+    if (sample === undefined) continue;
+    try {
+      const bytes = Uint8Array.from(atob(sample), (char) => char.charCodeAt(0));
+      decode.call(scope, new Blob([bytes], { type })).then(
+        (bitmap) => {
+          bitmap.close?.();
+          supported.set(type, true);
+        },
+        () => supported.set(type, false),
+      );
+    } catch {
+      // Unknown, as without the API.
+    }
+  }
+  return supported;
 }
 
 /** The font families that they ask for. */

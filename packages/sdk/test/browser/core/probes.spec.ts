@@ -2,6 +2,7 @@ import { createSocket } from 'node:dgram';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import type { Page } from '@playwright/test';
+import { TYPE_SAMPLES } from '../../../src/core/plan-probes.js';
 import type { NunchiOptions, ProbeReport } from '../../../src/index.js';
 import { expect, test } from '../harness.js';
 
@@ -382,4 +383,37 @@ test('probes end before the payload is sent', async ({ harness, page }) => {
   // The page's hit and the frame's, which only the frame's own Resource Timing lists.
   expect(order).toEqual(expect.arrayContaining(['stylesheet', '/h/1', '/h/2']));
   expect(order.at(-1)).toBe('payload');
+});
+
+test('the samples of image types decode where an image of their type loads', async ({ page }) => {
+  // The CSS probes count a missing image-set() load of a type the browser decodes as cut off
+  // (issue #83): a sample that failed where the type is there would hide that, one that decoded
+  // where it is not would mark every set.
+  await page.setContent('<p>samples</p>');
+  const found = await page.evaluate(async (samples) => {
+    const decodes = async (type: string, base64: string) => {
+      const bytes = Uint8Array.from(atob(base64), (char) => char.charCodeAt(0));
+      try {
+        (await createImageBitmap(new Blob([bytes], { type }))).close();
+        return true;
+      } catch {
+        return false;
+      }
+    };
+    const shows = (type: string, base64: string) =>
+      new Promise<boolean>((resolve) => {
+        const image = new Image();
+        image.onload = () => resolve(image.naturalWidth > 0);
+        image.onerror = () => resolve(false);
+        image.src = `data:${type};base64,${base64}`;
+      });
+    const out: Record<string, { decodes: boolean; shows: boolean }> = {};
+    for (const [type, base64] of Object.entries(samples)) {
+      out[type] = { decodes: await decodes(type, base64), shows: await shows(type, base64) };
+    }
+    return out;
+  }, TYPE_SAMPLES);
+  for (const { decodes, shows } of Object.values(found)) expect(decodes).toBe(shows);
+  // Every engine that runs the tests has WebP.
+  expect(found['image/webp']).toEqual({ decodes: true, shows: true });
 });
