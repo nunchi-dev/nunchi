@@ -225,6 +225,22 @@ export async function settle<T>(
   }
 }
 
+/**
+ * Room a collector leaves itself before the runner's time limit ends at `CollectContext.deadline`:
+ * after its last wait it still builds and returns its record, and the runner settles it.
+ */
+export const DEADLINE_MARGIN_MS = 100;
+
+/**
+ * How long a collector may still wait for something, in milliseconds: at most `capMs`, and never
+ * past `deadline` less `DEADLINE_MARGIN_MS`, so that what it has already read is returned rather
+ * than lost to the runner's time limit (#59). Zero when no time is left. `capMs` also keeps the
+ * result finite when the deadline is not (`setTimeout` fires at once for an infinite delay).
+ */
+export function waitBudget(deadline: number, now: () => number, capMs: number): number {
+  return Math.max(0, Math.min(capMs, deadline - DEADLINE_MARGIN_MS - now()));
+}
+
 /** The value of a settled attempt, or `null`. */
 export function valueOr<T>(result: Attempt<T>): T | null {
   return result.ok ? result.value : null;

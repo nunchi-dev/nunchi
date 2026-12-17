@@ -1,4 +1,4 @@
-import { settle } from '../../core/probe.js';
+import { settle, waitBudget } from '../../core/probe.js';
 import { readProp } from '../../core/read.js';
 import type { Collector, SignalError } from '../../core/types.js';
 import { integerLoop } from '../../workers/bench-loop.js';
@@ -7,6 +7,8 @@ import { MAX_STACK_DEPTH, overflowStack } from './errors.js';
 const ITERATIONS = 400_000;
 const WORKER_ITERATIONS = 2_000_000;
 const MAX_WORKERS = 8;
+/** Upper bound for the worker rounds, loading and warm-up included. */
+const WORKER_TIMEOUT_MS = 3000;
 
 /** One micro-benchmark: wall time of a fixed amount of work. */
 export interface BenchResult {
@@ -164,15 +166,26 @@ export const microbenchCollector: Collector<MicrobenchRaw> = {
     maxStackDepth: MAX_STACK_DEPTH,
   },
   supports: (env) => typeof readProp(readProp(env.global, 'performance'), 'now') === 'function',
-  async collect({ env, context, signal }) {
+  async collect({ env, context, signal, deadline }) {
     const ops = OPS.map(([name, run]) => ({ name, ms: time(env.now, run) }));
     const stackDepth = overflowStack().depth;
     if (context !== 'window') return { ops, stackDepth, workerScaling: null, workerError: null };
-    const scaling = await settle(
-      workerScaling(env.global, env.now, signal, 3000),
-      3500,
-      'workerScaling',
-    );
+    // The workers get what is left of the limit after the loops, WORKER_TIMEOUT_MS at most. With
+    // a fixed 3 s, loops that took over 1 s on a slow device ran the collector into its limit of
+    // 4 s, and the runner dropped the loops' times with the workers' (#59).
+    const budget = waitBudget(deadline, env.now, WORKER_TIMEOUT_MS);
+    const scaling =
+      budget === 0
+        ? {
+            ok: false as const,
+            error: { name: 'TimeoutError', message: 'no time was left for the worker rounds' },
+          }
+        : await settle(
+            workerScaling(env.global, env.now, signal, budget),
+            // A safety net past the workers' own timer, still inside DEADLINE_MARGIN_MS.
+            budget + 50,
+            'workerScaling',
+          );
     return {
       ops,
       stackDepth,
