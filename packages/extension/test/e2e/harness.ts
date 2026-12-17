@@ -87,8 +87,11 @@ const AUDIO_LIES = `Number.isFinite = () => false; Object.defineProperty(Oscilla
 /** Pages with their own body: script loaders that reopen documents, and markup loads. */
 export const HTML_PAGES: Record<string, string> = {
   // Code started outside the document: two dedicated workers, a shared one, a service worker and
-  // a worklet module.
-  workers: `<script>new Worker('/w.js'); new Worker(URL.createObjectURL(new Blob(['1']))); new SharedWorker(new URL('/w.js#s', location.href), { type: 'module' }); navigator.serviceWorker?.register('/w.js').catch(() => {}); new OfflineAudioContext(1, 128, 44100).audioWorklet.addModule('/w.js').catch(() => {});</script>`,
+  // a worklet. The same shared worker started again, the service worker registered again (once
+  // with a scope the browser turns down) and a second module in the worklet start nothing new.
+  workers: `<script>new Worker('/w.js'); new Worker(URL.createObjectURL(new Blob(['1']))); new SharedWorker(new URL('/w.js#s', location.href), { type: 'module' }); new SharedWorker('/w.js'); const sw = navigator.serviceWorker; for (const scope of ['/', '/', '/elsewhere/']) sw?.register('/w.js', { scope }).catch(() => {}); sw?.register('/w.js').catch(() => {}); const worklet = new OfflineAudioContext(1, 128, 44100).audioWorklet; worklet.addModule('/w.js').catch(() => {}); worklet.addModule('/w2.js').catch(() => {});</script>`,
+  // A page that replaced URL and broke the original's protocol getter before it starts a worker.
+  'workers-url': `<script>const RealUrl = URL; window.URL = class { get protocol() { return 'blob:'; } get href() { return ''; } }; Object.defineProperty(RealUrl.prototype, 'protocol', { configurable: true, get() { throw new Error('page'); } }); new Worker('/w.js?secret=1');</script>`,
   // document.open() and document.write() after load replace the document in the same window.
   'open-after-load': `<script>addEventListener('load', () => { document.open(); document.write('<script src="${PROBE}"><\\/script>'); document.close(); });</script>`,
   // A "friendly iframe": a loader written into an about:blank frame.
@@ -234,7 +237,7 @@ export async function routeFixtureSite(context: BrowserContext): Promise<RouteLo
       });
       return;
     }
-    if (url === `${SITE}/w.js`) {
+    if (url === `${SITE}/w.js` || url === `${SITE}/w2.js` || url === `${SITE}/w.js?secret=1`) {
       await route.fulfill({ contentType: 'text/javascript', body: '' });
       return;
     }

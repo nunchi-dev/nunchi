@@ -146,8 +146,9 @@ export interface ReportSite {
   /** Calls the observer counted but did not record, beyond its limits: how many of each API. */
   suppressedCalls: Record<string, number>;
   /**
-   * Workers, service workers and worklets the site's pages started (`worker.start`). The observer
-   * does not run in them, so what their code does is not known.
+   * Workers and worklets the site's pages started (`worker.start`). The observer does not run in
+   * them, so what their code does is not known. Service workers are left out: Radar blocks them,
+   * so no code of theirs ran.
    */
   startedWorkers: number;
   /** The robots.txt decision that applied: allowed, or why the site was skipped. */
@@ -530,7 +531,7 @@ async function assembleSite(site: LoadedSite, ctx: AssembleContext): Promise<Rep
     findings,
     blockedLocalRequests: record.blockedRequests.length,
     ...lostCalls(record),
-    startedWorkers: startedWorkers(site.events, record.suppressed),
+    startedWorkers: startedWorkers(site.events, record.suppressed, { services: false }),
     robots: record.robots,
     evidence: {
       dir,

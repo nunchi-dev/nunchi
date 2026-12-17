@@ -148,7 +148,7 @@
   },
   "popup_low_confidence": { "message": "Low-confidence observations" },
   "popup_workers": {
-    "message": "This page started $COUNT$ workers or worklets. What their code does is not observed.",
+    "message": "Workers and worklets this page started: $COUNT$. What their code does is not observed.",
     "placeholders": { "count": { "content": "$1", "example": "2" } }
   },
   "popup_dropped": {

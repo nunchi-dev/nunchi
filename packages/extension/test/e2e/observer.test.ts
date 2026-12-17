@@ -482,6 +482,18 @@ describe.each(engines)('observer in %s', (engine, _type, launch) => {
     expect(started).toHaveLength(5);
   });
 
+  // Review finding: a page that replaces URL must not hide a start or change where it came from.
+  it('records where a worker came from on a page that replaced URL', async () => {
+    const { events } = await observe(browser, 'workers-url', { waitMs: 500 });
+    expect(events.filter((e) => e.kind === 'worker.start').map((e) => e.data)).toEqual([
+      {
+        type: 'dedicated',
+        scheme: 'https',
+        url: new URL('/w.js?secret=1', pageUrl('workers-url')).href,
+      },
+    ]);
+  });
+
   it('reports nothing for everyday API use', async () => {
     const { findings, shown, page } = await observe(browser, 'benign');
     expect(page.benign).toBe(true);

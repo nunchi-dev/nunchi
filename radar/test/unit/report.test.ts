@@ -1488,23 +1488,37 @@ describe('evidence a page shaped against the report (radar-r3-1)', () => {
 
   it('says which visits started workers it could not observe', async () => {
     const page = 'https://busy.example/';
+    const start = (seq: number, api: string, data: Record<string, unknown>, at = page) => ({
+      ...event(seq, `${at}app.js`, 'worker.start', data, at),
+      api,
+    });
     await writeSite(
       1,
       'busy.example',
       [
-        event(1, `${page}app.js`, 'worker.start', { type: 'dedicated', scheme: 'blob' }, page),
-        event(2, `${page}app.js`, 'worker.start', { type: 'service', scheme: 'https' }, page),
+        start(1, 'Worker', { type: 'dedicated', scheme: 'blob' }),
+        start(2, 'Worklet.addModule', { type: 'worklet', scheme: 'https' }),
+        // Radar blocks service workers, so a registration ran no code.
+        start(3, 'ServiceWorkerContainer.register', { type: 'service', scheme: 'https' }),
       ],
       [],
+      { suppressed: { 'worker.start ServiceWorkerContainer.register': 5 } },
     );
     await writeSite(2, 'calm.example', [], []);
+    await writeSite(
+      3,
+      'one.example',
+      [start(1, 'Worker', { type: 'dedicated', scheme: 'blob' }, 'https://one.example/')],
+      [],
+    );
     await writeRun(undefined);
     const report = await buildReport(store);
-    expect(report.sites.map((s) => s.startedWorkers)).toEqual([2, 0]);
-    expect(report.summary.sitesWithWorkers).toBe(1);
+    expect(report.sites.map((s) => s.startedWorkers)).toEqual([2, 0, 1]);
+    expect(report.summary.sitesWithWorkers).toBe(2);
     const markdown = await readFile(join(dir, 'report.md'), 'utf8');
     expect(markdown).toContain('| 1 | busy.example | ok (200), 2 workers |');
-    expect(markdown).toContain('On 1 site(s) pages started workers, service workers or worklets');
+    expect(markdown).toContain('| 3 | one.example | ok (200), 1 worker |');
+    expect(markdown).toContain('On 2 site(s) pages started workers or worklets');
     expect(markdown).toContain('| 2 | calm.example | ok (200) |');
   });
 
