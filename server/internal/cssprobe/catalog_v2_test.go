@@ -10,7 +10,7 @@ import (
 )
 
 // Catalog version 2 is version 1 and, after it, measure.layout-unit: the server loads it like any
-// catalog, every bit of version 1 keeps its number and id, and the new measurement decodes.
+// catalog, every bit of version 1 keeps its number and id, and the new measurements decode.
 func TestCatalogV2(t *testing.T) {
 	load := func(name string) *Catalog {
 		t.Helper()
@@ -28,7 +28,7 @@ func TestCatalogV2(t *testing.T) {
 		return c
 	}
 	v1, v2 := load("nunchi-css.v1.json"), load("nunchi-css.v2.json")
-	if v2.Name != v1.Name || v2.Version != 2 || len(v2.Bits) != len(v1.Bits)+3 {
+	if v2.Name != v1.Name || v2.Version != 2 || len(v2.Bits) != len(v1.Bits)+6 {
 		t.Fatalf("v2 %s %d with %d bits", v2.Name, v2.Version, len(v2.Bits))
 	}
 	if !reflect.DeepEqual(v2.Bits[:len(v1.Bits)], v1.Bits) {

@@ -67,6 +67,9 @@ describe('catalog version 2', () => {
       'measure.layout-unit.lt-63.5',
       'measure.layout-unit.63.5-64.5',
       'measure.layout-unit.ge-64.5',
+      'measure.page-zoom.lt-99.5',
+      'measure.page-zoom.99.5-120.5',
+      'measure.page-zoom.ge-120.5',
     ]);
   });
 
