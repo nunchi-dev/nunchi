@@ -7,7 +7,8 @@ import (
 	"unsafe"
 )
 
-// TCP_INFO_v0 as mstcpip.h lays it out on 64-bit and 32-bit Windows alike.
+// TCP_INFO_v0 as mstcpip.h lays it out, on the architecture that runs the test. The checks in
+// rtt_windows.go hold it for every architecture that the package compiles for.
 func TestTCPInfoV0Layout(t *testing.T) {
 	var ti tcpInfoV0
 	for name, c := range map[string][2]uintptr{

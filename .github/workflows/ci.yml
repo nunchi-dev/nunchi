@@ -68,12 +68,11 @@ jobs:
               - 'go.work'
               - 'packages/css-probes/generated/**'
               - 'repro/fixtures/**'
-            # What reads the kernel's TCP statistics differs by system (server/internal/rtt).
+            # What reads the kernel's TCP statistics differs by system (server/internal/rtt). Only
+            # that package: macOS runners are often not to be had, and no other change should wait
+            # for one.
             gortt:
               - 'server/internal/rtt/**'
-              - 'server/go.mod'
-              - 'server/go.sum'
-              - '.github/workflows/ci.yml'
             python:
               - *contracts
               - 'analysis/**'

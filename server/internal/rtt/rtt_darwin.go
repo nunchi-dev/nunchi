@@ -9,7 +9,8 @@ import (
 )
 
 // readFD reads TCP_CONNECTION_INFO. Its round-trip times are whole milliseconds (tcpi_srtt,
-// tcpi_rttvar), so a connection over loopback reads 0; its options bits are Linux's.
+// tcpi_rttvar), so a connection whose RTT is below 1 ms, over loopback or within a network, reads
+// 0: that 0 says "under 1 ms", not "none". Its options bits are Linux's.
 func readFD(fd uintptr) (TCPInfo, error) {
 	ti, err := unix.GetsockoptTCPConnectionInfo(int(fd), unix.IPPROTO_TCP, unix.TCP_CONNECTION_INFO)
 	if err != nil {

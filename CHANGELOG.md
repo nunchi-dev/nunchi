@@ -12,7 +12,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Round-trip times off Linux: `net.rtt` version 2 reads the kernel's TCP statistics on macOS
   (`TCP_CONNECTION_INFO`, whole milliseconds) and Windows 10 1703 and later (`SIO_TCP_INFO`), with
   `source` naming which and `unavailable` the members it lacks. Before, a capture server off Linux
-  recorded no `tcpInfo`. CI runs the package's tests on macOS and Windows.
+  recorded no `tcpInfo`. macOS gives whole milliseconds, so an RTT under 1 ms reads 0 there. CI runs
+  the package's tests on Windows, where they read real values; the macOS path is checked only by
+  compiling it so far, since no macOS runner took its job yet.
 - CSS probes that the SDK cut off (issue #83): when its 5 second limit removes the probes before
   their loads are over, the SDK requests the catalog version's `cutoff` URL, the capture server
   records it as a `cutoff` load, and both decoders (`decode(…, { cutOff: true })`, Go
