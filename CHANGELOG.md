@@ -19,6 +19,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   with the catalog it serves (`css-probe-bits-v1`, Go `DecodeCutOff`) when it seals the bundle.
   Before, only `nunchi-probes lab` decoded them, so rule R25 skipped every bundle that
   `nunchi-server` sealed. The visitor report reads the adapters' text values beside it.
+- `natMapping` in `derived/network.json`: a capture server that runs its STUN/TURN probe classifies
+  the session's STUN requests and accepted TURN authentications (`nat-mapping-v1`, Go
+  `stun.ClassifyMapping`) when it seals the bundle, one RFC 4787 verdict per transport and address
+  family, as the W4 contract and the registry's `media.ice` `derived` entry describe.
 - Collect payload and SDK contract: the `sharedworker` execution context (payload `ctx` and
   registry `contexts`), `skipped[].ctx` for skips outside the window, the tagged form of JavaScript
   values JSON cannot carry (`$js`, schema `$defs/jsTagged`, including strings with unpaired
