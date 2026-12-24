@@ -12,13 +12,14 @@ const RUNS = 5;
 /**
  * Bound on the median t1 per engine. Chromium and Firefox are held to the P1 criterion's 1.5 s
  * (nunchi-dev/nunchi#63). Five runs give no 95th percentile, so the median stands in for it, and
- * the slowest run is logged. Since t1 stopped waiting for idle periods (#63), CI measured medians
- * of 0.69 s in Chromium and 0.88 s in Firefox (before: 1.23–1.30 s and 1.24–1.33 s over 30 runs).
- * Chromium has room to spare; Firefox's t1 cannot end before audio.speech-voices has waited 800 ms
+ * the slowest run is logged. Since t1 stopped waiting for idle periods (#63), three CI runs of
+ * this check measured medians of 0.69–1.10 s in Chromium and 0.88–1.13 s in Firefox (before:
+ * 1.23–1.30 s and 1.24–1.33 s over 30 runs); the spread is the runners', not the code's: in the
+ * Playwright image (v1.65.2, 4 cores) the same commits gave 1.20–1.60 s and 0.89–1.11 s, with no
+ * commit consistently slower. Firefox's t1 cannot end before audio.speech-voices has waited 800 ms
  * for `voiceschanged`, which never fires on a Linux runner without voices, so a runner that
- * stretches the rest of its t1 by about 0.6 s would fail its bound. The retry absorbs a single slow
- * run. The Playwright image (v1.65.2, 4 cores) is slower than CI for Chromium: its medians spread
- * over 0.97–1.34 s there, and 0.88–0.98 s in Firefox.
+ * stretches the rest of its t1 by about 0.4–0.6 s would fail its bound. The retry absorbs a single
+ * slow run.
  *
  * WebKit keeps a regression bound only: CI's Linux WebKit renders in software, and there
  * render.fonts, render.canvas2d and the WebGL collectors take 1.7–2.7 s together on the one main
