@@ -27,7 +27,7 @@
 | [0005](adr/0005-dedup-layers.md)         | Layered duplicate-collection prevention         | Accepted |
 | [0006](adr/0006-development-workflow.md) | Development workflow                            | Accepted |
 | [0007](adr/0007-environment-emulator.md) | Environment emulator: offline, no serializers   | Accepted |
-| [0008](adr/0008-capability-values.md)    | Values that grant access leave the page hashed  | Proposed |
+| [0008](adr/0008-capability-values.md)    | Values that grant access leave the page hashed  | Accepted |
 
 ## Plan and research
 
