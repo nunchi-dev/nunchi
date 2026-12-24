@@ -149,9 +149,11 @@ export async function runInPage(
   consentTier = 'T1',
   userActivation?: boolean,
   grantedPermissions: readonly string[] = [],
+  /** Run as `collectAfterConsent` does, from the consent click (`requires.consentCall`). */
+  consentCall = false,
 ): Promise<PageRunReport> {
   return page.evaluate(
-    async ({ ids, consentTier, userActivation, grantedPermissions }) => {
+    async ({ ids, consentTier, userActivation, grantedPermissions, consentCall }) => {
       const url = '/sdk/index.js';
       const sdk = await import(url);
       const collectors = [
@@ -167,10 +169,11 @@ export async function runInPage(
         context: 'window',
         consentTier,
         grantedPermissions,
+        consentCall,
       });
       return JSON.parse(JSON.stringify(report));
     },
-    { ids, consentTier, userActivation: userActivation ?? null, grantedPermissions },
+    { ids, consentTier, userActivation: userActivation ?? null, grantedPermissions, consentCall },
   );
 }
 
@@ -223,19 +226,27 @@ export interface ConsoleEntry {
  * Console output that browsers emit for APIs a collector must call, documented in
  * docs/proposals/W2-contract.md. Anything else fails the side-effect tests.
  */
-export const KNOWN_WARNINGS: readonly RegExp[] = [
-  ...KNOWN_ENGINE_WARNINGS,
-  // Chromium: ScriptProcessorNode deprecation, research tier (audio.live.fft) only.
+export const KNOWN_WARNINGS: readonly RegExp[] = [...KNOWN_ENGINE_WARNINGS];
+
+/** Warnings of research-tier (T4) collectors only: allowed in runs at T4, not below. */
+export const RESEARCH_WARNINGS: readonly RegExp[] = [
+  // Chromium: ScriptProcessorNode deprecation (audio.live.fft).
   /ScriptProcessorNode is deprecated/i,
-  // Chromium: render.gpu-timing (R9, research tier) times readPixels after each stalled draw.
+  // Chromium: render.gpu-timing (R9) times readPixels after each stalled draw.
   /GPU stall due to ReadPixels/i,
 ];
 
-/** Console entries that plan §7.5 does not allow: errors, and warnings outside `KNOWN_WARNINGS`. */
-export function unexpectedConsole(entries: readonly ConsoleEntry[]): ConsoleEntry[] {
+/**
+ * Console entries that plan §7.5 does not allow: errors, and warnings outside `KNOWN_WARNINGS`
+ * (and, for a run at T4, outside `RESEARCH_WARNINGS`).
+ */
+export function unexpectedConsole(
+  entries: readonly ConsoleEntry[],
+  options: { readonly research?: boolean } = {},
+): ConsoleEntry[] {
+  const known = options.research ? [...KNOWN_WARNINGS, ...RESEARCH_WARNINGS] : KNOWN_WARNINGS;
   return entries.filter(
-    (entry) =>
-      !KNOWN_WARNINGS.some((pattern) => entry.type === 'warning' && pattern.test(entry.text)),
+    (entry) => !known.some((pattern) => entry.type === 'warning' && pattern.test(entry.text)),
   );
 }
 

@@ -105,8 +105,12 @@ A T4 collector runs only in research mode, when the visitor consented to tier T4
 `research` signals (R9 `render.gpu-timing`, A3 `audio.decode`, A9 `audio.acoustic-response`, E2
 `ext.dom-traces`) and A5 `audio.live.fft`. None of them runs at the default tier T1. A9 plays a
 one-second sweep that the visitor hears and listens with the microphone, so it also needs the
-`microphone` grant, `ACOUSTIC_RESPONSE_GRANT` (`acoustic-response`) and a user gesture: call
-`collectAfterConsent` with `consentTier: 'T4'` from the click that grants them.
+`microphone` grant, `ACOUSTIC_RESPONSE_GRANT` (`acoustic-response`) and a user gesture, and it
+runs only from `collectAfterConsent` (`requires.consentCall`): call it with `consentTier: 'T4'` and
+both grants from the click that grants them, and it runs A9 together with the T3 reads (pass `ids:
+['audio.acoustic-response']` for A9 alone). `collect()` and its interaction phase never run A9,
+whatever the tier, so no unrelated first key press or click starts the sweep. A9 and
+`render.gpu-timing` do not run in a hidden page, and research collectors run one at a time.
 
 `src/collectors/index.ts` merges the arrays: a new category adds one import line and one spread
 line. The merged `collectors` list is sorted by registry position, so the spread order does not

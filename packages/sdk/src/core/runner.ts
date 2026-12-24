@@ -35,6 +35,11 @@ export interface RunOptions {
    * the signal of their context, cleaned up and not waited for.
    */
   readonly stop?: AbortSignal;
+  /**
+   * The run is `collectAfterConsent`'s, called from the visitor's consent click. Collectors that
+   * require `consentCall` are skipped with reason `plan` in every other run.
+   */
+  readonly consentCall?: boolean;
 }
 
 /** Splits collectors into the eligible ones and the skipped ones with their reason. */
@@ -89,6 +94,8 @@ export function skipReason(collector: Collector, options: RunOptions): SkipReaso
   if (requires?.crossOriginIsolated && !options.env.crossOriginIsolated) {
     return 'cross-origin-isolation';
   }
+  // Not in this call's plan: it runs only from collectAfterConsent (the consent click).
+  if (requires?.consentCall && !options.consentCall) return 'plan';
   if (requires?.userActivation && !options.env.userActivation) return 'user-activation';
   const granted = options.grantedPermissions ?? [];
   if (requires?.permission?.some((permission) => !granted.includes(permission))) {

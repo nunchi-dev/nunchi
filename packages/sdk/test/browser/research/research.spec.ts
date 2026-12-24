@@ -70,13 +70,22 @@ test.describe('research signals (T4 only)', () => {
     page,
   }) => {
     await page.goto(FIXTURE);
-    const noGrant = await runInPage(page, ['audio.acoustic-response'], 'T4', true, ['microphone']);
+    const both = ['microphone', 'acoustic-response'];
+    // Outside the consent click (collect() and its interaction phase) it is not in the plan.
+    const notConsentCall = await runInPage(page, ['audio.acoustic-response'], 'T4', true, both);
+    expect(notConsentCall.results).toEqual([]);
+    expect(['plan', 'unsupported']).toContain(notConsentCall.skipped[0]?.reason);
+    const noGrant = await runInPage(
+      page,
+      ['audio.acoustic-response'],
+      'T4',
+      true,
+      ['microphone'],
+      true,
+    );
     expect(noGrant.results).toEqual([]);
     expect(['permission', 'unsupported']).toContain(noGrant.skipped[0]?.reason);
-    const noGesture = await runInPage(page, ['audio.acoustic-response'], 'T4', false, [
-      'microphone',
-      'acoustic-response',
-    ]);
+    const noGesture = await runInPage(page, ['audio.acoustic-response'], 'T4', false, both, true);
     expect(noGesture.results).toEqual([]);
     expect(['user-activation', 'unsupported']).toContain(noGesture.skipped[0]?.reason);
     expect(await harness.promptCalls()).toEqual([]);

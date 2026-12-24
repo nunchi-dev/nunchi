@@ -898,7 +898,9 @@ function armInteraction(
 
 /**
  * Runs consent-gated (T3) collectors right after the visitor granted `permissions` in the
- * consent UI (call it from that click handler) and sends them as a `delta` payload. With `ids`
+ * consent UI (call it from that click handler) and sends them as a `delta` payload. With
+ * `consentTier: 'T4'` it also runs the research signals that start only from that click
+ * (`requires.consentCall`: audio.acoustic-response); `collect()` never runs them. With `ids`
  * it runs exactly those collectors, whatever their phase: a collector whose behaviour depends on a
  * grant given after the main run, such as `storage.persistence-audit` once the visitor opted in
  * to the research dataset (`grantedPermissions: ['research-contribution']`).
@@ -918,8 +920,10 @@ export async function collectAfterConsent(
     const runContext = async (): Promise<MainRunContext> =>
       chain.mainRun ?? { envDigest: await envDigest(readEnvSummary(scope)) };
     const ids = options.ids;
+    // Without ids: the consent-gated reads (phase t5) and, in research mode, the signals that run
+    // only from the consent click (audio.acoustic-response).
     const collectors = (options.collectors ?? registeredCollectors).filter((c) =>
-      ids ? ids.includes(c.id) : phaseOf(c) === 't5',
+      ids ? ids.includes(c.id) : phaseOf(c) === 't5' || c.requires?.consentCall === true,
     );
     const phases = [...new Set(collectors.map(phaseOf))];
     const grantedPermissions = options.grantedPermissions ?? [];
@@ -934,6 +938,7 @@ export async function collectAfterConsent(
         consentTier,
         grantedPermissions,
         phases,
+        consentCall: true,
         ...(options.signal ? { stop: options.signal } : {}),
       });
       // Nothing was sent with the nonce: the page may use it when the visitor consents again.

@@ -18,7 +18,7 @@ interface Log {
 }
 
 /** A live context whose analyser hears -100 dB of room, and -40 dB once the sweep started. */
-function fakeBrowser(log: Log) {
+function fakeBrowser(log: Log, options: { stuck?: boolean; hidden?: boolean } = {}) {
   let playing = false;
   const node = (name: string, extra: object = {}) => ({
     name,
@@ -33,7 +33,7 @@ function fakeBrowser(log: Log) {
     outputLatency = 0.02;
     destination = { name: 'destination' };
     async resume() {
-      this.state = 'running';
+      if (!options.stuck) this.state = 'running';
     }
     async close() {
       this.state = 'closed';
@@ -73,6 +73,7 @@ function fakeBrowser(log: Log) {
   };
   return {
     AudioContext: FakeAudioContext,
+    document: { hidden: options.hidden === true },
     navigator: {
       mediaDevices: {
         getUserMedia: async (constraints: unknown) => {
@@ -93,8 +94,11 @@ describe('audio.acoustic-response', () => {
       context: 'window' as const,
       consentTier: 'T4' as const,
       grantedPermissions: ['microphone', ACOUSTIC_RESPONSE_GRANT],
+      consentCall: true,
     };
     expect(skipReason(acousticResponseCollector, { ...base, consentTier: 'T3' })).toBe('consent');
+    // Outside collectAfterConsent (the consent click) it is not in the run's plan at all.
+    expect(skipReason(acousticResponseCollector, { ...base, consentCall: false })).toBe('plan');
     expect(
       skipReason(acousticResponseCollector, { ...base, grantedPermissions: ['microphone'] }),
     ).toBe('permission');
@@ -155,6 +159,25 @@ describe('audio.acoustic-response', () => {
     ).rejects.toThrow();
     expect(log.events).not.toContain('start');
     expect(log.events).toContain('track stop');
+  });
+
+  it('fails without a value, and plays nothing, when the context does not start', async () => {
+    const log = fresh();
+    await expect(
+      acousticResponseCollector.collect(fakeContext(fakeBrowser(log, { stuck: true }))),
+    ).rejects.toMatchObject({ name: 'InvalidStateError' });
+    expect(log.events).not.toContain('start');
+    expect(log.events).toContain('track stop');
+    expect(log.events).toContain('close');
+  });
+
+  it('does not open the microphone or play in a hidden page', async () => {
+    const log = fresh();
+    await expect(
+      acousticResponseCollector.collect(fakeContext(fakeBrowser(log, { hidden: true }))),
+    ).rejects.toMatchObject({ name: 'InvalidStateError' });
+    expect(log.constraints).toBeNull();
+    expect(log.events).toEqual([]);
   });
 
   it('builds a faded sweep and third-octave bands', () => {

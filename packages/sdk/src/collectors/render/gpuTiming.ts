@@ -4,7 +4,9 @@ import { emitBlob, float32LE, MEDIA_TYPE } from '../_shared/blob.js';
 import {
   errorOf,
   globalFunction,
+  hiddenError,
   type ParamCollector,
+  pageHidden,
   slicedYield,
   stopIfAborted,
   within,
@@ -74,18 +76,35 @@ export const GPU_TIMING_PARAMS = Object.freeze({
   maxDurationMs: 6000,
   drawnapart: {
     points: 16,
-    stallIterations: 4096,
+    /**
+     * Loop iterations of the stalled vertex: calibrated before the trace, from `start` and doubled
+     * (or more) until one timed draw lasts `targetTimerSteps` steps of the timer, within
+     * [minDrawMs, maxDrawMs], or `max` is reached. A draw shorter than the timer's step reads as 0.
+     */
+    stallIterations: {
+      start: 4096,
+      max: 1_048_576,
+      targetTimerSteps: 16,
+      minDrawMs: 1,
+      maxDrawMs: 16,
+      probes: 3,
+    },
     rounds: 16,
     warmup: 4,
     vertexShader: VERTEX_SHADER,
     fragmentShader: FRAGMENT_SHADER,
   },
   atomic: { workgroups: 256, workgroupSize: 64, rounds: 16, warmup: 2, shader: ATOMIC_SHADER },
+  /** requestAdapter and requestDevice each wait at most this long (and never past maxDurationMs). */
+  webgpuRequestTimeoutMs: 2000,
 });
 
 export interface GpuTimingTrace {
   readonly method: GpuTimingMethod;
-  /** Why the trace is empty or short: as thrown, or `NotSupportedError` for a missing API. */
+  /**
+   * Why the trace is empty or short: as thrown, `NotSupportedError` for a missing API,
+   * `TimeoutError` for a WebGPU request that did not answer, `InvalidStateError` for a hidden page.
+   */
   readonly error: SignalError | null;
   /** Timed draws or dispatches in the samples blob (warm-up runs left out). */
   readonly iterations: number;
@@ -102,6 +121,11 @@ export interface GpuTimingTrace {
    * integers): `iterations` × params.atomic.workgroups values. Null for the other method.
    */
   readonly ordersSha256: string | null;
+  /**
+   * drawnapart-webgl2 only: the calibrated loop iterations of the stalled vertex
+   * (params.drawnapart.stallIterations). Null for the other method or before calibration.
+   */
+  readonly stallIterations: number | null;
 }
 
 /** Raw value of render.gpu-timing. */
@@ -132,6 +156,40 @@ export function timerResolution(now: () => number, tries = 5, spins = 100_000): 
 interface Trace {
   readonly samples: number[];
   readonly orders?: number[];
+  readonly stallIterations?: number;
+}
+
+/** A short trace with an error: what was taken before it stopped is kept. */
+class TraceError extends Error {
+  constructor(
+    readonly reason: unknown,
+    readonly partial: Trace,
+  ) {
+    super('trace stopped');
+  }
+}
+
+/** The draw time calibration aims for, from the timer's step (params.drawnapart.stallIterations). */
+export function targetDrawMs(timerResolutionMs: number | null): number {
+  const { targetTimerSteps, minDrawMs, maxDrawMs } = GPU_TIMING_PARAMS.drawnapart.stallIterations;
+  const step = timerResolutionMs ?? minDrawMs;
+  return Math.min(maxDrawMs, Math.max(minDrawMs, step * targetTimerSteps));
+}
+
+/**
+ * The next iteration count after a probe of `iterations` that lasted `medianMs` (below the target):
+ * scaled by target / median, at least doubled and at most ×8 (×8 for a draw below the timer's
+ * step), rounded up to a power of two and capped at `max`.
+ */
+export function nextIterations(iterations: number, medianMs: number, targetMs: number): number {
+  const { max } = GPU_TIMING_PARAMS.drawnapart.stallIterations;
+  const factor = medianMs > 0 ? Math.min(8, Math.max(2, targetMs / medianMs)) : 8;
+  return Math.min(max, 2 ** Math.ceil(Math.log2(iterations * factor)));
+}
+
+function median(values: readonly number[]): number {
+  const sorted = [...values].sort((a, b) => a - b);
+  return sorted[Math.floor(sorted.length / 2)] ?? 0;
 }
 
 const contexts = new GlContexts();
@@ -148,7 +206,11 @@ function compile(gl: WebGL2RenderingContext, type: number, source: string): WebG
   return shader;
 }
 
-async function drawnApart(ctx: CollectContext, stopAt: number): Promise<Trace> {
+async function drawnApart(
+  ctx: CollectContext,
+  stopAt: number,
+  timerResolutionMs: number | null,
+): Promise<Trace> {
   const opened = contexts.create(ctx.env.global, 'webgl2', {
     antialias: false,
     depth: false,
@@ -157,7 +219,7 @@ async function drawnApart(ctx: CollectContext, stopAt: number): Promise<Trace> {
   if (!opened) throw Object.assign(new Error('no WebGL2 context'), { name: 'NotSupportedError' });
   const gl = opened.gl as WebGL2RenderingContext;
   try {
-    const { points, stallIterations, rounds, warmup } = GPU_TIMING_PARAMS.drawnapart;
+    const { points, stallIterations: calibration, rounds, warmup } = GPU_TIMING_PARAMS.drawnapart;
     const program = gl.createProgram();
     if (!program) throw new Error('createProgram returned null');
     gl.attachShader(program, compile(gl, gl.VERTEX_SHADER, VERTEX_SHADER));
@@ -167,24 +229,45 @@ async function drawnApart(ctx: CollectContext, stopAt: number): Promise<Trace> {
       throw new Error(`program did not link: ${gl.getProgramInfoLog(program) ?? ''}`);
     }
     gl.useProgram(program);
-    gl.uniform1i(gl.getUniformLocation(program, 'u_stall'), stallIterations);
+    const stall = gl.getUniformLocation(program, 'u_stall');
     const target = gl.getUniformLocation(program, 'u_target');
     const pixel = new Uint8Array(4);
     const pause = slicedYield(ctx.signal, ctx.env.now);
+    const timedDraw = (vertex: number): number => {
+      gl.uniform1i(target, vertex);
+      const start = ctx.env.now();
+      gl.drawArrays(gl.POINTS, 0, points);
+      // A pixel read waits until the draw has finished on the GPU.
+      gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel);
+      return ctx.env.now() - start;
+    };
+    // Calibration: a draw a few timer steps long, so the trace is not mostly zeros.
+    const targetMs = targetDrawMs(timerResolutionMs);
+    let iterations = calibration.start;
+    for (;;) {
+      gl.uniform1i(stall, iterations);
+      const probes: number[] = [];
+      for (let probe = 0; probe < calibration.probes; probe++) {
+        await pause();
+        if (pageHidden(ctx.env.global)) throw hiddenError();
+        probes.push(timedDraw(0));
+      }
+      const took = median(probes);
+      if (took >= targetMs || iterations >= calibration.max || ctx.env.now() >= stopAt) break;
+      iterations = nextIterations(iterations, took, targetMs);
+    }
     const samples: number[] = [];
     const total = warmup + points * rounds;
     for (let run = 0; run < total; run++) {
       await pause();
       if (ctx.env.now() >= stopAt) break;
-      gl.uniform1i(target, run % points);
-      const start = ctx.env.now();
-      gl.drawArrays(gl.POINTS, 0, points);
-      // A pixel read waits until the draw has finished on the GPU.
-      gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel);
-      const elapsed = ctx.env.now() - start;
+      if (pageHidden(ctx.env.global)) {
+        throw new TraceError(hiddenError(), { samples, stallIterations: iterations });
+      }
+      const elapsed = timedDraw(run % points);
       if (run >= warmup) samples.push(elapsed);
     }
-    return { samples };
+    return { samples, stallIterations: iterations };
   } finally {
     contexts.release(gl);
   }
@@ -197,16 +280,31 @@ const COPY_DST = 0x0008;
 const STORAGE = 0x0080;
 const MAP_MODE_READ = 0x0001;
 
+const TIMED_OUT = Symbol('timed out');
+
+function timeoutError(what: string): Error {
+  return Object.assign(new Error(`${what} did not answer in time`), { name: 'TimeoutError' });
+}
+
 async function atomicIncrement(ctx: CollectContext, stopAt: number): Promise<Trace> {
   const gpu = readProp(readProp(ctx.env.global, 'navigator'), 'gpu') as GPU | undefined;
   if (typeof readProp(gpu, 'requestAdapter') !== 'function') {
     throw Object.assign(new Error('navigator.gpu is not available'), { name: 'NotSupportedError' });
   }
-  const left = () => Math.max(0, stopAt - ctx.env.now());
-  const adapter = await within((gpu as GPU).requestAdapter(), left(), null, ctx.signal);
-  if (!adapter) throw Object.assign(new Error('no WebGPU adapter'), { name: 'NotSupportedError' });
+  const wait = () =>
+    Math.max(0, Math.min(GPU_TIMING_PARAMS.webgpuRequestTimeoutMs, stopAt - ctx.env.now()));
+  const adapter = await within((gpu as GPU).requestAdapter(), wait(), TIMED_OUT, ctx.signal);
   stopIfAborted(ctx.signal);
-  const device = await adapter.requestDevice();
+  if (adapter === TIMED_OUT) throw timeoutError('requestAdapter');
+  if (!adapter) throw Object.assign(new Error('no WebGPU adapter'), { name: 'NotSupportedError' });
+  const requested = adapter.requestDevice();
+  const device = await within(requested, wait(), TIMED_OUT, ctx.signal);
+  if (device === TIMED_OUT) {
+    // A device that arrives later is destroyed at once, so nothing stays allocated.
+    requested.then((late) => late.destroy()).catch(() => undefined);
+    stopIfAborted(ctx.signal);
+    throw timeoutError('requestDevice');
+  }
   devices.add(device);
   try {
     const { workgroups, rounds, warmup } = GPU_TIMING_PARAMS.atomic;
@@ -231,6 +329,7 @@ async function atomicIncrement(ctx: CollectContext, stopAt: number): Promise<Tra
     for (let run = 0; run < warmup + rounds; run++) {
       stopIfAborted(ctx.signal);
       if (ctx.env.now() >= stopAt) break;
+      if (pageHidden(ctx.env.global)) throw new TraceError(hiddenError(), { samples, orders });
       device.queue.writeBuffer(counter, 0, zero);
       const encoder = device.createCommandEncoder();
       const pass = encoder.beginComputePass();
@@ -258,7 +357,10 @@ async function atomicIncrement(ctx: CollectContext, stopAt: number): Promise<Tra
   }
 }
 
-const METHODS: Record<GpuTimingMethod, (ctx: CollectContext, stopAt: number) => Promise<Trace>> = {
+const METHODS: Record<
+  GpuTimingMethod,
+  (ctx: CollectContext, stopAt: number, timerResolutionMs: number | null) => Promise<Trace>
+> = {
   'drawnapart-webgl2': drawnApart,
   'atomic-increment-webgpu': atomicIncrement,
 };
@@ -294,6 +396,8 @@ export const gpuTimingCollector: ParamCollector<GpuTimingRaw> = {
     globalFunction(env.global, 'WebGL2RenderingContext') !== null ||
     typeof readProp(readProp(env.global, 'navigator'), 'gpu') === 'object',
   async collect(ctx) {
+    // GPU timings of a hidden, throttled tab are worth nothing (and the tab is not the visitor's).
+    if (pageHidden(ctx.env.global)) throw hiddenError();
     const started = ctx.env.now();
     // Leave the end of the time limit for the blobs and the release of the contexts.
     const stopAt = Math.min(started + GPU_TIMING_PARAMS.maxDurationMs, ctx.deadline - 1000);
@@ -304,10 +408,16 @@ export const gpuTimingCollector: ParamCollector<GpuTimingRaw> = {
       let trace: Trace = { samples: [] };
       let error: SignalError | null = null;
       try {
-        trace = await METHODS[method](ctx, stopAt);
+        if (pageHidden(ctx.env.global)) throw hiddenError();
+        trace = await METHODS[method](ctx, stopAt, timerResolutionMs);
       } catch (thrown) {
         if (ctx.signal.aborted) throw thrown;
-        error = errorOf(thrown);
+        if (thrown instanceof TraceError) {
+          trace = thrown.partial;
+          error = errorOf(thrown.reason);
+        } else {
+          error = errorOf(thrown);
+        }
       }
       const samplesSha256 =
         trace.samples.length > 0
@@ -327,6 +437,7 @@ export const gpuTimingCollector: ParamCollector<GpuTimingRaw> = {
         timerResolutionMs,
         samplesSha256,
         ordersSha256,
+        stallIterations: method === 'drawnapart-webgl2' ? (trace.stallIterations ?? null) : null,
       });
     }
     return {

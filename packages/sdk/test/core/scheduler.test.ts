@@ -122,6 +122,48 @@ describe('phases', () => {
     expect(blocked.skipped).toEqual([{ id: 'hw.motion-sensors', reason: 'secure-context' }]);
   });
 
+  it('runs research collectors one at a time', async () => {
+    let running = 0;
+    let most = 0;
+    const timed = (id: Collector['id']) =>
+      collector({
+        id,
+        tier: 'T4',
+        collect: async () => {
+          running++;
+          most = Math.max(most, running);
+          await new Promise((resolve) => setTimeout(resolve, 5));
+          running--;
+          return id;
+        },
+      });
+    const report = await runSchedule(
+      [timed('render.gpu-timing'), timed('audio.decode'), timed('ext.dom-traces')],
+      options({ consentTier: 'T4' }),
+    );
+    expect(report.results.map((r) => r.ok)).toEqual([true, true, true]);
+    expect(most).toBe(1);
+  });
+
+  it('keeps a consent-click collector out of every run but collectAfterConsent', async () => {
+    const acoustic = collector({
+      id: 'audio.acoustic-response',
+      tier: 'T4',
+      requires: { userActivation: true, permission: ['microphone'], consentCall: true },
+    });
+    const grants = { consentTier: 'T4', grantedPermissions: ['microphone'] };
+    const main = await runSchedule([acoustic], options(grants));
+    // Not waiting for the first interaction: any key or pointer input would start it.
+    expect(main.deferred).toEqual([]);
+    expect(main.skipped).toEqual([{ id: 'audio.acoustic-response', reason: 'plan' }]);
+    const active = fakeEnvironment({}, { tickMs: 1, userActivation: true });
+    const click = await runSchedule(
+      [acoustic],
+      options({ ...grants, env: active, phases: ['research'], consentCall: true }),
+    );
+    expect(click.results.map((r) => [r.id, r.ok])).toEqual([['audio.acoustic-response', true]]);
+  });
+
   it('starts idle-phase collectors once the scheduler calls back', async () => {
     const pending: Array<() => void> = [];
     const manualIdle: IdleScheduler = (callback) => {

@@ -37,10 +37,14 @@ test('measures band levels after both grants, then stops the track and closes', 
   });
   await page.goto(FIXTURE);
   await page.mouse.click(5, 5);
-  const report = await runInPage(page, ['audio.acoustic-response'], 'T4', true, [
-    'microphone',
-    'acoustic-response',
-  ]);
+  const report = await runInPage(
+    page,
+    ['audio.acoustic-response'],
+    'T4',
+    true,
+    ['microphone', 'acoustic-response'],
+    true,
+  );
   const result = report.results.find((r) => r.id === 'audio.acoustic-response');
   expect(result?.ok, JSON.stringify(result?.err)).toBe(true);
   const raw = result?.raw as AcousticRaw;
@@ -59,4 +63,37 @@ test('measures band levels after both grants, then stops the track and closes', 
   expect((await harness.promptCalls()).map((c) => c.api)).toEqual(
     states.map(() => 'MediaDevices.prototype.getUserMedia'),
   );
+});
+
+test('runs from collectAfterConsent at T4 without ids, and not from the same call at T3', async ({
+  harness,
+  page,
+}) => {
+  await harness.openCollect({ autorun: '0' });
+  const consent = (consentTier: 'T3' | 'T4') =>
+    page.evaluate(async (consentTier) => {
+      const sdk = window.__nunchiSdk;
+      if (!sdk) throw new Error('SDK missing');
+      const options = (window as unknown as { __nunchiOptions: Parameters<typeof sdk.collect>[0] })
+        .__nunchiOptions;
+      const outcome = await sdk.collectAfterConsent({
+        ...options,
+        consentTier,
+        grantedPermissions: ['microphone', 'acoustic-response'],
+      });
+      return {
+        status: outcome.status,
+        results: (outcome.report?.results ?? []).map((r: { id: string; ok: boolean }) => [
+          r.id,
+          r.ok,
+        ]),
+        skipped: outcome.report?.skipped ?? [],
+      };
+    }, consentTier);
+  const t3 = await consent('T3');
+  expect(t3.results.map((entry) => entry[0])).not.toContain('audio.acoustic-response');
+  expect(t3.skipped).toContainEqual({ id: 'audio.acoustic-response', reason: 'consent' });
+  const t4 = await consent('T4');
+  expect(t4.status).toBe('sent');
+  expect(t4.results).toContainEqual(['audio.acoustic-response', true]);
 });

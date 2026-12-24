@@ -1,7 +1,7 @@
 import { readProp } from '../../core/read.js';
 import type { CollectContext } from '../../core/types.js';
 import { encodeJs, type JsValue, jsNumber } from '../_shared/jsvalue.js';
-import { type ParamCollector, sleep, within } from '../_shared/util.js';
+import { hiddenError, type ParamCollector, pageHidden, sleep, within } from '../_shared/util.js';
 import { type AudioContextCtor, audioContextOf, closeContext } from './context.js';
 
 /**
@@ -42,9 +42,13 @@ export interface AcousticResponseRaw {
    * echoCancellation, noiseSuppression, autoGainControl (null where the browser does not say).
    */
   readonly processing: { readonly [key: string]: JsValue };
-  /** Per band of params.bandsHz: mean level before the sweep, in dB of the analyser; null if empty. */
+  /**
+   * Per band of params.bandsHz: mean level before the sweep, in dB of the analyser. Null when the
+   * band had no power at all: no analyser bin falls in it, or the input was digital silence (every
+   * bin at -Infinity dB, as from a muted or fake microphone).
+   */
   readonly noiseDb: (number | null)[];
-  /** Per band: highest level while the sweep played (and its tail), in dB; null if empty. */
+  /** Per band: highest level while the sweep played (and its tail), in dB; null as for noiseDb. */
   readonly responseDb: (number | null)[];
   /** Analyser reads that went into noiseDb and into responseDb. */
   readonly noiseFrames: number;
@@ -226,11 +230,13 @@ function processing(stream: MediaStream): { [key: string]: JsValue } {
 
 /**
  * Speaker-to-microphone response (registry: audio.acoustic-response, catalog A9). Research only
- * (T4) and behind explicit consent: the runner starts it only with the `microphone` grant and the
- * ACOUSTIC_RESPONSE_GRANT, after user activation, in a secure context. It plays a one-second sweep
- * at low volume that the visitor hears, and reads the microphone's spectrum in third-octave bands:
- * first the room before the sweep, then the sweep. Only band levels leave the page; no audio is
- * kept. The tracks are stopped and the context closed on every path, also on timeout.
+ * (T4) and behind explicit consent: the runner starts it only from `collectAfterConsent` (the
+ * consent click, never from `collect()`), with the `microphone` grant and the
+ * ACOUSTIC_RESPONSE_GRANT, after user activation, in a secure context and a visible page. It
+ * plays a one-second sweep at low volume that the visitor hears, and reads the microphone's
+ * spectrum in third-octave bands: first the room before the sweep, then the sweep. Only band
+ * levels leave the page; no audio is kept. The tracks are stopped and the context closed on every
+ * path, also on timeout.
  */
 export const acousticResponseCollector: ParamCollector<AcousticResponseRaw> = {
   id: 'audio.acoustic-response',
@@ -243,6 +249,7 @@ export const acousticResponseCollector: ParamCollector<AcousticResponseRaw> = {
     secureContext: true,
     userActivation: true,
     permission: ['microphone', ACOUSTIC_RESPONSE_GRANT],
+    consentCall: true,
   },
   timeoutMs: 30_000,
   params: ACOUSTIC_RESPONSE_PARAMS,
@@ -251,6 +258,8 @@ export const acousticResponseCollector: ParamCollector<AcousticResponseRaw> = {
     typeof readProp(readProp(readProp(env.global, 'navigator'), 'mediaDevices'), 'getUserMedia') ===
       'function',
   async collect(ctx) {
+    // A hidden tab neither hears the sweep usefully nor should surprise anyone with a sound.
+    if (pageHidden(ctx.env.global)) throw hiddenError();
     const Live = audioContextOf(ctx.env.global) as AudioContextCtor;
     const mediaDevices = readProp(readProp(ctx.env.global, 'navigator'), 'mediaDevices');
     // Once the prompt is answered the stream opens even if the run gave up waiting, so it is
@@ -274,6 +283,14 @@ export const acousticResponseCollector: ParamCollector<AcousticResponseRaw> = {
           ctx.signal,
         );
       }
+      // A context that is not running plays nothing and reads nothing: no value to report.
+      const running = state(audio);
+      if (running !== 'running') {
+        throw Object.assign(new Error(`the AudioContext did not start (state ${running})`), {
+          name: 'InvalidStateError',
+        });
+      }
+      if (pageHidden(ctx.env.global)) throw hiddenError();
       const measured = await measure(ctx, audio, stream, nodes);
       const raw = {
         sampleRate: jsNumber(readProp(audio, 'sampleRate')),

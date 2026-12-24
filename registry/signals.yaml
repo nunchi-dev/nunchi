@@ -3166,7 +3166,15 @@ signals:
       maxDurationMs: 6000
       drawnapart:
         points: 16
-        stallIterations: 4096
+        stallIterations:
+          {
+            start: 4096,
+            max: 1048576,
+            targetTimerSteps: 16,
+            minDrawMs: 1,
+            maxDrawMs: 16,
+            probes: 3,
+          }
         rounds: 16
         warmup: 4
         vertexShader: "#version 300 es\nuniform int u_target;\nuniform int u_stall;\nout float v_value;\nvoid main() {\n  float value = float(gl_VertexID) * 0.001;\n  if (gl_VertexID == u_target) {\n    for (int i = 0; i < u_stall; i++) {\n      value = fract(sin(value * 12.9898 + float(i)) * 43758.5453);\n    }\n  }\n  v_value = value;\n  gl_Position = vec4(0.0, 0.0, 0.0, 1.0);\n  gl_PointSize = 1.0;\n}"
@@ -3177,15 +3185,19 @@ signals:
         rounds: 16
         warmup: 2
         shader: "\n@group(0) @binding(0) var<storage, read_write> counter: atomic<u32>;\n@group(0) @binding(1) var<storage, read_write> order: array<u32>;\n@compute @workgroup_size(64)\nfn main(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) local: u32) {\n  if (local == 0u) {\n    order[group.x] = atomicAdd(&counter, 1u);\n  }\n}"
+      webgpuRequestTimeoutMs: 2000
     raw:
       - {
           name: traces,
           type: "object[]",
           description: "One per params.methods, in order: method, error (NotSupportedError for a missing
-            API), iterations (timed runs after warm-up), timer (performance.now), timerResolutionMs,
-            samplesSha256 (durations in ms, f32le; for drawnapart-webgl2 the stalled vertex of
-            sample i is i mod points), ordersSha256 (atomic-increment-webgpu: each workgroup's
-            ticket per dispatch, f32le; null otherwise)",
+            API, TimeoutError for a WebGPU request that did not answer, InvalidStateError when the
+            page was or went hidden; samples taken before it are kept), iterations (timed runs after
+            warm-up), timer (performance.now), timerResolutionMs, samplesSha256 (durations in ms,
+            f32le; for drawnapart-webgl2 the stalled vertex of sample i is i mod points),
+            ordersSha256 (atomic-increment-webgpu: each workgroup's ticket per dispatch, f32le; null
+            otherwise), stallIterations (drawnapart-webgl2: the calibrated loop count, see
+            params.drawnapart.stallIterations; null otherwise)",
         }
       - { name: crossOriginIsolated, type: boolean, description: Timer resolution depends on it }
       - {
@@ -3204,7 +3216,7 @@ signals:
         }
     sideEffects: [must_release_gpu]
     refs: ["https://github.com/drawnapart/drawnapart", "research/gpu-webgpu-timing.md"]
-    notes: "Research mode only. Records raw traces for at most params.maxDurationMs; telling devices apart from them needs enrollment data and a classifier, which the analysis side does not have yet. drawnapart-webgl2 is a simplified form: one stalled vertex per draw, timed until a pixel read returns. Every WebGL context is lost and every WebGPU device destroyed when the run ends."
+    notes: "Research mode only. Records raw traces for at most params.maxDurationMs; telling devices apart from them needs enrollment data and a classifier, which the analysis side does not have yet. drawnapart-webgl2 is a simplified form: one stalled vertex per draw, timed until a pixel read returns; its stall is calibrated first so that one draw lasts params.drawnapart.stallIterations.targetTimerSteps steps of the timer (1 to 16 ms), since a draw shorter than the timer's step reads as 0. Not started, and stopped, in a hidden page; research collectors run one at a time. Every WebGL context is lost and every WebGPU device destroyed when the run ends."
 
   # ── Audio ────────────────────────────────────────────────────────────────────────────────────
   - id: audio.offline.compressor
@@ -3760,7 +3772,12 @@ signals:
     cost: heavy
     contexts: [window]
     requires:
-      { secureContext: true, userActivation: true, permission: [microphone, acoustic-response] }
+      {
+        secureContext: true,
+        userActivation: true,
+        permission: [microphone, acoustic-response],
+        consentCall: true,
+      }
     timeoutMs: 30000
     params:
       constraints: { echoCancellation: false, noiseSuppression: false, autoGainControl: false }
@@ -3821,18 +3838,18 @@ signals:
       - {
           name: noiseDb,
           type: "number[]",
-          description: "Per params.bandsHz: mean level before the sweep, in analyser dB; null for an empty band",
+          description: "Per params.bandsHz: mean level before the sweep, in analyser dB; null when the band had no power: no analyser bin in it, or digital silence (every bin -Infinity, as from a muted or fake microphone)",
         }
       - {
           name: responseDb,
           type: "number[]",
-          description: "Per params.bandsHz: highest level while the sweep and its tail played, in analyser dB; null for an empty band",
+          description: "Per params.bandsHz: highest level while the sweep and its tail played, in analyser dB; null as for noiseDb",
         }
       - { name: noiseFrames, type: integer }
       - { name: sweepFrames, type: integer }
       - { name: stateAfterClose, type: string, nullable: true }
-    sideEffects: [may_prompt, must_close_context]
-    notes: "Research mode only, and only after explicit consent: the microphone grant and the acoustic-response grant (the visitor agrees that a sound plays) and a user gesture. Plays a one-second exponential sweep at gain 0.05 that the visitor hears; the microphone goes to an analyser only, never to the speakers. Only third-octave band levels leave the page, no audio. Tracks are stopped and the context closed on every path."
+    sideEffects: [may_prompt, must_close_context, plays_sound]
+    notes: "Research mode only, and only after explicit consent: the microphone grant and the acoustic-response grant (the visitor agrees that a sound plays), from collectAfterConsent in the consent click (requires.consentCall; collect() and its interaction phase never run it), in a visible page. A context that does not reach the running state ends the run with InvalidStateError, without a value. Plays a one-second exponential sweep at gain 0.05 that the visitor hears; the microphone goes to an analyser only, never to the speakers. Only third-octave band levels leave the page, no audio. Tracks are stopped and the context closed on every path."
 
   # ── Media, DRM and WebRTC ────────────────────────────────────────────────────────────────────
   - id: media.video-codecs
@@ -5681,7 +5698,7 @@ signals:
           description: Extension scheme and id of page resources,
         }
       - { name: shadowHosts, type: integer }
-    sideEffects: [network_probe]
+    notes: "Reads the page only and sends no request. The attribute names and extension origins it lists come from whatever extension injects into the page, so they can name an extension that params.selectors and params.globals do not know."
 
   - id: ext.software-hints
     catalogRef: E3

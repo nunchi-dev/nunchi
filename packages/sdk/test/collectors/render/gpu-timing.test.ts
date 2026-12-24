@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 import {
   GPU_TIMING_PARAMS,
   gpuTimingCollector,
+  nextIterations,
+  targetDrawMs,
   timerResolution,
 } from '../../../src/collectors/render/gpuTiming.js';
 import { BlobSink } from '../../../src/core/blobs.js';
@@ -10,6 +12,8 @@ import { fakeContext, fakeEnvironment } from '../../fake-env.js';
 
 interface Calls {
   draws: number[];
+  /** Every u_stall the collector set: one per calibration round. */
+  stalls: number[];
   lost: number;
   dispatches: number;
   destroyed: number;
@@ -25,6 +29,7 @@ function fakeGl(calls: Calls) {
     getUniformLocation: (_program: unknown, name: string) => ({ name }),
     uniform1i: (location: { name: string }, value: number) => {
       if (location.name === 'u_target') calls.draws.push(value);
+      if (location.name === 'u_stall') calls.stalls.push(value);
     },
     getExtension: (name: string) =>
       name === 'WEBGL_lose_context' ? { loseContext: () => calls.lost++ } : null,
@@ -34,7 +39,7 @@ function fakeGl(calls: Calls) {
   });
 }
 
-function fakeGpu(calls: Calls, workgroups: number) {
+function fakeGpu(calls: Calls, workgroups: number, hang = false) {
   const device = {
     createBuffer: () => ({
       mapAsync: async () => undefined,
@@ -64,24 +69,37 @@ function fakeGpu(calls: Calls, workgroups: number) {
     queue: { writeBuffer: () => undefined, submit: () => undefined },
     destroy: () => calls.destroyed++,
   };
-  return { requestAdapter: async () => ({ requestDevice: async () => device }) };
+  return {
+    requestAdapter: async () => ({
+      requestDevice: () => (hang ? new Promise<never>(() => undefined) : Promise.resolve(device)),
+    }),
+  };
 }
 
-function browser(calls: Calls, options: { gl?: boolean; gpu?: boolean } = {}) {
+function browser(
+  calls: Calls,
+  options: { gl?: boolean; gpu?: boolean; hang?: boolean; hidden?: () => boolean } = {},
+) {
   const gl = options.gl ?? true;
+  const hidden = options.hidden ?? (() => false);
   return {
     WebGL2RenderingContext: gl ? function WebGL2RenderingContext() {} : undefined,
     document: {
+      get hidden() {
+        return hidden();
+      },
       createElement: () => ({
         getContext: (kind: string) => (gl && kind === 'webgl2' ? fakeGl(calls) : null),
       }),
     },
     navigator:
-      options.gpu === false ? {} : { gpu: fakeGpu(calls, GPU_TIMING_PARAMS.atomic.workgroups) },
+      options.gpu === false
+        ? {}
+        : { gpu: fakeGpu(calls, GPU_TIMING_PARAMS.atomic.workgroups, options.hang) },
   };
 }
 
-const fresh = (): Calls => ({ draws: [], lost: 0, dispatches: 0, destroyed: 0 });
+const fresh = (): Calls => ({ draws: [], stalls: [], lost: 0, dispatches: 0, destroyed: 0 });
 
 describe('render.gpu-timing', () => {
   it('runs only in research mode', () => {
@@ -97,23 +115,34 @@ describe('render.gpu-timing', () => {
     const raw = await gpuTimingCollector.collect(
       fakeContext(browser(calls), { tickMs: 0.25, blobs, consentTier: 'T4' }),
     );
-    const { points, rounds, warmup } = GPU_TIMING_PARAMS.drawnapart;
+    const { points, rounds, warmup, stallIterations } = GPU_TIMING_PARAMS.drawnapart;
     const [drawn, atomic] = raw.traces;
     expect(drawn).toMatchObject({
       method: 'drawnapart-webgl2',
       error: null,
       timer: 'performance.now',
     });
+    // Every draw reads 0.25 ms on this clock, under the 4 ms target (16 steps of 0.25 ms): the
+    // calibration raises the stall to its maximum, a few probes of vertex 0 per round.
+    expect(calls.stalls).toEqual([4096, 32_768, 262_144, stallIterations.max]);
+    expect(drawn?.stallIterations).toBe(stallIterations.max);
+    const probes = calls.stalls.length * stallIterations.probes;
+    expect(calls.draws.slice(0, probes)).toEqual(Array(probes).fill(0));
+    const timed = calls.draws.slice(probes);
     expect(drawn?.iterations).toBe(points * rounds);
-    expect(calls.draws.slice(0, points + 1)).toEqual([...Array(points).keys(), 0]);
-    expect(calls.draws).toHaveLength(warmup + points * rounds);
+    expect(timed.slice(0, points + 1)).toEqual([...Array(points).keys(), 0]);
+    expect(timed).toHaveLength(warmup + points * rounds);
     expect(drawn?.ordersSha256).toBeNull();
     const samples = blobs.get(drawn?.samplesSha256 ?? '');
     expect(samples?.mediaType).toBe('application/vnd.nunchi.f32le');
     expect(samples?.data.byteLength).toBe(points * rounds * 4);
 
     const { workgroups, rounds: dispatches, warmup: atomicWarmup } = GPU_TIMING_PARAMS.atomic;
-    expect(atomic).toMatchObject({ method: 'atomic-increment-webgpu', error: null });
+    expect(atomic).toMatchObject({
+      method: 'atomic-increment-webgpu',
+      error: null,
+      stallIterations: null,
+    });
     expect(atomic?.iterations).toBe(dispatches);
     expect(calls.dispatches).toBe(atomicWarmup + dispatches);
     const orders = blobs.get(atomic?.ordersSha256 ?? '');
@@ -151,6 +180,67 @@ describe('render.gpu-timing', () => {
     expect(drawn?.iterations).toBeLessThan(points * rounds);
     expect(atomic?.iterations).toBe(0);
     expect(calls.lost).toBe(1);
+  });
+
+  it('aims a draw at 16 timer steps within 1 to 16 ms, and scales the stall toward it', () => {
+    expect(targetDrawMs(0.005)).toBe(1);
+    expect(targetDrawMs(0.1)).toBeCloseTo(1.6);
+    expect(targetDrawMs(1)).toBe(16);
+    expect(targetDrawMs(null)).toBe(16);
+    // Below the timer's step (0 ms): ×8. Close to the target: at least doubled. Capped at max.
+    expect(nextIterations(4096, 0, 16)).toBe(32_768);
+    expect(nextIterations(4096, 12, 16)).toBe(8192);
+    expect(nextIterations(4096, 4, 16)).toBe(16_384);
+    expect(nextIterations(524_288, 0, 16)).toBe(GPU_TIMING_PARAMS.drawnapart.stallIterations.max);
+  });
+
+  it('stops at the calibration once a draw reaches the target', async () => {
+    const calls = fresh();
+    // 20 ms per read: the first probes already last more than the 16 ms target.
+    const raw = await gpuTimingCollector.collect(fakeContext(browser(calls), { tickMs: 20 }));
+    expect(calls.stalls).toEqual([GPU_TIMING_PARAMS.drawnapart.stallIterations.start]);
+    expect(raw.traces[0]?.stallIterations).toBe(4096);
+  });
+
+  it('does not start in a hidden page', async () => {
+    const calls = fresh();
+    await expect(
+      gpuTimingCollector.collect(fakeContext(browser(calls, { hidden: () => true }), {})),
+    ).rejects.toMatchObject({ name: 'InvalidStateError' });
+    expect(calls.draws).toEqual([]);
+    expect(calls.dispatches).toBe(0);
+  });
+
+  it('keeps what it took when the page goes hidden, and starts no further trace', async () => {
+    const calls = fresh();
+    let hidden = false;
+    const raw = await gpuTimingCollector.collect(
+      fakeContext(
+        browser(calls, {
+          // Hidden once 40 draws (calibration included) were made.
+          hidden: () => {
+            hidden ||= calls.draws.length >= 40;
+            return hidden;
+          },
+        }),
+        { tickMs: 0.25 },
+      ),
+    );
+    const [drawn, atomic] = raw.traces;
+    expect(drawn?.error).toMatchObject({ name: 'InvalidStateError' });
+    expect(drawn?.iterations).toBeGreaterThan(0);
+    expect(drawn?.samplesSha256).not.toBeNull();
+    expect(atomic).toMatchObject({ error: { name: 'InvalidStateError' }, iterations: 0 });
+    expect(calls.dispatches).toBe(0);
+    expect(calls.lost).toBe(1);
+  });
+
+  it('gives up on a WebGPU device that does not answer, with TimeoutError', async () => {
+    const calls = fresh();
+    const raw = await gpuTimingCollector.collect(
+      fakeContext(browser(calls, { gl: false, hang: true }), { tickMs: 0.25 }),
+    );
+    expect(raw.traces[1]).toMatchObject({ error: { name: 'TimeoutError' }, iterations: 0 });
   });
 
   it('measures the timer step', () => {

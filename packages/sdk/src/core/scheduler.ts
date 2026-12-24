@@ -122,8 +122,8 @@ function whenIdle(idle: IdleScheduler, timeoutMs: number): Promise<void> {
 /**
  * Runs collectors phase by phase (plan §7.3). t0 runs first and together; t1, t2 and t3 overlap,
  * each collector starting in an idle period but no later than its phase budget, so a busy page
- * cannot starve the run; t4, t5 and research follow. Per-collector timeouts stay authoritative;
- * phase budgets are measured and reported.
+ * cannot starve the run; t4, t5 and research follow, research collectors one at a time.
+ * Per-collector timeouts stay authoritative; phase budgets are measured and reported.
  */
 export async function runSchedule(
   collectors: readonly Collector[],
@@ -170,6 +170,16 @@ export async function runSchedule(
       failure(collector, options.context, error, 0, false),
     );
 
+  // Research collectors measure timing (render.gpu-timing) or play sound: one at a time, so that
+  // one does not add noise to another's measurement.
+  const inTurn = async (list: readonly Collector[], budgetMs: number, useIdle: boolean) => {
+    for (const collector of list) {
+      if (useIdle) await whenIdle(idle, budgetMs);
+      if (options.stop?.aborted) return;
+      results.push(await runOne(collector));
+    }
+  };
+
   const runPhase = async (phase: Phase, useIdle: boolean): Promise<void> => {
     if (!wanted.has(phase) || options.stop?.aborted) return;
     const list = byPhase.get(phase) ?? [];
@@ -177,11 +187,14 @@ export async function runSchedule(
     if (list.length === 0 && runners.length === 0) return;
     const budgetMs = PHASE_BUDGET_MS[phase];
     const start = options.env.now();
-    const tasks: Promise<unknown>[] = list.map(async (collector) => {
-      if (useIdle) await whenIdle(idle, budgetMs);
-      if (options.stop?.aborted) return;
-      results.push(await runOne(collector));
-    });
+    const tasks: Promise<unknown>[] =
+      phase === 'research'
+        ? [inTurn(list, budgetMs, useIdle)]
+        : list.map(async (collector) => {
+            if (useIdle) await whenIdle(idle, budgetMs);
+            if (options.stop?.aborted) return;
+            results.push(await runOne(collector));
+          });
     // Skips from other contexts are not merged: `skipped` carries no context, so a worker's
     // `context` or `unsupported` skip would contradict the window's result for the same id.
     for (const runner of runners) {

@@ -81,7 +81,7 @@ for (const tier of ['T1', 'T2', 'T4'] as const) {
     const state = await sideEffectState(page);
     expect(state.audioStates, 'no live AudioContext was constructed').toEqual([]);
     testInfo.annotations.push({ type: 'console', description: JSON.stringify(logs) });
-    expect(unexpectedConsole(logs)).toEqual([]);
+    expect(unexpectedConsole(logs, { research: tier === 'T4' })).toEqual([]);
     expect(logs.filter((entry) => AUTOPLAY_WARNING.test(entry.text))).toEqual([]);
   });
 }
