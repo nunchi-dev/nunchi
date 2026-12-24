@@ -1,0 +1,9 @@
+{
+  "fixtureVersion": 1,
+  "signal": "ext.dom-traces",
+  "ctx": "worker",
+  "sha256": "65f592987b497174a714a974b986856ac622a3589db2820ab91a28ba89532e7b",
+  "record": {
+    "skipped": "consent"
+  }
+}

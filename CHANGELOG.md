@@ -28,6 +28,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   http(s) script URL, module or not, and the script that started it). Their code is not observed,
   so the popup says how many the page started, and Radar's report gives `startedWorkers` per site
   and `sitesWithWorkers` in its summary (service workers, which Radar blocks, are left out there).
+- Reproducibility tools: pinned Firefox (Mesa llvmpipe on Xvfb) and WebKit images with their own
+  golden fixtures, checked in CI next to Chromium; runner `local-playwright` for the host's own
+  browsers; `.tar` and `.tar.zst` evidence bundles in `nunchi verify`, `recompute`, `diff` and
+  `replay` (`--max-bytes` for larger lab archives) and in `run --out` (with `--plan` or one run);
+  env spec `network.jitterMs`, `lossPercent`, `mtu` and `proxy: http`, with proxy, VPN and
+  lossy-link scenarios in `repro/envs/`.
 - CSS probes that the SDK cut off (issue #83): when its 5 second limit removes the probes before
   their loads are over, the SDK requests the catalog version's `cutoff` URL, the capture server
   records it as a `cutoff` load, and both decoders (`decode(…, { cutOff: true })`, Go
@@ -62,6 +68,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   Chrome/Edge and Firefox archives, the source archive that addons.mozilla.org asks for, and the
   store icons; every build carries the project's LICENSE and NOTICE and the licences of the
   libraries bundled into it. Draft privacy policy and store text in `packages/extension/store/`.
+- Radar `--pages <n>`: after a site's home page, visit up to n - 1 pages of the same site that it
+  links to, each as a visit of its own (fresh context, robots.txt, pre-flight, proxy, deadline),
+  with links read in a script world of Radar's own, 1 s apart. Links are not followed where the
+  home page asks robots not to, nor when marked `nofollow`, `ugc` or `sponsored` or when they name
+  an account or shopping action; a linked page that redirects to another site is discarded
+  (`left-site`). The report lists the linked pages and counts each site once
+  (`summary.linkedPages`). Without `--pages`, `run.json` and the report are as before.
 
 - Release automation, prepared and not in use (`docs/releasing.md`): a tag-driven release workflow
   that builds the npm packages, the `nunchi-server` binaries, the Python package and the extension
@@ -74,6 +87,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- Env spec `network.proxy` takes only `http` (breaking for the env-spec contract): it was any
+  string, which every runner refused, so no spec could use it. `specVersion` stays 1, since no
+  valid spec that a runner accepted changes meaning.
+- Golden fixtures leave out the raw members an engine computes by the host CPU: for Firefox, the
+  pixels of `render.canvas2d`'s `gradients-blend` scene (`HOST_DEPENDENT_RAW`, Skia's software
+  raster differs between AVX-512 and CI's runners).
 - Go 1.26 is the minimum supported version (`go 1.26.0` in `go.work` and `server/go.mod`): Go 1.25
   left upstream support with the Go 1.27 release, and current `golang.org/x` modules require newer
   toolchains. CI tests the latest 1.26 patch and the current stable release.

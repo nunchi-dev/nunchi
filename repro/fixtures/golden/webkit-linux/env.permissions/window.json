@@ -1,0 +1,260 @@
+{
+  "fixtureVersion": 1,
+  "signal": "env.permissions",
+  "ctx": "window",
+  "sha256": "72e0b08b2cd0989a2d9f22e712e1a8dce3db60adba5bc8b63d3c0e6caf1c2315",
+  "record": {
+    "v": 1,
+    "ok": true,
+    "err": null,
+    "raw": {
+      "entries": [
+        {
+          "name": "accelerometer",
+          "state": null,
+          "error": {
+            "name": "NotSupportedError",
+            "message": "Permissions::query does not support this API"
+          }
+        },
+        {
+          "name": "ambient-light-sensor",
+          "state": null,
+          "error": {
+            "name": "TypeError",
+            "message": "Type error"
+          }
+        },
+        {
+          "name": "background-fetch",
+          "state": null,
+          "error": {
+            "name": "NotSupportedError",
+            "message": "Permissions::query does not support this API"
+          }
+        },
+        {
+          "name": "background-sync",
+          "state": null,
+          "error": {
+            "name": "TypeError",
+            "message": "Type error"
+          }
+        },
+        {
+          "name": "bluetooth",
+          "state": null,
+          "error": {
+            "name": "NotSupportedError",
+            "message": "Permissions::query does not support this API"
+          }
+        },
+        {
+          "name": "camera",
+          "state": "prompt",
+          "error": null
+        },
+        {
+          "name": "captured-surface-control",
+          "state": null,
+          "error": {
+            "name": "TypeError",
+            "message": "Type error"
+          }
+        },
+        {
+          "name": "clipboard-read",
+          "state": null,
+          "error": {
+            "name": "TypeError",
+            "message": "Type error"
+          }
+        },
+        {
+          "name": "clipboard-write",
+          "state": null,
+          "error": {
+            "name": "TypeError",
+            "message": "Type error"
+          }
+        },
+        {
+          "name": "display-capture",
+          "state": null,
+          "error": {
+            "name": "NotSupportedError",
+            "message": "Permissions::query does not support this API"
+          }
+        },
+        {
+          "name": "fullscreen",
+          "state": null,
+          "error": {
+            "name": "TypeError",
+            "message": "Type error"
+          }
+        },
+        {
+          "name": "geolocation",
+          "state": "prompt",
+          "error": null
+        },
+        {
+          "name": "gyroscope",
+          "state": null,
+          "error": {
+            "name": "NotSupportedError",
+            "message": "Permissions::query does not support this API"
+          }
+        },
+        {
+          "name": "idle-detection",
+          "state": null,
+          "error": {
+            "name": "TypeError",
+            "message": "Type error"
+          }
+        },
+        {
+          "name": "keyboard-lock",
+          "state": null,
+          "error": {
+            "name": "TypeError",
+            "message": "Type error"
+          }
+        },
+        {
+          "name": "local-fonts",
+          "state": null,
+          "error": {
+            "name": "TypeError",
+            "message": "Type error"
+          }
+        },
+        {
+          "name": "local-network-access",
+          "state": null,
+          "error": {
+            "name": "TypeError",
+            "message": "Type error"
+          }
+        },
+        {
+          "name": "magnetometer",
+          "state": null,
+          "error": {
+            "name": "NotSupportedError",
+            "message": "Permissions::query does not support this API"
+          }
+        },
+        {
+          "name": "microphone",
+          "state": "prompt",
+          "error": null
+        },
+        {
+          "name": "midi",
+          "state": null,
+          "error": {
+            "name": "NotSupportedError",
+            "message": "Permissions::query does not support this API"
+          }
+        },
+        {
+          "name": "nfc",
+          "state": null,
+          "error": {
+            "name": "NotSupportedError",
+            "message": "Permissions::query does not support this API"
+          }
+        },
+        {
+          "name": "notifications",
+          "state": "prompt",
+          "error": null
+        },
+        {
+          "name": "payment-handler",
+          "state": null,
+          "error": {
+            "name": "TypeError",
+            "message": "Type error"
+          }
+        },
+        {
+          "name": "periodic-background-sync",
+          "state": null,
+          "error": {
+            "name": "TypeError",
+            "message": "Type error"
+          }
+        },
+        {
+          "name": "persistent-storage",
+          "state": null,
+          "error": {
+            "name": "TypeError",
+            "message": "Type error"
+          }
+        },
+        {
+          "name": "pointer-lock",
+          "state": null,
+          "error": {
+            "name": "TypeError",
+            "message": "Type error"
+          }
+        },
+        {
+          "name": "push",
+          "state": "prompt",
+          "error": null
+        },
+        {
+          "name": "screen-wake-lock",
+          "state": "prompt",
+          "error": null
+        },
+        {
+          "name": "speaker-selection",
+          "state": null,
+          "error": {
+            "name": "NotSupportedError",
+            "message": "Permissions::query does not support this API"
+          }
+        },
+        {
+          "name": "storage-access",
+          "state": "denied",
+          "error": null
+        },
+        {
+          "name": "system-wake-lock",
+          "state": null,
+          "error": {
+            "name": "TypeError",
+            "message": "Type error"
+          }
+        },
+        {
+          "name": "window-management",
+          "state": null,
+          "error": {
+            "name": "TypeError",
+            "message": "Type error"
+          }
+        },
+        {
+          "name": "xr-spatial-tracking",
+          "state": null,
+          "error": {
+            "name": "TypeError",
+            "message": "Type error"
+          }
+        }
+      ],
+      "notificationPermission": "default"
+    },
+    "runs": 1
+  }
+}

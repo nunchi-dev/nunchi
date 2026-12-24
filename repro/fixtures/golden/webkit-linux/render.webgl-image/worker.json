@@ -1,0 +1,67 @@
+{
+  "fixtureVersion": 1,
+  "signal": "render.webgl-image",
+  "ctx": "worker",
+  "sha256": "17e06ca0450d3e9909ab7012bf01365cf5b3b3d98a5e4c42204f13b4960c7a80",
+  "record": {
+    "v": 1,
+    "ok": true,
+    "err": null,
+    "raw": {
+      "contextType": null,
+      "variants": [
+        {
+          "name": "blend-triangles",
+          "width": 128,
+          "height": 64,
+          "rowOrder": "bottom-up",
+          "pngSha256": null,
+          "rgbaSha256": null,
+          "antialias": null,
+          "error": {
+            "name": "Error",
+            "message": "WebGL is not available"
+          }
+        },
+        {
+          "name": "thumbmark",
+          "run": 0,
+          "width": 200,
+          "height": 100,
+          "rgbaSha256": null,
+          "rowOrder": "bottom-up",
+          "error": {
+            "name": "Error",
+            "message": "WebGL is not available"
+          }
+        },
+        {
+          "name": "thumbmark",
+          "run": 1,
+          "width": 200,
+          "height": 100,
+          "rgbaSha256": null,
+          "rowOrder": "bottom-up",
+          "error": {
+            "name": "Error",
+            "message": "WebGL is not available"
+          }
+        },
+        {
+          "name": "thumbmark",
+          "run": 2,
+          "width": 200,
+          "height": 100,
+          "rgbaSha256": null,
+          "rowOrder": "bottom-up",
+          "error": {
+            "name": "Error",
+            "message": "WebGL is not available"
+          }
+        }
+      ]
+    },
+    "runs": 2,
+    "stableAcrossRuns": true
+  }
+}

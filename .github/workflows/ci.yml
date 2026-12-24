@@ -27,6 +27,7 @@ jobs:
       cssprobesmac: ${{ steps.filter.outputs.cssprobesmac }}
       demo: ${{ steps.filter.outputs.demo }}
       extension: ${{ steps.filter.outputs.extension }}
+      radar: ${{ steps.filter.outputs.radar }}
       deploy: ${{ steps.filter.outputs.deploy }}
     steps:
       - uses: actions/checkout@v7
@@ -85,6 +86,12 @@ jobs:
               - 'packages/css-probes/**'
               - '.github/workflows/ci.yml'
             extension:
+              - 'packages/extension/**'
+              - 'pnpm-lock.yaml'
+              - '.github/workflows/ci.yml'
+            # Radar crawls with the extension's observer.
+            radar:
+              - 'radar/**'
               - 'packages/extension/**'
               - 'pnpm-lock.yaml'
               - '.github/workflows/ci.yml'
@@ -360,6 +367,46 @@ jobs:
           pactl info
       - run: pnpm --filter @nunchi/extension test:browser
 
+  # Radar's crawls of local servers with Chromium: the safety tests, the attribution tests and the
+  # self-test of 100 synthetic sites.
+  radar-browser:
+    name: radar browser tests
+    needs: changes
+    if: needs.changes.outputs.radar == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Read the Playwright version
+        id: playwright
+        working-directory: radar
+        run: echo "version=$(pnpm exec playwright --version | awk '{print $2}')" >> "$GITHUB_OUTPUT"
+      - name: Cache Playwright browsers
+        id: browsers
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-radar-${{ runner.os }}-${{ steps.playwright.outputs.version }}-chromium
+      - name: Install Chromium with its system libraries
+        if: steps.browsers.outputs.cache-hit != 'true'
+        working-directory: radar
+        run: pnpm exec playwright install --with-deps chromium
+      - name: Install Chromium's system libraries
+        if: steps.browsers.outputs.cache-hit == 'true'
+        working-directory: radar
+        run: pnpm exec playwright install-deps chromium
+      # Radar runs Chromium with its sandbox, which needs unprivileged user namespaces; Ubuntu's
+      # AppArmor policy restricts them on the runner.
+      - name: Allow Chromium's sandbox
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - run: pnpm --filter @nunchi/radar test:browser
+
   # The demo page against the real capture server in Chromium, Firefox and WebKit, all of it on the
   # runner's loopback interface (packages/demo/test/browser/stack.mjs builds and starts both), and
   # with the real analysis worker behind that (packages/demo/test/browser/chain.ts).
@@ -529,17 +576,27 @@ jobs:
       - run: uv run ruff check .
       - run: uv run pytest -m "not docker"
 
-  # The pinned Chromium image must regenerate the golden fixtures identically in three fresh
-  # browsers (repro/README.md). The image's base is pinned by digest, its packages by an Ubuntu
-  # snapshot and its tag is a content hash of the build inputs. It runs whenever repro/ or the
-  # TypeScript workspace changes, pull requests included: an SDK change that alters a golden
-  # value has to ship with its regenerated fixtures instead of turning main red after the merge.
+  # Each pinned image must regenerate its golden fixtures identically in three fresh browsers
+  # (repro/README.md). An image's base is pinned by digest, its packages by an Ubuntu snapshot
+  # and its tag is a content hash of the build inputs. It runs whenever repro/ or the TypeScript
+  # workspace changes, pull requests included: an SDK change that alters a golden value has to
+  # ship with its regenerated fixtures instead of turning main red after the merge.
   golden:
-    name: golden fixtures
+    name: golden fixtures (${{ matrix.image }})
     needs: changes
     if: needs.changes.outputs.repro == 'true' || needs.changes.outputs.ts == 'true'
-    runs-on: ubuntu-latest # 4 vCPUs: the image pins CPUs 0-3
+    runs-on: ubuntu-latest # 4 vCPUs: the images pin CPUs 0-3
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - image: chromium
+            env: chromium-linux-swiftshader
+          - image: firefox
+            env: firefox-linux-llvmpipe
+          - image: webkit
+            env: webkit-linux
     steps:
       - uses: actions/checkout@v7
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
@@ -549,16 +606,16 @@ jobs:
       - name: Pinned image tag
         id: image
         working-directory: repro/python
-        run: echo "tag=$(uv run nunchi image --env ../envs/chromium-linux-swiftshader.yaml)" >> "$GITHUB_OUTPUT"
+        run: echo "tag=$(uv run nunchi image --env ../envs/${{ matrix.env }}.yaml)" >> "$GITHUB_OUTPUT"
       - uses: docker/setup-buildx-action@v4
       - name: Build the pinned image
         uses: docker/build-push-action@v7
         with:
-          context: repro/images/chromium
+          context: repro/images/${{ matrix.image }}
           load: true
           tags: ${{ steps.image.outputs.tag }}
-          cache-from: type=gha,scope=repro-chromium
-          cache-to: type=gha,mode=max,scope=repro-chromium
+          cache-from: type=gha,scope=repro-${{ matrix.image }}
+          cache-to: type=gha,mode=max,scope=repro-${{ matrix.image }}
       - uses: pnpm/action-setup@v6
       - uses: actions/setup-node@v7
         with:
@@ -568,8 +625,11 @@ jobs:
       - run: pnpm --filter @nunchi/sdk build
       - name: Golden fixtures, three runs
         working-directory: repro/python
-        run: uv run nunchi golden --env ../envs/chromium-linux-swiftshader.yaml --runs 3
+        run: uv run nunchi golden --env ../envs/${{ matrix.env }}.yaml --runs 3
+      # Network scenarios shape the container's loopback with tc netem, which GitHub's runner
+      # kernel provides; they run on the Chromium image.
       - name: End-to-end tests
+        if: matrix.image == 'chromium'
         working-directory: repro/python
         run: uv run pytest -m docker
 
@@ -587,6 +647,7 @@ jobs:
         python,
         sdk-browser,
         extension-browser,
+        radar-browser,
         demo-browser,
         css-probes-browser,
         css-probes-macos,
