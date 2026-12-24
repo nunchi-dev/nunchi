@@ -228,13 +228,15 @@ main:focus {
 }
 
 select,
+input,
 button {
   font: inherit;
   min-height: 2.75rem;
   border-radius: 8px;
 }
 
-select {
+select,
+input {
   padding: 0.4rem 0.6rem;
   border: 1px solid var(--border-strong);
   background: var(--surface);
@@ -248,6 +250,25 @@ button {
   color: #ffffff;
   font-weight: 600;
   cursor: pointer;
+}
+
+.token-form {
+  display: grid;
+  gap: 0.5rem;
+  max-width: 28rem;
+  margin: 1rem 0;
+}
+
+.token-form p {
+  margin: 0;
+}
+
+.token-form label {
+  font-weight: 600;
+}
+
+.token-form button {
+  justify-self: start;
 }
 
 button:disabled {

@@ -1,10 +1,11 @@
 // @vitest-environment jsdom
 import axe from 'axe-core';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
-import { createSource, type Dashboard, startDashboard } from '../src/app.js';
+import { createSource, type Dashboard, startDashboard, TOKEN_KEY } from '../src/app.js';
 import { readConfig } from '../src/config.js';
 import type { Anomaly, AnomalyQuery, CohortStats, ReportStats } from '../src/data/model.js';
 import {
+  LiveStatsSource,
   SampleStatsSource,
   SnapshotStatsSource,
   type StatsDataSource,
@@ -29,7 +30,12 @@ afterEach(() => {
   document.body.innerHTML = '';
 });
 
-async function mount(search = '?lang=en', source?: StatsDataSource, pathname = '/') {
+async function mount(
+  search = '?lang=en',
+  source?: StatsDataSource,
+  pathname = '/',
+  storage?: Map<string, string>,
+) {
   document.body.innerHTML = '<div id="app"></div>';
   const urls: string[] = [];
   dashboard = startDashboard(document.getElementById('app') as HTMLElement, readConfig({}), {
@@ -37,6 +43,15 @@ async function mount(search = '?lang=en', source?: StatsDataSource, pathname = '
     languages: ['en-US'],
     history: { replaceState: (_s, _t, url) => urls.push(String(url)) },
     createSource: () => source ?? shared,
+    ...(storage
+      ? {
+          storage: {
+            getItem: (key: string) => storage.get(key) ?? null,
+            setItem: (key: string, value: string) => void storage.set(key, value),
+            removeItem: (key: string) => void storage.delete(key),
+          },
+        }
+      : {}),
   });
   await dashboard.ready;
   return urls;
@@ -241,6 +256,61 @@ describe('the anomaly list', () => {
     );
     expect(text('.loading')).toBe('');
     expect(column(2)).toEqual(['s_cc']);
+  });
+
+  it('asks for a token when the server wants one, and keeps it for the tab', async () => {
+    const tokens: (string | null)[] = [];
+    const fetchImpl = (async (_url: string, init: RequestInit) => {
+      const auth = (init.headers as Record<string, string>).authorization ?? null;
+      tokens.push(auth);
+      if (auth !== 'Bearer right') return new Response('{}', { status: 401 });
+      return new Response(JSON.stringify(sample), { status: 200 });
+    }) as unknown as typeof fetch;
+    const stored = new Map<string, string>();
+    const live = new LiveStatsSource(
+      'https://stats.example',
+      fetchImpl,
+      'https://dash.example/report/',
+    );
+    await mount('?lang=en', live, '/', stored);
+    expect(text('.token-form [role="alert"]')).toBe(
+      'This server asks for a token before it shares its statistics.',
+    );
+    const submit = (value: string) => {
+      const input = document.getElementById('api-token') as HTMLInputElement;
+      expect(input.type).toBe('password');
+      input.value = value;
+      (input.form as HTMLFormElement).requestSubmit();
+    };
+    submit('wrong');
+    await vi.waitFor(() =>
+      expect(text('.token-form [role="alert"]')).toBe('The server did not accept that token.'),
+    );
+    submit(' right ');
+    await vi.waitFor(() => expect(document.querySelector('#tile-pair-label')).not.toBeNull());
+    expect(document.querySelector('.token-form')).toBeNull();
+    expect(stored.get(TOKEN_KEY)).toBe('right');
+    expect(tokens).toEqual([null, 'Bearer wrong', 'Bearer right']);
+    // The next load in the same tab starts with the kept token.
+    dashboard?.destroy();
+    tokens.length = 0;
+    const again = new LiveStatsSource('https://stats.example', fetchImpl, 'https://dash.example/');
+    await mount('?lang=en', again, '/', stored);
+    expect(tokens).toEqual(['Bearer right']);
+  });
+
+  it('says that another origin lists no anomalies, without asking for them', async () => {
+    const urls: string[] = [];
+    const fetchImpl = (async (url: string) => {
+      urls.push(url);
+      return new Response(JSON.stringify(sample), { status: 200 });
+    }) as unknown as typeof fetch;
+    const live = new LiveStatsSource('https://stats.example', fetchImpl, 'https://dash.example/');
+    await mount('?lang=en', live);
+    expect(urls).toEqual(['https://stats.example/v1/stats']);
+    expect(text('#anomalies .note')).toContain('shares only its statistics with pages on other');
+    expect(document.getElementById('anomaly-os')).toBeNull();
+    expect(document.querySelector('#anomalies [role="alert"]')).toBeNull();
   });
 
   it('tries failed statistics again when the anomaly list reloads', async () => {

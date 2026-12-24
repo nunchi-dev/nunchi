@@ -102,6 +102,15 @@ export const en = {
     shown: (n: string) => `${n} shown`,
     tableLabel: 'Anomaly list',
     error: 'The anomaly list could not be loaded. Reload the page to try again.',
+    unshared:
+      "The server shares only its statistics with pages on other sites, not the anomaly list. Open the dashboard through the server operator's development relay or a snapshot to see it.",
+  },
+  token: {
+    needed: 'This server asks for a token before it shares its statistics.',
+    refused: 'The server did not accept that token.',
+    label: 'Access token',
+    help: 'Use the token the server operator gave you for reading statistics. It stays in this browser tab and is sent only to the statistics server.',
+    submit: 'Load statistics',
   },
   kinds: { bot: 'Bot or automation', spoofing: 'Spoofing', privacy: 'Privacy tool' },
   severity: { info: 'Note', low: 'Low', medium: 'Medium', high: 'High' },

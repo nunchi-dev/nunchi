@@ -54,9 +54,9 @@ configuration and the snapshot script, never the page:
 ## Server statistics
 
 The capture server serves `/v1/stats` and `/v1/anomalies` on its operator listener only. That
-listener answers loopback `Host` names only, refuses a non-loopback `Origin`, sends no CORS headers
-and may want a bearer token, so a page on another origin cannot read it directly. There are two ways
-to put its statistics on the dashboard.
+listener answers loopback `Host` names only, refuses a non-loopback `Origin` and may want a bearer
+token. A page on another origin can read it directly only where the server lists that origin, and
+then only `/v1/stats` (below). There are three ways to put its statistics on the dashboard.
 
 **Through the dev or preview server**, on the machine that can reach the operator listener:
 
@@ -76,6 +76,16 @@ query holds only that endpoint's own parameters. Anything else under those paths
 requests from this machine are relayed, judged by the connection's address and the `Host` header
 both, so other devices get 404 even with `--host`. Any program on this machine can still read the
 statistics through the dev server while it runs. The token stays in the Node process.
+
+**Directly from another origin**, where the server shares `/v1/stats` with the dashboard's origin
+(`-stats-origins`, see `docs/specs/server-api.md`): build with `NUNCHI_REPORT_API_BASE` set to the
+listener, such as `https://stats.example`. The page sends no cookies, since the server answers
+another origin without `Access-Control-Allow-Credentials`; when the listener answers 401, the page
+asks for a token and sends it as `Authorization: Bearer`. The token is never built into the page.
+The reader types it, and it is kept in that browser tab only (`sessionStorage`), so give readers a
+token that reads statistics and nothing else, never the operator token that also exports bundles.
+The server lists no anomalies to another origin, and the page says so in place of the list; use one
+of the other two ways for it.
 
 **As a snapshot**, a static build that carries the statistics of one moment:
 

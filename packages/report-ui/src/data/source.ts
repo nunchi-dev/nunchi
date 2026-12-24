@@ -77,24 +77,59 @@ export class SampleStatsSource implements StatsDataSource {
   }
 }
 
-/** Client for the statistics API proposed in docs/proposals/W7-contract.md (section 6). */
+/**
+ * Why a live source cannot list anomalies for this page: the capture server lets other origins
+ * read `/v1/stats` only (`-stats-origins`), never `/v1/anomalies`.
+ */
+export const NOT_SHARED = 'not-shared';
+
+/**
+ * Client for the statistics API proposed in docs/proposals/W7-contract.md (section 6).
+ *
+ * It sends no cookies: the server answers another origin without
+ * `Access-Control-Allow-Credentials`, so a browser drops a response to a request that carries
+ * credentials. A listener with a token takes it as `Authorization: Bearer`, set with
+ * {@link LiveStatsSource.setToken}.
+ */
 export class LiveStatsSource implements StatsDataSource {
   readonly kind = 'live' as const;
+  /** Whether the API is on another origin than the page, where only the statistics are shared. */
+  readonly crossOrigin: boolean;
   private readonly base: string;
+  private token: string | null = null;
 
   constructor(
     apiBase: string,
     private readonly fetchImpl: typeof fetch = globalThis.fetch.bind(globalThis),
+    pageUrl: string = globalThis.location?.href ?? 'https://page.invalid/',
   ) {
     this.base = apiBase.replace(/\/+$/, '');
+    this.crossOrigin = new URL(apiBase, pageUrl).origin !== new URL(pageUrl).origin;
+  }
+
+  /** Whether the page can list anomalies from this API. */
+  get anomaliesShared(): boolean {
+    return !this.crossOrigin;
+  }
+
+  get hasToken(): boolean {
+    return this.token !== null;
+  }
+
+  /** The listener's bearer token, or null to send none. */
+  setToken(token: string | null): void {
+    const trimmed = token?.trim() ?? '';
+    this.token = trimmed === '' ? null : trimmed;
   }
 
   private async get<T>(path: string, signal: AbortSignal): Promise<T> {
+    const headers: Record<string, string> = { accept: 'application/json' };
+    if (this.token !== null) headers.authorization = `Bearer ${this.token}`;
     let response: Response;
     try {
       response = await this.fetchImpl(`${this.base}${path}`, {
-        credentials: 'include',
-        headers: { accept: 'application/json' },
+        credentials: 'omit',
+        headers,
         signal,
       });
     } catch (error) {
@@ -113,7 +148,13 @@ export class LiveStatsSource implements StatsDataSource {
     return this.get('/v1/stats', signal);
   }
 
-  loadAnomalies(query: AnomalyQuery, signal: AbortSignal): Promise<AnomalyPage> {
+  async loadAnomalies(query: AnomalyQuery, signal: AbortSignal): Promise<AnomalyPage> {
+    if (this.crossOrigin)
+      throw new StatsSourceError(
+        'The server lists anomalies to its own origin only.',
+        null,
+        NOT_SHARED,
+      );
     const params = new URLSearchParams();
     for (const [key, value] of Object.entries(query)) if (value) params.set(key, String(value));
     const search = params.toString();

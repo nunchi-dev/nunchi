@@ -9,6 +9,7 @@ import {
 } from './data/model.js';
 import {
   LiveStatsSource,
+  NOT_SHARED,
   SampleStatsSource,
   SnapshotStatsSource,
   type StatsDataSource,
@@ -53,14 +54,24 @@ export interface DashboardEnv {
   readonly languages: readonly string[];
   readonly history?: Pick<History, 'replaceState'>;
   readonly createSource?: (config: DashboardConfig) => StatsDataSource;
+  /** Where a token the reader gives is kept for the tab (sessionStorage); none keeps it in memory. */
+  readonly storage?: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
 }
+
+/** The sessionStorage key of the statistics API token. */
+export const TOKEN_KEY = 'nunchi-report-token';
 
 interface State {
   readonly i18n: I18n;
   readonly os: OsFamily;
   readonly stats: ReportStats | null;
-  /** empty: no statistics have been computed yet (`404 no-stats`), which is no failure. */
-  readonly phase: 'loading' | 'ready' | 'empty' | 'error';
+  /**
+   * empty: no statistics have been computed yet (`404 no-stats`), which is no failure. auth: the
+   * server wants a token (401), which the reader can give.
+   */
+  readonly phase: 'loading' | 'ready' | 'empty' | 'error' | 'auth';
+  /** Whether the server refused the token the reader gave. */
+  readonly tokenRefused: boolean;
   readonly signal: SignalId;
   readonly anomalies: AnomalyState;
 }
@@ -79,6 +90,15 @@ export function startDashboard(
   const params = new URLSearchParams(env.location.search);
   const requestedOs = params.get('os');
   const source = (env.createSource ?? createSource)(config);
+  const live = source instanceof LiveStatsSource ? source : null;
+  const readToken = () => {
+    try {
+      return env.storage?.getItem(TOKEN_KEY) ?? null;
+    } catch {
+      return null; // storage that the browser blocks
+    }
+  };
+  live?.setToken(readToken());
   const controller = new AbortController();
   let anomalyController = new AbortController();
   let state: State = {
@@ -86,6 +106,7 @@ export function startDashboard(
     os: isOsFamily(requestedOs) ? requestedOs : 'windows',
     stats: null,
     phase: 'loading',
+    tokenRefused: false,
     signal: 'render.fonts',
     anomalies: { os: '', kind: '', severity: '', items: [], next: null, phase: 'loading' },
   };
@@ -133,8 +154,10 @@ export function startDashboard(
       // On a page that is not the last, the button gets its focus back (replaceChildren). The
       // last page takes the button away, and the list takes the focus it held, where it is.
       if (moreHadFocus && page.next === null) focusById('anomalies-table', { preventScroll: true });
-    } catch {
-      if (!signal.aborted) set({ anomalies: { ...state.anomalies, phase: 'error' } });
+    } catch (error) {
+      if (signal.aborted) return;
+      const unshared = error instanceof StatsSourceError && error.code === NOT_SHARED;
+      set({ anomalies: { ...state.anomalies, phase: unshared ? 'unshared' : 'error' } });
     }
   };
 
@@ -149,9 +172,10 @@ export function startDashboard(
       if (controller.signal.aborted) return;
       // Only the contract's "no statistics computed yet" is an empty state; any other 404 (a
       // path or proxy that does not reach the API) is a failure.
-      const none =
-        error instanceof StatsSourceError && error.status === 404 && error.code === 'no-stats';
-      set({ phase: none ? 'empty' : 'error' });
+      const status = error instanceof StatsSourceError ? error.status : null;
+      const none = status === 404 && error instanceof StatsSourceError && error.code === 'no-stats';
+      if (status === 401 && live) set({ phase: 'auth', tokenRefused: live.hasToken });
+      else set({ phase: none ? 'empty' : 'error' });
     }
   };
 
@@ -179,6 +203,22 @@ export function startDashboard(
       void loadAnomalies(false);
     },
     onMore: () => void loadAnomalies(true),
+    onToken: (token: string) => {
+      if (!live) return;
+      live.setToken(token);
+      try {
+        if (live.hasToken) env.storage?.setItem(TOKEN_KEY, token.trim());
+        else env.storage?.removeItem(TOKEN_KEY);
+      } catch {
+        // kept in memory only
+      }
+      set({ phase: 'loading', tokenRefused: false });
+      void loadStats();
+      if (live.anomaliesShared) {
+        set({ anomalies: { ...state.anomalies, items: [], next: null } });
+        void loadAnomalies(false);
+      }
+    },
   };
 
   interface Region {
@@ -207,7 +247,7 @@ export function startDashboard(
   );
   const panels: Region[] = [
     region(
-      (s) => [s.i18n, s.stats, s.os, s.phase],
+      (s) => [s.i18n, s.stats, s.os, s.phase, s.tokenRefused],
       (s) => {
         const { t } = s.i18n;
         return [
@@ -215,6 +255,7 @@ export function startDashboard(
           sourceBanner(source, s.i18n),
           filtersBar(s.i18n, s.stats, s.os, actions.onOs),
           s.phase === 'error' ? h('p', { role: 'alert' }, t.common.error) : null,
+          s.phase === 'auth' ? tokenForm(s.i18n, s.tokenRefused, actions.onToken) : null,
           h(
             'p',
             { class: 'loading', role: 'status' },
@@ -269,6 +310,32 @@ export function startDashboard(
   );
   replaceChildren(root, header.element, main, footer.element);
   const regions = [header, ...panels, footer];
+
+  function tokenForm({ t }: I18n, refused: boolean, onToken: (token: string) => void): HTMLElement {
+    const input = h('input', {
+      id: 'api-token',
+      type: 'password',
+      autocomplete: 'off',
+      spellcheck: 'false',
+      required: true,
+      'aria-describedby': 'api-token-help',
+    }) as HTMLInputElement;
+    return h(
+      'form',
+      {
+        class: 'token-form',
+        onsubmit: (event: Event) => {
+          event.preventDefault();
+          onToken(input.value);
+        },
+      },
+      h('p', { role: 'alert' }, refused ? t.token.refused : t.token.needed),
+      h('label', { for: 'api-token' }, t.token.label),
+      input,
+      h('p', { id: 'api-token-help', class: 'muted' }, t.token.help),
+      h('button', { type: 'submit' }, t.token.submit),
+    );
+  }
 
   function siteHeader({ t, locale }: I18n): HTMLElement {
     return h(

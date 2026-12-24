@@ -406,7 +406,8 @@ export interface AnomalyState {
   readonly severity: Severity | '';
   readonly items: readonly Anomaly[];
   readonly next: string | null;
-  readonly phase: 'loading' | 'ready' | 'error';
+  /** unshared: the API is on another origin, which the server lists no anomalies to. */
+  readonly phase: 'loading' | 'ready' | 'error' | 'unshared';
 }
 
 export interface AnomalyActions {
@@ -446,6 +447,8 @@ export function anomaliesSection(
 ): HTMLElement {
   const { t, f } = i18n;
   const ta = t.anomalies;
+  if (state.phase === 'unshared')
+    return section('anomalies', ta.title, ta.lede, h('p', { class: 'note' }, ta.unshared));
   const select = (
     id: string,
     label: string,
