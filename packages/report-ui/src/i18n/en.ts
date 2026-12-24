@@ -109,7 +109,7 @@ export const en = {
     needed: 'This server asks for a token before it shares its statistics.',
     refused: 'The server did not accept that token.',
     label: 'Access token',
-    help: 'Use the token the server operator gave you for reading statistics. It stays in this browser tab and is sent only to the statistics server.',
+    help: "Use the stats token the server operator gave you (the server's -stats-token-file), not the admin token. It stays in this browser tab and is sent only to the statistics server.",
     submit: 'Load statistics',
   },
   kinds: { bot: 'Bot or automation', spoofing: 'Spoofing', privacy: 'Privacy tool' },

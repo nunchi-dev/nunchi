@@ -79,13 +79,15 @@ statistics through the dev server while it runs. The token stays in the Node pro
 
 **Directly from another origin**, where the server shares `/v1/stats` with the dashboard's origin
 (`-stats-origins`, see `docs/specs/server-api.md`): build with `NUNCHI_REPORT_API_BASE` set to the
-listener, such as `https://stats.example`. The page sends no cookies, since the server answers
-another origin without `Access-Control-Allow-Credentials`; when the listener answers 401, the page
-asks for a token and sends it as `Authorization: Bearer`. The token is never built into the page.
-The reader types it, and it is kept in that browser tab only (`sessionStorage`), so give readers a
-token that reads statistics and nothing else, never the operator token that also exports bundles.
-The server lists no anomalies to another origin, and the page says so in place of the list; use one
-of the other two ways for it.
+listener, such as `https://stats.example`, and start the server with a stats token
+(`-stats-token-file`, or `NUNCHI_STATS_TOKEN`), which reads `GET /v1/stats` and nothing else. The
+page sends no cookies, since the server answers another origin without
+`Access-Control-Allow-Credentials`; when the listener answers 401, the page asks for the stats token
+and sends it as `Authorization: Bearer`. The token is never built into the page: the reader types
+it, and it is kept in that browser tab only (`sessionStorage`). Give readers the stats token, never
+the admin token (`NUNCHI_ADMIN_TOKEN`), which also exports bundles and writes. The server lists no
+anomalies to another origin, and the page says so in place of the list; use one of the other two
+ways for it. Chrome asks the reader before a page on a public address reads a loopback listener.
 
 **As a snapshot**, a static build that carries the statistics of one moment:
 
