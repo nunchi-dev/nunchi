@@ -48,6 +48,8 @@ const (
 type probeFlags struct {
 	secretFile                          string
 	stunListen, stunPublic              string
+	turnTCPListen, turnTCPPublic        string
+	turnTLSListen, turnTLSPublic        string
 	dnsListen, dnsZone, dnsA, dnsStatic string
 	dnsCNAME                            map[string]string
 	dnsFetchPort                        int
@@ -60,6 +62,10 @@ func (f *probeFlags) register(fs *flag.FlagSet) {
 	fs.StringVar(&f.secretFile, "probe-secret-file", "", "file holding the secret that signs the probes' credentials and URLs (at least 32 characters); "+probeSecretEnv+" may hold it instead. Without either, the server draws one at start, which serves one process")
 	fs.StringVar(&f.stunListen, "stun-listen", "", "comma-separated UDP addresses of the STUN/TURN probe, e.g. 203.0.113.1:3478,203.0.113.1:3479,203.0.113.2:3478; empty disables. Two IP addresses tell the NAT's mapping behaviour, a second port on one of them its kind")
 	fs.StringVar(&f.stunPublic, "stun-public", "", "comma-separated IP addresses and ports that browsers reach each of -stun-listen at, in the same order; needed when one listens on every address or is behind a NAT")
+	fs.StringVar(&f.turnTCPListen, "turn-tcp-listen", "", "comma-separated TCP addresses of the TURN probe for networks that block UDP (turn:…?transport=tcp), e.g. 203.0.113.1:3478; needs -stun-listen; empty disables")
+	fs.StringVar(&f.turnTCPPublic, "turn-tcp-public", "", "comma-separated IP addresses and ports that browsers reach each of -turn-tcp-listen at, in the same order; needed when one listens on every address or is behind a NAT")
+	fs.StringVar(&f.turnTLSListen, "turn-tls-listen", "", "comma-separated TCP addresses of the TURN probe over TLS (turns:), e.g. :5349, with the certificate of -tls-cert; needs -stun-listen and -turn-tls-public; empty disables")
+	fs.StringVar(&f.turnTLSPublic, "turn-tls-public", "", "comma-separated host names (or IP addresses) and ports that browsers reach each of -turn-tls-listen at, in the same order; the certificate must name each host")
 	fs.StringVar(&f.dnsListen, "dns-listen", "", "UDP and TCP address of the authoritative DNS server of the resolver probe, e.g. :53; empty disables")
 	fs.StringVar(&f.dnsZone, "dns-zone", "", "zone that is delegated to -dns-listen, e.g. probe.example.com. The TLS certificate must cover *.r.<zone>")
 	fs.StringVar(&f.dnsA, "dns-a", "", "comma-separated IP addresses that browsers reach this server at, which the probe names resolve to")
@@ -89,7 +95,8 @@ func (f *probeFlags) register(fs *flag.FlagSet) {
 
 // listenAddrs returns the addresses that the probes listen on.
 func (f *probeFlags) listenAddrs() []string {
-	return append(splitList(f.stunListen), f.dnsListen, f.h3Listen)
+	out := append(splitList(f.stunListen), f.dnsListen, f.h3Listen)
+	return append(append(out, splitList(f.turnTCPListen)...), splitList(f.turnTLSListen)...)
 }
 
 // probeSettings are the probe flags, checked. Nothing is bound yet.
@@ -97,6 +104,8 @@ type probeSettings struct {
 	flags       probeFlags
 	secret      []byte
 	stunPublic  []netip.AddrPort
+	turnTCP     []netip.AddrPort // public addresses of -turn-tcp-listen, when given
+	turnTLS     []string         // -turn-tls-public
 	dnsA        []netip.Addr
 	dnsAAAA     []netip.Addr
 	dnsStatic   map[string][]netip.Addr
@@ -167,8 +176,9 @@ func probeSecret(file string) ([]byte, error) {
 func (s *probeSettings) parseSTUN() error {
 	listen := splitList(s.flags.stunListen)
 	if len(listen) == 0 {
-		if s.flags.stunPublic != "" {
-			return errors.New("-stun-public needs -stun-listen")
+		f := s.flags
+		if f.stunPublic != "" || f.turnTCPListen != "" || f.turnTCPPublic != "" || f.turnTLSListen != "" || f.turnTLSPublic != "" {
+			return errors.New("-stun-public and the -turn-* flags need -stun-listen")
 		}
 		return nil
 	}
@@ -187,6 +197,37 @@ func (s *probeSettings) parseSTUN() error {
 	}
 	if n := len(s.stunPublic); n != 0 && n != len(listen) {
 		return fmt.Errorf("-stun-public has %d addresses, -stun-listen %d", n, len(listen))
+	}
+	return s.parseTURNStreams()
+}
+
+// parseTURNStreams checks the flags of TURN over TCP and TLS. parseSTUN has checked that the probe
+// listens on UDP, whose module serves them.
+func (s *probeSettings) parseTURNStreams() error {
+	f := s.flags
+	tcp, tlsListen := splitList(f.turnTCPListen), splitList(f.turnTLSListen)
+	if len(tcp)+len(tlsListen) > maxICEAddrs {
+		return fmt.Errorf("-turn-tcp-listen and -turn-tls-listen have %d addresses; a page gets at most %d", len(tcp)+len(tlsListen), maxICEAddrs)
+	}
+	for _, a := range splitList(f.turnTCPPublic) {
+		ap, err := netip.ParseAddrPort(a)
+		if err != nil || ap.Port() == 0 || ap.Addr().IsUnspecified() {
+			return fmt.Errorf("-turn-tcp-public: %q is no IP address and port that a browser can reach", a)
+		}
+		s.turnTCP = append(s.turnTCP, ap)
+	}
+	if n := len(s.turnTCP); n != 0 && n != len(tcp) {
+		return fmt.Errorf("-turn-tcp-public has %d addresses, -turn-tcp-listen %d", n, len(tcp))
+	}
+	for _, a := range splitList(f.turnTLSPublic) {
+		host, port, err := net.SplitHostPort(a)
+		if p, perr := strconv.Atoi(port); err != nil || host == "" || perr != nil || p <= 0 || p > 65535 {
+			return fmt.Errorf("-turn-tls-public: %q is no host and port", a)
+		}
+		s.turnTLS = append(s.turnTLS, a)
+	}
+	if len(s.turnTLS) != len(tlsListen) {
+		return fmt.Errorf("-turn-tls-public has %d addresses, -turn-tls-listen %d: a turns: URL names the host that the certificate does", len(s.turnTLS), len(tlsListen))
 	}
 	return nil
 }
@@ -264,14 +305,27 @@ func checkProbeCertificate(cert tls.Certificate, pattern string) error {
 	return nil
 }
 
+// checkCertificateHost reports whether the certificate names host.
+func checkCertificateHost(cert tls.Certificate, host string) error {
+	leaf := cert.Leaf
+	if leaf == nil {
+		var err error
+		if leaf, err = x509.ParseCertificate(cert.Certificate[0]); err != nil {
+			return err
+		}
+	}
+	return leaf.VerifyHostname(host)
+}
+
 // probes are the probe modules of the server, with the sockets that were bound for them.
 type probes struct {
 	log *slog.Logger
 	// params are what plans say of the probes.
 	params ingest.Probes
 
-	stun      *stun.Server
-	stunConns []net.PacketConn
+	stun        *stun.Server
+	stunConns   []net.PacketConn
+	stunStreams []stun.Stream // TURN over TCP and TLS
 
 	dns    *dnsauth.Server
 	dnsUDP net.PacketConn
@@ -287,7 +341,8 @@ type probes struct {
 
 // openProbes binds the sockets of the probes that the settings turn on and constructs them over
 // rec. tlsPort is the port of the TLS listener. On an error it closes what it bound.
-func openProbes(s *probeSettings, rec store.Recorder, tlsPort int, log *slog.Logger) (p *probes, err error) {
+// tlsConf is the TLS listener's, whose certificate TURN over TLS presents too.
+func openProbes(s *probeSettings, rec store.Recorder, tlsPort int, tlsConf *tls.Config, log *slog.Logger) (p *probes, err error) {
 	p = &probes{log: log}
 	defer func() {
 		if err != nil {
@@ -295,7 +350,7 @@ func openProbes(s *probeSettings, rec store.Recorder, tlsPort int, log *slog.Log
 			p = nil
 		}
 	}()
-	if err := p.openSTUN(s, rec); err != nil {
+	if err := p.openSTUN(s, rec, tlsConf); err != nil {
 		return p, err
 	}
 	if err := p.openDNS(s, rec, tlsPort); err != nil {
@@ -332,7 +387,7 @@ const (
 	maxProbeSessions = 1 << 15
 )
 
-func (p *probes) openSTUN(s *probeSettings, rec store.Recorder) error {
+func (p *probes) openSTUN(s *probeSettings, rec store.Recorder, tlsConf *tls.Config) error {
 	public := slices.Clone(s.stunPublic)
 	for _, addr := range splitList(s.flags.stunListen) {
 		pc, err := net.ListenPacket("udp", addr)
@@ -351,8 +406,11 @@ func (p *probes) openSTUN(s *probeSettings, rec store.Recorder) error {
 	if len(p.stunConns) == 0 {
 		return nil
 	}
-	var err error
-	if p.stun, err = stun.New(stun.Config{Instance: instanceName, Secret: s.secret, Public: public,
+	streamURLs, err := p.openTURNStreams(s, tlsConf, public[0].Addr())
+	if err != nil {
+		return err
+	}
+	if p.stun, err = stun.New(stun.Config{Instance: instanceName, Secret: s.secret, Public: public, Streams: p.stunStreams,
 		MaxNonces: maxProbeNonces, MaxSessions: maxProbeSessions, Logger: p.log}, rec); err != nil {
 		return err
 	}
@@ -370,9 +428,65 @@ func (p *probes) openSTUN(s *probeSettings, rec store.Recorder) error {
 		if err != nil {
 			return nil, err
 		}
-		return stun.ICEServers(addrs, user, credential), nil
+		return stun.ICEServers(addrs, user, credential, streamURLs...), nil
 	}
 	return nil
+}
+
+// openTURNStreams binds the TCP listeners of TURN over TCP and TLS, and returns the URLs that
+// plans give for them.
+// fallback is the IP address recorded as the probe's for a TLS listener on every address whose
+// public host is a name: the first that the UDP probe is reached at.
+func (p *probes) openTURNStreams(s *probeSettings, tlsConf *tls.Config, fallback netip.Addr) ([]string, error) {
+	var urls []string
+	for i, addr := range splitList(s.flags.turnTCPListen) {
+		l, err := net.Listen("tcp", addr)
+		if err != nil {
+			return nil, fmt.Errorf("-turn-tcp-listen: %w", err)
+		}
+		st := stun.Stream{Listener: l}
+		if len(s.turnTCP) > 0 {
+			st.Public = s.turnTCP[i]
+		} else {
+			local := l.Addr().(*net.TCPAddr).AddrPort()
+			if local.Addr().IsUnspecified() {
+				_ = l.Close()
+				return nil, fmt.Errorf("-turn-tcp-listen %s is every address of this host: say in -turn-tcp-public where browsers reach it", addr)
+			}
+			st.Public = netip.AddrPortFrom(local.Addr().Unmap(), local.Port())
+		}
+		p.stunStreams = append(p.stunStreams, st)
+		urls = append(urls, stun.StreamURL(st.Public.String(), false))
+	}
+	for i, addr := range splitList(s.flags.turnTLSListen) {
+		l, err := net.Listen("tcp", addr)
+		if err != nil {
+			return nil, fmt.Errorf("-turn-tls-listen: %w", err)
+		}
+		// TURN over TLS speaks no ALPN, and a browser offers none for it.
+		conf := tlsConf.Clone()
+		conf.NextProtos = nil
+		conf.MinVersion = max(conf.MinVersion, tls.VersionTLS12)
+		host, port, _ := net.SplitHostPort(s.turnTLS[i]) // checked in settings
+		pub, _ := strconv.ParseUint(port, 10, 16)
+		st := stun.Stream{Listener: l, TLS: conf}
+		switch ip, err := netip.ParseAddr(host); {
+		case err == nil:
+			st.Public = netip.AddrPortFrom(ip.Unmap(), uint16(pub))
+		case !l.Addr().(*net.TCPAddr).AddrPort().Addr().IsUnspecified():
+			st.Public = netip.AddrPortFrom(l.Addr().(*net.TCPAddr).AddrPort().Addr().Unmap(), uint16(pub))
+		default:
+			st.Public = netip.AddrPortFrom(fallback, uint16(pub))
+		}
+		if len(conf.Certificates) > 0 {
+			if err := checkCertificateHost(conf.Certificates[0], host); err != nil {
+				p.log.Warn("browsers refuse TURN over TLS whose certificate does not name its host", "host", host, "err", err)
+			}
+		}
+		p.stunStreams = append(p.stunStreams, st)
+		urls = append(urls, stun.StreamURL(s.turnTLS[i], true))
+	}
+	return urls, nil
 }
 
 func (p *probes) openDNS(s *probeSettings, rec store.Recorder, tlsPort int) error {
@@ -504,6 +618,13 @@ func (p *probes) logStart() {
 			addrs[i] = c.LocalAddr().String()
 		}
 		p.log.Info("probe", "module", "stun", "addr", addrs)
+		for _, st := range p.stunStreams {
+			transport := "tcp"
+			if st.TLS != nil {
+				transport = "tls"
+			}
+			p.log.Info("probe", "module", "turn", "transport", transport, "addr", st.Listener.Addr().String())
+		}
 	}
 	if p.dns != nil {
 		p.log.Info("probe", "module", "dns", "addr", p.dnsUDP.LocalAddr().String())
@@ -520,6 +641,9 @@ func (p *probes) logStart() {
 func (p *probes) close() {
 	for _, c := range p.stunConns {
 		_ = c.Close()
+	}
+	for _, st := range p.stunStreams {
+		_ = st.Listener.Close()
 	}
 	for _, c := range []io.Closer{p.dnsUDP, p.dnsTCP, p.h3Conn} {
 		if c != nil {

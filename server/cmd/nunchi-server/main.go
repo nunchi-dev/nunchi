@@ -289,7 +289,7 @@ func run(ctx context.Context, f *serveFlags, log *slog.Logger, ready func(*insta
 	if err := listeners.bind(f); err != nil {
 		return err
 	}
-	prb, err := openProbes(probeSet, st, listeners.tls.Addr().(*net.TCPAddr).Port, log)
+	prb, err := openProbes(probeSet, st, listeners.tls.Addr().(*net.TCPAddr).Port, tlsCfg, log)
 	if err != nil {
 		return err
 	}

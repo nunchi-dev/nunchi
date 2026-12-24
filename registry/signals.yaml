@@ -4557,13 +4557,13 @@ signals:
       - {
           name: observations,
           type: "object[]",
-          description: "Server context only: every stun observation of the session in order. Type message: instance, transport, server and client addresses, method, methodCode, class, transactionId, attribute types in wire order, username, software, attribution (credential or source-address) and the raw message in base64 (at most 1600 bytes). Type turn-auth: instance, transport, server, client, method, username, realm, verdict",
+          description: "Server context only: every stun observation of the session in order. Type message: instance, transport (udp, or tcp and tls for TURN over a TCP connection), server and client addresses, method, methodCode, class, transactionId, attribute types in wire order, username, software, attribution (credential or source-address) and the raw message in base64 (at most 1600 bytes). Type turn-auth: instance, transport, server, client, method, username, realm, verdict",
         }
     derived:
       - {
           name: natMapping,
           algo: nat-mapping-v1,
-          description: "RFC 4787 mapping behaviour of the session's STUN requests and accepted TURN authentications, one verdict per transport and address family: algo, transport, family, behavior (endpoint-independent, address-dependent, address-and-port-dependent, endpoint-dependent or unknown), serverIps, servers and mappedAddresses. Requests of every page nonce of the session count together",
+          description: "RFC 4787 mapping behaviour of the session's STUN requests and accepted TURN authentications, one verdict per transport and address family: algo, transport, family, behavior (endpoint-independent, address-dependent, address-and-port-dependent, endpoint-dependent or unknown), serverIps, servers and mappedAddresses. Requests of every page nonce of the session count together; only those over UDP, since over TCP or TLS the client address is that of the TCP connection, which tells nothing of the UDP mapping",
         }
     sideEffects: [network_probe]
     refs: ["plan §4.6 M6"]

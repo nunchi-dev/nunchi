@@ -39,7 +39,7 @@ runs, and what it took is kept, sealed and deleted with the session.
 
 | Probe | Flags | Signal |
 | --- | --- | --- |
-| STUN/TURN | `-stun-listen`, `-stun-public` | `media.ice` |
+| STUN/TURN | `-stun-listen`, `-stun-public`; TURN over TCP and TLS `-turn-tcp-listen`, `-turn-tcp-public`, `-turn-tls-listen`, `-turn-tls-public` | `media.ice` |
 | Resolver probe | `-dns-listen`, `-dns-zone`, `-dns-a`, `-dns-static`, `-dns-cname`, `-dns-fetch-port` | `net.dns.resolver` |
 | CSS-only probes | `-css-catalog` | `css.nojs-probes` |
 | HTTP/3 | `-h3-listen`, `-h3-public-port` | `net.http3.quic` |

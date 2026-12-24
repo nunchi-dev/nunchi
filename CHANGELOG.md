@@ -9,6 +9,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- TURN over TCP and TLS for networks that block UDP: with `-turn-tcp-listen` and
+  `-turn-tls-listen` (`-turn-tls-public` names the host that the TLS certificate covers) the STUN/TURN
+  probe also takes STUN messages over TCP connections, and plans add an `iceServers` entry with
+  `turn:…?transport=tcp` and `turns:…?transport=tcp` URLs and the same credentials. Their
+  `network/stun.jsonl` records carry `transport` `tcp` or `tls`; allocations are refused as over
+  UDP, and `natMapping` counts UDP alone. Each network may hold 16 connections at once, closed at the
+  first bytes that are no STUN message.
 - CSS probes that the SDK cut off (issue #83): when its 5 second limit removes the probes before
   their loads are over, the SDK requests the catalog version's `cutoff` URL, the capture server
   records it as a `cutoff` load, and both decoders (`decode(…, { cutOff: true })`, Go

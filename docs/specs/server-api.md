@@ -483,12 +483,15 @@ The server runs the active probes that its operator turns on, and its plans carr
 ([deduplication](dedup.md#probe-parameters)). What they record is evidence of the session whose page
 nonce came with it ([Nonces](#nonces)).
 
-| Probe          | Service                             | What one prefix may ask of it by default                                                                                                                                     |
-| -------------- | ----------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| STUN/TURN      | UDP. TURN refuses every allocation. | 12,000 datagrams a minute; others are dropped.                                                                                                                               |
-| Resolver probe | Authoritative DNS, UDP and TCP      | 6,000 whole answers over UDP a minute; then truncated ones, which send a resolver to TCP: 16 connections at once and 24,000 queries a minute there, whatever comes over UDP. |
-| CSS probes     | `/cp/`                              | The rate of probe resources ([Collection API](#collection-api)).                                                                                                             |
+| Probe          | Service                                                         | What one prefix may ask of it by default                                                                                                                                     |
+| -------------- | --------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| STUN/TURN      | UDP; TCP and TLS when turned on. TURN refuses every allocation. | 12,000 datagrams or messages a minute; others are dropped. Over TCP or TLS, 16 connections at once.                                                                          |
+| Resolver probe | Authoritative DNS, UDP and TCP                                  | 6,000 whole answers over UDP a minute; then truncated ones, which send a resolver to TCP: 16 connections at once and 24,000 queries a minute there, whatever comes over UDP. |
+| CSS probes     | `/cp/`                                                          | The rate of probe resources ([Collection API](#collection-api)).                                                                                                             |
 
+- TURN over TCP and TLS takes 1,024 connections in all. One is closed after 10 s without a
+  message, after a minute, or at the first bytes that are no STUN message. Its records count for no
+  NAT mapping, which UDP alone tells.
 - The DNS server answers for its zone alone and asks no other. Over UDP an answer is at most three
   times as long as its query: the one for a probe name, the word that there is nothing with how long
   that holds, and up to four addresses of another name. What else is longer than its query is
