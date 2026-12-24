@@ -84,6 +84,12 @@ export class SampleStatsSource implements StatsDataSource {
 export const NOT_SHARED = 'not-shared';
 
 /**
+ * The problem code of the dev relay's 502 when the listener refused the relay's own token (the
+ * same value as `RELAY_UNAUTHORIZED` in dev-proxy.ts): nothing the reader does on the page helps.
+ */
+export const RELAY_UNAUTHORIZED = 'relay-unauthorized';
+
+/**
  * Client for the statistics API proposed in docs/proposals/W7-contract.md (section 6).
  *
  * It sends no cookies: the server answers another origin without

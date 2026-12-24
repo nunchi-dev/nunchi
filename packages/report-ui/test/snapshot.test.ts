@@ -7,6 +7,7 @@ import type { Anomaly } from '../src/data/model.js';
 import {
   PAGE_SIZE,
   SnapshotStatsSource,
+  RELAY_UNAUTHORIZED as SOURCE_RELAY_UNAUTHORIZED,
   type StatsSnapshot,
   StatsSourceError,
 } from '../src/data/source.js';
@@ -16,6 +17,7 @@ import {
   loopbackAddress,
   loopbackHost,
   ownOrigin,
+  RELAY_UNAUTHORIZED,
   relayPath,
 } from '../src/dev-proxy.js';
 import { syntheticAnomalies, syntheticStats } from '../src/mock/synthetic.js';
@@ -450,6 +452,9 @@ describe('adminRelay', () => {
     const list = await send(relay, '/v1/anomalies');
     expect(list.status).toBe(502);
     expect(JSON.parse(list.body).title).toContain('NUNCHI_ADMIN_TOKEN');
+    // The page reads the code, so the two copies of it must agree.
+    expect(JSON.parse(list.body).code).toBe(RELAY_UNAUTHORIZED);
+    expect(SOURCE_RELAY_UNAUTHORIZED).toBe(RELAY_UNAUTHORIZED);
   });
 
   it('leaves the rest to Vite', async () => {

@@ -80,7 +80,8 @@ even with `--host`; a request whose `Origin` is not the dev server's own, such a
 dev server on `localhost`, gets 404 too. A program on this machine that sends no `Origin` can still
 read the statistics through the dev server while it runs. The tokens stay in the Node process, and
 the page never asks for one: when the listener refuses the relay's token, the relay answers 502
-naming the variable to set.
+naming the variable to set, and the page shows that in place of the statistics or the anomaly list
+(with only `NUNCHI_STATS_TOKEN`, the list says it needs `NUNCHI_ADMIN_TOKEN`).
 
 **Directly from another origin**, where the server shares `/v1/stats` with the dashboard's origin
 (`-stats-origins`, see `docs/specs/server-api.md`): build with `NUNCHI_REPORT_API_BASE` set to the

@@ -14,6 +14,8 @@ export const ko: Messages = {
     languageNav: '언어',
     loading: '불러오는 중…',
     error: '통계를 불러오지 못했습니다. 페이지를 새로 고쳐 다시 시도해 주세요.',
+    relayToken:
+      '개발 서버에 통계를 읽을 토큰이 없습니다. NUNCHI_STATS_TOKEN이나 NUNCHI_ADMIN_TOKEN을 설정하고 개발 서버를 다시 시작하세요.',
     sampleBanner:
       '샘플 데이터입니다. 이 대시보드는 분석 저장소에 연결되어 있지 않아 아래 수치는 모두 합성 코호트에서 나왔습니다.',
     snapshotBanner: (taken: string) =>
@@ -103,6 +105,8 @@ export const ko: Messages = {
     shown: (n: string) => `${n}건 표시`,
     tableLabel: '이상 판정 목록',
     error: '이상 판정 목록을 불러오지 못했습니다. 페이지를 새로 고쳐 다시 시도해 주세요.',
+    relayToken:
+      '개발 서버에 이상 판정 목록을 읽을 토큰이 없습니다. NUNCHI_ADMIN_TOKEN을 설정하고 개발 서버를 다시 시작하세요. 통계 전용 토큰으로는 통계만 읽을 수 있습니다.',
     unshared:
       '서버는 다른 사이트의 페이지에 통계만 내주고 이상 판정 목록은 내주지 않습니다. 목록은 서버 운영자의 개발 서버 중계나 스냅숏으로 대시보드를 열어 보세요.',
   },

@@ -100,11 +100,17 @@ function underOperatorPath(rawUrl: string): boolean {
   return Object.keys(OPERATOR_ENDPOINTS).some((path) => rawUrl.startsWith(path));
 }
 
-function problem(res: ServerResponse, status: number, title: string): void {
+/**
+ * The problem code of the relay's 502 when the listener refuses its token: the page says which
+ * variable to set instead of asking the reader to reload.
+ */
+export const RELAY_UNAUTHORIZED = 'relay-unauthorized';
+
+function problem(res: ServerResponse, status: number, title: string, code?: string): void {
   res.statusCode = status;
   res.setHeader('content-type', 'application/problem+json');
   res.setHeader('cache-control', 'no-store');
-  res.end(JSON.stringify({ type: 'about:blank', status, title }));
+  res.end(JSON.stringify({ type: 'about:blank', status, title, ...(code ? { code } : {}) }));
 }
 
 /**
@@ -166,6 +172,7 @@ export function adminRelayMiddleware(
           path.startsWith('/v1/stats')
             ? 'The admin listener refused the relay: set NUNCHI_ADMIN_TOKEN or NUNCHI_STATS_TOKEN'
             : 'The admin listener refused the relay: the anomaly list needs NUNCHI_ADMIN_TOKEN',
+          RELAY_UNAUTHORIZED,
         );
         return;
       }

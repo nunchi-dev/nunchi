@@ -10,6 +10,7 @@ import {
 import {
   LiveStatsSource,
   NOT_SHARED,
+  RELAY_UNAUTHORIZED,
   SampleStatsSource,
   SnapshotStatsSource,
   type StatsDataSource,
@@ -69,7 +70,7 @@ interface State {
    * empty: no statistics have been computed yet (`404 no-stats`), which is no failure. auth: the
    * server wants a token (401), which the reader can give.
    */
-  readonly phase: 'loading' | 'ready' | 'empty' | 'error' | 'auth';
+  readonly phase: 'loading' | 'ready' | 'empty' | 'error' | 'auth' | 'relayToken';
   /** Whether the server refused the token the reader gave. */
   readonly tokenRefused: boolean;
   readonly signal: SignalId;
@@ -164,8 +165,10 @@ export function startDashboard(
       if (moreHadFocus && page.next === null) focusById('anomalies-table', { preventScroll: true });
     } catch (error) {
       if (signal.aborted) return;
-      const unshared = error instanceof StatsSourceError && error.code === NOT_SHARED;
-      set({ anomalies: { ...state.anomalies, phase: unshared ? 'unshared' : 'error' } });
+      const code = error instanceof StatsSourceError ? error.code : null;
+      const phase =
+        code === NOT_SHARED ? 'unshared' : code === RELAY_UNAUTHORIZED ? 'relayToken' : 'error';
+      set({ anomalies: { ...state.anomalies, phase } });
     }
   };
 
@@ -187,7 +190,9 @@ export function startDashboard(
         const refused = live.hasToken;
         if (refused) forgetToken();
         set({ phase: 'auth', tokenRefused: refused });
-      } else set({ phase: none ? 'empty' : 'error' });
+      } else if (error instanceof StatsSourceError && error.code === RELAY_UNAUTHORIZED)
+        set({ phase: 'relayToken' });
+      else set({ phase: none ? 'empty' : 'error' });
     }
   };
 
@@ -267,6 +272,7 @@ export function startDashboard(
           sourceBanner(source, s.i18n),
           filtersBar(s.i18n, s.stats, s.os, actions.onOs),
           s.phase === 'error' ? h('p', { role: 'alert' }, t.common.error) : null,
+          s.phase === 'relayToken' ? h('p', { role: 'alert' }, t.common.relayToken) : null,
           s.phase === 'auth' ? tokenForm(s.i18n, s.tokenRefused, actions.onToken) : null,
           h(
             'p',

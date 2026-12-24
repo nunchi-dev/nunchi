@@ -324,6 +324,25 @@ describe('the anomaly list', () => {
     expect(document.querySelector('#anomalies [role="alert"]')).toBeNull();
   });
 
+  it('says which token the dev relay lacks instead of asking for a reload', async () => {
+    const refused = new StatsSourceError('Server answered 502.', 502, 'relay-unauthorized');
+    const source: StatsDataSource = {
+      kind: 'live',
+      loadStats: async () => sample,
+      loadAnomalies: async () => {
+        throw refused;
+      },
+    };
+    await mount('?lang=en', source);
+    expect(text('#anomalies [role="alert"]')).toContain('Set NUNCHI_ADMIN_TOKEN');
+    expect(text('#anomalies [role="alert"]')).not.toContain('Reload');
+    expect(document.getElementById('anomaly-os')).toBeNull();
+    dashboard?.destroy();
+    await mount('?lang=en', stubSource(refused, []));
+    expect(text('[role="alert"]')).toContain('Set NUNCHI_STATS_TOKEN or NUNCHI_ADMIN_TOKEN');
+    expect(document.querySelector('.token-form')).toBeNull();
+  });
+
   it('tries failed statistics again when the anomaly list reloads', async () => {
     let fail = true;
     const source: StatsDataSource = {

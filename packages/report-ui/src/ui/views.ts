@@ -406,8 +406,11 @@ export interface AnomalyState {
   readonly severity: Severity | '';
   readonly items: readonly Anomaly[];
   readonly next: string | null;
-  /** unshared: the API is on another origin, which the server lists no anomalies to. */
-  readonly phase: 'loading' | 'ready' | 'error' | 'unshared';
+  /**
+   * unshared: the API is on another origin, which the server lists no anomalies to. relayToken:
+   * the dev relay has no token that the listener takes for the list.
+   */
+  readonly phase: 'loading' | 'ready' | 'error' | 'unshared' | 'relayToken';
 }
 
 export interface AnomalyActions {
@@ -447,8 +450,17 @@ export function anomaliesSection(
 ): HTMLElement {
   const { t, f } = i18n;
   const ta = t.anomalies;
-  if (state.phase === 'unshared')
-    return section('anomalies', ta.title, ta.lede, h('p', { class: 'note' }, ta.unshared));
+  if (state.phase === 'unshared' || state.phase === 'relayToken')
+    return section(
+      'anomalies',
+      ta.title,
+      ta.lede,
+      h(
+        'p',
+        state.phase === 'unshared' ? { class: 'note' } : { role: 'alert' },
+        state.phase === 'unshared' ? ta.unshared : ta.relayToken,
+      ),
+    );
   const select = (
     id: string,
     label: string,

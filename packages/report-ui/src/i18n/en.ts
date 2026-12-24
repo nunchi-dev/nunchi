@@ -14,6 +14,8 @@ export const en = {
     languageNav: 'Language',
     loading: 'Loading…',
     error: 'The statistics could not be loaded. Reload the page to try again.',
+    relayToken:
+      'The dev server has no token that lets it read the statistics. Set NUNCHI_STATS_TOKEN or NUNCHI_ADMIN_TOKEN for it and restart it.',
     sampleBanner:
       'Sample data. This dashboard is not connected to the analysis store, so every figure below comes from a synthetic cohort.',
     snapshotBanner: (taken: string) =>
@@ -102,6 +104,8 @@ export const en = {
     shown: (n: string) => `${n} shown`,
     tableLabel: 'Anomaly list',
     error: 'The anomaly list could not be loaded. Reload the page to try again.',
+    relayToken:
+      'The dev server has no token that lets it read the anomaly list. Set NUNCHI_ADMIN_TOKEN for it and restart it; the statistics token reads the statistics only.',
     unshared:
       "The server shares only its statistics with pages on other sites, not the anomaly list. Open the dashboard through the server operator's development relay or a snapshot to see it.",
   },
