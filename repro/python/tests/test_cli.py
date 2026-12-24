@@ -234,7 +234,7 @@ def test_recompute_diff_and_replay_escape_text_from_the_bundle(
 def test_errors_are_printed_escaped(capsys, monkeypatch) -> None:
     # repro-core-r5-1: an error carries text from a bundle (a path, a name), which must not erase
     # "nunchi: error:" and print a verdict of its own.
-    def fail(path: str) -> None:
+    def fail(path: str, **options: object) -> None:
         raise BundleError("client/payloads/x" + FORGED)
 
     monkeypatch.setattr("nunchi_repro.cli.Bundle.open", fail)
@@ -246,7 +246,7 @@ def test_errors_are_printed_escaped(capsys, monkeypatch) -> None:
 def test_running_out_of_memory_is_an_error(capsys, monkeypatch) -> None:
     # repro-core-r6-4: wherever it happens, the exit status is that of an error, not a traceback's
     # (1, which says that a comparison failed).
-    def fail(path: str) -> None:
+    def fail(path: str, **options: object) -> None:
         raise MemoryError
 
     monkeypatch.setattr("nunchi_repro.cli.Bundle.open", fail)
@@ -309,7 +309,7 @@ def test_a_runner_error_keeps_its_lines(capsys, monkeypatch) -> None:
     # machine, not from a bundle, and a traceback in one line is hard to read.
     newline, escape = chr(10), chr(27)
 
-    def fail(path: str) -> None:
+    def fail(path: str, **options: object) -> None:
         lines = ("driver failed:", "Traceback (most recent call last):", f"  {escape}[1Aboom")
         raise RunnerError(newline.join(lines))
 
@@ -320,3 +320,38 @@ def test_a_runner_error_keeps_its_lines(capsys, monkeypatch) -> None:
         "Traceback (most recent call last):",
         "  " + chr(92) + "x1b[1Aboom",
     ]
+
+
+@pytest.mark.parametrize("name", ["out.tar.zst", "out.tar"])
+def test_run_refuses_an_archive_for_several_bundles_before_starting(
+    tmp_path, capsys, monkeypatch, name
+) -> None:
+    def no_browser(args):
+        raise AssertionError("the browser must not start")
+
+    monkeypatch.setattr("nunchi_repro.cli._Context", no_browser)
+    out = tmp_path / name
+    args = ["run", "--env", "x.yaml", "--runs", "2", "--out", str(out)]
+    assert main(args) == 2
+    assert "an archive takes one run or a --plan" in capsys.readouterr().err
+    assert not out.exists()
+
+
+def test_a_run_prints_its_network_measurements() -> None:
+    from nunchi_repro.cli import describe_network
+
+    line = describe_network(
+        {
+            "fetchMedianMs": 101.24,
+            "fetchTimesMs": [99.5, 101.24, 140.0],
+            "qdisc": "qdisc netem 8001: root delay 50ms 20ms loss 2%",
+            "serverTcp": {"connections": 9, "rttMedianMs": 0.01, "mss": 1248, "totalRetrans": 1},
+            "proxyConnections": 9,
+        }
+    )
+    assert line == (
+        "fetch median 101.2 ms, 99.5-140.0; server TCP 9 connections, RTT median 0.01 ms, "
+        "MSS 1248, 1 retransmissions; proxy 9 connections; "
+        "qdisc 'qdisc netem 8001: root delay 50ms 20ms loss 2%'"
+    )
+    assert describe_network({}) == "nothing measured"

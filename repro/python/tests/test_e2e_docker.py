@@ -53,10 +53,15 @@ def test_network_latency_scenario(tmp_path) -> None:
 @pytest.mark.parametrize(
     "scenario", ["chromium-linux-proxy", "chromium-linux-vpn", "chromium-linux-lossy"]
 )
-def test_network_scenarios(tmp_path, scenario: str) -> None:
-    # `run` fails with status 2 when a measured network property misses the spec: the page's
-    # round trip, the qdisc's jitter and loss, the server's TCP segment size, the proxy's use.
+def test_network_scenarios(tmp_path, capsys, scenario: str) -> None:
+    # `run` fails with status 2 when a network property misses the spec: the page's round trip,
+    # the server's TCP segment size and the proxy's use as measured, jitter and loss in the qdisc.
     env = ENVS / f"{scenario}.yaml"
     args = ["run", "--env", str(env), "--repo", str(REPO_ROOT), "--out", str(tmp_path / "out")]
-    assert main(args) == 0
+    status = main(args)
+    output = capsys.readouterr()
+    with capsys.disabled():  # the measurements, so that CI's log shows the margins
+        print(f"\n{scenario}: {output.out.strip()} {output.err.strip()}")
+    assert status == 0
+    assert "network: fetch median" in output.out
     assert (tmp_path / "out" / "run-1" / "manifest.json").is_file()

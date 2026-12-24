@@ -17,9 +17,7 @@
       "required": ["family", "version", "arch"],
       "additionalProperties": false,
       "properties": {
-        "family": {
-          "enum": ["windows", "macos", "linux", "android", "ios", "ipados", "chromeos"]
-        },
+        "family": { "enum": ["windows", "macos", "linux", "android", "ios", "ipados", "chromeos"] },
         "version": { "type": "string" },
         "arch": { "enum": ["x86_64", "arm64"] }
       }
@@ -50,10 +48,7 @@
     },
     "locale": { "type": "string", "description": "BCP 47 language tag." },
     "timezone": { "type": "string", "description": "IANA time zone name." },
-    "fontsProfile": {
-      "type": "string",
-      "description": "Named font set installed in the image."
-    },
+    "fontsProfile": { "type": "string", "description": "Named font set installed in the image." },
     "gpuBackend": { "enum": ["swiftshader", "llvmpipe", "hardware"] },
     "screen": {
       "type": "object",
@@ -119,11 +114,7 @@
         }
       }
     },
-    "extensions": {
-      "type": "array",
-      "uniqueItems": true,
-      "items": { "type": "string" }
-    },
+    "extensions": { "type": "array", "uniqueItems": true, "items": { "type": "string" } },
     "network": {
       "type": "object",
       "description": "Network scenario between the browser and the page's server. Runner docker-playwright shapes the container's own loopback; local-playwright refuses network scenarios (repro/README.md).",

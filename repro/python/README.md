@@ -29,10 +29,11 @@ uv run pytest -m docker           # end-to-end tests: need Docker and an SDK bui
 reported as `not-recomputed`; integrity (file digests, Merkle root) is always checked.
 
 `verify`, `recompute`, `diff` and `replay` read a bundle directory or a `.tar` or `.tar.zst`
-archive of one; `run --out` writes an archive when the path ends in `.tar` or `.tar.zst`.
+archive of one. `run --out` writes an archive when the path ends in `.tar` or `.tar.zst`: one
+bundle with `--plan`, or the one run of `--runs 1` (several runs need a directory).
 Archives are unpacked into a temporary directory after checking every member: regular files and
 directories only, no absolute paths, `..`, duplicate names or names that differ only in case, and
-at most 4 GiB unpacked. A written archive is deterministic: sorted members, fixed owner, mode and
+at most 4 GiB unpacked (`--max-bytes N` raises that for a larger lab bundle). A written archive is deterministic: sorted members, fixed owner, mode and
 modification time.
 
 The runner commands serve the SDK build (`pnpm --filter @nunchi/sdk build`) from a loopback test

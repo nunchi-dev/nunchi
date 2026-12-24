@@ -2,7 +2,7 @@
   "fixtureVersion": 1,
   "signal": "render.canvas2d",
   "ctx": "window",
-  "sha256": "c56d623a3c39e3d6e3c1e8fe8279a072095070384077b9dee4deef99f5181b39",
+  "sha256": "b21623fe4e72d4424189d12beb74535e8c2ad084e893b1f75c03ddbe00cd85df",
   "record": {
     "v": 2,
     "ok": true,
@@ -85,8 +85,6 @@
           "name": "gradients-blend",
           "width": 200,
           "height": 100,
-          "pngSha256": "4f5c8edb9db617cf49d135d42d680b843cdb059e493b7a84ac16c0860dd2685f",
-          "rgbaSha256": "896b9c03a628323d9afaf259f699af8829c0ef430eda28b2293867bff3d82a5e",
           "error": null
         },
         {
@@ -112,10 +110,6 @@
         "mediaType": "application/vnd.nunchi.rgba8"
       },
       {
-        "sha256": "4f5c8edb9db617cf49d135d42d680b843cdb059e493b7a84ac16c0860dd2685f",
-        "mediaType": "image/png"
-      },
-      {
         "sha256": "6401eafaed7b20a69894e887f2705f6a1c23d12f38787e378b2110ee1f252a6c",
         "mediaType": "application/vnd.nunchi.rgba8"
       },
@@ -133,10 +127,6 @@
       },
       {
         "sha256": "87cc3bcf59cd21aa776daf9036054c91b1291647f9a72c5b0e567ce580ab142f",
-        "mediaType": "application/vnd.nunchi.rgba8"
-      },
-      {
-        "sha256": "896b9c03a628323d9afaf259f699af8829c0ef430eda28b2293867bff3d82a5e",
         "mediaType": "application/vnd.nunchi.rgba8"
       },
       {

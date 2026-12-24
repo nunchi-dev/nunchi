@@ -27,8 +27,12 @@ per packet since a round trip crosses `lo` twice, packet loss per packet, and th
 With `proxy: http` the driver also runs a forward proxy on 127.0.0.1:8766 that relays only the
 test page's origin and refuses `CONNECT`, and a prio qdisc shapes only the traffic to and from the
 proxy port. Every run records what it measured (the page's fetch round trips, the qdisc, the TCP
-round trip and segment size the server saw, the proxy's connections) and fails when one misses
-the spec ([`../envs/README.md`](../envs/README.md)). Two values follow from the missing network and from
+round trip, segment size and retransmissions the server saw once each response was acknowledged,
+the proxy's connections). It fails when the round trip, the segment size or the proxy's use misses
+the spec, or when the qdisc in force does not apply the declared jitter or loss; jitter and loss
+are checked as configured, since nine short fetches cannot measure a 2 % loss, and their effect
+(the spread of the fetch times, the retransmissions) is recorded without a threshold
+([`../envs/README.md`](../envs/README.md)). Two values follow from the missing network and from
 automation, and are part of the reference environment rather than defects: `navigator.onLine` is
 `false` and `navigator.webdriver` is `true`.
 `navigator.deviceMemory` follows the host's physical memory (cgroups do not change it), so values
@@ -64,6 +68,16 @@ one protection off in the lab browser. Firefox also resolves some globals lazily
 `env.api-surface`'s `globalInterfaces` varies from one run to the next while the set does not:
 its golden records sort that list for Firefox (`UNORDERED_RAW` in `nunchi_repro.golden`).
 
+Firefox draws 2D canvases with Skia's software raster, and Skia picks its code for the host CPU's
+vector instructions; no preference or environment variable pins it (`LP_NATIVE_VECTOR_WIDTH` pins
+only Mesa, that is WebGL). Every scene of `render.canvas2d` came out the same on an AVX-512 Intel
+host and on CI's runners except `gradients-blend`, whose gradients and blend modes differ by a few
+values. Its pixels are therefore not golden for Firefox: the records keep the scene and its size and
+leave out its `pngSha256`, `rgbaSha256` and the blobs with those bytes (`HOST_DEPENDENT_RAW` in
+`nunchi_repro.golden`). Regenerating the fixtures on a CI runner would not fix it, because GitHub's
+runners are not all the same CPU, and a local run would then fail. Chromium (SwiftShader) and
+WebKit draw the same scene alike on both hosts, so their records keep it.
+
 ## `webkit/` (env `webkit-linux`)
 
 The same base and pins as `chromium/`, with Playwright's WebKit (WPE) build 2388. WebKit reports
@@ -73,4 +87,6 @@ a macOS Safari user agent and masks the WebGL renderer as "Apple GPU", so the en
 All three images pin CPUs 0-3, and their content tags change only when their own build inputs
 change. A local build behind a TLS-intercepting proxy needs that proxy's CA in the build (the
 snapshot archive is fetched over HTTPS); the image id then differs from CI's, while the content
-tag and the golden values do not.
+tag and the golden values do not. The `image.id` in a fixture set's `meta.json` is that of the
+build which wrote the fixtures, so it can differ from the id CI builds; the content tag is what
+names the image.

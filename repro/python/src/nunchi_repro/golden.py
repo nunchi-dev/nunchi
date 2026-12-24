@@ -6,8 +6,9 @@ signal without a collector in the SDK build under test is reported as pending, n
 
 A golden record is the deterministic projection of one collector result: everything except the
 volatile timing (``ms``) and the raw values that the environment does not pin
-(:data:`UNPINNED_RAW`), with payload-local blob references replaced by content digests. It is
-stored as ``<fixtures>/<env>/<signal id>/<ctx>.json`` together with its canonical SHA-256.
+(:data:`UNPINNED_RAW`, and for some engines :data:`HOST_DEPENDENT_RAW`), with payload-local blob
+references replaced by content digests. It is stored as ``<fixtures>/<env>/<signal id>/<ctx>.json``
+together with its canonical SHA-256.
 """
 
 from __future__ import annotations
@@ -25,6 +26,7 @@ from nunchi_repro.diff import Change, json_changes
 
 __all__ = [
     "FIXTURE_VERSION",
+    "HOST_DEPENDENT_RAW",
     "UNORDERED_RAW",
     "UNPINNED_RAW",
     "GoldenComparison",
@@ -74,6 +76,23 @@ UNORDERED_RAW = {
 }
 
 
+# Raw members that an engine computes differently on different host CPUs, so that golden records of
+# that engine leave them out, together with the blobs that hold the same bytes. Firefox draws 2D
+# canvases with Skia's software raster, which picks its code for the host's vector instructions:
+# the gradients and blend modes of render.canvas2d's "gradients-blend" scene come out a few values
+# apart on an AVX-512 host and on CI's runners, while every other scene, and the same scene in
+# Chromium and WebKit, stays the same (repro/images/README.md). "key=value" stands for the items
+# of an array whose member ``key`` is ``value``.
+HOST_DEPENDENT_RAW = {
+    "firefox": {
+        "render.canvas2d": (
+            "variants/name=gradients-blend/pngSha256",
+            "variants/name=gradients-blend/rgbaSha256",
+        ),
+    },
+}
+
+
 class GoldenError(ValueError):
     """Raised for malformed fixtures or runs that cannot be compared."""
 
@@ -94,15 +113,30 @@ class GoldenRecord:
         return sha256_hex(self.record)
 
 
-def _without(value: Any, path: str) -> Any:
-    """A copy of ``value`` that lacks the member at ``path``, as :data:`UNPINNED_RAW` writes it."""
+def _without(value: Any, path: str, removed: list[Any] | None = None) -> Any:
+    """A copy of ``value`` that lacks the member at ``path``, as :data:`UNPINNED_RAW` writes it.
+
+    The values left out are appended to ``removed`` when it is given.
+    """
     name, _, rest = path.partition("/")
-    if name == "*" and isinstance(value, list):
-        return [_without(item, rest) for item in value]
+    if isinstance(value, list):
+        if name == "*":
+            return [_without(item, rest, removed) for item in value]
+        key, matcher, wanted = name.partition("=")
+        if matcher:
+            return [
+                _without(item, rest, removed)
+                if isinstance(item, dict) and item.get(key) == wanted
+                else item
+                for item in value
+            ]
+        return value
     if not isinstance(value, dict) or name not in value:
         return value
     if rest:
-        return value | {name: _without(value[name], rest)}
+        return value | {name: _without(value[name], rest, removed)}
+    if removed is not None:
+        removed.append(value[name])
     return {key: item for key, item in value.items() if key != name}
 
 
@@ -130,6 +164,15 @@ def golden_record(
         record["raw"] = _without(record["raw"], path)
     for path in UNORDERED_RAW.get(engine or "", {}).get(result["id"], ()):
         record["raw"] = _sorted_at(record["raw"], path)
+    host_dependent: list[Any] = []
+    for path in HOST_DEPENDENT_RAW.get(engine or "", {}).get(result["id"], ()):
+        record["raw"] = _without(record["raw"], path, host_dependent)
+    # A blob holds the bytes whose digest the raw value names, so it goes with that value, unless
+    # a raw value that stays names the same bytes.
+    kept = json.dumps(record["raw"])
+    dropped_digests = {
+        digest for digest in host_dependent if isinstance(digest, str) and f'"{digest}"' not in kept
+    }
     refs = record.pop("blobRefs", None)
     if refs:
         resolved = []
@@ -137,6 +180,8 @@ def golden_record(
             blob = (blobs or {}).get(ref)
             if blob is None:
                 raise GoldenError(f"{result['id']}: blob reference {ref!r} has no blob entry")
+            if blob["sha256"] in dropped_digests:
+                continue
             resolved.append({"sha256": blob["sha256"], "mediaType": blob["mediaType"]})
         # A collector attaches its blobs in the order they get ready; which is which, the raw
         # values say by digest.
@@ -164,7 +209,8 @@ def golden_set(
 
     Each output holds ``signals``, ``skipped`` and optionally ``blobs`` as the collect payload
     does. ``scope`` defaults to :func:`golden_signal_ids`; ``engine`` (the Playwright engine of
-    the run) selects the lists of :data:`UNORDERED_RAW` that are sorted.
+    the run) selects the lists of :data:`UNORDERED_RAW` that are sorted and the members of
+    :data:`HOST_DEPENDENT_RAW` that are left out.
     """
     wanted = tuple(scope) if scope is not None else golden_signal_ids()
     wanted_set = set(wanted)

@@ -11,9 +11,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - Reproducibility tools: pinned Firefox (Mesa llvmpipe on Xvfb) and WebKit images with their own
   golden fixtures, checked in CI next to Chromium; runner `local-playwright` for the host's own
-  browsers; `.tar` and `.tar.zst` evidence bundles in `nunchi verify`, `recompute`, `diff`,
-  `replay` and `run --out`; env spec `network.jitterMs`, `lossPercent`, `mtu` and `proxy: http`,
-  with proxy, VPN and lossy-link scenarios in `repro/envs/`.
+  browsers; `.tar` and `.tar.zst` evidence bundles in `nunchi verify`, `recompute`, `diff` and
+  `replay` (`--max-bytes` for larger lab archives) and in `run --out` (with `--plan` or one run);
+  env spec `network.jitterMs`, `lossPercent`, `mtu` and `proxy: http`, with proxy, VPN and
+  lossy-link scenarios in `repro/envs/`.
 - CSS probes that the SDK cut off (issue #83): when its 5 second limit removes the probes before
   their loads are over, the SDK requests the catalog version's `cutoff` URL, the capture server
   records it as a `cutoff` load, and both decoders (`decode(…, { cutOff: true })`, Go
@@ -36,6 +37,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- Env spec `network.proxy` takes only `http` (breaking for the env-spec contract): it was any
+  string, which every runner refused, so no spec could use it. `specVersion` stays 1, since no
+  valid spec that a runner accepted changes meaning.
+- Golden fixtures leave out the raw members an engine computes by the host CPU: for Firefox, the
+  pixels of `render.canvas2d`'s `gradients-blend` scene (`HOST_DEPENDENT_RAW`, Skia's software
+  raster differs between AVX-512 and CI's runners).
 - Go 1.26 is the minimum supported version (`go 1.26.0` in `go.work` and `server/go.mod`): Go 1.25
   left upstream support with the Go 1.27 release, and current `golang.org/x` modules require newer
   toolchains. CI tests the latest 1.26 patch and the current stable release.

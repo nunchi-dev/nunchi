@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from nunchi_repro import __version__
+from nunchi_repro.archive import MAX_ARCHIVE_BYTES, archive_kind
 from nunchi_repro.assemble import assemble, reingest
 from nunchi_repro.bundle import Bundle, BundleError, client_part, decode_public_key
 from nunchi_repro.canonical import canonical_json
@@ -68,7 +69,7 @@ def _public_key(text: str | None) -> bytes | None:
 
 def cmd_verify(args: argparse.Namespace) -> int:
     public_key = _public_key(args.pubkey)
-    report = Bundle.open(args.bundle).verify(public_key)
+    report = Bundle.open(args.bundle, max_bytes=args.max_bytes).verify(public_key)
     if args.json:
         _print_json(
             {
@@ -94,7 +95,7 @@ def cmd_verify(args: argparse.Namespace) -> int:
 
 
 def cmd_recompute(args: argparse.Namespace) -> int:
-    bundle = Bundle.open(args.bundle)
+    bundle = Bundle.open(args.bundle, max_bytes=args.max_bytes)
     producers = default_producers(args.replay_bin)
     overrides = parse_algorithm_overrides(args.algo)
     report = recompute(bundle, producers, algorithms=overrides, out=args.out)
@@ -107,7 +108,9 @@ def cmd_recompute(args: argparse.Namespace) -> int:
 
 def cmd_diff(args: argparse.Namespace) -> int:
     result = diff_bundles(
-        Bundle.open(args.before), Bundle.open(args.after), include_timing=args.include_timing
+        Bundle.open(args.before, max_bytes=args.max_bytes),
+        Bundle.open(args.after, max_bytes=args.max_bytes),
+        include_timing=args.include_timing,
     )
     if args.json:
         _print_json(result.to_json())
@@ -118,7 +121,7 @@ def cmd_diff(args: argparse.Namespace) -> int:
 
 def cmd_replay(args: argparse.Namespace) -> int:
     """Re-ingests the envelopes and compares what a replay rebuilds: the client part."""
-    bundle = Bundle.open(args.bundle)
+    bundle = Bundle.open(args.bundle, max_bytes=args.max_bytes)
     writer = reingest(bundle)
     rebuilt = writer.manifest()
     if args.out:
@@ -189,6 +192,8 @@ class _Context:
             )
         for run in result["runs"]:
             drift = check_observed(self.env, run["envCheck"])
+            if run.get("network"):
+                print(f"run {run['index']} network: {describe_network(run['network'])}")
             drift += check_network(self.env, run.get("network", {}))
             if drift:
                 raise EnvSpecError(
@@ -206,6 +211,27 @@ class _Context:
             "playwright": runtime["playwright"],
             "generatedBy": f"nunchi-repro {__version__} (nunchi golden --update)",
         }
+
+
+def describe_network(measured: dict[str, Any]) -> str:
+    """One line of what a run measured of its network, for logs that show the margins."""
+    parts = []
+    if measured.get("fetchMedianMs") is not None:
+        times = measured.get("fetchTimesMs") or []
+        spread = f", {min(times):.1f}-{max(times):.1f}" if times else ""
+        parts.append(f"fetch median {measured['fetchMedianMs']:.1f} ms{spread}")
+    tcp = measured.get("serverTcp") or {}
+    if tcp:
+        parts.append(
+            f"server TCP {tcp.get('connections')} connections, RTT median "
+            f"{tcp.get('rttMedianMs')} ms, MSS {tcp.get('mss')}, "
+            f"{tcp.get('totalRetrans')} retransmissions"
+        )
+    if "proxyConnections" in measured:
+        parts.append(f"proxy {measured['proxyConnections']} connections")
+    if measured.get("qdisc"):
+        parts.append(f"qdisc {printable(str(measured['qdisc']))!r}")
+    return "; ".join(parts) or "nothing measured"
 
 
 def parse_plan(text: str) -> list[tuple[str, list[str] | None]]:
@@ -236,22 +262,31 @@ def cmd_image(args: argparse.Namespace) -> int:
 
 
 def cmd_run(args: argparse.Namespace) -> int:
+    steps = parse_plan(args.plan) if args.plan else None
+    # Without --plan each run is a bundle of its own: one run may go to an archive, several go to
+    # run-N directories under --out. Refused before a browser starts.
+    single_archive = steps is None and archive_kind(args.out) is not None
+    if single_archive and args.runs != 1:
+        raise ValueError(
+            f"{args.out}: --runs {args.runs} writes {args.runs} bundles, so --out names a "
+            "directory; an archive takes one run or a --plan"
+        )
     ctx = _Context(args)
     sdk = sdk_build(ctx.sdk_dist, ctx.repo / "packages" / "sdk" / "package.json")
-    steps = parse_plan(args.plan) if args.plan else None
     result = ctx.run([SDK_PROBE], len(steps) if steps else args.runs)
     runtime = result["runtime"]
     server = {"version": f"nunchi-repro {__version__}", "buildHash": "dev"}
     env = ctx.env.resolved(runtime["browserVersion"], ctx.image_tag)
     outputs = [run["probes"]["sdk"]["output"] for run in result["runs"]]
     if steps is None:
-        args.out.mkdir(parents=True, exist_ok=True)
+        if not single_archive:
+            args.out.mkdir(parents=True, exist_ok=True)
         for index, output in enumerate(outputs, start=1):
             payload = sdk_payload(output, sdk=sdk, origin=result["origin"])
             writer = assemble(
                 [payload], received_at=[payload["finishedAt"]], origin="lab", server=server, env=env
             )
-            target = args.out / f"run-{index}"
+            target = args.out if single_archive else args.out / f"run-{index}"
             writer.write(target)
             print(f"wrote {target}")
         return EXIT_OK
@@ -422,6 +457,22 @@ def cmd_linkage(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def _add_max_bytes(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--max-bytes",
+        type=_positive_int,
+        metavar="N",
+        help=f"most bytes an archive may unpack to (default {MAX_ARCHIVE_BYTES}, 4 GiB)",
+    )
+
+
+def _positive_int(text: str) -> int:
+    value = int(text)
+    if value <= 0:
+        raise argparse.ArgumentTypeError(f"{text}: not a positive number")
+    return value
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="nunchi", description=__doc__.splitlines()[0])
     parser.add_argument("--version", action="version", version=f"nunchi-repro {__version__}")
@@ -440,6 +491,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="Ed25519 public key (hex, base64 or file): the bundle must carry a valid signature "
         "by it, whose keyId is the key's id",
     )
+    _add_max_bytes(verify)
     verify.set_defaults(func=cmd_verify)
 
     rec = sub.add_parser("recompute", help="rebuild derived files and compare them bit-for-bit")
@@ -469,6 +521,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="also fail when a derived file could not be recomputed or the bundle stores no copy",
     )
     rec.add_argument("--json", action="store_true")
+    _add_max_bytes(rec)
     rec.set_defaults(func=cmd_recompute)
 
     diff = sub.add_parser("diff", help="compare two bundles signal by signal")
@@ -480,6 +533,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     diff.add_argument("--include-timing", action="store_true", help="also compare ms")
     diff.add_argument("--json", action="store_true")
+    _add_max_bytes(diff)
     diff.set_defaults(func=cmd_diff)
 
     rep = sub.add_parser(
@@ -497,6 +551,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="write the rebuilt client part here, as a bundle (a name ending in .tar.zst or .tar "
         "writes an archive)",
     )
+    _add_max_bytes(rep)
     rep.set_defaults(func=cmd_replay)
 
     sim = sub.add_parser("simulate", help="generate a synthetic cohort (payloads and truth)")
@@ -542,7 +597,8 @@ def build_parser() -> argparse.ArgumentParser:
         "--out",
         required=True,
         type=Path,
-        help="output directory; with --plan, a name ending in .tar.zst or .tar writes an archive",
+        help="output directory (run-N bundles inside); a name ending in .tar.zst or .tar writes "
+        "one archive, with --plan or with --runs 1",
     )
     run.set_defaults(func=cmd_run)
 

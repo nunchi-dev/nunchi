@@ -22,7 +22,14 @@ loopback with tc netem and `ip link`: half the latency and jitter per packet, si
 crosses `lo` twice, and loss per packet. With `proxy: http` the browser goes through a forward
 proxy in the driver that relays only the test page's origin, and only the browser-proxy leg is
 shaped. A kernel without the netem and prio qdiscs cannot run the delay, jitter and loss
-scenarios; GitHub's runners have them.
+scenarios; GitHub's runners have them. netem draws each packet's jitter on its own, with no
+correlation or rate, so packets can arrive out of order and TCP then sees duplicate
+acknowledgements and may retransmit, as on a real link with jitter; that is intended.
+
+A run fails when the page's round trip, the server's TCP segment size (`mtu`) or the proxy's use
+misses the spec. Jitter and loss are checked in the qdisc that is in force, not measured: the
+run records the fetch times and the server's retransmissions, but a few short fetches cannot
+show a 2 % loss reliably.
 
 Add one spec per runner you support (Android emulator images, iOS simulator runtimes, lab devices).
 A spec names the runner and pins everything that changes raw values: OS build, browser build,

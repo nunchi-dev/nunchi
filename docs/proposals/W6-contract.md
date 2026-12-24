@@ -227,7 +227,8 @@ W6 adds no workflow. Proposed changes to `.github/workflows/ci.yml`:
 - Network scenarios: done. `network.latencyMs`, `jitterMs` and `lossPercent` are applied with
   tc/netem on the runner's loopback, `mtu` with `ip link`, and `proxy: http` sends the browser
   through a relay proxy in the driver with only the browser-proxy leg shaped; each run checks the
-  page's round trip, the qdisc, the server's TCP round trip and segment size, and the proxy's use
+  page's round trip, the server's TCP round trip and segment size, and the proxy's use, and checks
+  jitter and loss in the qdisc in force (their effect is recorded, not measured against the spec)
   (`repro/envs/chromium-linux-{proxy,vpn,lossy}.yaml`). Proxy and VPN detection against the
   capture server (W3, W4, rules 7 and 10) still needs the server as the far end in compose.
 - `.tar.zst` bundle archives in `nunchi verify/diff/recompute`: done (`.tar` and `.tar.zst`).

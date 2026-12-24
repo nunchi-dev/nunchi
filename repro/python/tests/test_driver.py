@@ -1,5 +1,9 @@
 import inspect
+import os
+import shutil
 import socket
+import struct
+import threading
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -15,8 +19,10 @@ from nunchi_repro.runner.driver import (
     pin_cpus,
     proxy_launch,
     resolve,
+    settled_tcp_info,
     tcp_summary,
     virtual_display,
+    xauth_entry,
 )
 
 
@@ -174,3 +180,62 @@ def test_no_display_and_no_pinning_by_default() -> None:
     with virtual_display(None) as display:
         assert display is None
     assert pin_cpus(None) is None
+
+
+def test_the_display_cookie_is_one_wildcard_entry() -> None:
+    entry = xauth_entry(b"\x01" * 16)
+    assert entry[:2] == b"\xff\xff"  # FamilyWild: any address
+    assert entry[2:6] == b"\x00\x00\x00\x00"  # no address, no display number: any
+    assert entry[6:8] == struct.pack(">H", 18) and entry[8:26] == b"MIT-MAGIC-COOKIE-1"
+    assert entry[26:] == struct.pack(">H", 16) + b"\x01" * 16
+
+
+def x11_setup(display: str, cookie: bytes | None) -> int:
+    """First byte of the X server's answer to a connection setup: 1 accepts, 0 refuses."""
+    name, data = (b"MIT-MAGIC-COOKIE-1", cookie) if cookie else (b"", b"")
+
+    def padded(value: bytes) -> bytes:
+        return value + b"\x00" * (-len(value) % 4)
+
+    request = struct.pack("<cxHHHHxx", b"l", 11, 0, len(name), len(data))
+    with socket.socket(socket.AF_UNIX) as client:
+        client.settimeout(10)
+        client.connect(f"/tmp/.X11-unix/X{display.lstrip(':')}")
+        client.sendall(request + padded(name) + padded(data))
+        return client.recv(1)[0]
+
+
+@pytest.mark.skipif(shutil.which("Xvfb") is None, reason="needs Xvfb")
+def test_the_virtual_display_admits_only_the_cookie_holder() -> None:
+    # A Firefox spec run by local-playwright starts Xvfb on the host: other users there must not
+    # be able to watch or drive the browser.
+    with virtual_display({"width": 640, "height": 480, "depth": 24}) as env:
+        assert env is not None and set(env) == {"DISPLAY", "XAUTHORITY"}
+        authority = Path(env["XAUTHORITY"])
+        assert authority.stat().st_mode & 0o077 == 0
+        cookie = authority.read_bytes()[-16:]
+        assert x11_setup(env["DISPLAY"], cookie) == 1
+        assert x11_setup(env["DISPLAY"], None) == 0
+        assert x11_setup(env["DISPLAY"], os.urandom(16)) == 0
+    assert not authority.exists()
+
+
+def test_retransmissions_are_read_once_the_response_is_acknowledged() -> None:
+    listener = socket.create_server(("127.0.0.1", 0))
+    accepted: list[socket.socket] = []
+    thread = threading.Thread(target=lambda: accepted.append(listener.accept()[0]))
+    thread.start()
+    with listener, socket.create_connection(listener.getsockname()) as client:
+        thread.join()
+        with accepted[0] as server:
+            sent = 400_000
+            sender = threading.Thread(target=lambda: server.sendall(b"x" * sent))
+            sender.start()
+            received = 0
+            while received < sent:
+                received += len(client.recv(1 << 20))
+            sender.join()
+            info = settled_tcp_info(server, timeout=2.0)
+    if info is not None:  # Linux
+        assert set(info) == {"rttMs", "sndMss", "advMss", "unacked", "totalRetrans"}
+        assert info["unacked"] == 0  # everything sent was acknowledged before the read

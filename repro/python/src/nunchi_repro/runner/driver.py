@@ -18,13 +18,16 @@ import http.server
 import json
 import os
 import platform
+import secrets
 import shutil
 import socket
 import statistics
 import struct
 import subprocess
 import sys
+import tempfile
 import threading
+import time
 import traceback
 import urllib.parse
 from collections.abc import Iterator, Mapping
@@ -76,16 +79,22 @@ class LoopbackServer:
     def __init__(self, roots: Mapping[str, Path], port: int = PAGE_PORT) -> None:
         self.roots = dict(roots)
         server_roots = self.roots
-        # What the kernel knows about each connection served: its round-trip time and segment
-        # size, as a server behind the page would see them.
+        # What the kernel knows about each connection served: its round-trip time, segment size
+        # and retransmissions, as a server behind the page would see them.
         self.tcp: list[dict[str, Any]] = []
         records = self.tcp
 
         class Handler(http.server.BaseHTTPRequestHandler):
-            def do_GET(self) -> None:
-                info = tcp_info(self.connection)
+            # HTTP/1.0: one request per connection, so a record is a connection.
+            def finish(self) -> None:
+                # Read once the response is sent and acknowledged, so that its retransmissions
+                # count; the connection closes after this.
+                super().finish()
+                info = settled_tcp_info(self.connection)
                 if info is not None:
                     records.append(info)
+
+            def do_GET(self) -> None:
                 target = resolve(server_roots, self.path)
                 if target is None:
                     self.send_error(404)
@@ -135,8 +144,21 @@ def tcp_info(connection: socket.socket) -> dict[str, Any] | None:
         "rttMs": fields[15] / 1000,
         "sndMss": fields[2],
         "advMss": fields[19],
+        "unacked": fields[4],
         "totalRetrans": fields[23],
     }
+
+
+def settled_tcp_info(
+    connection: socket.socket, timeout: float = 3.0, step: float = 0.01
+) -> dict[str, Any] | None:
+    """:func:`tcp_info` once every segment sent is acknowledged, or after ``timeout`` seconds."""
+    deadline = time.monotonic() + timeout
+    while True:
+        info = tcp_info(connection)
+        if info is None or info["unacked"] == 0 or time.monotonic() >= deadline:
+            return info
+        time.sleep(step)
 
 
 def tcp_summary(records: list[dict[str, Any]]) -> dict[str, Any] | None:
@@ -223,31 +245,57 @@ def _pump(source: socket.socket, sink: socket.socket) -> None:
 
 
 @contextlib.contextmanager
-def virtual_display(display: Mapping[str, int] | None) -> Iterator[str | None]:
-    """Starts Xvfb with the given screen for headed browsers; yields the DISPLAY value."""
+def virtual_display(display: Mapping[str, int] | None) -> Iterator[dict[str, str] | None]:
+    """Starts Xvfb with the given screen for headed browsers.
+
+    Yields the environment a client needs (``DISPLAY`` and ``XAUTHORITY``). The display listens
+    on no TCP port and admits only clients that hold a random cookie, in a file only this user can
+    read, so that other users of a shared host cannot connect to it.
+    """
     if not display:
         yield None
         return
     if shutil.which("Xvfb") is None:
         raise RuntimeError("this environment runs the browser on a virtual display: install Xvfb")
     screen = f"{display['width']}x{display['height']}x{display['depth']}"
-    read, write = os.pipe()
-    process = subprocess.Popen(
-        ["Xvfb", "-displayfd", str(write), "-screen", "0", screen, "-nolisten", "tcp"],
-        pass_fds=(write,),
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
+    with tempfile.TemporaryDirectory(prefix="nunchi-x-") as scratch:
+        authority = Path(scratch) / "Xauthority"
+        authority.write_bytes(xauth_entry(secrets.token_bytes(16)))
+        authority.chmod(0o600)
+        read, write = os.pipe()
+        command = ["Xvfb", "-displayfd", str(write), "-screen", "0", screen, "-nolisten", "tcp"]
+        process = subprocess.Popen(
+            [*command, "-auth", str(authority)],
+            pass_fds=(write,),
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        os.close(write)
+        try:
+            with os.fdopen(read) as pipe:
+                number = pipe.readline().strip()
+            if not number:
+                raise RuntimeError("Xvfb did not start")
+            yield {"DISPLAY": f":{number}", "XAUTHORITY": str(authority)}
+        finally:
+            process.terminate()
+            process.wait(timeout=10)
+
+
+def xauth_entry(cookie: bytes) -> bytes:
+    """One Xauthority entry with an MIT-MAGIC-COOKIE-1 for any address and display number."""
+
+    def counted(data: bytes) -> bytes:
+        return struct.pack(">H", len(data)) + data
+
+    family_wild = 0xFFFF
+    return (
+        struct.pack(">H", family_wild)
+        + counted(b"")  # address: any
+        + counted(b"")  # display number: any
+        + counted(b"MIT-MAGIC-COOKIE-1")
+        + counted(cookie)
     )
-    os.close(write)
-    try:
-        with os.fdopen(read) as pipe:
-            number = pipe.readline().strip()
-        if not number:
-            raise RuntimeError("Xvfb did not start")
-        yield f":{number}"
-    finally:
-        process.terminate()
-        process.wait(timeout=10)
 
 
 def _runtime(browser_version: str) -> dict[str, Any]:
@@ -390,7 +438,7 @@ def run(job: Mapping[str, Any]) -> dict[str, Any]:
         if job.get("launchArgs"):
             launch["args"] = list(job["launchArgs"])
         if display is not None:
-            launch["env"] = dict(os.environ) | {"DISPLAY": display}
+            launch["env"] = dict(os.environ) | display
         if job.get("channel"):
             launch["channel"] = job["channel"]
         prefs = dict(job.get("firefoxUserPrefs") or {})

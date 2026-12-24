@@ -38,7 +38,8 @@ __all__ = [
 ARCHIVE_SUFFIXES = (".tar.zst", ".tar")
 # A bundle file holds at most 64 MiB (JSON documents and network captures) or 16 MiB (client
 # blobs): no member of a bundle archive may hold more. MAX_ARCHIVE_BYTES bounds a whole archive,
-# unpacked; nunchi verify --max-bytes raises it for larger lab bundles.
+# unpacked; the --max-bytes option of nunchi verify, recompute, diff and replay raises it for
+# larger lab bundles.
 MAX_MEMBER_BYTES = 64 * 1024 * 1024
 MAX_ARCHIVE_BYTES = 4 * 1024 * 1024 * 1024
 MAX_MEMBERS = 1_000_000

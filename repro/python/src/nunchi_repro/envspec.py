@@ -281,8 +281,10 @@ def check_network(spec: EnvSpec, measured: Mapping[str, Any]) -> list[str]:
 
     ``measured`` is a run's ``network`` record: the median loopback fetch time the page saw
     (``fetchMedianMs``), the qdisc in force on ``lo`` (``qdisc``), what the loopback server saw of
-    the TCP connections it served (``serverTcp``: round-trip time and segment size) and, with a
-    proxy, how many connections the proxy relayed (``proxyConnections``).
+    the TCP connections it served (``serverTcp``: round-trip time, segment size and
+    retransmissions) and, with a proxy, how many connections the proxy relayed
+    (``proxyConnections``). Latency, MTU and the proxy are checked against what was measured;
+    jitter and loss only against the qdisc, since a few short fetches cannot measure them.
     """
     network = spec.network
     problems = []

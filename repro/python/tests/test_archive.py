@@ -67,6 +67,18 @@ def test_the_cli_reads_archives(tmp_path: Path, capsys) -> None:
     assert main(["replay", "--bundle", str(archive)]) == 0
 
 
+def test_max_bytes_bounds_what_an_archive_may_unpack(tmp_path: Path, capsys) -> None:
+    # The 4 GiB default can be raised for a large lab bundle, or lowered.
+    archive = tmp_path / "lab.tar.zst"
+    archive.write_bytes(zst(go_style_tar(LAB)))
+    for command in (["verify"], ["diff", str(LAB)], ["replay", "--bundle"]):
+        assert main([command[0], "--max-bytes", "10", *command[1:], str(archive)]) == 2
+        assert "bytes unpacked" in capsys.readouterr().err
+    assert main(["verify", "--max-bytes", str(1 << 40), str(archive)]) == 0
+    with pytest.raises(SystemExit):
+        main(["verify", "--max-bytes", "0", str(archive)])
+
+
 def test_a_tampered_archive_fails_verification(tmp_path: Path) -> None:
     copy = tmp_path / "copy"
     shutil.copytree(LAB, copy)
