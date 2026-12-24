@@ -1,0 +1,37 @@
+{
+  "fixtureVersion": 1,
+  "signal": "env.screen",
+  "ctx": "window",
+  "sha256": "f4eb33f8f35963cc4d50d89d7d156a65223a6b2ee835d00d30f35f4dfa0524d5",
+  "record": {
+    "v": 2,
+    "ok": true,
+    "err": null,
+    "raw": {
+      "width": 1920,
+      "height": 1080,
+      "availWidth": 1920,
+      "availHeight": 1080,
+      "availLeft": 0,
+      "availTop": 0,
+      "colorDepth": 24,
+      "pixelDepth": 24,
+      "orientationType": "landscape-primary",
+      "orientationAngle": 0,
+      "isExtended": null,
+      "devicePixelRatio": 1,
+      "innerWidth": 1920,
+      "innerHeight": 1080,
+      "outerWidth": 1920,
+      "outerHeight": 1165,
+      "screenX": 0,
+      "screenY": 0,
+      "visualViewportScale": 1,
+      "scrollbarWidth": 0,
+      "refreshRateHz": null,
+      "deviceXDPI": null,
+      "deviceYDPI": null
+    },
+    "runs": 1
+  }
+}

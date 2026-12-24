@@ -34,13 +34,13 @@ TypeScript, Go and Python are generated from it by `scripts/codegen.mjs`.
 
 ## Tiers
 
-| Tier | Meaning                                                 | Default              |
-| ---- | ------------------------------------------------------- | -------------------- |
-| T0   | Passive, server-side, no JavaScript                     | on                   |
-| T1   | JavaScript without permission prompt or side effects    | on                   |
-| T2   | Needs user interaction or observation time              | on after interaction |
-| T3   | Needs a permission prompt: explicit per-feature consent | off                  |
-| T4   | Research only: costly, intrusive or experimental        | off (research mode)  |
+| Tier | Meaning                                                   | Default              |
+| ---- | --------------------------------------------------------- | -------------------- |
+| T0   | Passive, server-side, no JavaScript                       | on                   |
+| T1   | JavaScript without permission prompt or side effects      | on                   |
+| T2   | Needs user interaction or observation time                | on after interaction |
+| T3   | Explicit per-feature consent, usually a permission prompt | off                  |
+| T4   | Research only: costly, intrusive or experimental          | off (research mode)  |
 
 ## Side effects
 

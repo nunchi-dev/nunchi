@@ -1,0 +1,37 @@
+{
+  "fixtureVersion": 1,
+  "signal": "engine.context-consistency",
+  "ctx": "window",
+  "sha256": "883d60dab3f9d36e4baf37bac790ce3e406b6cfb8ee750e7f18eb557609b79c9",
+  "record": {
+    "v": 1,
+    "ok": true,
+    "err": null,
+    "raw": {
+      "globalScope": "[object Window]",
+      "userAgent": "Mozilla/5.0 (X11; Linux x86_64; rv:159.0) Gecko/20100101 Firefox/159.0",
+      "appVersion": "5.0 (X11)",
+      "platform": "Linux x86_64",
+      "language": "en-US",
+      "languages": [
+        "en-US"
+      ],
+      "hardwareConcurrency": 4,
+      "webdriver": true,
+      "uaBrands": null,
+      "uaPlatform": null,
+      "uaMobile": null,
+      "timeZone": "UTC",
+      "locale": "en-US",
+      "timezoneOffset": 0,
+      "webgl": {
+        "vendor": "Mozilla",
+        "renderer": "llvmpipe, or similar",
+        "unmaskedVendor": null,
+        "unmaskedRenderer": null
+      },
+      "webglError": null
+    },
+    "runs": 1
+  }
+}

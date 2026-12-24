@@ -1,0 +1,21 @@
+{
+  "fixtureVersion": 1,
+  "signal": "env.uach",
+  "ctx": "worker",
+  "sha256": "41809cf59c6d4817515a693a65b59492b2c30253bce5e346f88e7e0028b81b2c",
+  "record": {
+    "v": 2,
+    "ok": true,
+    "err": null,
+    "raw": {
+      "brands": null,
+      "mobile": null,
+      "platform": null,
+      "highEntropy": null,
+      "highEntropyError": null,
+      "highEntropyExtra": null,
+      "highEntropyExtraError": null
+    },
+    "runs": 1
+  }
+}

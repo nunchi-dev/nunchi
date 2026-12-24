@@ -18,6 +18,7 @@ import {
   type PageEvent,
   type Severity,
   sameSite,
+  startedWorkers,
   TECHNIQUES,
   type Technique,
 } from '@nunchi/extension/core';
@@ -129,6 +130,11 @@ export interface ReportSite {
   rank: number;
   domain: string;
   url: string;
+  /**
+   * A linked page of the site visited besides its home page (`--pages`): its number, 2 for the
+   * first. Absent for the home page. The summary counts each site once, over all its pages.
+   */
+  page?: number;
   finalUrl?: string;
   status: SiteStatus;
   httpStatus?: number;
@@ -144,6 +150,12 @@ export interface ReportSite {
   droppedEvents: number;
   /** Calls the observer counted but did not record, beyond its limits: how many of each API. */
   suppressedCalls: Record<string, number>;
+  /**
+   * Workers and worklets the site's pages started (`worker.start`). The observer does not run in
+   * them, so what their code does is not known. Service workers are left out: Radar blocks them,
+   * so no code of theirs ran.
+   */
+  startedWorkers: number;
   /** The robots.txt decision that applied: allowed, or why the site was skipped. */
   robots: RobotsDecision;
   /** The visit's evidence was discarded because robots.txt disallows a page it reached. */
@@ -158,7 +170,14 @@ export interface ReportSite {
 }
 
 export interface ReportSummary {
+  /**
+   * Sites, each counted once. Statuses, `completed` and `reportErrors` are of the home pages;
+   * techniques, vendors, fingerprinting and dropped events count a site when any of its visited
+   * pages has them.
+   */
   sites: number;
+  /** Linked pages visited besides the home pages (`--pages`), and how many of them loaded. */
+  linkedPages?: { visits: number; completed: number };
   /** Visited sites (`ok`, `http-error`) whose evidence was analysed. */
   completed: number;
   /** Sites whose evidence could not be analysed (`reportError`). */
@@ -169,6 +188,8 @@ export interface ReportSummary {
   firstPartyFingerprintingSites: number;
   /** Visited sites with `droppedEvents`: one without findings may have had some. */
   sitesWithDroppedEvents: number;
+  /** Visited sites with `startedWorkers`: code ran there that the observer did not see. */
+  sitesWithWorkers: number;
   vendors: {
     id: string;
     name: string;
@@ -313,7 +334,9 @@ export async function buildReport(store: RunStore): Promise<Report> {
       ignored: b.ignored,
     })),
     summary: summarize(reportSites),
-    sites: reportSites.sort((a, b) => a.rank - b.rank || compare(a.domain, b.domain)),
+    sites: reportSites.sort(
+      (a, b) => a.rank - b.rank || compare(a.domain, b.domain) || (a.page ?? 1) - (b.page ?? 1),
+    ),
   };
   if (unreadable.length > 0) report.unreadable = unreadable;
   await store.writeJson('report.json', report);
@@ -354,6 +377,7 @@ function failedSite(key: string, record: SiteRecord, error: unknown): ReportSite
     findings: [],
     blockedLocalRequests: Array.isArray(record.blockedRequests) ? record.blockedRequests.length : 0,
     ...lostCalls(record),
+    startedWorkers: 0,
     robots: record.robots,
     reportError: errorText(error),
     evidence: {
@@ -364,6 +388,8 @@ function failedSite(key: string, record: SiteRecord, error: unknown): ReportSite
       har: `${dir}/network.har`,
     },
   };
+  const page = pageOf(record);
+  if (page !== undefined) site.page = page;
   if (record.finalUrl) site.finalUrl = record.finalUrl;
   if (record.httpStatus !== undefined) site.httpStatus = record.httpStatus;
   if (record.error) site.error = record.error;
@@ -521,6 +547,7 @@ async function assembleSite(site: LoadedSite, ctx: AssembleContext): Promise<Rep
     findings,
     blockedLocalRequests: record.blockedRequests.length,
     ...lostCalls(record),
+    startedWorkers: startedWorkers(site.events, record.suppressed, { services: false }),
     robots: record.robots,
     evidence: {
       dir,
@@ -530,6 +557,8 @@ async function assembleSite(site: LoadedSite, ctx: AssembleContext): Promise<Rep
       har: `${dir}/network.har`,
     },
   };
+  const linkedPage = pageOf(record);
+  if (linkedPage !== undefined) result.page = linkedPage;
   if (record.finalUrl) result.finalUrl = record.finalUrl;
   if (record.httpStatus !== undefined) result.httpStatus = record.httpStatus;
   if (record.error) result.error = record.error;
@@ -714,41 +743,82 @@ function blocklistFacts(
   return facts;
 }
 
-function summarize(sites: readonly ReportSite[]): ReportSummary {
+/** The number of a linked page's record (`SiteRecord.page`), or undefined for a home page. */
+function pageOf(record: SiteRecord): number | undefined {
+  const page = ownValue(record, 'page');
+  return typeof page === 'number' && Number.isInteger(page) && page >= 2 ? page : undefined;
+}
+
+const visited = (s: ReportSite): boolean =>
+  (s.status === 'ok' || s.status === 'http-error') && s.reportError === undefined;
+
+function summarize(entries: readonly ReportSite[]): ReportSummary {
   const statuses: Partial<Record<SiteStatus, number>> = {};
   const techniques = Object.fromEntries(TECHNIQUES.map((t) => [t, 0])) as Record<Technique, number>;
   const vendors = new Map<string, ReportSummary['vendors'][number]>();
-  for (const site of sites) {
-    statuses[site.status] = (statuses[site.status] ?? 0) + 1;
-    for (const technique of site.techniques) techniques[technique] += 1;
-    for (const vendor of site.vendors) {
-      const entry = vendors.get(vendor.id) ?? {
-        id: vendor.id,
-        name: vendor.name,
+  // A site's home page and the linked pages visited after it.
+  const bySite = new Map<string, ReportSite[]>();
+  for (const entry of entries) {
+    const key = `${entry.rank} ${entry.domain}`;
+    bySite.set(key, [...(bySite.get(key) ?? []), entry]);
+  }
+  const homes: ReportSite[] = [];
+  let withFingerprinting = 0;
+  let firstParty = 0;
+  let withDropped = 0;
+  let withWorkers = 0;
+  for (const pages of bySite.values()) {
+    const home = pages.find((p) => p.page === undefined);
+    if (home) {
+      homes.push(home);
+      statuses[home.status] = (statuses[home.status] ?? 0) + 1;
+    }
+    // Linked pages only count once the home page itself was read.
+    const counted = home !== undefined && !visited(home) ? [home] : pages;
+    const siteTechniques = new Set(counted.flatMap((p) => p.techniques));
+    for (const technique of siteTechniques) techniques[technique] += 1;
+    if ([...siteTechniques].some((t) => t !== 'local-network')) withFingerprinting += 1;
+    if (counted.some((p) => p.firstPartyFingerprinting)) firstParty += 1;
+    if (counted.some((p) => p.droppedEvents > 0)) withDropped += 1;
+    if (counted.some((p) => p.startedWorkers > 0)) withWorkers += 1;
+    const siteVendors = new Map<string, ReportVendor[]>();
+    for (const vendor of counted.flatMap((p) => p.vendors)) {
+      siteVendors.set(vendor.id, [...(siteVendors.get(vendor.id) ?? []), vendor]);
+    }
+    for (const [id, seen] of siteVendors) {
+      const entry = vendors.get(id) ?? {
+        id,
+        name: seen[0]?.name ?? id,
         sites: 0,
         firstPartySites: 0,
         avoidsListByFirstPartySites: 0,
       };
       entry.sites += 1;
-      if (vendor.servings.some((s) => FIRST_PARTY_SERVINGS.includes(s))) entry.firstPartySites += 1;
-      if (vendor.avoidsListByFirstParty === true) entry.avoidsListByFirstPartySites += 1;
-      vendors.set(vendor.id, entry);
+      if (seen.some((v) => v.servings.some((s) => FIRST_PARTY_SERVINGS.includes(s)))) {
+        entry.firstPartySites += 1;
+      }
+      if (seen.some((v) => v.avoidsListByFirstParty === true))
+        entry.avoidsListByFirstPartySites += 1;
+      vendors.set(id, entry);
     }
   }
-  return {
-    sites: sites.length,
-    completed: sites.filter(
-      (s) => (s.status === 'ok' || s.status === 'http-error') && s.reportError === undefined,
-    ).length,
-    reportErrors: sites.filter((s) => s.reportError !== undefined).length,
+  const summary: ReportSummary = {
+    sites: bySite.size,
+    completed: homes.filter(visited).length,
+    reportErrors: homes.filter((s) => s.reportError !== undefined).length,
     statuses,
     techniques,
-    sitesWithFingerprinting: sites.filter((s) => s.techniques.some((t) => t !== 'local-network'))
-      .length,
-    firstPartyFingerprintingSites: sites.filter((s) => s.firstPartyFingerprinting).length,
-    sitesWithDroppedEvents: sites.filter((s) => s.droppedEvents > 0).length,
+    sitesWithFingerprinting: withFingerprinting,
+    firstPartyFingerprintingSites: firstParty,
+    sitesWithDroppedEvents: withDropped,
+    sitesWithWorkers: withWorkers,
     vendors: [...vendors.values()].sort((a, b) => b.sites - a.sites || compare(a.id, b.id)),
   };
+  const linked = entries.filter((s) => s.page !== undefined);
+  if (linked.length > 0) {
+    summary.linkedPages = { visits: linked.length, completed: linked.filter(visited).length };
+  }
+  return summary;
 }
 
 /** `object[key]` if it is the object's own property: some keys come from pages. */

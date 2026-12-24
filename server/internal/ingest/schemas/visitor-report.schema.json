@@ -620,7 +620,7 @@
           "type": ["number", "null"],
           "minimum": 0,
           "maximum": 1,
-          "description": "null in verdicts-v1; calibrated confidence comes with verdicts-v2."
+          "description": "null in verdicts-v1 and verdicts-v2; calibrated confidence comes with a later version."
         },
         "labels": {
           "type": "array",

@@ -75,15 +75,30 @@ Collectors are grouped by registry category. Each directory under `src/collector
 | `env/`      | `envCollectors`      | B1–B12                                      |
 | `css/`      | `cssCollectors`      | C1–C5                                       |
 | `render/`   | `renderCollectors`   | R1–R9                                       |
-| `audio/`    | `audioCollectors`    | A1–A9                                       |
+| `audio/`    | `audioCollectors`    | A1–A9 (A8 is T3)                            |
 | `media/`    | `mediaCollectors`    | M1–M6                                       |
 | `network/`  | `networkCollectors`  | M6 `media.ice`, opt-in: not in `collectors` |
 | `engine/`   | `engineCollectors`   | J1–J8                                       |
 | `hardware/` | `hardwareCollectors` | H1–H3                                       |
-| `consent/`  | `consentCollectors`  | H4–H6 (T3, run only after consent)          |
-| `storage/`  | `storageCollectors`  | S1                                          |
+| `consent/`  | `consentCollectors`  | H4–H6 (T3: hardware only)                   |
+| `storage/`  | `storageCollectors`  | S1, S4 (S4 is T3)                           |
 | `ext/`      | `extCollectors`      | E1, E2, E5                                  |
 | `behavior/` | `behaviorCollectors` | K1–K5 (timings only, never key values)      |
+
+A T3 collector runs only after consent, whatever its directory: the runner skips it until
+`consentTier` is T3 and `grantedPermissions` holds every permission name it needs, as your consent
+interface grants them (`collectAfterConsent`, or `collect` with both options). `consent/` holds
+the hardware ones. A name is the consent you collected, not always a browser prompt:
+`notifications` opens S4, which reads existing push subscriptions and shows no prompt.
+
+| Permission name                                                            | Opens                                  |
+| -------------------------------------------------------------------------- | -------------------------------------- |
+| `window-management`                                                        | H4 `hw.screen-details`                 |
+| all of `camera`, `microphone`, `usb`, `hid`, `serial`, `bluetooth`, `midi` | H5 `hw.device-list`                    |
+| `geolocation`                                                              | H6 `hw.geolocation`                    |
+| `microphone`                                                               | A8 `audio.mic-track`                   |
+| `encrypted-media`                                                          | M3 `media.eme`                         |
+| `notifications`                                                            | S4 `storage.push-endpoint` (no prompt) |
 
 `src/collectors/index.ts` merges the arrays: a new category adds one import line and one spread
 line. The merged `collectors` list is sorted by registry position, so the spread order does not

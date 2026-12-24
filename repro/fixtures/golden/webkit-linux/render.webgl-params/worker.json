@@ -1,0 +1,18 @@
+{
+  "fixtureVersion": 1,
+  "signal": "render.webgl-params",
+  "ctx": "worker",
+  "sha256": "fce562b77a5c5d47be063264fc65fc243d004c6d19e8d02c77021c69484a49e4",
+  "record": {
+    "v": 1,
+    "ok": true,
+    "err": null,
+    "raw": {
+      "contextType": null,
+      "error": null,
+      "webgl2": null,
+      "majorPerformanceCaveat": null
+    },
+    "runs": 1
+  }
+}
