@@ -488,7 +488,9 @@ else, says so in place of these values.
   packet with its SETTINGS, has none captured, and nothing says so. The capture is stored apart
   from the requests, so it can come once a session bound the connection: a session whose visitor
   contributes counts it then among what its network keeps, and without room it is not stored and
-  counts in the connection's `dropped`.
+  counts in the connection's `dropped`. A capture that comes at the very moment its connection is
+  bound can go uncounted, about 4 KB at most: the binding counted the captures before it, and the
+  capture saw no session yet.
 
 ### Probes
 

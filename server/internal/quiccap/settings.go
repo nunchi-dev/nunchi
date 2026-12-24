@@ -67,10 +67,11 @@ type H3Settings struct {
 	StreamID uint64 `json:"streamId"`
 	// FrameType is the type of the first frame on the stream, 0x4 for SETTINGS (hex, 0x-prefixed);
 	// a client that sends another one first breaks the protocol (H3_MISSING_SETTINGS), and has no
-	// settings.
+	// settings. Empty when the frame's header did not come whole, as Length.
 	FrameType string `json:"frameType"`
 	// Length is the length of the frame's payload as its header gives it, in decimal: up to
-	// 2^62-1, more than JSON numbers keep exactly, as Value.
+	// 2^62-1, more than JSON numbers keep exactly, as Value. Empty when the frame's header did
+	// not come whole.
 	Length string `json:"length"`
 	// Settings lists the settings in wire order, GREASE and unknown ones included: the first
 	// maxSettings of them. SettingsOmitted counts the others, which only a crafted frame has.
