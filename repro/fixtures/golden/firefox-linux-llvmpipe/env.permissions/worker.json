@@ -1,0 +1,254 @@
+{
+  "fixtureVersion": 1,
+  "signal": "env.permissions",
+  "ctx": "worker",
+  "sha256": "92f7f4feeff008bc98a6e09cc873769a71f5cbb0b9c1e6f8606c07b6f61d958f",
+  "record": {
+    "v": 1,
+    "ok": true,
+    "err": null,
+    "raw": {
+      "entries": [
+        {
+          "name": "accelerometer",
+          "state": null,
+          "error": {
+            "name": "TypeError",
+            "message": "'accelerometer' (value of 'name' member of PermissionDescriptor) is not a valid value for enumeration PermissionName."
+          }
+        },
+        {
+          "name": "ambient-light-sensor",
+          "state": null,
+          "error": {
+            "name": "TypeError",
+            "message": "'ambient-light-sensor' (value of 'name' member of PermissionDescriptor) is not a valid value for enumeration PermissionName."
+          }
+        },
+        {
+          "name": "background-fetch",
+          "state": null,
+          "error": {
+            "name": "TypeError",
+            "message": "'background-fetch' (value of 'name' member of PermissionDescriptor) is not a valid value for enumeration PermissionName."
+          }
+        },
+        {
+          "name": "background-sync",
+          "state": null,
+          "error": {
+            "name": "TypeError",
+            "message": "'background-sync' (value of 'name' member of PermissionDescriptor) is not a valid value for enumeration PermissionName."
+          }
+        },
+        {
+          "name": "bluetooth",
+          "state": null,
+          "error": {
+            "name": "TypeError",
+            "message": "'bluetooth' (value of 'name' member of PermissionDescriptor) is not a valid value for enumeration PermissionName."
+          }
+        },
+        {
+          "name": "camera",
+          "state": "prompt",
+          "error": null
+        },
+        {
+          "name": "captured-surface-control",
+          "state": null,
+          "error": {
+            "name": "TypeError",
+            "message": "'captured-surface-control' (value of 'name' member of PermissionDescriptor) is not a valid value for enumeration PermissionName."
+          }
+        },
+        {
+          "name": "clipboard-read",
+          "state": null,
+          "error": {
+            "name": "TypeError",
+            "message": "'clipboard-read' (value of 'name' member of PermissionDescriptor) is not a valid value for enumeration PermissionName."
+          }
+        },
+        {
+          "name": "clipboard-write",
+          "state": null,
+          "error": {
+            "name": "TypeError",
+            "message": "'clipboard-write' (value of 'name' member of PermissionDescriptor) is not a valid value for enumeration PermissionName."
+          }
+        },
+        {
+          "name": "display-capture",
+          "state": null,
+          "error": {
+            "name": "TypeError",
+            "message": "'display-capture' (value of 'name' member of PermissionDescriptor) is not a valid value for enumeration PermissionName."
+          }
+        },
+        {
+          "name": "fullscreen",
+          "state": null,
+          "error": {
+            "name": "TypeError",
+            "message": "'fullscreen' (value of 'name' member of PermissionDescriptor) is not a valid value for enumeration PermissionName."
+          }
+        },
+        {
+          "name": "geolocation",
+          "state": "prompt",
+          "error": null
+        },
+        {
+          "name": "gyroscope",
+          "state": null,
+          "error": {
+            "name": "TypeError",
+            "message": "'gyroscope' (value of 'name' member of PermissionDescriptor) is not a valid value for enumeration PermissionName."
+          }
+        },
+        {
+          "name": "idle-detection",
+          "state": null,
+          "error": {
+            "name": "TypeError",
+            "message": "'idle-detection' (value of 'name' member of PermissionDescriptor) is not a valid value for enumeration PermissionName."
+          }
+        },
+        {
+          "name": "keyboard-lock",
+          "state": null,
+          "error": {
+            "name": "TypeError",
+            "message": "'keyboard-lock' (value of 'name' member of PermissionDescriptor) is not a valid value for enumeration PermissionName."
+          }
+        },
+        {
+          "name": "local-fonts",
+          "state": null,
+          "error": {
+            "name": "TypeError",
+            "message": "'local-fonts' (value of 'name' member of PermissionDescriptor) is not a valid value for enumeration PermissionName."
+          }
+        },
+        {
+          "name": "local-network-access",
+          "state": null,
+          "error": {
+            "name": "TypeError",
+            "message": "'local-network-access' (value of 'name' member of PermissionDescriptor) is not a valid value for enumeration PermissionName."
+          }
+        },
+        {
+          "name": "magnetometer",
+          "state": null,
+          "error": {
+            "name": "TypeError",
+            "message": "'magnetometer' (value of 'name' member of PermissionDescriptor) is not a valid value for enumeration PermissionName."
+          }
+        },
+        {
+          "name": "microphone",
+          "state": "prompt",
+          "error": null
+        },
+        {
+          "name": "midi",
+          "state": "prompt",
+          "error": null
+        },
+        {
+          "name": "nfc",
+          "state": null,
+          "error": {
+            "name": "TypeError",
+            "message": "'nfc' (value of 'name' member of PermissionDescriptor) is not a valid value for enumeration PermissionName."
+          }
+        },
+        {
+          "name": "notifications",
+          "state": "prompt",
+          "error": null
+        },
+        {
+          "name": "payment-handler",
+          "state": null,
+          "error": {
+            "name": "TypeError",
+            "message": "'payment-handler' (value of 'name' member of PermissionDescriptor) is not a valid value for enumeration PermissionName."
+          }
+        },
+        {
+          "name": "periodic-background-sync",
+          "state": null,
+          "error": {
+            "name": "TypeError",
+            "message": "'periodic-background-sync' (value of 'name' member of PermissionDescriptor) is not a valid value for enumeration PermissionName."
+          }
+        },
+        {
+          "name": "persistent-storage",
+          "state": "prompt",
+          "error": null
+        },
+        {
+          "name": "pointer-lock",
+          "state": null,
+          "error": {
+            "name": "TypeError",
+            "message": "'pointer-lock' (value of 'name' member of PermissionDescriptor) is not a valid value for enumeration PermissionName."
+          }
+        },
+        {
+          "name": "push",
+          "state": "prompt",
+          "error": null
+        },
+        {
+          "name": "screen-wake-lock",
+          "state": "granted",
+          "error": null
+        },
+        {
+          "name": "speaker-selection",
+          "state": null,
+          "error": {
+            "name": "TypeError",
+            "message": "'speaker-selection' (value of 'name' member of PermissionDescriptor) is not a valid value for enumeration PermissionName."
+          }
+        },
+        {
+          "name": "storage-access",
+          "state": "granted",
+          "error": null
+        },
+        {
+          "name": "system-wake-lock",
+          "state": null,
+          "error": {
+            "name": "TypeError",
+            "message": "'system-wake-lock' (value of 'name' member of PermissionDescriptor) is not a valid value for enumeration PermissionName."
+          }
+        },
+        {
+          "name": "window-management",
+          "state": null,
+          "error": {
+            "name": "TypeError",
+            "message": "'window-management' (value of 'name' member of PermissionDescriptor) is not a valid value for enumeration PermissionName."
+          }
+        },
+        {
+          "name": "xr-spatial-tracking",
+          "state": null,
+          "error": {
+            "name": "TypeError",
+            "message": "'xr-spatial-tracking' (value of 'name' member of PermissionDescriptor) is not a valid value for enumeration PermissionName."
+          }
+        }
+      ],
+      "notificationPermission": "default"
+    },
+    "runs": 1
+  }
+}

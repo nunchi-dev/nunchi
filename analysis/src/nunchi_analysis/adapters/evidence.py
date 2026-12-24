@@ -245,6 +245,9 @@ class BlobFiles(Mapping[str, bytes]):
     does not match its name raises :class:`BundleFormatError`.
     """
 
+    checks_digests: Final = True
+    """Every blob read is checked against its SHA-256 (``derive``'s ``sha256-v1`` relies on it)."""
+
     def __init__(self, root: Path, directory: Path) -> None:
         self._root = root
         paths = sorted(directory.iterdir()) if directory.is_dir() else []

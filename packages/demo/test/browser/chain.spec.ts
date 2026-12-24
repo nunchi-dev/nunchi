@@ -46,7 +46,13 @@ class Visitor {
   }
 
   private async ask(method: 'delete' | 'get' | 'post' | 'put', path: string, data?: object) {
-    const headers = { 'content-type': 'application/json' };
+    // The SDK's own requests are same-origin fetches, and a browser marks them so (rules-v2 R41).
+    const headers = {
+      'content-type': 'application/json',
+      'sec-fetch-dest': 'empty',
+      'sec-fetch-mode': 'cors',
+      'sec-fetch-site': 'same-origin',
+    };
     let answer: APIResponse;
     do {
       answer = await this.api[method](path, { headers, ...(data && { data }) });
