@@ -127,9 +127,8 @@ const COST_RANK: Readonly<Record<Collector['cost'], number>> = { heavy: 0, mediu
 
 /**
  * Start order of a phase that does not wait for idle periods: costliest first, registry order
- * otherwise. The phase ends with its slowest collector, so that one should not wait behind the
- * starts of cheap ones (CI t1 0.69 s → 1.10 s in Chromium once starts gave way, review 2 of #106).
- * Results are put back in registry order, so payloads do not change.
+ * otherwise. The phase ends with its slowest collector, so that one should not start late, behind
+ * the starts of cheap ones. Results are put back in registry order, so payloads do not change.
  */
 export function byCost(collectors: readonly Collector[]): Collector[] {
   return [...collectors].sort((a, b) => COST_RANK[a.cost] - COST_RANK[b.cost]);
@@ -172,9 +171,10 @@ function whenIdle(idle: IdleScheduler, timeoutMs: number): Promise<void> {
  * heavy collectors 370–490 ms late in Chromium, close to the whole 400 ms budget. Both phases still
  * give way to the page: their collectors start one after another, costliest first (`byCost`), and
  * once their synchronous work has taken `START_SLICE_MS` the next start waits for a message task,
- * so the page's queued input and paint come first. Started all in one task, the 33 or so t1
- * collectors blocked the page for 93–174 ms in Chromium, 162–445 ms in Firefox and 646–1,321 ms in
- * WebKit; started this way, for 104–130 ms, 91–186 ms and 244–428 ms, the rest being single
+ * so the page's queued input and paint come first. Started all in one task (a15d953), the 33 or
+ * so t1 collectors blocked the page for 93–127 ms in Chromium, 162–206 ms in Firefox and 646–762 ms
+ * in WebKit, and main, which starts them in idle periods, for 106–174 ms, 213–445 ms and
+ * 1,033–1,321 ms; started this way, for 104–130 ms, 91–186 ms and 244–428 ms, the rest being single
  * collectors such as WebKit's media.webcodecs (reviews of #106). The collectors' own heavy steps
  * yield with a background-priority task before each one (their `yieldToPage`).
  */
