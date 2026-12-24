@@ -119,6 +119,11 @@ function whenIdle(idle: IdleScheduler, timeoutMs: number): Promise<void> {
   return new Promise((resolve) => idle(() => resolve(), timeoutMs));
 }
 
+/** Whether the page's transient activation has ended (false where the browser does not say). */
+function activationEnded(global: object): boolean {
+  return readProp(readProp(readProp(global, 'navigator'), 'userActivation'), 'isActive') === false;
+}
+
 /**
  * Runs collectors phase by phase (plan §7.3). t0 runs first and together; t1, t2 and t3 overlap,
  * each collector starting in an idle period but no later than its phase budget, so a busy page
@@ -156,8 +161,10 @@ export async function runSchedule(
   });
   skipped.push(...deferredParts.skipped);
   const deferred: Collector[] = deferredParts.eligible;
+  // Collectors that run only from the consent click start first (see below), outside the phases.
+  const fromClick = eligible.filter((c) => c.requires?.consentCall === true);
   const byPhase = new Map<Phase, Collector[]>();
-  for (const collector of eligible) {
+  for (const collector of eligible.filter((c) => !fromClick.includes(c))) {
     const phase = phaseOf(collector);
     byPhase.set(phase, [...(byPhase.get(phase) ?? []), collector]);
   }
@@ -220,6 +227,19 @@ export async function runSchedule(
       overBudget: ms > budgetMs,
     });
   };
+
+  // The consent click is what lets these collectors run (audio.acoustic-response plays a sound), and
+  // the browser counts it only for a few seconds: they start at once, before any phase and without
+  // waiting for idle periods, one at a time, and each is skipped if the click no longer counts
+  // right before it starts.
+  for (const collector of fromClick) {
+    if (options.stop?.aborted) break;
+    if (activationEnded(options.env.global)) {
+      skipped.push({ id: collector.id, reason: 'user-activation' });
+      continue;
+    }
+    results.push(await runOne(collector));
+  }
 
   await runPhase('t0', false);
   await Promise.all([runPhase('t1', true), runPhase('t2', true), runPhase('t3', true)]);

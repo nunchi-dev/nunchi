@@ -165,6 +165,65 @@ describe('phases', () => {
     expect(click.results.map((r) => [r.id, r.ok])).toEqual([['audio.acoustic-response', true]]);
   });
 
+  it('starts consent-click collectors first, without idle waits, while the click counts', async () => {
+    const order: string[] = [];
+    const track = (c: Collector): Collector => ({
+      ...c,
+      collect: async () => {
+        order.push(c.id);
+        return c.id;
+      },
+    });
+    const acoustic = track(
+      collector({
+        id: 'audio.acoustic-response',
+        tier: 'T4',
+        requires: { permission: ['microphone'], consentCall: true },
+      }),
+    );
+    const mic = track(
+      collector({ id: 'audio.mic-track', tier: 'T3', requires: { permission: ['microphone'] } }),
+    );
+    // An idle period comes only after 300 ms: a collector that waited for it starts that late.
+    const slowIdle: IdleScheduler = (callback) =>
+      setTimeout(() => callback({ didTimeout: false, timeRemaining: () => 10 }), 300);
+    const grants = {
+      consentTier: 'T4',
+      grantedPermissions: ['microphone'],
+      phases: ['t5', 'research'],
+      consentCall: true,
+      idle: slowIdle,
+    };
+    const active = { navigator: { userActivation: { isActive: true } } };
+    const started = Date.now();
+    let acousticAt = Number.NaN;
+    const timed = {
+      ...acoustic,
+      collect: async () => {
+        acousticAt = Date.now() - started;
+        return acoustic.collect({} as never);
+      },
+    };
+    await runSchedule(
+      [mic, timed],
+      options({ ...grants, env: fakeEnvironment(active, { userActivation: true }) }),
+    );
+    expect(order).toEqual(['audio.acoustic-response', 'audio.mic-track']);
+    expect(acousticAt).toBeLessThan(300);
+    // The click stopped counting before the run reached it: skipped, nothing played.
+    order.length = 0;
+    const expired = { navigator: { userActivation: { isActive: false } } };
+    const late = await runSchedule(
+      [mic, acoustic],
+      options({ ...grants, env: fakeEnvironment(expired, { userActivation: true }) }),
+    );
+    expect(order).not.toContain('audio.acoustic-response');
+    expect(late.skipped).toContainEqual({
+      id: 'audio.acoustic-response',
+      reason: 'user-activation',
+    });
+  });
+
   it('starts idle-phase collectors once the scheduler calls back', async () => {
     const pending: Array<() => void> = [];
     const manualIdle: IdleScheduler = (callback) => {

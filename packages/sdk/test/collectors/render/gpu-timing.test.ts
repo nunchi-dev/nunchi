@@ -188,9 +188,10 @@ describe('render.gpu-timing', () => {
     expect(targetDrawMs(0.1)).toBeCloseTo(1.6);
     expect(targetDrawMs(1)).toBe(8);
     expect(targetDrawMs(null)).toBe(8);
-    // Below the timer's step (0 ms): ×8. Close to the target: at least doubled. Capped at max.
+    // Below the timer's step (0 ms): ×8. Otherwise by target / median. Capped at max.
     expect(nextIterations(4096, 0, 8)).toBe(32_768);
-    expect(nextIterations(4096, 6, 8)).toBe(8192);
+    // Close to the target: ×1.25 at least, so a draw ends near 8 ms, not near 16.
+    expect(nextIterations(4096, 7, 8)).toBe(5120);
     expect(nextIterations(4096, 2, 8)).toBe(16_384);
     expect(nextIterations(524_288, 0, 8)).toBe(GPU_TIMING_PARAMS.drawnapart.stallIterations.max);
   });

@@ -181,13 +181,14 @@ export function targetDrawMs(timerResolutionMs: number | null): number {
 
 /**
  * The next iteration count after a probe of `iterations` that lasted `medianMs` (below the target):
- * scaled by target / median, at least doubled and at most ×8 (×8 for a draw below the timer's
- * step), rounded up to a power of two and capped at `max`.
+ * scaled by target / median, by at least 1.25 and at most 8 (×8 for a draw below the timer's
+ * step), rounded up and capped at `max`. Scaling by the ratio, not by doubling, keeps a draw close
+ * to the target instead of up to twice over it.
  */
 export function nextIterations(iterations: number, medianMs: number, targetMs: number): number {
   const { max } = GPU_TIMING_PARAMS.drawnapart.stallIterations;
-  const factor = medianMs > 0 ? Math.min(8, Math.max(2, targetMs / medianMs)) : 8;
-  return Math.min(max, 2 ** Math.ceil(Math.log2(iterations * factor)));
+  const factor = medianMs > 0 ? Math.min(8, Math.max(1.25, targetMs / medianMs)) : 8;
+  return Math.min(max, Math.ceil(iterations * factor));
 }
 
 function median(values: readonly number[]): number {
@@ -252,15 +253,21 @@ async function drawnApart(
       await pause();
       timedDraw(0);
     }
-    for (;;) {
-      gl.uniform1i(stall, iterations);
+    const probe = async (): Promise<number> => {
       const probes: number[] = [];
-      for (let probe = 0; probe < calibration.probes; probe++) {
+      for (let run = 0; run < calibration.probes; run++) {
         await pause();
         if (pageHidden(ctx.env.global)) throw hiddenError();
         probes.push(timedDraw(0));
       }
-      const took = median(probes);
+      return median(probes);
+    };
+    for (let round = 0; ; round++) {
+      gl.uniform1i(stall, iterations);
+      let took = await probe();
+      // Under load the start value can read as long enough when it is not: measure it once more
+      // and keep the shorter reading.
+      if (round === 0 && took >= targetMs) took = Math.min(took, await probe());
       if (took >= targetMs || iterations >= calibration.max || ctx.env.now() >= stopAt) break;
       iterations = nextIterations(iterations, took, targetMs);
     }

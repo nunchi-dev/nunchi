@@ -107,8 +107,10 @@ A T4 collector runs only in research mode, when the visitor consented to tier T4
 one-second sweep that the visitor hears and listens with the microphone, so it also needs the
 `microphone` grant, `ACOUSTIC_RESPONSE_GRANT` (`acoustic-response`) and a user gesture, and it
 runs only from `collectAfterConsent` (`requires.consentCall`): call it with `consentTier: 'T4'` and
-both grants in the click handler itself, before anything else waits, and it runs A9 together with
-the T3 reads (pass `ids: ['audio.acoustic-response']` for A9 alone). Where the browser has
+both grants in the consent button's click handler itself, and in no other handler, before anything
+else waits. A9 then starts at once, before the T3 reads and without waiting for idle time, and
+it is skipped if the click has stopped counting right before it starts. It runs together with the
+T3 reads (pass `ids: ['audio.acoustic-response']` for A9 alone). Where the browser has
 `navigator.userActivation.isActive`, a call made when the click no longer counts (Safari keeps it
 for about a second) skips A9 with reason `user-activation`. `collect()` and its interaction phase
 never run A9, whatever the tier, so no unrelated first key press or click starts the sweep; its
