@@ -7,7 +7,7 @@ Browser SDK that collects raw, reproducible fingerprinting signals declared in
 [`server`](../../server), as the [demo](../demo) sends them; the tests here use a mock one. The
 runner, the scheduler, the transport and duplicate-collection prevention are in place, with
 collectors for every category below. Browser signals that the registry marks `planned` have no
-collector yet, and neither do some of those it marks `research`.
+collector yet.
 
 `networkCollectors` (`media.ice`) is left out of the default `collectors` on purpose, and a page
 that wants it passes it: `collectors: [...collectors, ...networkCollectors]`. When the collection
@@ -99,6 +99,24 @@ the hardware ones. A name is the consent you collected, not always a browser pro
 | `microphone`                                                               | A8 `audio.mic-track`                   |
 | `encrypted-media`                                                          | M3 `media.eme`                         |
 | `notifications`                                                            | S4 `storage.push-endpoint` (no prompt) |
+| `microphone` and `acoustic-response`, at T4                                | A9 `audio.acoustic-response`           |
+
+A T4 collector runs only in research mode, when the visitor consented to tier T4: the registry's
+`research` signals (R9 `render.gpu-timing`, A3 `audio.decode`, A9 `audio.acoustic-response`, E2
+`ext.dom-traces`) and A5 `audio.live.fft`. None of them runs at the default tier T1. A9 plays a
+one-second sweep that the visitor hears and listens with the microphone, so it also needs the
+`microphone` grant, `ACOUSTIC_RESPONSE_GRANT` (`acoustic-response`) and a user gesture, and it
+runs only from `collectAfterConsent` (`requires.consentCall`): call it with `consentTier: 'T4'` and
+both grants in the consent button's click handler itself, and in no other handler, before anything
+else waits. A9 then starts at once, before the T3 reads and without waiting for idle time, and
+it is skipped if the click has stopped counting right before it starts. The rest of that run waits
+for no idle period either, and `phases` reports A9's time as `consent-click`. It runs together with the
+T3 reads (pass `ids: ['audio.acoustic-response']` for A9 alone). Where the browser has
+`navigator.userActivation.isActive`, a call made when the click no longer counts (Safari keeps it
+for about a second) skips A9 with reason `user-activation`. `collect()` and its interaction phase
+never run A9, whatever the tier, so no unrelated first key press or click starts the sweep; its
+payload lists A9 as skipped with reason `user-activation`. A9 and
+`render.gpu-timing` do not run in a hidden page, and research collectors run one at a time.
 
 `src/collectors/index.ts` merges the arrays: a new category adds one import line and one spread
 line. The merged `collectors` list is sorted by registry position, so the spread order does not

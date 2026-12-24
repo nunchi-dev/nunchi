@@ -2,7 +2,7 @@ import { BlobSink } from './blobs.js';
 import { readProp } from './read.js';
 import { registryIndex } from './registry.js';
 import { failure, partition, type RunOptions, referencedBlobs, runCollector } from './runner.js';
-import type { Collector, ExecContext, Phase, RunReport, SignalResult } from './types.js';
+import type { Collector, ExecContext, Phase, RunReport, SignalId, SignalResult } from './types.js';
 
 /** Phases in execution order (plan §7.3). */
 export const PHASE_ORDER: readonly Phase[] = ['t0', 't1', 't2', 't3', 't4', 't5', 'research'];
@@ -21,6 +21,12 @@ export const PHASE_BUDGET_MS: Readonly<Record<Phase, number>> = Object.freeze({
   t5: 10_000,
   research: 15_000,
 });
+
+/**
+ * Budget reported for the consent-click collectors (`PhaseTiming` `consent-click`): the browser
+ * counts the click for about five seconds, and audio.acoustic-response's sweep takes about 1.5 s.
+ */
+export const CONSENT_CLICK_BUDGET_MS = 5000;
 
 /** Phases a page run includes by default. t4 (T2 signals) waits for user interaction. */
 export const DEFAULT_PHASES: readonly Phase[] = ['t0', 't1', 't2', 't3', 't5', 'research'];
@@ -72,7 +78,11 @@ export function defaultIdleScheduler(scope: object = globalThis): IdleScheduler 
 }
 
 export interface PhaseTiming {
-  readonly phase: Phase;
+  /**
+   * The phase, or `consent-click`: the collectors that run only from the consent click
+   * (`requires.consentCall`, such as audio.acoustic-response), which start before t0.
+   */
+  readonly phase: Phase | 'consent-click';
   readonly budgetMs: number;
   /** Offset of the phase start from the start of the schedule. */
   readonly startMs: number;
@@ -160,11 +170,21 @@ function whenIdle(idle: IdleScheduler, timeoutMs: number): Promise<void> {
   return new Promise((resolve) => idle(() => resolve(), timeoutMs));
 }
 
+/** Whether the page's transient activation has ended (false where the browser does not say). */
+function activationEnded(global: object): boolean {
+  return readProp(readProp(readProp(global, 'navigator'), 'userActivation'), 'isActive') === false;
+}
+
 /**
  * Runs collectors phase by phase (plan §7.3). t0 runs first, then t1, t2 and t3 overlap;
- * t4, t5 and research follow. t1 starts as soon as t0 has ended. Every collector of a later phase
+ * t4, t5 and research follow, research collectors one at a time. t1 starts as soon as t0 has
+ * ended. Every collector of a later phase
  * starts in an idle period but no later than its phase budget, so a busy page cannot starve the
  * run. Per-collector timeouts stay authoritative; phase budgets are measured and reported.
+ *
+ * A run from the consent click (`consentCall`) waits for no idle period at all: the click is why it
+ * runs, and a page that has just played audio.acoustic-response's sweep may not go idle for the
+ * whole budget (reviews of #118).
  *
  * t0 and t1 do not wait for idle periods (t1: nunchi-dev/nunchi#63). t1's collectors all run on
  * one main thread, so each one's idle callback waited behind the others' work, and t1 started its
@@ -193,12 +213,13 @@ export async function runSchedule(
   // that runs now but needs user activation the page does not have yet (research-mode
   // audio.live.fft) waits for it instead of being skipped. Runs of given phases report the skip.
   const waitForActivation = options.phases === undefined;
-  const waiting = waitForActivation
-    ? now.filter((c) => parts.skipped.some((s) => s.id === c.id && s.reason === 'user-activation'))
-    : [];
-  const skipped = waitForActivation
-    ? parts.skipped.filter((s) => s.reason !== 'user-activation')
-    : parts.skipped;
+  // A collector that runs only from the consent click (requires.consentCall) does not wait: any
+  // first input would start it.
+  const waits = (id: SignalId) =>
+    parts.skipped.some((s) => s.id === id && s.reason === 'user-activation') &&
+    !now.some((c) => c.id === id && c.requires?.consentCall === true);
+  const waiting = waitForActivation ? now.filter((c) => waits(c.id)) : [];
+  const skipped = waitForActivation ? parts.skipped.filter((s) => !waits(s.id)) : parts.skipped;
   // Collectors of a later phase run after the visitor interacted, with a fresh environment, and
   // their activation requirement is checked then. Checked now, before any interaction, it would
   // skip them instead of deferring them (hw.motion-sensors would never run).
@@ -208,8 +229,10 @@ export async function runSchedule(
   });
   skipped.push(...deferredParts.skipped);
   const deferred: Collector[] = deferredParts.eligible;
+  // Collectors that run only from the consent click start first (see below), outside the phases.
+  const fromClick = eligible.filter((c) => c.requires?.consentCall === true);
   const byPhase = new Map<Phase, Collector[]>();
-  for (const collector of eligible) {
+  for (const collector of eligible.filter((c) => !fromClick.includes(c))) {
     const phase = phaseOf(collector);
     byPhase.set(phase, [...(byPhase.get(phase) ?? []), collector]);
   }
@@ -224,6 +247,16 @@ export async function runSchedule(
       failure(collector, options.context, error, 0, false),
     );
 
+  // Research collectors measure timing (render.gpu-timing) or play sound: one at a time, so that
+  // one does not add noise to another's measurement.
+  const inTurn = async (list: readonly Collector[], budgetMs: number, useIdle: boolean) => {
+    for (const collector of list) {
+      if (useIdle) await whenIdle(idle, budgetMs);
+      if (options.stop?.aborted) return;
+      results.push(await runOne(collector));
+    }
+  };
+
   const runPhase = async (phase: Phase, useIdle: boolean): Promise<void> => {
     if (!wanted.has(phase) || options.stop?.aborted) return;
     const list = byPhase.get(phase) ?? [];
@@ -232,7 +265,9 @@ export async function runSchedule(
     const budgetMs = PHASE_BUDGET_MS[phase];
     const start = options.env.now();
     const tasks: Promise<unknown>[] = [];
-    if (useIdle) {
+    if (phase === 'research') {
+      tasks.push(inTurn(list, budgetMs, useIdle));
+    } else if (useIdle) {
       for (const collector of list) {
         tasks.push(
           whenIdle(idle, budgetMs).then(async () => {
@@ -278,11 +313,48 @@ export async function runSchedule(
     });
   };
 
-  await runPhase('t0', false);
-  await Promise.all([runPhase('t1', false), runPhase('t2', true), runPhase('t3', true)]);
-  for (const phase of ['t4', 't5', 'research'] as const) await runPhase(phase, true);
+  // The consent click is what lets these collectors run (audio.acoustic-response plays a sound), and
+  // the browser counts it only for a few seconds: they start at once, before any phase and without
+  // waiting for idle periods, one at a time, and each is skipped if the click no longer counts
+  // right before it starts.
+  if (fromClick.length > 0) {
+    const start = options.env.now();
+    let ran = 0;
+    for (const collector of fromClick) {
+      if (options.stop?.aborted) break;
+      if (activationEnded(options.env.global)) {
+        skipped.push({ id: collector.id, reason: 'user-activation' });
+        continue;
+      }
+      results.push(await runOne(collector));
+      ran += 1;
+    }
+    // Timed like a phase, so the delay it adds to the phases after it shows in `phases`.
+    const ms = options.env.now() - start;
+    timings.push({
+      phase: 'consent-click',
+      budgetMs: CONSENT_CLICK_BUDGET_MS,
+      startMs: start - origin,
+      ms,
+      collectors: ran,
+      overBudget: ms > CONSENT_CLICK_BUDGET_MS,
+    });
+  }
 
-  timings.sort((a, b) => PHASE_ORDER.indexOf(a.phase) - PHASE_ORDER.indexOf(b.phase));
+  // From the consent click, no phase waits for idle periods (see above).
+  const idleAllowed = options.consentCall !== true;
+  await runPhase('t0', false);
+  await Promise.all([
+    runPhase('t1', false),
+    runPhase('t2', idleAllowed),
+    runPhase('t3', idleAllowed),
+  ]);
+  for (const phase of ['t4', 't5', 'research'] as const) await runPhase(phase, idleAllowed);
+
+  // consent-click is not in PHASE_ORDER (-1), so it comes first, as it ran.
+  const order = (phase: PhaseTiming['phase']) =>
+    phase === 'consent-click' ? -1 : PHASE_ORDER.indexOf(phase);
+  timings.sort((a, b) => order(a.phase) - order(b.phase));
   const ordered = inResultOrder(results);
   return {
     results: ordered,

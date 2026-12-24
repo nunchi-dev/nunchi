@@ -21,7 +21,7 @@ TypeScript, Go and Python are generated from it by `scripts/codegen.mjs`.
 | `refresh`       | no       | When a returning browser collects the signal again: `everySession: true`, or `ttlDays` with optional `onEnvChange`. Defaults by stability ([dedup](dedup.md)). |
 | `cost`          | yes      | `cheap` (< 50 ms), `medium` (< 1 s), `heavy` (seconds; research mode).                                                                                         |
 | `contexts`      | yes      | `window`, `worker`, `sharedworker`, `serviceworker`, `iframe` (SDK), `css` (CSS-only probe), `server` (capture).                                               |
-| `requires`      | no       | `secureContext`, `userActivation`, `crossOriginIsolated`, `permission` (list).                                                                                 |
+| `requires`      | no       | `secureContext`, `userActivation`, `crossOriginIsolated`, `permission` (list), `consentCall` (runs only from `collectAfterConsent`, the consent click).        |
 | `repeat`        | no       | Runs used to detect per-call noise.                                                                                                                            |
 | `timeoutMs`     | no       | Per-run timeout. Required for implemented client-side signals.                                                                                                 |
 | `params`        | no       | Fixed collection parameters; part of the reproducibility contract.                                                                                             |
@@ -54,6 +54,7 @@ TypeScript, Go and Python are generated from it by `scripts/codegen.mjs`.
 | `network_probe`          | Sends a request to a probe endpoint                                                   |
 | `writes_storage`         | Writes to page storage (an audit id, a test cookie); the entry says what stays behind |
 | `starts_sensor`          | Starts device sensors (Generic Sensor API, device motion) for a bounded time          |
+| `plays_sound`            | Plays a sound the visitor hears (T4 only, behind its own grant)                       |
 
 ## Reproducibility classes
 
@@ -78,6 +79,8 @@ golden fixtures for them just as for every `emulator` signal.
 - an `id` or `catalogRef` is duplicated, a catalog item is missing, or an entry is outside the catalog;
 - `category` does not match the catalog prefix;
 - a T3 entry declares no `requires.permission`, or a permission-gated or `may_prompt` entry is not T3/T4;
+- a `plays_sound` entry is not T4 behind `requires.permission`, or `requires.consentCall` comes
+  without `requires.permission`;
 - a T0 network entry lacks the `server` context, or an audio entry runs outside `window`;
 - a live `AudioContext` entry (`audio.live.*`) lacks `must_close_context`;
 - an implemented client-side entry has no `timeoutMs`;
