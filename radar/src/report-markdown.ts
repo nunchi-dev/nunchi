@@ -104,6 +104,12 @@ export function renderMarkdown(report: Report): string {
       '',
     );
   }
+  if (summary.sitesWithWorkers > 0) {
+    out.push(
+      `On ${summary.sitesWithWorkers} site(s) pages started workers or worklets (marked "workers" below). Radar does not observe their code, so what it did is not known.`,
+      '',
+    );
+  }
   if (summary.reportErrors > 0) {
     out.push(
       `The evidence of ${summary.reportErrors} site(s) could not be analysed; they are listed below and not counted as visited.`,
@@ -150,7 +156,7 @@ export function renderMarkdown(report: Report): string {
   );
   for (const site of report.sites) {
     out.push(
-      `| ${site.rank} | ${cell(site.domain)} | ${site.status}${site.httpStatus ? ` (${site.httpStatus})` : ''}${site.reportError !== undefined ? ', not analysed' : ''}${site.droppedEvents > 0 ? `, ${site.droppedEvents} events lost` : ''} | ${site.techniques.map((t) => TECHNIQUE_LABELS[t]).join(', ') || '–'} | ${site.vendors.map((v) => cell(v.name)).join(', ') || '–'} | ${site.firstPartyFingerprinting ? 'yes' : 'no'} |`,
+      `| ${site.rank} | ${cell(site.domain)} | ${site.status}${site.httpStatus ? ` (${site.httpStatus})` : ''}${site.reportError !== undefined ? ', not analysed' : ''}${site.droppedEvents > 0 ? `, ${site.droppedEvents} events lost` : ''}${site.startedWorkers > 0 ? `, ${site.startedWorkers} worker${site.startedWorkers === 1 ? '' : 's'}` : ''} | ${site.techniques.map((t) => TECHNIQUE_LABELS[t]).join(', ') || '–'} | ${site.vendors.map((v) => cell(v.name)).join(', ') || '–'} | ${site.firstPartyFingerprinting ? 'yes' : 'no'} |`,
     );
   }
   out.push('');

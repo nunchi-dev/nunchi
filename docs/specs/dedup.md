@@ -141,7 +141,9 @@ takes the probes off the page and requests the version's cut-off URL
 (`<prefix><nonce>-<tag>/<version>/cutoff`, issue #83) before it sends the payload, waiting at most
 two round trips of the stylesheet (0.4 to 2 seconds) for its answer. The server records it, and the
 decoders then leave out the probes that did not load instead of reading them as false; analysis
-suite `derive-v4` hashes such a set as its catalog, version and that it was cut off. The loads are
+suite `derive-v4` hashes such a set as its catalog, version and that it was cut off, and suite
+`derive-v5` hashes a measurement that loaded two intervals (Firefox lays text out once before its
+fonts are ready, issue #50) as the one whose last load came last. The loads are
 over when Resource Timing lists every plain background image and a candidate of every `image-set()`
 that loads one in this browser, and no probe font is loading, both before the limit and at it. A set
 loads one when a candidate has no type (a set by resolution) or has a type that CSS takes. The SDK
