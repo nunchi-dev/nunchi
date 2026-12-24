@@ -30,6 +30,7 @@ class FakeNode {
   referrerPolicy = '';
   tabIndex = 0;
   crossOrigin: string | null = null;
+  media = '';
   contentWindow: object | null = null;
   constructor(readonly tag: string) {}
   addEventListener(type: string, listener: () => void) {
@@ -501,6 +502,7 @@ describe('the CSS probes', () => {
       const { promise } = run(scope, { cssProbeStylesheetUrl: CSS }, withMarkup({ limitMs: 2000 }));
       await turn();
       const [link] = links();
+      expect(link?.media).toBe('not all');
       Object.assign(link as object, { sheet: { cssRules: rules } });
       link?.fire('load');
       await turn();
