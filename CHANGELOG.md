@@ -9,6 +9,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- `nunchi-server -stats-origins`: a dashboard on another origin can read `GET /v1/stats` on the
+  admin listener. The listed origins (exact, empty by default) get CORS headers for that route and
+  its preflight only, with a bearer token and no credentials; `/v1/anomalies` and `/admin/v1/*`
+  stay closed to every page of another origin. `-stats-token-file` (or `NUNCHI_STATS_TOKEN`) gives
+  the listener a second token that reads `/v1/stats` alone, for the page to hold. The server does
+  not start with `-stats-origins` and neither token, or with `-admin-client-ca`.
 - Suite `derive-v6`, the latest: `derive-v5` with rule set `rules-v2`, which keeps the rules of
   `rules-v1` and adds 25 consistency rules (R26 to R50: UA-CH brands, mobile flag and versions,
   `Sec-CH-UA` and `User-Agent` headers against JavaScript, `vendor`, `productSub`, `oscpu` and

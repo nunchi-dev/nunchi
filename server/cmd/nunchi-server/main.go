@@ -87,7 +87,8 @@ type serveFlags struct {
 	ip                                             ipintel.Config
 	ipRefresh                                      time.Duration
 	adminListen, adminTLSCert, adminTLSKey         string
-	adminClientCA, adminTokenFile                  string
+	adminClientCA, adminTokenFile, statsOrigins    string
+	statsTokenFile                                 string
 	cookieSameSite, anomaliesScope                 string
 	ipAttribution                                  []ingest.Attribution
 	retention, retentionContributed, blobGrace     time.Duration
@@ -174,6 +175,8 @@ func parseServe(args []string) (*serveFlags, error) {
 	fs.StringVar(&f.adminTLSCert, "admin-tls-cert", "", "PEM certificate chain of the admin listener")
 	fs.StringVar(&f.adminTLSKey, "admin-tls-key", "", "PEM private key of -admin-tls-cert")
 	fs.StringVar(&f.adminClientCA, "admin-client-ca", "", "PEM CA certificates that admin client certificates must chain to (mutual TLS)")
+	fs.StringVar(&f.statsOrigins, "stats-origins", "", "comma-separated origins whose pages may read GET /v1/stats on the admin listener (a dashboard) with a bearer token; empty: none. No other admin route opens to them, /v1/anomalies included. Needs -admin-token-file or -stats-token-file, and no -admin-client-ca")
+	fs.StringVar(&f.statsTokenFile, "stats-token-file", "", "file holding a second bearer token (at least 32 characters) that reads GET /v1/stats on the admin listener and nothing else, for a dashboard's page; "+statsTokenEnv+" may hold it instead. Empty: none")
 	fs.StringVar(&f.adminTokenFile, "admin-token-file", "", "file holding the bearer token that admin clients must send (at least 32 characters); "+adminTokenEnv+" may hold it instead")
 	f.probes.register(fs)
 	fs.StringVar(&f.site, "site", "", "directory of a static site, such as the built demo page, to serve on the API's origin; empty disables. Its files are read at start. -allowed-origins must list that origin")
@@ -218,7 +221,7 @@ func run(ctx context.Context, f *serveFlags, log *slog.Logger, ready func(*insta
 	if err != nil {
 		return err
 	}
-	origins, err := parseOrigins(f.allowedOrigins)
+	origins, err := parseOrigins("-allowed-origins", f.allowedOrigins)
 	if err != nil {
 		return err
 	}
@@ -271,7 +274,7 @@ func run(ctx context.Context, f *serveFlags, log *slog.Logger, ready func(*insta
 		if err := listeners.bindAdmin(f.adminListen, admin); err != nil {
 			return err
 		}
-		adminSrv = serveAdmin(ctx, listeners.admin, tel.HTTP("admin", ingest.AdminStarting(admin.token, admin.loopback)), parts, log)
+		adminSrv = serveAdmin(ctx, listeners.admin, tel.HTTP("admin", ingest.AdminStarting(admin.token, admin.statsToken, admin.loopback, admin.statsOrigins)), parts, log)
 		defer adminSrv.srv.Close()
 	}
 
@@ -303,6 +306,9 @@ func run(ctx context.Context, f *serveFlags, log *slog.Logger, ready func(*insta
 		ReplayMode: f.replay, IndexDir: filepath.Join(f.data, "bundles"), Logger: log,
 	}
 	cfg.AllowedOrigins = origins
+	if admin != nil {
+		cfg.StatsOrigins, cfg.StatsToken = admin.statsOrigins, admin.statsToken
+	}
 	switch f.cookieSameSite {
 	case "lax":
 		cfg.CookieSameSite = http.SameSiteLaxMode
@@ -396,7 +402,11 @@ func run(ctx context.Context, f *serveFlags, log *slog.Logger, ready func(*insta
 	if adminSrv != nil {
 		adminSrv.answer(tel.HTTP("admin", svc.AdminHandler(admin.token, admin.loopback)))
 		log.Info("admin listener", "addr", listeners.admin.Addr().String(), "tls", admin.tls != nil,
-			"clientCertificates", admin.tls != nil && admin.tls.ClientCAs != nil, "token", admin.token != "")
+			"clientCertificates", admin.tls != nil && admin.tls.ClientCAs != nil, "token", admin.token != "",
+			"statsToken", admin.statsToken != "", "statsOrigins", len(admin.statsOrigins))
+		if len(admin.statsOrigins) > 0 && admin.statsToken == "" {
+			log.Warn("-stats-origins without -stats-token-file: a dashboard's page needs the admin token, which exports bundles and writes; give it a stats token instead")
+		}
 	}
 	if ready != nil {
 		ready(&instance{listeners, prb, st, svc})
@@ -419,19 +429,19 @@ func run(ctx context.Context, f *serveFlags, log *slog.Logger, ready func(*insta
 
 // parseOrigins reads -allowed-origins. The list is compared with the Origin header that browsers
 // send, as it is, so an entry that no browser sends stops the server at start.
-func parseOrigins(list string) ([]string, error) {
+func parseOrigins(flag, list string) ([]string, error) {
 	origins := splitList(list)
 	for _, o := range origins {
 		u, err := url.Parse(o)
 		if err != nil || u.Scheme == "" || u.Hostname() == "" {
-			return nil, fmt.Errorf("-allowed-origins: %q is no origin, such as https://demo.example or https://demo.example:8443", o)
+			return nil, fmt.Errorf("%s: %q is no origin, such as https://demo.example or https://demo.example:8443", flag, o)
 		}
 		host := u.Host
 		if port := u.Port(); port == "" || u.Scheme == "https" && port == "443" || u.Scheme == "http" && port == "80" {
 			host = strings.TrimSuffix(strings.TrimSuffix(host, port), ":")
 		}
 		if want := strings.ToLower(u.Scheme + "://" + host); o != want || !isASCII(o) {
-			return nil, fmt.Errorf("-allowed-origins: no browser sends the origin %q; the nearest one is %q", o, want)
+			return nil, fmt.Errorf("%s: no browser sends the origin %q; the nearest one is %q", flag, o, want)
 		}
 	}
 	return origins, nil
@@ -508,14 +518,43 @@ func (a *adminServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 // adminTokenEnv names the environment variable that may hold the admin bearer token, so that it
 // stays out of command lines and files in the repository.
-const adminTokenEnv = "NUNCHI_ADMIN_TOKEN"
+const (
+	adminTokenEnv = "NUNCHI_ADMIN_TOKEN"
+	statsTokenEnv = "NUNCHI_STATS_TOKEN"
+)
 
 // adminConfig is the validated configuration of the admin listener.
 type adminConfig struct {
 	tls   *tls.Config
 	token string
+	// statsToken reads GET /v1/stats and nothing else (-stats-token-file).
+	statsToken string
 	// loopback makes the handler refuse requests for a non-loopback Host (DNS rebinding).
 	loopback bool
+	// statsOrigins may read GET /v1/stats from their pages (-stats-origins).
+	statsOrigins []string
+}
+
+// readToken reads a bearer token from its flag's file or its environment variable, which may not
+// both be set. An empty result means none; one that is set has at least 32 characters.
+func readToken(what, flag, file, env string) (string, error) {
+	var token string
+	switch value := os.Getenv(env); {
+	case file != "" && value != "":
+		return "", fmt.Errorf("give the %s token in %s or %s, not both", what, flag, env)
+	case file != "":
+		data, err := os.ReadFile(file)
+		if err != nil {
+			return "", err
+		}
+		token = strings.TrimSpace(string(data))
+	case value != "":
+		token = strings.TrimSpace(value)
+	}
+	if token != "" && len(token) < 32 {
+		return "", fmt.Errorf("the %s token must have at least 32 characters", what)
+	}
+	return token, nil
 }
 
 // adminSettings validates the admin flags before anything starts. A listener on a loopback address
@@ -526,23 +565,32 @@ func adminSettings(f serveFlags) (*adminConfig, error) {
 		if f.adminTLSCert != "" || f.adminTLSKey != "" || f.adminClientCA != "" || f.adminTokenFile != "" {
 			return nil, errors.New("the -admin-* flags need -admin-listen")
 		}
+		if f.statsOrigins != "" || f.statsTokenFile != "" || os.Getenv(statsTokenEnv) != "" {
+			return nil, errors.New("-stats-origins and -stats-token-file need -admin-listen: /v1/stats is served there")
+		}
 		return nil, nil
 	}
-	a := &adminConfig{}
-	switch env := os.Getenv(adminTokenEnv); {
-	case f.adminTokenFile != "" && env != "":
-		return nil, fmt.Errorf("give the admin token in -admin-token-file or %s, not both", adminTokenEnv)
-	case f.adminTokenFile != "":
-		data, err := os.ReadFile(f.adminTokenFile)
-		if err != nil {
-			return nil, err
-		}
-		a.token = strings.TrimSpace(string(data))
-	case env != "":
-		a.token = strings.TrimSpace(env)
+	origins, err := parseOrigins("-stats-origins", f.statsOrigins)
+	if err != nil {
+		return nil, err
 	}
-	if a.token != "" && len(a.token) < 32 {
-		return nil, errors.New("the admin token must have at least 32 characters")
+	a := &adminConfig{statsOrigins: origins}
+	if a.token, err = readToken("admin", "-admin-token-file", f.adminTokenFile, adminTokenEnv); err != nil {
+		return nil, err
+	}
+	if a.statsToken, err = readToken("stats", "-stats-token-file", f.statsTokenFile, statsTokenEnv); err != nil {
+		return nil, err
+	}
+	switch {
+	case a.statsToken != "" && a.statsToken == a.token:
+		return nil, errors.New("the stats token must differ from the admin token: it reads /v1/stats alone")
+	case len(origins) > 0 && a.token == "" && a.statsToken == "":
+		// A page of another origin would read the statistics with no credentials at all.
+		return nil, errors.New("-stats-origins needs -admin-token-file or -stats-token-file: a page reads /v1/stats with a bearer token")
+	case len(origins) > 0 && f.adminClientCA != "":
+		// A page sends no client certificate to another origin without credentials mode, which the
+		// listener does not allow, so its preflight fails in the TLS handshake.
+		return nil, errors.New("-stats-origins does not work with -admin-client-ca: a page sends no client certificate to another origin")
 	}
 	switch {
 	case (f.adminTLSCert == "") != (f.adminTLSKey == ""):
