@@ -11,7 +11,8 @@ Bundle files read (docs/specs/evidence-bundle.md):
   before the first payload, which then has no client records;
 - ``client/payloads/<payloadId>.json``: the envelope of every accepted payload (one per segment),
   when present; only envelope fields are used (``skipped``, ``envDigest``, ``startedAt``…), and
-  ``Evidence.envelopes`` keeps the scalar ones and the string members of ``sdk`` and ``page``;
+  ``Evidence.envelopes`` keeps the scalar ones and the string members of ``sdk`` and ``page``.
+  An envelope is parsed one member, and one record, at a time (issue #61);
 - ``network/signals.jsonl``: server-side signal records (``ctx: server``), when present;
 - ``network/dropped.json``: how many probe observations of each kind the session's budgets
   refused (``Evidence.dropped``), when present;
@@ -92,6 +93,7 @@ __all__ = [
     "BundleFormatError",
     "BundleTooLargeError",
     "Evidence",
+    "MemoryBudget",
     "Skip",
     "StoredRecord",
     "evidence_from_payloads",
@@ -202,12 +204,12 @@ _UNPAIRED: Final = re.compile("[" + chr(0xD800) + "-" + chr(0xDFFF) + "]")
 _SCALARS: Final = frozenset({int, float, bool, type(None)})
 
 
-def _check_value(value: Any) -> None:
+def _check_value(value: Any, level: int = 0) -> None:
     """Reject nesting deeper than ``MAX_JSON_DEPTH`` and unpaired surrogates (the decoder leaves a
     surrogate in a str only when it is unpaired). Walks with one iterator per open container: no
     recursion, and no memory per element. Numbers, booleans and null are passed over by their exact
     type, which costs a third of an ``isinstance`` test against ``Mapping``: a 64 MiB file holds up
-    to 32 M of them."""
+    to 32 M of them. ``level``: how many containers hold ``value`` in its file."""
     stack: list[Iterator[Any]] = [iter((value,))]
     while stack:
         for item in stack[-1]:
@@ -217,7 +219,7 @@ def _check_value(value: Any) -> None:
                 if _UNPAIRED.search(item):
                     raise ValueError("string holds an unpaired surrogate (not I-JSON)")
             elif isinstance(item, (Mapping, list, tuple)):
-                if len(stack) > MAX_JSON_DEPTH:  # the stack holds the root's wrapper too
+                if len(stack) + level > MAX_JSON_DEPTH:  # the stack holds the root's wrapper too
                     raise ValueError(f"JSON nested deeper than {MAX_JSON_DEPTH} levels")
                 if isinstance(item, Mapping):
                     stack.append(itertools.chain(item.keys(), item.values()))
@@ -362,18 +364,29 @@ def _mib(size: int) -> str:
     return f"{size} bytes ({size / (1024 * 1024):.1f} MiB)"
 
 
-class _Budget:
-    """The memory ``load_bundle`` may take (``memory_budget``): what it holds to the end, plus
-    what the step it is about to take needs, never more than the limit. Each file's size is
-    checked before it is read and each parse before it starts, against ``parse_cost``; a file
-    read one line at a time is checked line by line. ``None`` checks nothing (the default:
-    readers accept every file within the limits of the contract)."""
+class MemoryBudget:
+    """The memory reading a bundle may take, in bytes: what is held to the end, plus what the
+    step about to be taken needs, never more than the limit. Each file's size is checked before
+    it is read and each parse before it starts, against ``parse_cost``; a file read one line at a
+    time is checked line by line. A step that would go past it raises ``BundleTooLargeError``.
+
+    ``load_bundle``, ``recompute``, ``verify`` and ``RawEvidence.from_bundle`` take one as
+    ``memory_budget``, or its limit as an int; give one ``MemoryBudget`` to several of them to
+    count what they hold together. It never forgets what a call held, even once its result is
+    dropped, so give one only to calls whose results are alive at once, and make a new one for
+    each bundle. ``None`` as the limit checks nothing (the default: readers accept every file
+    within the limits of the contract)."""
 
     def __init__(self, limit: int | None) -> None:
         if limit is not None and (type(limit) is not int or limit <= 0):
             raise ValueError("memory_budget must be a positive number of bytes")
         self.limit = limit
         self.held = 0
+
+    @classmethod
+    def of(cls, budget: int | MemoryBudget | None) -> MemoryBudget:
+        """``budget`` itself when it is a ``MemoryBudget``, else a new one with that limit."""
+        return budget if isinstance(budget, MemoryBudget) else cls(budget)
 
     @property
     def active(self) -> bool:
@@ -932,7 +945,7 @@ def _lines(data: bytes) -> Iterator[tuple[int, int, int]]:
 
 
 def _read_jsonl(
-    path: Path, data: bytes, budget: _Budget | None = None
+    path: Path, data: bytes, budget: MemoryBudget | None = None
 ) -> tuple[list[SignalResult], list[Mapping[str, Any]]]:
     """One record per line, and apart the records of unregistered ids (rule 4), kept as their
     stored line (``StoredRecord``). Lines end at ``\\n`` only: canonical JSON writes U+2028, U+2029
@@ -973,7 +986,7 @@ def _describe(error: Exception) -> str:
     return str(error) if isinstance(error, ValueError) else f"{type(error).__name__}: {error}"
 
 
-def _parse_object(path: Path, raw: bytes) -> dict[str, Any]:
+def _parse_object(path: Path, raw: str | bytes) -> dict[str, Any]:
     try:
         data = read_json(raw)
     except ValueError as error:
@@ -989,8 +1002,126 @@ def _started(envelope: Mapping[str, Any]) -> tuple[str, str]:
     return started if isinstance(started, str) else "", envelope["payloadId"]
 
 
+_DECODER: Final = json.JSONDecoder(
+    object_pairs_hook=_unique_members,
+    parse_constant=_reject_constant,
+    parse_float=_parse_float,
+    parse_int=_parse_int,
+)
+_SPACE: Final = json.decoder.WHITESPACE
+_ENVELOPE_KEPT: Final = frozenset({"payloadId", "skipped", *_ENVELOPE_SCALARS, *_ENVELOPE_OBJECTS})
+"""The members of an envelope that analysis reads, besides its records (``signals``)."""
+
+
+def _envelope_text(raw: bytes) -> str:
+    """The text of an envelope file, decoded as ``json.loads`` decodes bytes."""
+    return raw.decode(json.detect_encoding(raw), "surrogatepass")
+
+
+def _piece(text: str, index: int, level: int) -> tuple[Any, int]:
+    """The JSON value at ``index`` of ``text``, ``level`` containers deep, checked as ``read_json``
+    checks a whole file; and the index after it."""
+    try:
+        value, end = _DECODER.raw_decode(text, index)
+    except RecursionError as error:
+        raise ValueError(f"JSON nested deeper than {MAX_JSON_DEPTH} levels") from error
+    _check_value(value, level)
+    return value, end
+
+
+def _record_key(item: Any) -> Any:
+    """What ``_recorded`` reads of a record of an envelope: its id, its ctx and the
+    ``globalScope`` of its raw value."""
+    if not isinstance(item, Mapping):
+        return None
+    out = {name: item[name] for name in ("id", "ctx") if name in item}
+    raw = item.get("raw")
+    if isinstance(raw, Mapping) and "globalScope" in raw:
+        out["raw"] = {"globalScope": raw["globalScope"]}
+    return out
+
+
+def _parse_envelope(text: str) -> dict[str, Any] | None:
+    """The members of an envelope that analysis reads (``_ENVELOPE_KEPT``, and of each record
+    what ``_record_key`` keeps), parsed one member, and one record, at a time: the file is never
+    held parsed whole. Accepts and refuses exactly what ``read_json`` does (``ValueError``).
+    ``None`` when the text does not start with an object: ``read_json`` then says what is wrong."""
+    index = _SPACE.match(text, 0).end()
+    if not text.startswith("{", index):
+        return None
+    out: dict[str, Any] = {}
+    names: set[str] = set()
+    index = _SPACE.match(text, index + 1).end()
+    if text.startswith("}", index):
+        index += 1
+    else:
+        while True:
+            if not text.startswith('"', index):
+                raise json.JSONDecodeError(
+                    "Expecting property name enclosed in double quotes", text, index
+                )
+            name, index = json.decoder.scanstring(text, index + 1, True)
+            if _UNPAIRED.search(name):
+                raise ValueError("string holds an unpaired surrogate (not I-JSON)")
+            if name in names:
+                raise ValueError(f"member {name[:40]!r} appears twice in an object")
+            names.add(name)
+            index = _SPACE.match(text, index).end()
+            if not text.startswith(":", index):
+                raise json.JSONDecodeError("Expecting ':' delimiter", text, index)
+            index = _SPACE.match(text, index + 1).end()
+            if name == "signals" and text.startswith("[", index):
+                out[name], index = _envelope_records(text, index)
+            else:
+                value, index = _piece(text, index, 1)
+                if name in _ENVELOPE_KEPT:
+                    out[name] = value
+                del value
+            index = _SPACE.match(text, index).end()
+            if text.startswith(",", index):
+                index = _SPACE.match(text, index + 1).end()
+            elif text.startswith("}", index):
+                index += 1
+                break
+            else:
+                raise json.JSONDecodeError("Expecting ',' delimiter", text, index)
+    end = _SPACE.match(text, index).end()
+    if end != len(text):
+        raise json.JSONDecodeError("Extra data", text, end)
+    return out
+
+
+def _envelope_records(text: str, index: int) -> tuple[list[Any], int]:
+    """The records array at ``index`` (``[``), one record at a time, as ``_record_key`` keeps
+    them; and the index after it."""
+    records: list[Any] = []
+    index = _SPACE.match(text, index + 1).end()
+    if text.startswith("]", index):
+        return records, index + 1
+    while True:
+        item, index = _piece(text, index, 2)
+        records.append(_record_key(item))
+        del item
+        index = _SPACE.match(text, index).end()
+        if text.startswith(",", index):
+            index = _SPACE.match(text, index + 1).end()
+        elif text.startswith("]", index):
+            return records, index + 1
+        else:
+            raise json.JSONDecodeError("Expecting ',' delimiter", text, index)
+
+
+def _read_envelope(path: Path, text: str) -> dict[str, Any]:
+    """What analysis reads of one envelope file, from its text (``_envelope_text``)."""
+    try:
+        envelope = _parse_envelope(text)
+    except ValueError as error:
+        raise BundleFormatError(f"cannot read {path}: {error}") from error
+    return _parse_object(path, text) if envelope is None else envelope
+
+
 def _read_envelopes(
-    root: Path, manifest: BundleManifest | None, budget: _Budget | None = None
+    root: Path, manifest: BundleManifest | None, budget: MemoryBudget | None = None
 ) -> tuple[list[dict[str, Any]], list[Skip], dict[tuple[str, str], str]]:
     """Payload envelopes in segment order (manifest order, else by ``startedAt``), without
     their ``signals``: the records are read from ``client/signals.jsonl``, and an envelope
@@ -1012,11 +1143,16 @@ def _read_envelopes(
             continue
         if budget is not None:
             budget.parse(path, raw, keeps=False)
-        envelope = _parse_object(path, raw)
         size = len(raw)
+        try:
+            text = _envelope_text(raw)
+        except ValueError as error:  # not text in the encoding its first bytes name
+            raise BundleFormatError(f"cannot read {path}: {error}") from error
         del raw
         if budget is not None:
             budget.release(size)
+        envelope = _read_envelope(path, text)
+        del text
         if envelope.get("payloadId") != path.stem:
             raise BundleFormatError(f"{path}: payloadId does not match the file name")
         kept = _envelope(envelope)
@@ -1048,7 +1184,7 @@ def _read_envelopes(
 
 
 def _css_hits(
-    path: Path, data: bytes, budget: _Budget | None = None
+    path: Path, data: bytes, budget: MemoryBudget | None = None
 ) -> dict[str, frozenset[tuple[str, int, int]]]:
     """The (catalog, version, bit) of the CSS probe URLs requested under each page nonce
     (``network/css-probes.jsonl``). A line of another shape, such as a stylesheet request, is
@@ -1099,7 +1235,9 @@ def _dropped_counts(path: Path, data: bytes) -> dict[str, int]:
     return counts
 
 
-def load_bundle(path: str | os.PathLike[str], *, memory_budget: int | None = None) -> Evidence:
+def load_bundle(
+    path: str | os.PathLike[str], *, memory_budget: int | MemoryBudget | None = None
+) -> Evidence:
     """Load an evidence bundle stored as a directory.
 
     Archived bundles (``.tar.zst``) must be extracted first: the Python standard library before
@@ -1112,8 +1250,9 @@ def load_bundle(path: str | os.PathLike[str], *, memory_budget: int | None = Non
     raises ``BundleTooLargeError`` before the step that would go over. The estimate is an upper
     bound, so a budget can refuse a bundle that would just fit. ``None``, the default, checks
     nothing: readers accept every file within the limits of the contract.
+    A ``MemoryBudget`` counts what this call holds with what other calls given it hold.
     """
-    budget = _Budget(memory_budget)
+    budget = MemoryBudget.of(memory_budget)
     root = Path(path)
     if not root.is_dir():
         raise BundleFormatError(f"{root} is not a bundle directory")
