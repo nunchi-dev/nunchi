@@ -224,11 +224,8 @@ describe('the CSS probes', () => {
     await turn();
     expect(markup).toHaveBeenCalledExactlyOnceWith(CSS_URL);
     expect(links()).toMatchObject([{ rel: 'stylesheet', href: CSS_URL, parentNode: head }]);
-    // A stylesheet of another origin is in before its markup (below, of another origin).
-    expect(root.children).toEqual([]);
-    links()[0]?.fire('load');
-    await turn();
     expect(root.children[0]?.children.map(({ tag }) => tag)).toEqual([`markup for ${CSS_URL}`]);
+    links()[0]?.fire('load');
     // Loads below the stylesheet's path keep it there; others do not count.
     for (let bit = 0; bit < 3; bit++) {
       end(hit(bit));
@@ -247,14 +244,12 @@ describe('the CSS probes', () => {
   });
 
   it('are hidden by the page itself, before their stylesheet can hide them', async () => {
-    const { scope, root, links } = page();
+    const { scope, root } = page();
     const { promise } = run(
       scope,
       { cssProbeStylesheetUrl: CSS },
-      withMarkup({ limitMs: 200 }), // nothing it links loads
+      withMarkup({ limitMs: 30 }), // it never loads
     );
-    await turn();
-    links()[0]?.fire('load');
     await turn();
     const [host] = root.children;
     expect(host?.attributes.get('aria-hidden')).toBe('true');
@@ -459,6 +454,7 @@ describe('the CSS probes', () => {
 
   // Firefox lists no image of a stylesheet of another origin, and does list those of a sheet that
   // the page makes: the page adopts a copy of the rules, and the stylesheet applies nowhere.
+  // Chromium and WebKit link it as it is.
   describe('of another origin', () => {
     const rules = [
       { type: 1, cssText: '#a { background-image: url("h/0"); }' },
@@ -470,6 +466,10 @@ describe('the CSS probes', () => {
         adoptedStyleSheets: { text: string }[];
       };
       document.adoptedStyleSheets = [];
+      // Gecko: the only engine that takes -moz-appearance.
+      Object.assign(at.scope, {
+        CSS: { supports: (property: string) => property === '-moz-appearance' },
+      });
       if (constructable) {
         Object.assign(at.scope, {
           CSSStyleSheet: class {
@@ -505,6 +505,24 @@ describe('the CSS probes', () => {
       await promise;
       // Off the page again with the probes.
       expect(document.adoptedStyleSheets).toEqual([]);
+    });
+
+    it('come from the stylesheet as it is, with its markup at once, outside Gecko', async () => {
+      const { scope, links, root, document, end } = withSheets(true);
+      Object.assign(scope, { CSS: { supports: () => false } });
+      const { promise } = run(scope, { cssProbeStylesheetUrl: CSS }, withMarkup({ limitMs: 2000 }));
+      await turn();
+      const [link] = links();
+      expect(link).toMatchObject({ crossOrigin: 'anonymous', href: CSS_URL });
+      expect(root.children).toHaveLength(1);
+      const sheet = { cssRules: rules, disabled: false };
+      Object.assign(link as object, { sheet });
+      link?.fire('load');
+      await turn();
+      expect(sheet.disabled).toBe(false);
+      expect(document.adoptedStyleSheets).toEqual([]);
+      end(hit(0));
+      await promise;
     });
 
     it('come from the stylesheet itself where the page makes no sheet', async () => {
@@ -945,15 +963,13 @@ describe('a stopped run', () => {
   });
 
   it('waits for none, cancels the image and takes the CSS probes off the page', async () => {
-    const { scope, head, root, left, images, links } = page();
+    const { scope, head, root, left, images } = page();
     const controller = new AbortController();
     const { promise } = run(scope, both, {
       cssProbeMarkup: () => 'm',
       signal: controller.signal,
       limitMs: 60_000,
     });
-    await turn();
-    links()[0]?.fire('load');
     await turn();
     expect([head.children.length, root.children.length]).toEqual([1, 1]);
     controller.abort();

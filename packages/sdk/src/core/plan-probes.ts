@@ -372,15 +372,15 @@ async function loadCssProbes(
   link.rel = 'stylesheet';
   // Chromium and WebKit list what the stylesheet of another origin loads when it was asked for with
   // CORS, which the probe paths answer for every page. Firefox lists its fonts and no image, but
-  // lists those of a sheet that the page makes. So such a stylesheet only loads, before the markup
-  // is on the page, and is turned off; the page and the probe frame adopt a copy of its rules
-  // (below), which makes every load. Not `media="not all"`: WebKit holds back a stylesheet whose
-  // media does not match until the page's other loads are over, and asks for it again when its
-  // media changes while it loads.
+  // lists those of a sheet that the page makes. So in Firefox such a stylesheet only loads, before
+  // the markup is on the page, and is turned off; the page and the probe frame adopt a copy of its
+  // rules (below), which makes every load (`copiesRules`).
   const crossOrigin = new URL(url).origin !== readProp(readProp(scope, 'location'), 'origin');
-  if (crossOrigin) {
-    link.crossOrigin = 'anonymous';
-    for (const frame of frames) unlink(Parser, frame);
+  const copying = crossOrigin && copiesRules(scope);
+  if (crossOrigin) link.crossOrigin = 'anonymous';
+  for (const frame of crossOrigin ? frames : []) {
+    if (copying) unlink(Parser, frame);
+    else askWithCors(Parser, frame);
   }
   link.href = url;
   const framed = Promise.all(frames.map(loaded));
@@ -427,11 +427,11 @@ async function loadCssProbes(
     };
     const start = () => {
       (document.head ?? document.documentElement).append(link);
-      if (!crossOrigin) markup();
+      if (!copying) markup();
     };
     if (!(await request(document, url, link, limit, start, () => requested(url)))) return;
     took = Date.now() - started;
-    if (crossOrigin) {
+    if (copying) {
       const sheet = link.sheet;
       if (sheet) sheet.disabled = true;
       markup();
@@ -444,7 +444,7 @@ async function loadCssProbes(
     // Timing lists its loads: it is a `srcdoc` document of the page's origin. Its copy has no
     // font rule: it measures no font, and Firefox would load the fonts again.
     await limit.race(framed, undefined);
-    if (crossOrigin) {
+    if (copying) {
       for (const frame of frames) {
         const inner = readProp(frame, 'contentDocument') as Document | null | undefined;
         if (!inner) continue;
@@ -592,6 +592,35 @@ function copyRules(
   } catch {
     return [];
   }
+}
+
+/**
+ * Whether the probes of a stylesheet of another origin load from copies of its rules: in Gecko,
+ * which lists no image of such a stylesheet and lists those of a sheet that the page makes.
+ * Chromium and WebKit list them, and link it as it is: WebKit, on a device whose CPU is short,
+ * lost more of the loads to the limit with the copies, which come one step after the other (the
+ * stylesheet, then the markup and the page's copy, then the frame and its copy) where a linked
+ * stylesheet and its markup go on the page at once.
+ *
+ * Told by a property that only Gecko takes (`-moz-appearance`), not by the user agent string,
+ * which pages, extensions and privacy settings rewrite. The behaviour itself shows only once the
+ * loads have run: telling it then would ask for every image again. A browser that the test
+ * places wrongly gets the other way, which loads every probe as well; only the listing differs.
+ */
+function copiesRules(scope: object): boolean {
+  try {
+    const css = readProp(scope, 'CSS') as typeof CSS | undefined;
+    return css?.supports?.('-moz-appearance', 'none') === true;
+  } catch {
+    return false;
+  }
+}
+
+/** Has the stylesheet that the document of a probe frame links asked for with CORS. */
+function askWithCors(Parser: typeof DOMParser, frame: HTMLIFrameElement): void {
+  const inner = new Parser().parseFromString(frame.srcdoc, 'text/html');
+  for (const link of inner.querySelectorAll('link')) link.crossOrigin = 'anonymous';
+  frame.srcdoc = `<!doctype html>${inner.documentElement.outerHTML}`;
 }
 
 /** Takes the stylesheet out of the document of a probe frame. */
