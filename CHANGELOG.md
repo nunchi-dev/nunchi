@@ -72,7 +72,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   records it as a `cutoff` load, and both decoders (`decode(…, { cutOff: true })`, Go
   `DecodeCutOff`) give values only for the probes that loaded instead of reading the rest as false.
   Suite `derive-v4` is `derive-v3` with the normalizer `norm-css.nojs-probes-v2`,
-  which hashes a cut-off set as its catalog, version and `cutOff`.
+  which hashes a cut-off set as its catalog, version and `cutOff`. The payload carries the cut as
+  well (`probes.cssCutOff`), and ingest records it under the payload's nonce, so a cut-off request
+  that the SDK cancels, that the page's policy blocks or that comes after the payload still marks
+  the set. Firefox, which lists no image of a stylesheet of another origin, now lists them: there
+  (told by `-moz-appearance`, which only Gecko takes) the SDK loads such a stylesheet before the
+  probe markup is on the page and turns it off once it is in, and the page and the probe frame
+  adopt a copy of its rules (`adoptedStyleSheets`), so a Firefox page also finishes when its loads
+  are over and is marked when they were cut off. Chromium and WebKit link it as before.
 - CSS measurements that load two intervals (issue #50; Firefox lays `serif-ch` and
   `monospace-ch` out once before its fonts are ready): decoding algorithm `css-probe-bits-v2`,
   now the default in TypeScript (`decode`) and Go (`Decode`, `DecodeCutOff`), reads such a
