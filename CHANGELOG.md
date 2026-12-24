@@ -9,6 +9,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- TURN over TCP and TLS for networks that block UDP: with `-turn-tcp-listen` and
+  `-turn-tls-listen` (`-turn-tls-public` names the host that the TLS certificate covers) the STUN/TURN
+  probe also takes STUN messages over TCP connections, and plans add an `iceServers` entry with
+  `turn:…?transport=tcp` and `turns:…?transport=tcp` URLs and the same credentials. Their
+  `network/stun.jsonl` records carry `transport` `tcp` or `tls`; allocations are refused as over
+  UDP, and `natMapping` counts UDP alone. Each network may hold 64 connections at once; one ends 2 s
+  after its allocation is refused, and at the first byte that cannot start a STUN message.
+  `nunchi.turn.connections.active`, `.opened` and `.refused` count them by `nunchi.turn.transport`.
 - `nunchi-server -stats-origins`: a dashboard on another origin can read `GET /v1/stats` on the
   admin listener. The listed origins (exact, empty by default) get CORS headers for that route and
   its preflight only, with a bearer token and no credentials; `/v1/anomalies` and `/admin/v1/*`

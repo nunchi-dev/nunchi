@@ -106,6 +106,7 @@ type Telemetry struct {
 	http  *httpInstruments
 	redis *redisInstruments
 	front *Front
+	turn  *TURN
 }
 
 // Start starts exporting what s turns on, for svc. Errors of the export afterwards, such as a
@@ -145,7 +146,9 @@ func Start(ctx context.Context, s Settings, svc Service, log *slog.Logger) (*Tel
 	if t.http, err = newHTTPInstruments(t.meter); err == nil {
 		if t.redis, err = newRedisInstruments(t.meter); err == nil {
 			if t.front, err = newFront(t.meter); err == nil {
-				err = observeRuntime(t.meter)
+				if t.turn, err = newTURN(t.meter); err == nil {
+					err = observeRuntime(t.meter)
+				}
 			}
 		}
 	}
