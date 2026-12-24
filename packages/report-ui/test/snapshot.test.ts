@@ -87,7 +87,8 @@ describe('takeSnapshot', () => {
       now,
     });
     const sent = server.calls.map(
-      ([path, init]) => [path, (init?.headers as Record<string, string>).authorization] as const,
+      ([path, init]) =>
+        [path, (init?.headers as Record<string, string> | undefined)?.authorization] as const,
     );
     expect(sent).toEqual([
       ['/v1/stats', `Bearer ${'s'.repeat(32)}`],
@@ -433,7 +434,7 @@ describe('adminRelay', () => {
     );
     await send(statsOnly, '/v1/anomalies');
     expect(
-      calls.map(([, init]) => (init?.headers as Record<string, string>).authorization),
+      calls.map(([, init]) => (init?.headers as Record<string, string> | undefined)?.authorization),
     ).toEqual([`Bearer ${'s'.repeat(32)}`, `Bearer ${TOKEN}`, undefined]);
   });
 
