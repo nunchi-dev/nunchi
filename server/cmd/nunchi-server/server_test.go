@@ -971,7 +971,14 @@ func TestProbeFlags(t *testing.T) {
 		env  string
 		want string
 	}{
-		"public without listen":     {args: []string{"-stun-public", "192.0.2.1:3478"}, want: "-stun-public needs -stun-listen"},
+		"public without listen":     {args: []string{"-stun-public", "192.0.2.1:3478"}, want: "need -stun-listen"},
+		"turn tcp without stun":     {args: []string{"-turn-tcp-listen", "127.0.0.1:0"}, want: "need -stun-listen"},
+		"turn tls without a host":   {args: []string{"-stun-listen", "127.0.0.1:0", "-turn-tls-listen", "127.0.0.1:0"}, want: "-turn-tls-public has 0 addresses"},
+		"turn tls host no port":     {args: []string{"-stun-listen", "127.0.0.1:0", "-turn-tls-listen", "127.0.0.1:0", "-turn-tls-public", "localhost"}, want: "-turn-tls-public"},
+		"turn tcp on every address": {args: []string{"-stun-listen", "127.0.0.1:0", "-turn-tcp-listen", ":0"}, want: "-turn-tcp-public"},
+		"turn tcp public mismatch":  {args: []string{"-stun-listen", "127.0.0.1:0", "-turn-tcp-listen", "127.0.0.1:0", "-turn-tcp-public", "192.0.2.1:1,192.0.2.1:2"}, want: "-turn-tcp-public has 2"},
+		"turn tcp bad public":       {args: []string{"-stun-listen", "127.0.0.1:0", "-turn-tcp-listen", "127.0.0.1:0", "-turn-tcp-public", "turn.example:3478"}, want: "-turn-tcp-public"},
+		"nine streams":              {args: []string{"-stun-listen", "127.0.0.1:0", "-turn-tcp-listen", strings.Repeat("127.0.0.1:0,", 9)}, want: "at most 8"},
 		"every address":             {args: []string{"-stun-listen", "127.0.0.1:0,:0"}, want: "-stun-public"},
 		"one public for two":        {args: []string{"-stun-listen", "127.0.0.1:0,127.0.0.1:0", "-stun-public", "192.0.2.1:3478"}, want: "-stun-public has 1 addresses, -stun-listen 2"},
 		"public without a port":     {args: []string{"-stun-listen", "127.0.0.1:0", "-stun-public", "192.0.2.1"}, want: "-stun-public"},

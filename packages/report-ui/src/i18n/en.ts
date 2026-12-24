@@ -14,8 +14,16 @@ export const en = {
     languageNav: 'Language',
     loading: 'Loading…',
     error: 'The statistics could not be loaded. Reload the page to try again.',
+    relayToken:
+      'The dev server has no token that lets it read the statistics. Set NUNCHI_STATS_TOKEN or NUNCHI_ADMIN_TOKEN for it and restart it.',
     sampleBanner:
       'Sample data. This dashboard is not connected to the analysis store, so every figure below comes from a synthetic cohort.',
+    snapshotBanner: (taken: string) =>
+      `Snapshot of a server's statistics taken ${taken} (UTC). It does not update: every figure and anomaly below is as it was then.`,
+    snapshotNoAnomalies: 'The snapshot leaves out the anomaly list.',
+    snapshotAnomaliesFrozen:
+      'Sessions whose visitors withdrew or deleted them after it was taken are still in its anomaly list.',
+    snapshotTruncated: (n: string) => `The snapshot holds only the newest ${n} anomalies.`,
   },
   filters: {
     title: 'Filters',
@@ -35,6 +43,8 @@ export const en = {
     noPair: (pairs: string) => `No match among ${pairs} pairs`,
     noStats:
       'No statistics have been computed yet. They appear once the analysis has run for the first time; the anomaly list below does not depend on them.',
+    snapshotNoStats:
+      'There were no statistics on the server when this snapshot was taken. The anomaly list below does not depend on them.',
     noCohorts: (k: string) =>
       `No operating system has ${k} or more browsers in this window yet, so there are no cohort figures to show. The anomaly list below does not depend on them.`,
     bits: (n: string) => `${n} bits`,
@@ -94,6 +104,17 @@ export const en = {
     shown: (n: string) => `${n} shown`,
     tableLabel: 'Anomaly list',
     error: 'The anomaly list could not be loaded. Reload the page to try again.',
+    relayToken:
+      'The dev server has no token that lets it read the anomaly list. Set NUNCHI_ADMIN_TOKEN for it and restart it; the statistics token reads the statistics only.',
+    unshared:
+      "The server shares only its statistics with pages on other sites, not the anomaly list. Open the dashboard through the server operator's development relay or a snapshot to see it.",
+  },
+  token: {
+    needed: 'This server asks for a token before it shares its statistics.',
+    refused: 'The server did not accept that token.',
+    label: 'Access token',
+    help: "Use the stats token the server operator gave you (the server's -stats-token-file), not the admin token. It stays in this browser tab and is sent only to the statistics server.",
+    submit: 'Load statistics',
   },
   kinds: { bot: 'Bot or automation', spoofing: 'Spoofing', privacy: 'Privacy tool' },
   severity: { info: 'Note', low: 'Low', medium: 'Medium', high: 'High' },

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -452,6 +453,31 @@ func TestFrontCountsByTransport(t *testing.T) {
 			if got[k] != v {
 				t.Errorf("%s = %v, want %v", name, got, want)
 			}
+		}
+	}
+}
+
+func TestTURNCountsByTransport(t *testing.T) {
+	c := newCollector(t)
+	tel := c.start(t)
+	turn := tel.TURN()
+	turn.Opened("tcp")
+	turn.Opened("tls")
+	turn.Opened("tls")
+	turn.Closed("tls")
+	turn.Refused("tcp")
+	turn.Refused("udp") // no such transport: not counted
+	if err := tel.Shutdown(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	tcp, tls := "nunchi.turn.transport=tcp", "nunchi.turn.transport=tls"
+	for name, want := range map[string]map[string]int64{
+		"nunchi.turn.connections.opened":  {tcp: 1, tls: 2},
+		"nunchi.turn.connections.active":  {tcp: 1, tls: 1},
+		"nunchi.turn.connections.refused": {tcp: 1},
+	} {
+		if got := c.sums(name); !maps.Equal(got, want) {
+			t.Errorf("%s = %v, want %v", name, got, want)
 		}
 	}
 }

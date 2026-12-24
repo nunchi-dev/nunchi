@@ -15,10 +15,11 @@
  */
 
 import { rm } from 'node:fs/promises';
-import { type PageEvent, parseBatch, RADAR_BINDING_NAME } from '@nunchi/extension/core';
+import { type PageEvent, parseBatch, RADAR_BINDING_NAME, sameSite } from '@nunchi/extension/core';
 import type { Browser, BrowserContext, BrowserContextOptions, Page, Request } from 'playwright';
 import type { EgressPolicy } from './egress.ts';
 import { type DocumentFrame, type FrameRecord, FrameTracker } from './frames.ts';
+import { headerSaysNofollow, pickLinks, readLinks } from './links.ts';
 import { applyNetworkPolicy, type BlockedRequest, type NetworkPolicy } from './network-policy.ts';
 import type { ObserverScript } from './observer.ts';
 import { OriginTracker } from './origins.ts';
@@ -47,12 +48,24 @@ export type SiteStatus =
   /** robots.txt could not be fetched because its host's certificate does not verify. */
   | 'robots-tls-error'
   /** The target, a redirect hop or robots.txt leads to a local address. */
-  | 'blocked-by-policy';
+  | 'blocked-by-policy'
+  /**
+   * A linked page (`--pages`) that led to another site: a redirect hop or a page the browser
+   * reached is not of the site. Its evidence is discarded, since it is not the site's.
+   */
+  | 'left-site';
 
 export interface SiteRecord {
   rank: number;
   domain: string;
   url: string;
+  /** A linked page of the site visited besides its home page: its number (see `Target.page`). */
+  page?: number;
+  /**
+   * The home page's links to other pages of the site that Radar visits next (`--pages`), in
+   * order (links.ts). Absent for other pages, and when no linked pages were asked for.
+   */
+  links?: string[];
   finalUrl?: string;
   status: SiteStatus;
   httpStatus?: number;
@@ -83,6 +96,11 @@ export interface SiteRecord {
   /** Top-level navigations not made because robots.txt disallows them. */
   refusedNavigations: string[];
   /**
+   * Top-level navigations of a linked page (`--pages`) to another site, not made: the page
+   * stays, and what it did is still the site's.
+   */
+  offSiteNavigations?: string[];
+  /**
    * Hosts the proxy connected to, with the addresses it was allowed to try, in order. Runs made
    * before review round 2 of Radar v0 record the one address used, as `address`.
    */
@@ -111,7 +129,10 @@ export interface SiteRecord {
    * Absent when there were none; at most MAX_ISSUER_REQUESTS.
    */
   issuerRequests?: string[];
-  /** The evidence of the visit was discarded: robots.txt disallows a page the browser reached. */
+  /**
+   * The evidence of the visit was discarded: robots.txt disallows a page the browser reached, or
+   * a linked page led to another site (`left-site`).
+   */
   discarded?: boolean;
 }
 
@@ -153,6 +174,8 @@ export interface VisitOptions {
   roots?: readonly string[];
   /** Told every "CA Issuers" request made for the visit, also after its record was written. */
   onIssuerRequest?: (url: string) => void;
+  /** How many of the home page's same-site links to record for visits of their own (`--pages`). */
+  collectLinks?: number;
 }
 
 /** Time for the observer's last batches (flushed every 200 ms) to arrive. */
@@ -191,6 +214,7 @@ export function emptyRecord(target: Target, startedAt: number): SiteRecord {
     rank: target.rank,
     domain: target.domain,
     url: target.url,
+    ...(target.page === undefined ? {} : { page: target.page }),
     status: 'ok',
     startedAt: new Date(startedAt).toISOString(),
     durationMs: 0,
@@ -274,6 +298,8 @@ export async function visitSite(
   const started = Date.now();
   const key = store.siteKey(target);
   const record = emptyRecord(target, started);
+  /** A linked page of the site (`--pages`), not its home page. */
+  const linked = target.page !== undefined;
   const noteIssuer = issuerLog(record, options.onIssuerRequest);
   const robots = options.robots?.forVisit(noteIssuer);
   const deadline = new Deadline(visitDeadlineMs(options));
@@ -307,6 +333,8 @@ export async function visitSite(
       ...(robots ? { robots } : {}),
       ...(options.roots ? { roots: options.roots } : {}),
       onIssuerRequest: noteIssuer,
+      // A linked page's redirect to another site ends the pre-flight unrequested (below).
+      ...(linked ? { stopAt: (url: string) => !sameSite(url, target.url) } : {}),
     }),
   );
   if (pre === EXPIRED) return timedOut('during the redirect pre-flight');
@@ -326,6 +354,15 @@ export async function visitSite(
       address: pre.address,
       via: 'preflight',
     });
+    return finish();
+  }
+  // A linked page is the site's only while it stays on the site: a same-site link can redirect
+  // elsewhere (`/out?u=…`).
+  const offSite = (url: string) => linked && !sameSite(url, target.url);
+  const leaving = pre.chain.find(offSite);
+  if (leaving !== undefined) {
+    record.status = 'left-site';
+    record.error = `${leaving} is not of the site`;
     return finish();
   }
   // A pre-flight network error decides nothing: the browser tries under the same proxy policy,
@@ -353,6 +390,10 @@ export async function visitSite(
   };
   const collector = new ScriptCollector(store);
   const fetchedNavigations = new Set<string>();
+  const collectLinks = linked ? 0 : (options.collectLinks ?? 0);
+  let hrefs: unknown = [];
+  /** The page the home page's server redirects ended on, whose site its links must be of. */
+  let linkBase: string | undefined;
   let context: BrowserContext | undefined;
   let closing = false;
 
@@ -371,6 +412,10 @@ export async function visitSite(
       return;
     }
     if (robots) await guardNavigations(created, robots, record.refusedNavigations);
+    if (linked) {
+      record.offSiteNavigations = [];
+      await keepOnSite(created, target.url, record.offSiteNavigations);
+    }
     await applyNetworkPolicy(created, options.routePolicy, record.blockedRequests);
     // The visited page and every popup, with their frames, from the moment they exist.
     created.on('page', (page) => {
@@ -439,6 +484,14 @@ export async function visitSite(
           .evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight))
           .catch(() => undefined);
         await page.waitForTimeout(options.settleMs);
+        // The page's links, for visits of their own; the page wrote them, which is why only
+        // same-site page URLs are taken from them (links.ts). Not when a script has since moved
+        // the page to another site, or the site asks crawlers not to follow its links.
+        linkBase = response?.url() ?? target.url;
+        const follow = !headerSaysNofollow(response?.headers()['x-robots-tag']);
+        if (collectLinks > 0 && follow && sameSite(page.url(), linkBase)) {
+          hrefs = await readLinks(page);
+        }
       }
     } catch (error) {
       // A refused HTTPS tunnel reaches the page only as a tunnel error; the proxy knows why.
@@ -480,9 +533,24 @@ export async function visitSite(
   record.blockedRequests.push(...proxy.blocked);
   record.connections = proxy.connections();
   if (frames.misrouted > 0) record.misroutedBatches = frames.misrouted;
+  if (record.offSiteNavigations?.length === 0) delete record.offSiteNavigations;
 
-  // 4. Every top-level page the browser fetched must be allowed by robots.txt.
-  if (robots) {
+  // A linked page that a redirect took to another site showed that site, not this one.
+  if (linked) {
+    const left = [...fetchedNavigations, record.finalUrl ?? target.url].find(
+      // An error page (`chrome-error:`) or `about:blank` is no other site.
+      (url) => /^https?:/i.test(url) && offSite(url),
+    );
+    if (left !== undefined) {
+      record.status = 'left-site';
+      record.error = `${left} is not of the site`;
+      record.discarded = true;
+    }
+  }
+
+  // 4. Every top-level page the browser fetched must be allowed by robots.txt. A linked page that
+  // left the site is discarded already, and another site's robots.txt is not asked for.
+  if (robots && record.status !== 'left-site') {
     const refusal = await checkReachedPages(robots, fetchedNavigations);
     if (refusal) {
       record.robots = refusal;
@@ -516,6 +584,9 @@ export async function visitSite(
   }
   record.events = events.length;
   record.documents = documents.size;
+  if (collectLinks > 0 && (record.status === 'ok' || record.status === 'http-error')) {
+    record.links = pickLinks(hrefs, linkBase ?? target.url, collectLinks);
+  }
   await store.writeJsonl(store.sitePath(key, 'events.jsonl'), events);
   await store.writeJson(store.sitePath(key, 'scripts.json'), scripts);
   return finish();
@@ -657,6 +728,35 @@ async function guardNavigations(
         await route.abort('aborted');
       } catch {
         // The context closed while the decision was pending.
+      }
+    },
+  );
+}
+
+/**
+ * Holds a linked page's top-level navigations (by script, a link or a popup) to the site of
+ * `siteUrl`: one to another site is aborted the way a cancelled one is, so the page stays and
+ * what it did is still the site's. Redirect hops never reach route handlers; the pre-flight and
+ * the check after the visit cover them.
+ */
+async function keepOnSite(
+  context: BrowserContext,
+  siteUrl: string,
+  refused: string[],
+): Promise<void> {
+  await context.route(
+    (url) => /^https?:$/.test(url.protocol) && !sameSite(url.href, siteUrl),
+    async (route) => {
+      try {
+        const request = route.request();
+        if (!isTopNavigation(request)) {
+          await route.fallback();
+          return;
+        }
+        refused.push(request.url());
+        await route.abort('aborted');
+      } catch {
+        // The context closed meanwhile.
       }
     },
   );

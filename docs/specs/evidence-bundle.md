@@ -261,7 +261,10 @@ Every file under `derived/` has exactly one writer:
   A capture server that runs its STUN/TURN probe also writes `natMapping` (`nat-mapping-v1`): the
   session's `network/stun.jsonl` requests, classified as Go's
   `stun.ClassifyMapping(stun.MappingsFromRecords(…))` gives them. STUN messages and TURN
-  authentications whose verdict is true count, from every page nonce of the session. The value is a
+  authentications whose verdict is true count, from every page nonce of the session, over UDP alone:
+  over TCP or TLS (TURN for networks that block UDP) the client address is the TCP connection's,
+  which tells nothing of how the NAT maps UDP, so those requests are in the file and not in the
+  verdict. The value is a
   list with one verdict per transport and address family (`algo`, `transport`, `family`, `behavior`,
   `serverIps`, `servers`, `mappedAddresses`), where `behavior` is RFC 4787's `endpoint-independent`,
   `address-dependent`, `address-and-port-dependent` or `endpoint-dependent`, or `unknown` when the

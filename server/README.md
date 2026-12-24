@@ -39,7 +39,7 @@ runs, and what it took is kept, sealed and deleted with the session.
 
 | Probe | Flags | Signal |
 | --- | --- | --- |
-| STUN/TURN | `-stun-listen`, `-stun-public` | `media.ice` |
+| STUN/TURN | `-stun-listen`, `-stun-public`; TURN over TCP and TLS `-turn-tcp-listen`, `-turn-tcp-public`, `-turn-tls-listen`, `-turn-tls-public` | `media.ice` |
 | Resolver probe | `-dns-listen`, `-dns-zone`, `-dns-a`, `-dns-static`, `-dns-cname`, `-dns-fetch-port` | `net.dns.resolver` |
 | CSS-only probes | `-css-catalog` | `css.nojs-probes` |
 | HTTP/3 | `-h3-listen`, `-h3-public-port` | `net.http3.quic` |
@@ -131,6 +131,9 @@ What is exported:
   refused, each with `network.transport`: `tcp` for HTTP/1.1 and HTTP/2, `udp` for HTTP/3. Every
   connection served counts, also one that is not recorded (the probe host's, or any while the
   store is full or down).
+- **TURN over TCP and TLS**: `nunchi.turn.connections.active`, `.opened` and `.refused`, the
+  connections of the STUN/TURN probe's stream listeners and those that the limits of a network or
+  of the probe refused, each with `nunchi.turn.transport`: `tcp` or `tls`.
 - **The Go runtime**: `go.goroutine.count`, `go.memory.used`, `go.memory.gc.goal`.
 
 Nothing of a visitor goes into it: no address, port, User-Agent, URL path or query, header, session

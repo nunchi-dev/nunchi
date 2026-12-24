@@ -796,7 +796,7 @@ def test_derive_v5_is_derive_v4_with_settled_css_measurements() -> None:
     assert replace(get_suite("derive-v5"), name="derive-v4", normalizers=v4) == get_suite(
         "derive-v4"
     )
-    assert get_suite().name == "derive-v5"
+    assert get_suite("derive-v6").normalizers == get_suite("derive-v5").normalizers
 
 
 def test_derive_v4_is_derive_v3_with_cut_off_css_probe_sets_alike() -> None:

@@ -14,8 +14,16 @@ export const ko: Messages = {
     languageNav: '언어',
     loading: '불러오는 중…',
     error: '통계를 불러오지 못했습니다. 페이지를 새로 고쳐 다시 시도해 주세요.',
+    relayToken:
+      '개발 서버에 통계를 읽을 토큰이 없습니다. NUNCHI_STATS_TOKEN이나 NUNCHI_ADMIN_TOKEN을 설정하고 개발 서버를 다시 시작하세요.',
     sampleBanner:
       '샘플 데이터입니다. 이 대시보드는 분석 저장소에 연결되어 있지 않아 아래 수치는 모두 합성 코호트에서 나왔습니다.',
+    snapshotBanner: (taken: string) =>
+      `${taken}(UTC)에 저장한 서버 통계 스냅숏입니다. 갱신되지 않으므로 아래 수치와 이상 판정은 모두 그때 기준입니다.`,
+    snapshotNoAnomalies: '이 스냅숏에는 이상 판정 목록을 넣지 않았습니다.',
+    snapshotAnomaliesFrozen:
+      '저장한 뒤 방문자가 철회하거나 삭제한 세션도 이 스냅숏의 이상 판정 목록에는 남아 있습니다.',
+    snapshotTruncated: (n: string) => `이 스냅숏에는 최근 이상 판정 ${n}건만 들어 있습니다.`,
   },
   filters: {
     title: '필터',
@@ -35,6 +43,8 @@ export const ko: Messages = {
     noPair: (pairs: string) => `${pairs}쌍 중 같은 쌍 없음`,
     noStats:
       '아직 계산된 통계가 없습니다. 분석이 처음 실행되면 나타납니다. 아래 이상 판정 목록은 이와 관계없이 볼 수 있습니다.',
+    snapshotNoStats:
+      '이 스냅숏을 저장할 때 서버에 통계가 없었습니다. 아래 이상 판정 목록은 이와 관계없이 볼 수 있습니다.',
     noCohorts: (k: string) =>
       `이 기간에는 브라우저가 ${k}개 이상인 운영체제가 아직 없어 보여 드릴 코호트 수치가 없습니다. 아래 이상 판정 목록은 이와 관계없이 볼 수 있습니다.`,
     bits: (n: string) => `${n}비트`,
@@ -95,6 +105,17 @@ export const ko: Messages = {
     shown: (n: string) => `${n}건 표시`,
     tableLabel: '이상 판정 목록',
     error: '이상 판정 목록을 불러오지 못했습니다. 페이지를 새로 고쳐 다시 시도해 주세요.',
+    relayToken:
+      '개발 서버에 이상 판정 목록을 읽을 토큰이 없습니다. NUNCHI_ADMIN_TOKEN을 설정하고 개발 서버를 다시 시작하세요. 통계 전용 토큰으로는 통계만 읽을 수 있습니다.',
+    unshared:
+      '서버는 다른 사이트의 페이지에 통계만 내주고 이상 판정 목록은 내주지 않습니다. 목록은 서버 운영자의 개발 서버 중계나 스냅숏으로 대시보드를 열어 보세요.',
+  },
+  token: {
+    needed: '이 서버는 통계를 내주기 전에 토큰을 요구합니다.',
+    refused: '서버가 그 토큰을 받지 않았습니다.',
+    label: '접근 토큰',
+    help: '서버 운영자에게 받은 통계 전용 토큰(서버의 -stats-token-file)을 넣으세요. 관리자 토큰은 넣지 마세요. 이 브라우저 탭에만 남고 통계 서버에만 보냅니다.',
+    submit: '통계 불러오기',
   },
   kinds: { bot: '봇·자동화', spoofing: '위조', privacy: '프라이버시 도구' },
   severity: { info: '참고', low: '낮음', medium: '중간', high: '높음' },
