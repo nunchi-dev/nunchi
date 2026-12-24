@@ -109,7 +109,8 @@ one-second sweep that the visitor hears and listens with the microphone, so it a
 runs only from `collectAfterConsent` (`requires.consentCall`): call it with `consentTier: 'T4'` and
 both grants in the consent button's click handler itself, and in no other handler, before anything
 else waits. A9 then starts at once, before the T3 reads and without waiting for idle time, and
-it is skipped if the click has stopped counting right before it starts. It runs together with the
+it is skipped if the click has stopped counting right before it starts. The rest of that run waits
+for no idle period either, and `phases` reports A9's time as `consent-click`. It runs together with the
 T3 reads (pass `ids: ['audio.acoustic-response']` for A9 alone). Where the browser has
 `navigator.userActivation.isActive`, a call made when the click no longer counts (Safari keeps it
 for about a second) skips A9 with reason `user-activation`. `collect()` and its interaction phase
