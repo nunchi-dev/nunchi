@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/alicebob/miniredis/v2"
 	"github.com/alicebob/miniredis/v2/server"
@@ -357,6 +358,10 @@ func TestDeletionsInAFullStore(t *testing.T) {
 
 // A connection over HTTP/3 of which a store without memory took no record ends with the first answer
 // that binds connections, so that the visit has one that is recorded once there is memory again.
+//
+// The server sends GOAWAY after that answer, so a request that the client opens before GOAWAY
+// arrives still goes over the old connection and is answered there (RFC 9114, section 5.2). The
+// visit therefore asks until the client has moved to a new connection.
 func TestConnectionWithoutARecordEnds(t *testing.T) {
 	mr := miniredis.RunT(t)
 	full := fullRedis(mr)
@@ -368,14 +373,31 @@ func TestConnectionWithoutARecordEnds(t *testing.T) {
 		t.Fatalf("GET /healthz = %d over %s", a.status, a.proto)
 	}
 	full.Store(false)
-	for range 2 {
-		if a := b.call(b.udp, http.MethodPost, "/session", nil); a.status != http.StatusOK {
-			t.Fatalf("POST /session = %d %s", a.status, a.body)
+	recorded := func() ([]store.ConnRecord, bool) {
+		conns, err := s.store.SessionConns(context.Background(), sess.SID)
+		if err != nil {
+			t.Fatal(err)
 		}
+		return conns, slices.ContainsFunc(conns, func(c store.ConnRecord) bool { return c.Transport == "quic" && len(c.Captures) == 1 })
 	}
-	conns, err := s.store.SessionConns(context.Background(), sess.SID)
-	if err != nil || !slices.ContainsFunc(conns, func(c store.ConnRecord) bool { return c.Transport == "quic" && len(c.Captures) == 1 }) {
-		t.Errorf("the session has the connections %+v, %v", conns, err)
+	// At most 20 requests, below the server's 30 resumptions of a session a minute, further and
+	// further apart up to a second: some 14 s in all for GOAWAY to arrive.
+	const requests = 20
+	wait := 10 * time.Millisecond
+	for i := 1; ; i++ {
+		if a := b.call(b.udp, http.MethodPost, "/session", nil); a.status != http.StatusOK {
+			conns, _ := recorded()
+			t.Fatalf("request %d: POST /session = %d %s; the session has the connections %+v", i, a.status, a.body, conns)
+		}
+		conns, ok := recorded()
+		if ok {
+			break
+		}
+		if i == requests {
+			t.Fatalf("after %d requests the session has the connections %+v", i, conns)
+		}
+		time.Sleep(wait)
+		wait = min(2*wait, time.Second)
 	}
 }
 

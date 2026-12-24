@@ -121,6 +121,22 @@ def build_cut_off(root: Path) -> None:
     write_one_page(root, client, server, "s_golden_cut_off")
 
 
+def build_settled(root: Path) -> None:
+    """Firefox laid the serif text measurement out once before its fonts were ready and loaded two
+    of its intervals (issue #50); derive-v5 hashes the one that loaded last. The client sends what
+    derive-v3 normalizes."""
+    client, server = consistent_session(client={**per_visit_raws(0), **generic_per_visit_raws(0)})
+    (probes,) = (record for record in server if record["id"] == "css.nojs-probes")
+    loads = probes["raw"]["loads"]
+    stylesheet, hit = loads[0], loads[1]
+    prefix = hit["path"].rsplit("/", 1)[0]
+    # control.background, control.font, measure.serif-ch.860-920, then .920-980
+    loads[:] = [stylesheet] + [
+        {**hit, "path": f"{prefix}/{bit}", "bit": bit} for bit in (0, 1, 136, 137)
+    ]
+    write_one_page(root, client, server, "s_golden_settled")
+
+
 BUNDLES = {
     "derive-v1/chrome-windows": ("derive-v1", build_chrome_windows),
     "derive-v1/digest-record": ("derive-v1", build_digest_record),
@@ -128,6 +144,7 @@ BUNDLES = {
     "derive-v2/spoofed": ("derive-v2", build_spoofed),
     "derive-v3/per-visit": ("derive-v3", build_per_visit),
     "derive-v4/cut-off": ("derive-v4", build_cut_off),
+    "derive-v5/settled": ("derive-v5", build_settled),
 }
 
 

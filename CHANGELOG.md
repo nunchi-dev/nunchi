@@ -15,16 +15,31 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   stay closed to every page of another origin. `-stats-token-file` (or `NUNCHI_STATS_TOKEN`) gives
   the listener a second token that reads `/v1/stats` alone, for the page to hold. The server does
   not start with `-stats-origins` and neither token, or with `-admin-client-ca`.
+- Extension observer: the workers and worklets a page starts (`worker.start`: kind, scheme, the
+  http(s) script URL, module or not, and the script that started it). Their code is not observed,
+  so the popup says how many the page started, and Radar's report gives `startedWorkers` per site
+  and `sitesWithWorkers` in its summary (service workers, which Radar blocks, are left out there).
 - CSS probes that the SDK cut off (issue #83): when its 5 second limit removes the probes before
   their loads are over, the SDK requests the catalog version's `cutoff` URL, the capture server
   records it as a `cutoff` load, and both decoders (`decode(…, { cutOff: true })`, Go
   `DecodeCutOff`) give values only for the probes that loaded instead of reading the rest as false.
-  Suite `derive-v4`, the latest, is `derive-v3` with the normalizer `norm-css.nojs-probes-v2`,
+  Suite `derive-v4` is `derive-v3` with the normalizer `norm-css.nojs-probes-v2`,
   which hashes a cut-off set as its catalog, version and `cutOff`.
+- CSS measurements that load two intervals (issue #50; Firefox lays `serif-ch` and
+  `monospace-ch` out once before its fonts are ready): decoding algorithm `css-probe-bits-v2`,
+  now the default in TypeScript (`decode`) and Go (`Decode`, `DecodeCutOff`), reads such a
+  measurement as the interval whose last load came last and lists it in `settled`;
+  `css-probe-bits-v1` stays computable (`{ algo: DECODE_ALGO_V1 }`, Go `DecodeVersion`). Suite
+  `derive-v5`, the latest, is `derive-v4` with `norm-css.nojs-probes-v3`, which hashes only that
+  interval.
 - `cssBits` in `derived/network.json`: the capture server decodes the session's CSS probe loads
-  with the catalog it serves (`css-probe-bits-v1`, Go `DecodeCutOff`) when it seals the bundle.
+  with the catalog it serves (`css-probe-bits-v2`, Go `DecodeCutOff`) when it seals the bundle.
   Before, only `nunchi-probes lab` decoded them, so rule R25 skipped every bundle that
   `nunchi-server` sealed. The visitor report reads the adapters' text values beside it.
+- `natMapping` in `derived/network.json`: a capture server that runs its STUN/TURN probe classifies
+  the session's STUN requests and accepted TURN authentications (`nat-mapping-v1`, Go
+  `stun.ClassifyMapping`) when it seals the bundle, one RFC 4787 verdict per transport and address
+  family, as the W4 contract and the registry's `media.ice` `derived` entry describe.
 - Collect payload and SDK contract: the `sharedworker` execution context (payload `ctx` and
   registry `contexts`), `skipped[].ctx` for skips outside the window, the tagged form of JavaScript
   values JSON cannot carry (`$js`, schema `$defs/jsTagged`, including strings with unpaired
@@ -38,6 +53,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   Chrome/Edge and Firefox archives, the source archive that addons.mozilla.org asks for, and the
   store icons; every build carries the project's LICENSE and NOTICE and the licences of the
   libraries bundled into it. Draft privacy policy and store text in `packages/extension/store/`.
+
+- Release automation, prepared and not in use (`docs/releasing.md`): a tag-driven release workflow
+  that builds the npm packages, the `nunchi-server` binaries, the Python package and the extension
+  archives reproducibly, writes a CycloneDX 1.6 SBOM for each artifact, signs every file with
+  Sigstore and attests its SLSA build provenance. Publishing to GitHub Releases (as a draft), npm
+  and PyPI stays off until a repository variable turns it on; only a tag pushed on a commit of
+  `main` releases, and every other run is a dry run. An OpenSSF Scorecard workflow (pushes to
+  `main`, weekly and on branch protection changes) reports to code scanning. The Python package
+  carries the classifier `Private :: Do Not Upload` until its first release.
 
 ### Changed
 
