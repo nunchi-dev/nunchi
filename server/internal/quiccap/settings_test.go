@@ -7,9 +7,11 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"net/http"
+	"net/netip"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/quic-go/quic-go/http3"
 
@@ -70,8 +72,8 @@ func TestSettingsInWireOrder(t *testing.T) {
 	}
 	// The content is the stream type and the frame as they came: 0x00, then 0x04, the length and the
 	// settings.
-	wire := []byte{0x00, 0x04, byte(m.Length), 0x06, 0x70, 0x39, 0x33, 0x01, 0x40, 0x7e, 0x07}
-	if !bytes.Equal(content, wire) || m.Length != 8 {
+	wire := []byte{0x00, 0x04, 0x08, 0x06, 0x70, 0x39, 0x33, 0x01, 0x40, 0x7e, 0x07}
+	if !bytes.Equal(content, wire) || m.Length != "8" {
 		t.Errorf("content %x, want %x", content, wire)
 	}
 	// No watch, random or secret stays behind.
@@ -174,7 +176,7 @@ func TestControlStream(t *testing.T) {
 	}
 	// A frame longer than what is read: what came, not complete.
 	long := append([]byte{0x00, 0x04, 0x48, 0x00}, bytes.Repeat([]byte{0x06, 0x00}, maxControlPrefix)...)
-	if c, done := stream(long[:maxControlPrefix]).control("i", 2); !done || c == nil || c.meta.Complete || len(c.content) != maxControlPrefix || c.meta.Length != 0x800 {
+	if c, done := stream(long[:maxControlPrefix]).control("i", 2); !done || c == nil || c.meta.Complete || len(c.content) != maxControlPrefix || c.meta.Length != "2048" {
 		t.Errorf("long: %v %+v", done, c)
 	}
 }
@@ -290,6 +292,43 @@ func TestStreamFrames(t *testing.T) {
 	}
 	if err := eachStreamFrame([]byte{0x2f, 0x00}, func(streamFrame) {}); err == nil {
 		t.Error("an unknown frame passes")
+	}
+	// A run of PADDING is one frame, however long (review round 1 of #128): the STREAM frame after
+	// 1,000 bytes of it is read.
+	padded := append(make([]byte, 1000), 0x08, 0x02, 0x00, 0x04)
+	got = nil
+	if err := eachStreamFrame(padded, func(f streamFrame) { got = append(got, hex.EncodeToString(f.data)) }); err != nil || !slices.Equal(got, []string{"0004"}) {
+		t.Errorf("after padding: %v, %v", got, err)
+	}
+}
+
+// A watch ends watchTTL after its connection came, with its own timer: before, a sweep every
+// FlowTTL/3 kept it up to twice as long (review round 1 of #128).
+func TestWatchEndsOnTime(t *testing.T) {
+	defer func(d time.Duration) { watchTTL = d }(watchTTL)
+	watchTTL = 100 * time.Millisecond
+	r := run(t, Config{}, ok)
+	r.s.mu.Lock()
+	w := r.s.newWatch("192.0.2.1:443", netip.MustParsePrefix("192.0.2.0/24"), Version1)
+	w.secrets = [][]byte{bytes.Repeat([]byte{7}, 32)}
+	r.s.mu.Unlock()
+	start := time.Now()
+	for {
+		r.s.mu.Lock()
+		n := r.s.watches.Len()
+		r.s.mu.Unlock()
+		if n == 0 {
+			break
+		}
+		if time.Since(start) > 2*time.Second {
+			t.Fatal("the watch outlived its time")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if !w.abandoned || w.secrets != nil {
+		t.Errorf("the watch kept its secret: abandoned %v", w.abandoned)
 	}
 }
 

@@ -200,6 +200,11 @@ type Config struct {
 	// AdmitCapture, when set, is called before a capture of n bytes of a connection is stored, and
 	// reports whether it is. The connection goes on either way.
 	AdmitCapture func(ctx context.Context, connID, remote string, n int) bool
+	// KeepLate, when set, is called after AdmitCapture for a capture that may come once the
+	// connection is bound to a session (HTTP/3 SETTINGS), with n the bytes that its record holds
+	// beside the content (its meta). It reports whether the capture is stored: a session that keeps
+	// its evidence counts it then, as BindConn counted the captures that were there.
+	KeepLate func(ctx context.Context, connID string, n int) bool
 	// Unrecorded, when set, is called with the server name of each connection, and reports whether
 	// nothing of it is recorded. It is served all the same.
 	Unrecorded func(serverName string) bool
@@ -478,13 +483,6 @@ func (s *Server) expire(now time.Time) {
 			return false
 		}
 		s.pinned.Delete(addr)
-		return true
-	})
-	s.watches.Range(func(addr string, w *h3watch) bool {
-		if now.Sub(w.started) < watchTTL {
-			return false
-		}
-		s.dropWatch(addr, w)
 		return true
 	})
 }

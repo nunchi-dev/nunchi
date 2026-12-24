@@ -460,6 +460,7 @@ func (p *probes) openHTTP3(rec store.Recorder, tlsCfg *tls.Config, handler http.
 		AdmitCapture: func(ctx context.Context, connID, remote string, n int) bool {
 			return svc.AdmitCapture(ctx, connID, remote, flightWeight*n)
 		},
+		KeepLate: svc.KeepLateCapture,
 		OnOpen: func(ctx context.Context, connID, remote string) {
 			svc.TrackConn(connID)
 			fs.RecordIPIntel(ctx, connID, remote)

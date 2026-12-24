@@ -222,7 +222,10 @@ func eachStreamFrame(p []byte, do func(streamFrame)) error {
 		}
 		p = p[n:]
 		switch {
-		case t == 0x00: // PADDING
+		case t == 0x00: // PADDING: a run of it counts as one frame, as in eachFrame
+			for len(p) > 0 && p[0] == 0 {
+				p = p[1:]
+			}
 		case t == 0x01, t == 0x1e, t == 0x1f: // PING, HANDSHAKE_DONE, IMMEDIATE_ACK
 		case t == 0x02, t == 0x03: // ACK, ACK_ECN
 			if p, err = skipAck(p, t == 0x03); err != nil {

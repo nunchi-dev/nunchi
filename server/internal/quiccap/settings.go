@@ -46,9 +46,15 @@ const (
 	maxWatchStreams = 8
 	// maxSettings bounds the settings listed in a meta. Browsers send fewer than ten.
 	maxSettings = 64
-	// watchTTL is how long a watch lasts once its connection is created.
-	watchTTL = 10 * time.Second
+	// maxStreamID bounds the ids of the streams that are read, far above what a connection may use:
+	// the server lets a client open maxUniStreams unidirectional streams, whose ids are below
+	// 4*maxUniStreams, and quic-go closes a connection that opens more.
+	maxStreamID = 1 << 20
 )
+
+// watchTTL is how long a watch lasts once its connection is created: its own timer ends it then.
+// A variable for the tests.
+var watchTTL = 10 * time.Second
 
 // SettingsMediaType of a store.CaptureHTTP3Settings capture: the start of the client's control
 // stream, its stream type and its first frame, as they came.
@@ -57,14 +63,15 @@ const SettingsMediaType = "application/octet-stream"
 // H3Settings is the meta of a connection's store.CaptureHTTP3Settings capture.
 type H3Settings struct {
 	Instance string `json:"instance"`
-	// StreamID is the id of the client's control stream.
+	// StreamID is the id of the client's control stream, below maxStreamID: a JSON number keeps it.
 	StreamID uint64 `json:"streamId"`
 	// FrameType is the type of the first frame on the stream, 0x4 for SETTINGS (hex, 0x-prefixed);
 	// a client that sends another one first breaks the protocol (H3_MISSING_SETTINGS), and has no
 	// settings.
 	FrameType string `json:"frameType"`
-	// Length is the length of the frame's payload as its header gives it.
-	Length uint64 `json:"length"`
+	// Length is the length of the frame's payload as its header gives it, in decimal: up to
+	// 2^62-1, more than JSON numbers keep exactly, as Value.
+	Length string `json:"length"`
 	// Settings lists the settings in wire order, GREASE and unknown ones included: the first
 	// maxSettings of them. SettingsOmitted counts the others, which only a crafted frame has.
 	Settings        []Setting `json:"settings"`
@@ -108,7 +115,7 @@ type h3watch struct {
 	s       *Server
 	key     string // the client address
 	version uint32
-	started time.Time
+	timer   *time.Timer // ends the watch watchTTL after it started
 
 	mu        sync.Mutex
 	random    []byte     // of the ClientHello, once it is whole
@@ -161,7 +168,10 @@ func (u *uniStream) add(offset uint64, data []byte) {
 
 // newWatch starts the watch of a connection that quic-go has just created. Callers hold s.mu.
 func (s *Server) newWatch(key string, prefix netip.Prefix, version uint32) *h3watch {
-	w := &h3watch{s: s, key: key, version: version, started: time.Now(), largest: -1}
+	w := &h3watch{s: s, key: key, version: version, largest: -1}
+	// Its own timer, so that the keys go watchTTL after the connection came and not up to a sweep
+	// later (review round 1 of #128).
+	w.timer = time.AfterFunc(watchTTL, w.end)
 	if old, ok := s.watches.Get(key); ok {
 		s.dropWatch(key, old)
 	}
@@ -177,6 +187,9 @@ func (s *Server) dropWatch(key string, w *h3watch) {
 	if cur, ok := s.watches.Get(key); ok && cur == w {
 		s.watches.Delete(key)
 		s.watching.Store(int64(s.watches.Len()))
+	}
+	if w.timer != nil {
+		w.timer.Stop()
 	}
 	w.mu.Lock()
 	if w.random != nil {
@@ -362,7 +375,9 @@ func (w *h3watch) read(pkt []byte) {
 		w.largest, payload = max(w.largest, int64(pn)), p
 	}
 	_ = eachStreamFrame(payload, func(f streamFrame) {
-		if f.id%4 != 2 { // only the client's unidirectional streams
+		// Only the client's unidirectional streams, and of those not one whose id quic-go would
+		// refuse (one past maxUniStreams streams, let alone what a JSON number keeps).
+		if f.id%4 != 2 || f.id >= maxStreamID {
 			return
 		}
 		u, ok := w.streams[f.id]
@@ -402,6 +417,10 @@ func (w *h3watch) finish() func() {
 		return func() {}
 	}
 	c, ctx, id, recorded := w.result, w.ctx, w.connID, w.recorded
+	if recorded {
+		// What is stored is the store's: the watch keeps no copy until its connection ends.
+		w.result = &settingsCapture{}
+	}
 	return func() {
 		w.end()
 		if recorded && c.content != nil {
@@ -442,7 +461,7 @@ func (u *uniStream) control(instance string, id uint64) (*settingsCapture, bool)
 	if err != nil {
 		return u.cut(instance, id, at, nil), u.conflict || u.n == maxControlPrefix
 	}
-	meta := H3Settings{StreamID: id, FrameType: fmt.Sprintf("0x%x", ft), Length: length}
+	meta := H3Settings{StreamID: id, FrameType: fmt.Sprintf("0x%x", ft), Length: strconv.FormatUint(length, 10)}
 	start := at + l1 + l2
 	end := uint64(start) + length
 	whole := end <= uint64(u.n)
@@ -498,7 +517,11 @@ func parseSettings(p []byte) (out []Setting, omitted int, whole bool) {
 
 // storeSettings records a connection's settings capture.
 func (s *Server) storeSettings(ctx context.Context, id, remote string, c *settingsCapture) {
-	if admit := s.cfg.AdmitCapture; admit != nil && !admit(ctx, id, remote, len(c.content)+settingsMetaSize(c.meta)) {
+	metaSize := settingsMetaSize(c.meta)
+	if admit := s.cfg.AdmitCapture; admit != nil && !admit(ctx, id, remote, len(c.content)+metaSize) {
+		return
+	}
+	if keep := s.cfg.KeepLate; keep != nil && !keep(ctx, id, metaSize) {
 		return
 	}
 	switch _, err := s.rec.AddCapture(ctx, id, store.CaptureHTTP3Settings, SettingsMediaType, c.content, c.meta); {

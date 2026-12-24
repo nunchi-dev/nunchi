@@ -105,8 +105,9 @@ error is a problem document ([Errors](#errors)).
     one to its [probe host](#probes). The 600 visits of a minute then still open no more than 2,400,
     but at one moment the connections bind first, at 384 visits of one prefix.
   - The captures of a prefix's connections take at most 256 MiB per clock hour by default. The
-    first flight of an HTTP/3 connection counts eight times its size, since the server keeps it in
-    memory: about 60 KB for one of a browser, so some 4,300 of them alone use up the hour's share.
+    first flight of an HTTP/3 connection and its SETTINGS count eight times their size, since the
+    server keeps them in memory: about 64 KB for one of a browser, so some 4,000 of them alone use
+    up the hour's share.
     Past it a connection, over HTTP/3 or TCP, is served as any other, but its captures are not
     stored: its `dropped` count in `network/connections.jsonl` says so.
 - **Probe evidence.** The sessions that one prefix started add at most 30,000 probe observations a
@@ -482,7 +483,12 @@ else, says so in place of these values.
   the connection, with the keys that its TLS library gives to its key log, on a copy, and keeps the
   control stream's first frame and nothing else of them. It forgets the keys once it has the frame,
   10 s after the connection was made, or when the connection ends. A server whose TLS
-  configuration has a key log of its own still writes every line to it.
+  configuration has a key log of its own still writes every line to it. A client whose control
+  stream comes after those 24 datagrams, as when it sends a large request body and loses the
+  packet with its SETTINGS, has none captured, and nothing says so. The capture is stored apart
+  from the requests, so it can come once a session bound the connection: a session whose visitor
+  contributes counts it then among what its network keeps, and without room it is not stored and
+  counts in the connection's `dropped`.
 
 ### Probes
 
