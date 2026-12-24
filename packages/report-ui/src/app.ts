@@ -99,6 +99,14 @@ export function startDashboard(
     }
   };
   live?.setToken(readToken());
+  const forgetToken = () => {
+    live?.setToken(null);
+    try {
+      env.storage?.removeItem(TOKEN_KEY);
+    } catch {
+      // nothing was kept
+    }
+  };
   const controller = new AbortController();
   let anomalyController = new AbortController();
   let state: State = {
@@ -174,8 +182,12 @@ export function startDashboard(
       // path or proxy that does not reach the API) is a failure.
       const status = error instanceof StatsSourceError ? error.status : null;
       const none = status === 404 && error instanceof StatsSourceError && error.code === 'no-stats';
-      if (status === 401 && live) set({ phase: 'auth', tokenRefused: live.hasToken });
-      else set({ phase: none ? 'empty' : 'error' });
+      if (status === 401 && live) {
+        // A refused token is not kept: a reload would only send it again.
+        const refused = live.hasToken;
+        if (refused) forgetToken();
+        set({ phase: 'auth', tokenRefused: refused });
+      } else set({ phase: none ? 'empty' : 'error' });
     }
   };
 

@@ -291,6 +291,17 @@ describe('the anomaly list', () => {
     expect(document.querySelector('.token-form')).toBeNull();
     expect(stored.get(TOKEN_KEY)).toBe('right');
     expect(tokens).toEqual([null, 'Bearer wrong', 'Bearer right']);
+    // A token the server refuses later is dropped, so that a reload does not send it again.
+    dashboard?.destroy();
+    tokens.length = 0;
+    stored.set(TOKEN_KEY, 'stale');
+    const stale = new LiveStatsSource('https://stats.example', fetchImpl, 'https://dash.example/');
+    await mount('?lang=en', stale, '/', stored);
+    expect(tokens).toEqual(['Bearer stale']);
+    expect(text('.token-form [role="alert"]')).toBe('The server did not accept that token.');
+    expect(stored.has(TOKEN_KEY)).toBe(false);
+    expect(stale.hasToken).toBe(false);
+    stored.set(TOKEN_KEY, 'right');
     // The next load in the same tab starts with the kept token.
     dashboard?.destroy();
     tokens.length = 0;

@@ -11,6 +11,23 @@ export interface AdminProxyEnv {
   readonly NUNCHI_ADMIN_URL?: string;
   /** Its bearer token, if it has one: the variable `nunchi-server` reads it from too. */
   readonly NUNCHI_ADMIN_TOKEN?: string;
+  /**
+   * The listener's stats token (`-stats-token-file`, the variable `nunchi-server` reads it from
+   * too), which reads `/v1/stats` and nothing else. The relay uses it for the statistics when set,
+   * so that a dev machine that needs no anomaly list needs no admin token.
+   */
+  readonly NUNCHI_STATS_TOKEN?: string;
+}
+
+/** The tokens the relay adds: the admin token for both endpoints, a stats token for /v1/stats. */
+export interface RelayTokens {
+  readonly admin?: string | undefined;
+  readonly stats?: string | undefined;
+}
+
+/** The token for one endpoint: the narrowest the listener takes for it. */
+export function relayToken(tokens: RelayTokens, path: string): string | undefined {
+  return path.startsWith('/v1/stats') ? (tokens.stats ?? tokens.admin) : tokens.admin;
 }
 
 /**
@@ -60,6 +77,24 @@ export function relayPath(rawUrl: string | undefined): string | null {
   return search ? `${path}?${search}` : path;
 }
 
+/**
+ * Whether a request's Origin, if it sends one, is the dev server's own origin: a page that another
+ * dev server on this machine serves must not read the relay through Vite's permissive CORS.
+ */
+export function ownOrigin(
+  origin: string | undefined,
+  host: string | undefined,
+  secure = false,
+): boolean {
+  if (origin === undefined) return true;
+  try {
+    const url = new URL(origin);
+    return url.protocol === (secure ? 'https:' : 'http:') && url.host === host;
+  } catch {
+    return false;
+  }
+}
+
 /** Whether a raw URL is under one of the operator endpoints, so that it must not reach the SPA. */
 function underOperatorPath(rawUrl: string): boolean {
   return Object.keys(OPERATOR_ENDPOINTS).some((path) => rawUrl.startsWith(path));
@@ -75,15 +110,18 @@ function problem(res: ServerResponse, status: number, title: string): void {
 /**
  * Connect middleware that answers the operator endpoints from the admin listener. Requests whose
  * raw URL starts with an endpoint path are always answered here: with the listener's answer when
- * the request is a GET from this machine (peer address and Host both loopback) for exactly an
- * endpoint path, and with 404 otherwise. The relay itself requests only those two paths, so the
- * token never reaches another route of the listener. Everything else goes on to Vite.
+ * the request is a GET from this machine (peer address and Host both loopback, and no Origin but
+ * the dev server's own) for exactly an endpoint path, and with 404 otherwise. The relay itself
+ * requests only those two paths, so the token never reaches another route of the listener. A 401
+ * from the listener is the relay's own missing or refused token, which the page cannot fix: it
+ * becomes 502. Everything else goes on to Vite.
  */
 export function adminRelayMiddleware(
   origin: string,
-  token: string | undefined,
+  token: string | RelayTokens | undefined,
   fetchImpl: typeof fetch = fetch,
 ): Connect.NextHandleFunction {
+  const tokens: RelayTokens = typeof token === 'string' ? { admin: token } : (token ?? {});
   return (req: IncomingMessage, res: ServerResponse, next: Connect.NextFunction) => {
     const raw = req.url ?? '';
     if (!underOperatorPath(raw)) {
@@ -95,18 +133,20 @@ export function adminRelayMiddleware(
       path === null ||
       req.method !== 'GET' ||
       !loopbackAddress(req.socket.remoteAddress) ||
-      !loopbackHost(req.headers.host)
+      !loopbackHost(req.headers.host) ||
+      !ownOrigin(req.headers.origin, req.headers.host, 'encrypted' in req.socket)
     ) {
       problem(res, 404, 'Not Found');
       return;
     }
+    const bearer = relayToken(tokens, path);
     void (async () => {
       let upstream: Response;
       try {
         upstream = await fetchImpl(new URL(path, origin), {
           headers: {
             accept: 'application/json',
-            ...(token ? { authorization: `Bearer ${token}` } : {}),
+            ...(bearer ? { authorization: `Bearer ${bearer}` } : {}),
           },
           redirect: 'manual',
           signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
@@ -117,6 +157,16 @@ export function adminRelayMiddleware(
       }
       if (upstream.status >= 300 && upstream.status < 400) {
         problem(res, 502, 'The admin listener answered with a redirect');
+        return;
+      }
+      if (upstream.status === 401) {
+        problem(
+          res,
+          502,
+          path.startsWith('/v1/stats')
+            ? 'The admin listener refused the relay: set NUNCHI_ADMIN_TOKEN or NUNCHI_STATS_TOKEN'
+            : 'The admin listener refused the relay: the anomaly list needs NUNCHI_ADMIN_TOKEN',
+        );
         return;
       }
       const body = Buffer.from(await upstream.arrayBuffer());
@@ -147,7 +197,10 @@ export function adminRelay(env: AdminProxyEnv, apiBase: string): Plugin | null {
     throw new Error(
       'NUNCHI_ADMIN_URL serves the statistics on the page origin: set NUNCHI_REPORT_API_BASE=/',
     );
-  const middleware = adminRelayMiddleware(url.origin, env.NUNCHI_ADMIN_TOKEN?.trim() || undefined);
+  const middleware = adminRelayMiddleware(url.origin, {
+    admin: env.NUNCHI_ADMIN_TOKEN?.trim() || undefined,
+    stats: env.NUNCHI_STATS_TOKEN?.trim() || undefined,
+  });
   return {
     name: 'nunchi-report-admin-relay',
     apply: 'serve',

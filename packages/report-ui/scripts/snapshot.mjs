@@ -4,11 +4,12 @@
 // only this machine (or a client with its certificate or token); the snapshot carries their
 // answers to a page that cannot reach the listener itself.
 //
-//   NUNCHI_ADMIN_URL=http://127.0.0.1:9443 [NUNCHI_ADMIN_TOKEN=…] \
+//   NUNCHI_ADMIN_URL=http://127.0.0.1:9443 [NUNCHI_STATS_TOKEN=… | NUNCHI_ADMIN_TOKEN=…] \
 //     node scripts/snapshot.mjs --out snapshot.json [--with-anomalies] [--max-anomalies 10000]
 //
-// NUNCHI_ADMIN_* may also come from the package's .env files, as for the dev server; the process
-// environment wins. The answers are checked against src/data/report-stats.schema.json before
+// The stats token (the server's -stats-token-file) reads the statistics; the anomaly list needs the
+// admin token. NUNCHI_ADMIN_* and NUNCHI_STATS_TOKEN may also come from the package's .env files,
+// as for the dev server; the process environment wins. The answers are checked against src/data/report-stats.schema.json before
 // anything is written.
 //
 // The anomaly list is left out unless --with-anomalies asks for it. It holds pseudonymous session
@@ -47,12 +48,16 @@ function check(ref, value, what) {
 /**
  * Reads the operator endpoints and returns the snapshot document (snapshotVersion 1).
  *
- * @param {{ adminUrl: string, token?: string, anomalies?: boolean, maxAnomalies?: number,
- *   fetchImpl?: typeof fetch, now?: () => Date }} options
+ * `statsToken` (the listener's stats token) reads the statistics when given; the anomaly list
+ * needs `token`, the admin token.
+ *
+ * @param {{ adminUrl: string, token?: string, statsToken?: string, anomalies?: boolean,
+ *   maxAnomalies?: number, fetchImpl?: typeof fetch, now?: () => Date }} options
  */
 export async function takeSnapshot({
   adminUrl,
   token,
+  statsToken,
   anomalies = false,
   maxAnomalies = DEFAULT_MAX_ANOMALIES,
   fetchImpl = fetch,
@@ -63,16 +68,16 @@ export async function takeSnapshot({
   const base = new URL(adminUrl);
   if (base.protocol !== 'http:' && base.protocol !== 'https:')
     throw new Error(`NUNCHI_ADMIN_URL must be an http(s) URL, got ${adminUrl}`);
-  const headers = {
-    accept: 'application/json',
-    ...(token ? { authorization: `Bearer ${token}` } : {}),
-  };
   const get = async (path) => {
     const url = new URL(path, base.origin);
+    const bearer = path.startsWith('/v1/stats') ? (statsToken ?? token) : token;
     let response;
     try {
       response = await fetchImpl(url, {
-        headers,
+        headers: {
+          accept: 'application/json',
+          ...(bearer ? { authorization: `Bearer ${bearer}` } : {}),
+        },
         redirect: 'manual',
         signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
       });
@@ -91,7 +96,11 @@ export async function takeSnapshot({
   const fail = (path, { response, problem }) =>
     new Error(
       `GET ${path}: ${response.status}${problem?.code ? ` ${problem.code}` : ''}` +
-        (response.status === 401 ? " (set NUNCHI_ADMIN_TOKEN to the server's admin token)" : ''),
+        (response.status === 401
+          ? path.startsWith('/v1/stats')
+            ? " (set NUNCHI_STATS_TOKEN or NUNCHI_ADMIN_TOKEN to the server's token)"
+            : " (the anomaly list needs NUNCHI_ADMIN_TOKEN, the server's admin token)"
+          : ''),
     );
 
   const takenAt = now().toISOString();
@@ -147,7 +156,7 @@ export function writeSnapshot(path, snapshot) {
 export async function snapshotEnv(mode = 'production') {
   const { loadEnv } = await import('vite');
   const root = fileURLToPath(new URL('..', import.meta.url));
-  return loadEnv(mode, root, ['NUNCHI_ADMIN_', 'NUNCHI_REPORT_']);
+  return loadEnv(mode, root, ['NUNCHI_ADMIN_', 'NUNCHI_STATS_', 'NUNCHI_REPORT_']);
 }
 
 /** Command-line options shared with build-snapshot.mjs. */
@@ -168,6 +177,7 @@ export function snapshotOptions(args, env = process.env) {
     options: {
       adminUrl: env.NUNCHI_ADMIN_URL?.trim() ?? '',
       token: env.NUNCHI_ADMIN_TOKEN?.trim() || undefined,
+      statsToken: env.NUNCHI_STATS_TOKEN?.trim() || undefined,
       anomalies: values['with-anomalies'],
       maxAnomalies,
     },

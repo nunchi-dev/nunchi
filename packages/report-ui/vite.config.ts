@@ -25,7 +25,7 @@ export default defineConfig(({ mode, command }) => {
   // NUNCHI_ADMIN_* stay in this process: envPrefix keeps them out of the page.
   const relay =
     command === 'serve'
-      ? adminRelay(loadEnv(mode, process.cwd(), 'NUNCHI_ADMIN_'), config.apiBase)
+      ? adminRelay(loadEnv(mode, process.cwd(), ['NUNCHI_ADMIN_', 'NUNCHI_STATS_']), config.apiBase)
       : null;
   return {
     envPrefix: 'NUNCHI_REPORT_',

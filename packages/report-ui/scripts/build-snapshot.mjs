@@ -3,10 +3,10 @@
 // the post-build check and writes the snapshot into dist/. The result is static files that read
 // nothing but themselves; host them where only operators can read them.
 //
-//   NUNCHI_ADMIN_URL=http://127.0.0.1:9443 [NUNCHI_ADMIN_TOKEN=…] \
+//   NUNCHI_ADMIN_URL=http://127.0.0.1:9443 [NUNCHI_STATS_TOKEN=… | NUNCHI_ADMIN_TOKEN=…] \
 //     pnpm --filter @nunchi/report-ui build:snapshot [--with-anomalies] [--max-anomalies N]
 //
-// NUNCHI_ADMIN_* may come from the package's .env files too. A NUNCHI_REPORT_API_BASE there (as
+// NUNCHI_ADMIN_* and NUNCHI_STATS_TOKEN may come from the package's .env files too. A NUNCHI_REPORT_API_BASE there (as
 // the dev server uses it) is ignored for this build; one in the process environment is refused.
 
 import { spawnSync } from 'node:child_process';

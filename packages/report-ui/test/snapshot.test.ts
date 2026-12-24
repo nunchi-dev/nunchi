@@ -15,6 +15,7 @@ import {
   adminRelayMiddleware,
   loopbackAddress,
   loopbackHost,
+  ownOrigin,
   relayPath,
 } from '../src/dev-proxy.js';
 import { syntheticAnomalies, syntheticStats } from '../src/mock/synthetic.js';
@@ -73,6 +74,25 @@ describe('takeSnapshot', () => {
     expect(server.calls.map(([path]) => path)).toEqual(['/v1/stats', '/v1/anomalies?limit=100']);
     const headers = server.calls[0]?.[1]?.headers as Record<string, string>;
     expect(headers.authorization).toBe(`Bearer ${'a'.repeat(32)}`);
+  });
+
+  it('reads the statistics with the stats token and the anomalies with the admin token', async () => {
+    const server = fakeServer();
+    await takeSnapshot({
+      adminUrl: 'http://127.0.0.1:9443',
+      token: 'a'.repeat(32),
+      statsToken: 's'.repeat(32),
+      anomalies: true,
+      fetchImpl: server.fetchImpl,
+      now,
+    });
+    const sent = server.calls.map(
+      ([path, init]) => [path, (init?.headers as Record<string, string>).authorization] as const,
+    );
+    expect(sent).toEqual([
+      ['/v1/stats', `Bearer ${'s'.repeat(32)}`],
+      ['/v1/anomalies?limit=100', `Bearer ${'a'.repeat(32)}`],
+    ]);
   });
 
   it('stops at the anomaly cap and says so', async () => {
@@ -156,10 +176,14 @@ describe('takeSnapshot', () => {
       options: {
         adminUrl: 'http://127.0.0.1:9443',
         token: 'tok',
+        statsToken: undefined,
         anomalies: false,
         maxAnomalies: 10_000,
       },
     });
+    expect(snapshotOptions([], { ...env, NUNCHI_STATS_TOKEN: ' st ' }).options.statsToken).toBe(
+      'st',
+    );
     expect(snapshotOptions(['--with-anomalies'], env).options.anomalies).toBe(true);
     expect(() => snapshotOptions(['--no-anomalies'], env)).toThrow();
   });
@@ -267,7 +291,12 @@ describe('adminRelay', () => {
   const send = (
     middleware: ReturnType<typeof adminRelayMiddleware>,
     url: string,
-    { method = 'GET', host = 'localhost:5173', peer = '127.0.0.1' } = {},
+    {
+      method = 'GET',
+      host = 'localhost:5173',
+      peer = '127.0.0.1',
+      origin,
+    }: { method?: string; host?: string; peer?: string; origin?: string } = {},
   ) =>
     new Promise<{ status: number; body: string; next: boolean; headers: Record<string, string> }>(
       (resolve) => {
@@ -284,7 +313,7 @@ describe('adminRelay', () => {
         const req = {
           url,
           method,
-          headers: host ? { host } : {},
+          headers: { ...(host ? { host } : {}), ...(origin ? { origin } : {}) },
           socket: { remoteAddress: peer },
         } as unknown as IncomingMessage;
         middleware(req, res as unknown as ServerResponse, () =>
@@ -367,6 +396,59 @@ describe('adminRelay', () => {
     expect(calls).toEqual([]);
     expect((await send(relay, '/v1/stats', { peer: '::1', host: '[::1]:5173' })).status).toBe(200);
     expect((await send(relay, '/v1/stats', { peer: '::ffff:127.0.0.1' })).status).toBe(200);
+  });
+
+  it("answers no page of another origin, such as another dev server's on localhost", async () => {
+    // Vite's own CORS lets localhost origins read its answers; the relay must not hand them the
+    // operator endpoints.
+    const { calls, fetchImpl } = upstream();
+    const relay = adminRelayMiddleware('http://127.0.0.1:9443', TOKEN, fetchImpl);
+    for (const origin of [
+      'http://localhost:3000',
+      'http://127.0.0.1:5173',
+      'null',
+      'https://localhost:5173',
+    ])
+      expect((await send(relay, '/v1/stats', { origin })).status).toBe(404);
+    expect(calls).toEqual([]);
+    expect((await send(relay, '/v1/stats', { origin: 'http://localhost:5173' })).status).toBe(200);
+    expect(ownOrigin(undefined, 'localhost:5173')).toBe(true);
+    expect(ownOrigin('file://', 'localhost:5173')).toBe(false);
+    expect(ownOrigin('https://localhost:5173', 'localhost:5173', true)).toBe(true);
+  });
+
+  it('uses the stats token for the statistics and the admin token for the anomalies', async () => {
+    const { calls, fetchImpl } = upstream();
+    const relay = adminRelayMiddleware(
+      'http://127.0.0.1:9443',
+      { admin: TOKEN, stats: 's'.repeat(32) },
+      fetchImpl,
+    );
+    await send(relay, '/v1/stats');
+    await send(relay, '/v1/anomalies');
+    const statsOnly = adminRelayMiddleware(
+      'http://127.0.0.1:9443',
+      { stats: 's'.repeat(32) },
+      fetchImpl,
+    );
+    await send(statsOnly, '/v1/anomalies');
+    expect(
+      calls.map(([, init]) => (init?.headers as Record<string, string>).authorization),
+    ).toEqual([`Bearer ${'s'.repeat(32)}`, `Bearer ${TOKEN}`, undefined]);
+  });
+
+  it("turns the listener's 401 into 502: the page has no token to give the relay", async () => {
+    const relay = adminRelayMiddleware(
+      'http://127.0.0.1:9443',
+      undefined,
+      (async () => new Response('{}', { status: 401 })) as unknown as typeof fetch,
+    );
+    const stats = await send(relay, '/v1/stats');
+    expect(stats.status).toBe(502);
+    expect(JSON.parse(stats.body).title).toContain('NUNCHI_STATS_TOKEN');
+    const list = await send(relay, '/v1/anomalies');
+    expect(list.status).toBe(502);
+    expect(JSON.parse(list.body).title).toContain('NUNCHI_ADMIN_TOKEN');
   });
 
   it('leaves the rest to Vite', async () => {

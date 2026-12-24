@@ -5,6 +5,7 @@ export const DEFAULT_MAX_ANOMALIES: number;
 export function takeSnapshot(options: {
   adminUrl: string;
   token?: string;
+  statsToken?: string;
   anomalies?: boolean;
   maxAnomalies?: number;
   fetchImpl?: typeof fetch;
@@ -21,6 +22,7 @@ export function snapshotOptions(
   options: {
     adminUrl: string;
     token: string | undefined;
+    statsToken: string | undefined;
     anomalies: boolean;
     maxAnomalies: number;
   };
