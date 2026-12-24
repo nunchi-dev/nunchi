@@ -9,12 +9,24 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Extension observer: the workers and worklets a page starts (`worker.start`: kind, scheme, the
+  http(s) script URL, module or not, and the script that started it). Their code is not observed,
+  so the popup says how many the page started, and Radar's report gives `startedWorkers` per site
+  and `sitesWithWorkers` in its summary (service workers, which Radar blocks, are left out there).
 - CSS probes that the SDK cut off (issue #83): when its 5 second limit removes the probes before
   their loads are over, the SDK requests the catalog version's `cutoff` URL, the capture server
   records it as a `cutoff` load, and both decoders (`decode(…, { cutOff: true })`, Go
   `DecodeCutOff`) give values only for the probes that loaded instead of reading the rest as false.
   Suite `derive-v4`, the latest, is `derive-v3` with the normalizer `norm-css.nojs-probes-v2`,
   which hashes a cut-off set as its catalog, version and `cutOff`.
+- `cssBits` in `derived/network.json`: the capture server decodes the session's CSS probe loads
+  with the catalog it serves (`css-probe-bits-v1`, Go `DecodeCutOff`) when it seals the bundle.
+  Before, only `nunchi-probes lab` decoded them, so rule R25 skipped every bundle that
+  `nunchi-server` sealed. The visitor report reads the adapters' text values beside it.
+- `natMapping` in `derived/network.json`: a capture server that runs its STUN/TURN probe classifies
+  the session's STUN requests and accepted TURN authentications (`nat-mapping-v1`, Go
+  `stun.ClassifyMapping`) when it seals the bundle, one RFC 4787 verdict per transport and address
+  family, as the W4 contract and the registry's `media.ice` `derived` entry describe.
 - Collect payload and SDK contract: the `sharedworker` execution context (payload `ctx` and
   registry `contexts`), `skipped[].ctx` for skips outside the window, the tagged form of JavaScript
   values JSON cannot carry (`$js`, schema `$defs/jsTagged`, including strings with unpaired

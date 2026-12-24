@@ -178,7 +178,16 @@ func feedKey(day time.Time) string { return "feed:{feed}:" + day.Format("2006010
 func feedDay(t time.Time) time.Time { return t.UTC().Truncate(24 * time.Hour) }
 
 // AppendFeed appends an item to the feed and assigns its sequence number. Items are kept in one list
-// per UTC day. The number is taken and the item appended in one atomic backend step, so processes
+// per UTC day.
+//
+// The feed is for whoever follows the research dataset (the analysis worker's index), so it names
+// only the sessions whose visitor opted in, now or before (ContributionState): a session's items
+// begin with its opt-in, and end with its opt-out or its deletion. Callers leave out the seals and
+// deletions of the other sessions, most of them, which no reader needs. A reader that builds its
+// index from the start misses none of the contributed sessions that way, and the feed holds only
+// a few items for each session that counts against what its network keeps, at most about two
+// shares of it, as the feed's 32 days can span two of the share's 30-day windows (see the table of
+// keys in doc.go). The number is taken and the item appended in one atomic backend step, so processes
 // sharing a backend append in sequence order; Feed orders by sequence number in any case.
 func (s *Store) AppendFeed(ctx context.Context, item FeedItem) error {
 	now := s.now()
