@@ -207,7 +207,8 @@ How the rules read the raw shapes of the SDK and capture-server collectors:
   pages call for downloads, file pickers and carousels, dispatches an untrusted click. The pointer
   rows of `behavior.pointer-dynamics` mix click rows in, so R24 does not read them.
 - **R25** reads W4's decoded CSS probe loads, `cssBits` in `derived/network.json`
-  (`css-probe-bits-v1`): `values` maps probe ids to their condition. The media probes of catalog
+  (`css-probe-bits-v1`), which the capture server writes when it serves CSS probes: `values`
+  maps probe ids to their condition. The media probes of catalog
   `nunchi-css` version 1 and the `(feature: value)` queries of `css.media-queries` are pinned
   tables, so no client-supplied string is parsed. For each feature that holds a true value on
   both sides, it hits when the CSS and JavaScript values share none. `preload` true or another

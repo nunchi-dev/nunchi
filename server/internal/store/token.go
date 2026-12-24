@@ -112,13 +112,29 @@ func (s *Store) SetContribution(ctx context.Context, sid string, contributes boo
 	if contributes {
 		v = []byte("1")
 	}
-	return s.b.Set(ctx, sessKey(sid, ":contributes"), v, s.opt.RetainTTL)
+	// It lives as long as the evidence, so that a deletion that the sweep makes late still finds
+	// it, and tells the feed of a session that the feed named (deleteSession).
+	return s.b.Set(ctx, sessKey(sid, ":contributes"), v, s.evidenceTTL())
 }
 
 // Contribution reports whether the visitor of a session opted in to the research dataset.
 func (s *Store) Contribution(ctx context.Context, sid string) (bool, error) {
+	contributes, _, err := s.ContributionState(ctx, sid)
+	return contributes, err
+}
+
+// ClearContribution takes the contribution state of a session away, as for one whose visitor never
+// chose: for a first opt-in that failed.
+func (s *Store) ClearContribution(ctx context.Context, sid string) error {
+	return s.b.Del(ctx, sessKey(sid, ":contributes"))
+}
+
+// ContributionState reports whether the visitor of a session opted in to the research dataset, and
+// whether the session has a contribution state at all: one that never opted in has none, and the
+// bundle feed has nothing to say of it (AppendFeed).
+func (s *Store) ContributionState(ctx context.Context, sid string) (contributes, chosen bool, err error) {
 	v, ok, err := s.b.Get(ctx, sessKey(sid, ":contributes"))
-	return ok && string(v) == "1", err
+	return ok && string(v) == "1", ok, err
 }
 
 // Visitors. A visitor who opts in to the research dataset holds a secret token in the nunchi_vid

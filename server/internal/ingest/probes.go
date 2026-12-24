@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/nunchi-dev/nunchi/server/internal/contract"
+	"github.com/nunchi-dev/nunchi/server/internal/cssprobe"
 	"github.com/nunchi-dev/nunchi/server/internal/store"
 )
 
@@ -40,6 +41,10 @@ type Probes struct {
 	// Stylesheet returns the path of the CSS probe stylesheet, relative to the URL of the plan
 	// request.
 	Stylesheet func(nonce string) string
+	// CSSCatalogs are the catalogs of the CSS probes that the server serves. A bundle decodes the
+	// session's probe loads with them into cssBits in derived/network.json (cssbits.go); without
+	// them it has no cssBits.
+	CSSCatalogs []*cssprobe.Catalog
 }
 
 // probing reports whether a nonce issued at a time can still take probe evidence.

@@ -71,6 +71,7 @@ Nunchi uses trunk-based development ([ADR 0006](docs/adr/0006-development-workfl
 
   The squash commit names the delegation in a trailer (see
   [Sign-off](#sign-off-developer-certificate-of-origin)).
+
 - Keep pull requests focused: one concern, ideally under 600 changed lines excluding generated
   files. Fill in the pull-request template.
 
@@ -142,17 +143,21 @@ Examples:
 Every published component follows [Semantic Versioning](https://semver.org/). Before 1.0, breaking
 changes bump the minor version.
 
-| Component          | Published to | Tag                                                |
-| ------------------ | ------------ | -------------------------------------------------- |
-| `@nunchi/sdk`      | npm          | `sdk-vX.Y.Z`                                       |
-| `server` Go module | Go proxy     | `server/vX.Y.Z` (Go requires the directory prefix) |
-| `nunchi-analysis`  | PyPI         | `analysis-vX.Y.Z`                                  |
-| Signal registry    | —            | `registryVersion` in `registry/signals.yaml`       |
+| Component            | Published to | Tag                                                |
+| -------------------- | ------------ | -------------------------------------------------- |
+| `@nunchi/sdk`        | npm          | `sdk-vX.Y.Z`                                       |
+| `server` Go module   | Go proxy     | `server/vX.Y.Z` (Go requires the directory prefix) |
+| `nunchi-analysis`    | PyPI         | `analysis-vX.Y.Z`                                  |
+| `@nunchi/css-probes` | npm          | `css-probes-vX.Y.Z` (proposed)                     |
+| Browser extension    | Stores       | `extension-vX.Y.Z` (proposed)                      |
+| Signal registry      | —            | `registryVersion` in `registry/signals.yaml`       |
 
 Releases are cut from `main` by release-please in manifest mode: it opens a release pull request
 from the Conventional Commits since the last release, and merging it tags the component, writes its
 changelog and publishes signed artifacts. It is set up before the first public release; until then
-the root [CHANGELOG.md](CHANGELOG.md) is maintained by hand.
+the root [CHANGELOG.md](CHANGELOG.md) is maintained by hand. The release workflow that builds, signs
+and publishes a tagged component, and what has to be set up before it publishes, are described in
+[docs/releasing.md](docs/releasing.md).
 
 ## Contract changes
 

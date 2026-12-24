@@ -1,6 +1,7 @@
 package store
 
 import (
+	"bytes"
 	"context"
 	"regexp"
 	"testing"
@@ -11,6 +12,19 @@ func TestNewID(t *testing.T) {
 	a, b := NewID("c"), NewID("c")
 	if !re.MatchString(a) || !re.MatchString(b) || a == b {
 		t.Errorf("NewID = %q, %q", a, b)
+	}
+}
+
+// A test that keeps the bundles it seals gives NewID fixed bits, and gets crypto/rand back after.
+func TestSetIDSource(t *testing.T) {
+	restore := SetIDSource(bytes.NewReader(bytes.Repeat([]byte{0xab}, 32)))
+	a, b := NewID("s"), NewID("n")
+	restore()
+	if want := "s_" + string(bytes.Repeat([]byte("ab"), 16)); a != want || b != "n"+want[1:] {
+		t.Errorf("NewID = %q, %q", a, b)
+	}
+	if c := NewID("s"); c == a {
+		t.Errorf("after restore NewID = %q", c)
 	}
 }
 

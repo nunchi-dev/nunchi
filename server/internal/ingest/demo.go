@@ -540,7 +540,7 @@ func (s *Service) setContribution(ctx context.Context, sid string, contributes b
 		return errWithdrawn
 	}
 	// What an opt-in changes before its reseal, so that undo can take a failed one back.
-	was, err := s.st.Contribution(ctx, sid)
+	was, chosen, err := s.st.ContributionState(ctx, sid)
 	if err != nil {
 		return err
 	}
@@ -553,10 +553,11 @@ func (s *Service) setContribution(ctx context.Context, sid string, contributes b
 		return err
 	}
 	// What a session that is contributed has in the store stays in its memory for a month, so a
-	// network keeps only so much there.
+	// network keeps only so much there. So do the items that a session whose visitor changes their
+	// mind makes in the bundle feed: an opt-in after an opt-out counts them.
 	giveBack := func() {}
 	if contributes && !was {
-		if giveBack, err = s.keepSession(ctx, sid); err != nil {
+		if giveBack, err = s.keepSession(ctx, sid, chosen); err != nil {
 			return err
 		}
 	} else if was && !contributes {
@@ -579,7 +580,13 @@ func (s *Service) setContribution(ctx context.Context, sid string, contributes b
 			return cause
 		}
 		if !was {
-			if err := s.st.SetContribution(ctx, sid, false); err != nil {
+			// A session that had no state before has none again, and the bundle feed goes on
+			// leaving it out (store.AppendFeed).
+			take := func() error { return s.st.SetContribution(ctx, sid, false) }
+			if !chosen {
+				take = func() error { return s.st.ClearContribution(ctx, sid) }
+			}
+			if err := take(); err != nil {
 				s.log.Error("take back a failed opt-in", "sid", sid, "err", err)
 			} else {
 				giveBack()

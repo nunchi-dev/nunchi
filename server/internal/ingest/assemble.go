@@ -23,6 +23,7 @@ import (
 	"github.com/nunchi-dev/nunchi/server/internal/canonjson"
 	"github.com/nunchi-dev/nunchi/server/internal/contract"
 	"github.com/nunchi-dev/nunchi/server/internal/netfp"
+	"github.com/nunchi-dev/nunchi/server/internal/probe"
 	"github.com/nunchi-dev/nunchi/server/internal/store"
 	"github.com/nunchi-dev/nunchi/server/internal/syncap"
 )
@@ -278,14 +279,21 @@ func observationFile(path string) bool {
 // announce records a new seal: a feed item, and the session's place on the pending list, with
 // the tag of the network of the session's prefix. Failures are logged; the bundle itself is
 // stored.
+//
+// The feed names only sessions whose visitor opted in, now or before (store.AppendFeed): the seal of
+// a visit that never did gets no item. When the state cannot be read, the item is written, which
+// changes nothing for the feed's readers.
 func (s *Service) announce(ctx context.Context, sid, digest string, res *assembled, prefix string) {
 	d := digest
-	contributes, err := s.st.Contribution(ctx, sid)
+	contributes, chosen, err := s.st.ContributionState(ctx, sid)
 	if err != nil {
 		s.log.Error("read the contribution state", "sid", sid, "err", err)
+		chosen = true
 	}
-	if err := s.st.AppendFeed(ctx, store.FeedItem{SID: sid, Type: store.FeedSealed, Manifest: &d, Contributes: contributes}); err != nil {
-		s.log.Error("append to the bundle feed", "sid", sid, "err", err)
+	if chosen {
+		if err := s.st.AppendFeed(ctx, store.FeedItem{SID: sid, Type: store.FeedSealed, Manifest: &d, Contributes: contributes}); err != nil {
+			s.log.Error("append to the bundle feed", "sid", sid, "err", err)
+		}
 	}
 	if res.analysed {
 		err = s.st.ClearPending(ctx, sid)
@@ -735,10 +743,25 @@ func (s *Service) addNetwork(ctx context.Context, b *builder, conns []store.Conn
 			return nil, err
 		}
 	}
-	if len(derived) == 0 {
+	var probes []probeValue
+	if algo, css := cssBits(s.cfg.Probes.CSSCatalogs, byKind[probe.KindCSSProbes]); algo != "" {
+		pv := probeValue{key: cssBitsKey, algo: algo}
+		if css != nil {
+			pv.value = css
+		}
+		probes = append(probes, pv)
+	}
+	if algo, nat := natMapping(s.cfg.Probes.ICEServers != nil, byKind[probe.KindSTUN]); algo != "" {
+		pv := probeValue{key: natMappingKey, algo: algo}
+		if nat != nil {
+			pv.value = nat
+		}
+		probes = append(probes, pv)
+	}
+	if len(derived) == 0 && !slices.ContainsFunc(probes, func(p probeValue) bool { return p.value != nil }) {
 		return nil, nil
 	}
-	doc, algorithms, err := networkDerived(derived)
+	doc, algorithms, err := networkDerived(derived, probes)
 	if err != nil {
 		return nil, err
 	}
@@ -775,12 +798,26 @@ func (s *Service) addDropped(ctx context.Context, b *builder, sid string, conns 
 	return b.add(DroppedPath, "application/json", bundle.RoleNetworkRaw, doc, 0)
 }
 
+// probeValue is a value of derived/network.json that the observations of one of the server's
+// probes give: key is its registry derived name, and value is nil when the session has nothing
+// for it, which lists the algorithm alone.
+type probeValue struct {
+	key, algo string
+	value     any
+}
+
 // networkDerived builds derived/network.json: every enabled adapter's algorithm, and its value
 // from the session's primary connection for that adapter, the first connection of the adapter's
 // transport (TCP, or QUIC for ja4Quic), in network/connections.jsonl order, whose captures give
-// the adapter a value.
-func networkDerived(conns []connEvidence) ([]byte, map[string]string, error) {
-	algorithms := netfp.Algorithms()
+// the adapter a value. probes are the values derived from the observations of the server's probes
+// (cssBits, natMapping), each listed when the server runs its probe. A session without
+// connections, which has derived/network.json only for its probe values, lists no adapter: there
+// is nothing for them to compute from.
+func networkDerived(conns []connEvidence, probes []probeValue) ([]byte, map[string]string, error) {
+	algorithms := map[string]string{}
+	if len(conns) > 0 {
+		algorithms = netfp.Algorithms()
+	}
 	values := map[string]any{}
 	for id := range algorithms {
 		a, _ := netfp.Lookup(id)
@@ -793,6 +830,12 @@ func networkDerived(conns []connEvidence) ([]byte, map[string]string, error) {
 				values[id] = *r.Value
 				break
 			}
+		}
+	}
+	for _, p := range probes {
+		algorithms[p.key] = p.algo
+		if p.value != nil {
+			values[p.key] = p.value
 		}
 	}
 	doc, err := canonjson.Line(map[string]any{"algorithms": algorithms, "derivedVersion": 1, "values": values})

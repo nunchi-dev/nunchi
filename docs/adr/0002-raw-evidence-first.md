@@ -15,6 +15,8 @@ longer be compared. Nunchi must let operators recompute, replay and audit every 
 
 1. Every observation is stored losslessly as raw data in an evidence bundle
    ([spec](../specs/evidence-bundle.md)). Hashing happens on the server, never only in the client.
+   Exception: values that grant access to the visitor's browser leave the page hashed (amended
+   2026-12-17 by [ADR 0008](0008-capability-values.md)).
 2. Derived values (hashes, fingerprints, identifiers, verdicts) are a cache: pure, versioned
    functions of the raw files. Each derivation algorithm carries a version such as `ja4-v1`.
 3. Every registry entry declares a reproducibility class:
