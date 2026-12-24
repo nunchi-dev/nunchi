@@ -63,8 +63,9 @@ type ICEServer = contract.ICEServer
 // ICEServers returns the iceServers configuration for a session. addrs are the probe addresses
 // ("host:port"), typically one per instance plus an alternate port on the first instance. Every
 // address gets a plain STUN URL and a TURN URL over UDP with the session's credentials, so that
-// every instance records the session's mapped address.
-func ICEServers(addrs []string, username, credential string) []ICEServer {
+// every instance records the session's mapped address. streams are TURN URLs over TCP or TLS
+// (StreamURL), which get an entry of their own with the same credentials.
+func ICEServers(addrs []string, username, credential string, streams ...string) []ICEServer {
 	stunURLs := make([]string, 0, len(addrs))
 	turnURLs := make([]string, 0, len(addrs))
 	for _, addr := range addrs {
@@ -76,8 +77,21 @@ func ICEServers(addrs []string, username, credential string) []ICEServer {
 		stunURLs = append(stunURLs, "stun:"+hp)
 		turnURLs = append(turnURLs, "turn:"+hp+"?transport=udp")
 	}
-	return []ICEServer{
+	out := []ICEServer{
 		{URLs: stunURLs},
 		{URLs: turnURLs, Username: username, Credential: credential},
 	}
+	if len(streams) > 0 {
+		out = append(out, ICEServer{URLs: streams, Username: username, Credential: credential})
+	}
+	return out
+}
+
+// StreamURL is the TURN URL of a stream listener that browsers reach at hostport: over TCP, or
+// over TLS ("turns:"), whose host has to be one that the certificate names.
+func StreamURL(hostport string, overTLS bool) string {
+	if overTLS {
+		return "turns:" + hostport + "?transport=tcp"
+	}
+	return "turn:" + hostport + "?transport=tcp"
 }

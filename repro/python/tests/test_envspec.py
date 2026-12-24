@@ -72,14 +72,74 @@ def test_resolved_spec_records_the_actual_build() -> None:
     assert env.data["browser"]["version"] == "pinned-by-image"
 
 
-def test_network_latency_maps_to_a_loopback_delay() -> None:
+def test_network_scenarios_map_to_loopback_shaping() -> None:
     env = EnvSpec.load(ENV_PATH)
-    assert env.netem_delay_ms() is None
+    assert env.network_job() is None
     slow = EnvSpec.from_dict(env.data | {"network": {"latencyMs": 120}})
-    assert slow.netem_delay_ms() == 60  # each round trip passes lo twice
+    # each round trip passes lo twice
+    assert slow.network_job() == {"netem": {"delayMs": 60, "jitterMs": 0, "lossPercent": 0}}
+    lossy = EnvSpec.from_dict(
+        env.data | {"network": {"latencyMs": 100, "jitterMs": 40, "lossPercent": 2}}
+    )
+    assert lossy.network_job() == {"netem": {"delayMs": 50, "jitterMs": 20, "lossPercent": 2}}
+    vpn = EnvSpec.from_dict(env.data | {"network": {"latencyMs": 80, "mtu": 1420}})
+    assert vpn.network_job() == {
+        "netem": {"delayMs": 40, "jitterMs": 0, "lossPercent": 0},
+        "mtu": 1420,
+    }
+    proxied = EnvSpec.from_dict(env.data | {"network": {"proxy": "http"}})
+    assert proxied.network_job() == {"proxy": "http"}
+    proxied.require_runner()
+    for bad, message in (
+        ({"jitterMs": 5}, "needs network.latencyMs"),
+        ({"latencyMs": 10, "jitterMs": 20}, "exceeds"),
+    ):
+        with pytest.raises(EnvSpecError, match=message):
+            EnvSpec.from_dict(env.data | {"network": bad}).network_job()
+    with pytest.raises(EnvSpecError, match="proxy"):
+        EnvSpec.from_dict(env.data | {"network": {"proxy": "socks5"}}).require_runner()
+
+
+def test_measured_network_is_checked() -> None:
+    env = EnvSpec.load(ENV_PATH)
+    assert check_network(env, {}) == []
+    slow = EnvSpec.from_dict(env.data | {"network": {"latencyMs": 120}})
     assert check_network(slow, {"fetchMedianMs": 121.5}) == []
     assert check_network(slow, {"fetchMedianMs": 3.2})
-    assert check_network(env, {}) == []
-    proxied = EnvSpec.from_dict(env.data | {"network": {"proxy": "http://proxy:3128"}})
-    with pytest.raises(EnvSpecError, match="proxy"):
-        proxied.netem_delay_ms()
+    lossy = EnvSpec.from_dict(
+        env.data | {"network": {"latencyMs": 100, "jitterMs": 40, "lossPercent": 2}}
+    )
+    qdisc = "qdisc netem 8001: root refcnt 2 limit 1000 delay 50ms  20ms loss 2%"
+    assert check_network(lossy, {"fetchMedianMs": 104, "qdisc": qdisc}) == []
+    problems = check_network(lossy, {"fetchMedianMs": 104, "qdisc": "qdisc noqueue 0: root"})
+    assert len(problems) == 2
+    vpn = EnvSpec.from_dict(env.data | {"network": {"mtu": 1420}})
+    assert check_network(vpn, {"serverTcp": {"mss": 1368}}) == []
+    assert check_network(vpn, {"serverTcp": {"mss": 65483}})
+    proxied = EnvSpec.from_dict(env.data | {"network": {"latencyMs": 150, "proxy": "http"}})
+    good = {"fetchMedianMs": 152, "proxyConnections": 9, "serverTcp": {"rttMedianMs": 0.02}}
+    assert check_network(proxied, good) == []
+    assert any("bypassed" in p for p in check_network(proxied, good | {"proxyConnections": 0}))
+    shaped_server = good | {"serverTcp": {"rttMedianMs": 140}}
+    assert any("behind network.proxy" in p for p in check_network(proxied, shaped_server))
+
+
+def test_other_engines_and_the_local_runner() -> None:
+    firefox = EnvSpec.load(REPO_ROOT / "repro" / "envs" / "firefox-linux-llvmpipe.yaml")
+    firefox.require_runner()
+    assert firefox.engine == "firefox"
+    assert firefox.launch_args() == []
+    assert firefox.display() is not None  # llvmpipe GL needs a headed browser on Xvfb
+    prefs = firefox.firefox_user_prefs()
+    assert prefs["privacy.baselineFingerprintingProtection.overrides"].startswith("-")
+    assert firefox.container_env()["LP_NATIVE_VECTOR_WIDTH"] == "128"
+    webkit = EnvSpec.load(REPO_ROOT / "repro" / "envs" / "webkit-linux.yaml")
+    assert webkit.engine == "webkit"
+    assert webkit.display() is None
+    # WebKit masks the renderer ("Apple GPU"), so no GPU marker is required.
+    assert check_observed(webkit, HONOURED | {"webglRenderer": "Apple GPU"}) == []
+    local = EnvSpec.load(REPO_ROOT / "repro" / "envs" / "chromium-local.yaml")
+    local.require_runner()
+    assert local.engine == "chromium"
+    with pytest.raises(EnvSpecError, match="network"):
+        EnvSpec.from_dict(local.data | {"network": {"latencyMs": 50}}).require_runner()
