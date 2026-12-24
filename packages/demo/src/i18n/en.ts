@@ -629,7 +629,7 @@ export const en = {
     'uach-version-mismatch': (p: P) =>
       `The User-Agent claims Chromium ${p.uaMajor}, but the client hints name version ${p.brandMajor}.`,
     'uach-mobile-mismatch': (p: P) =>
-      `The User-Agent says mobile is ${p.uaMobile}, but the client hints say ${p.uachMobile}.`,
+      `The User-Agent and the client hints disagree on whether this is a mobile device (User-Agent: ${p.uaMobile}, client hints: ${p.uachMobile}).`,
     'sec-ch-ua-mismatch': (p: P) =>
       `The Sec-CH-UA header and JavaScript name different brands (header only: ${p.headerOnly ?? 'none'}; JavaScript only: ${p.jsOnly ?? 'none'}).`,
     'http-ua-differs': () =>
@@ -662,11 +662,11 @@ export const en = {
     'client-hints-missing': (p: P) =>
       `The User-Agent claims Chromium ${p.uaMajor}, but the request carried no Sec-CH-UA header.`,
     'pdf-plugins-mismatch': (p: P) =>
-      `The built-in PDF viewer is ${p.pdfViewerEnabled}, but the browser lists ${p.plugins} plugins.`,
+      `Whether the built-in PDF viewer is on (${p.pdfViewerEnabled}) does not fit the ${p.plugins} plugins listed.`,
     'chrome-object-missing': () =>
       'The User-Agent claims desktop Chrome, but the page has no window.chrome object.',
     'touch-pointer-mismatch': (p: P) =>
-      `The browser reports ${p.maxTouchPoints} touch points, but CSS says a touch pointer is ${p.anyPointerCoarse}.`,
+      `The browser reports ${p.maxTouchPoints} touch points, which does not fit whether CSS finds a touch pointer (${p.anyPointerCoarse}).`,
     'orientation-mismatch': (p: P) =>
       `The screen is ${p.width} × ${p.height}, but its orientation says ${p.orientationType}.`,
     'model-outside-android': (p: P) =>

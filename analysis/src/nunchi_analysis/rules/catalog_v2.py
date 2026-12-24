@@ -152,18 +152,13 @@ def _header_complete(ctx: RuleContext) -> Fact | None:
 _ELECTRON: Final = re.compile(r"\bElectron/[0-9]", re.ASCII)
 
 
-def _chromium_embedder(ctx: RuleContext, ua_text: str) -> bool:
-    """Whether a ``chrome`` user agent comes from a Chromium embedder rather than Google Chrome:
-    an Android WebView (``; wv)``), an Electron app (``Electron/``), or a browser whose UA-CH
-    brands are Chromium's alone (Electron, CEF and other embedders name no product). Embedders
-    keep the full version, may leave ``window.chrome`` out and may send no client hints."""
-    if _WEBVIEW in ua_text or _ELECTRON.search(ua_text):
-        return True
-    uach = _uach_brands(ctx)
-    if uach is None or not uach[0]:
-        return False
-    names = {brand for brand, _ in uach[0] if not _GREASE_BRAND.fullmatch(brand)}
-    return names == {"Chromium"}
+def _chromium_embedder(ua_text: str) -> bool:
+    """Whether a ``chrome`` user agent names a Chromium embedder rather than Google Chrome: an
+    Android WebView (``; wv)``) or an Electron app (``Electron/``). Embedders keep the full
+    version, may leave ``window.chrome`` out and may send no client hints. UA-CH brands that name
+    Chromium alone are not enough: Linux distributions' Chromium and the Chromium that Playwright
+    and Puppeteer drive name no product either, and R44 and R48 are there to catch the latter."""
+    return _WEBVIEW in ua_text or _ELECTRON.search(ua_text) is not None
 
 
 # ── R26 ──────────────────────────────────────────────────────────────────────────────────────────
@@ -756,7 +751,7 @@ def _r44(ctx: RuleContext) -> Outcome:
     ua, ua_fact = claimed
     if ua.browser != "chrome" or ua.engine != "blink" or ua.mobile or ua.os == "android":
         return ok("not-applicable", {"uaBrowser": ua.browser}, ua_fact)
-    if _chromium_embedder(ctx, ua_fact.value):
+    if _chromium_embedder(ua_fact.value):
         return ok("not-applicable", {"uaBrowser": ua.browser, "embedder": True}, ua_fact)
     if "chromeKeys" not in record.raw:
         return skip(["ext.automation/chromeKeys"], ua_fact)
@@ -876,8 +871,8 @@ def _r48(ctx: RuleContext) -> Outcome:
     match = _CHROME_FULL.search(text)
     if ua.browser != "chrome" or ua.engine != "blink" or match is None:
         return ok("not-applicable", {"uaBrowser": ua.browser}, ua_fact)
-    if _chromium_embedder(ctx, text):
-        # WebView, Electron and CEF report their full Chromium version.
+    if _chromium_embedder(text):
+        # WebView and Electron report their full Chromium version.
         return ok("not-applicable", {"uaBrowser": ua.browser, "embedder": True}, ua_fact)
     major = int(match.group(1))
     if major < _REDUCED_SINCE:

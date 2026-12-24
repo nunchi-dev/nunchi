@@ -165,8 +165,8 @@ set without the cut-off load hashes the members of `norm-css.nojs-probes-v1`.
 [Registry-declared derivations](#registry-declared-derivations)), rule set `rules-v2` with its
 reference data `reference-v2`, and verdicts `verdicts-v2` ([rules.md](rules.md#rule-set-rules-v2)).
 Its normalizers and layer hashes are those of `derive-v4`, so the fingerprints of a session are
-the same in both suites. `tests/golden/derive-v5/consistent` (one software indicator, every
-verdict `not-detected`) and `tests/golden/derive-v5/contradictions` (a virtual machine's GPU, a
+the same in both suites. `tests/golden/derive-v5/consistent` (no hit, every verdict
+`not-detected`) and `tests/golden/derive-v5/contradictions` (a virtual machine's GPU, a
 headless brand and an Apple vendor string under a Chrome user agent) pin the suite, both with the
 canvas and audio blobs that `sha256-v1` hashes; one canvas PNG is left out, so one hash is `null`.
 

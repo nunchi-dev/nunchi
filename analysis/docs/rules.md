@@ -301,11 +301,11 @@ browser passes with finding `not-applicable`.
 | R41 | `sec-fetch-missing`           | A complete navigation request without `Sec-Fetch-*` headers from Chromium ≥ 80, Firefox ≥ 90 or Safari ≥ 16.4, over TLS           | `sec-fetch-missing`                                      | `engine`                                           | medium   |
 | R42 | `client-hints-missing`        | A complete navigation request without `Sec-CH-UA` from Chromium ≥ 90, over TLS (Android WebView left out)                          | `client-hints-missing`                                   | `uaMajor`                                          | medium   |
 | R43 | `pdf-viewer-vs-plugins`       | `pdfViewerEnabled` true with no plugins, or false with plugins (iOS, iPadOS and Brave's made-up plugins left out)                  | `pdf-plugins-mismatch`                                   | `pdfViewerEnabled`, `plugins`                      | medium   |
-| R44 | `chrome-object-missing`       | Desktop Chrome (not a Chromium embedder, see below) whose `ext.automation` record finds no `window.chrome`                         | `chrome-object-missing`                                  | none                                               | medium   |
+| R44 | `chrome-object-missing`       | Desktop Chrome (not a WebView or Electron, see below) whose `ext.automation` record finds no `window.chrome`                       | `chrome-object-missing`                                  | none                                               | medium   |
 | R45 | `touch-points-vs-any-pointer` | `maxTouchPoints` above 0 and `(any-pointer: coarse)` disagree (Gecko is left out: it reports touch points without a touch screen)  | `touch-pointer-mismatch`                                 | `maxTouchPoints`, `anyPointerCoarse`               | low      |
 | R46 | `orientation-vs-screen`       | `screen.orientation.type` contradicts the screen's width and height (iOS, iPadOS and Gecko left out)                               | `orientation-mismatch`                                   | `orientationType`, `width`, `height`               | low      |
 | R47 | `uach-model-vs-platform`      | A non-empty UA-CH `model` on another platform than Android                                                                          | `model-outside-android`                                  | `platform`, `model`                                | low      |
-| R48 | `frozen-ua-tokens`            | Chrome ≥ 120 on desktop or Android (not a Chromium embedder) whose user agent lacks the reduced tokens (`.0.0.0`, frozen platform)  | `unreduced-user-agent`                                   | `uaMajor`, `uaOs`, `tokens`[]                      | medium   |
+| R48 | `frozen-ua-tokens`            | Chrome ≥ 120 on desktop or Android (not WebView or Electron) whose user agent lacks the reduced tokens (`.0.0.0`, frozen platform)  | `unreduced-user-agent`                                   | `uaMajor`, `uaOs`, `tokens`[]                      | medium   |
 | R49 | `tcp-timestamps-vs-os`        | TCP timestamps (option 8) in a Windows SYN, or none in a macOS, iOS, Linux or Android SYN                                         | `tcp-timestamps-on-windows`, `tcp-timestamps-missing`    | `uaOs`, `timestamps`                               | low      |
 | R50 | `uach-brand-versions`         | No GREASE brand (`Not.A.Brand`) among the brands, or a full version whose major differs from its brand's                           | `no-grease-brand`, `full-version-mismatch`               | `brands`[]                                         | medium   |
 | I04 | `standardized-values`         | Indicator, Gecko only: the `Mozilla` WebGL renderer and two more values that resistFingerprinting standardizes (see below)          | `rfp-standard-values`                                    | `indicators`[]                                     | info     |
@@ -325,10 +325,12 @@ R39, R40 and R49 read the network: a TLS-intercepting proxy, antivirus HTTPS sca
 replace the browser's TLS, HTTP/2 or TCP handshake with their own, and then these rules hit for a
 real browser. They are medium or low for this reason.
 
-A **Chromium embedder** is an Android WebView (`; wv)` in the user agent), an Electron app
-(`Electron/`), or a browser whose UA-CH brands, GREASE aside, are `Chromium` alone (CEF and other
-embedders name no product of their own). Embedders keep the full version in their user agent and
-may leave `window.chrome` out, so R44 and R48 pass them as `not-applicable` with `embedder` true.
+A **Chromium embedder** is an Android WebView (`; wv)` in the user agent) or an Electron app
+(`Electron/`). Embedders keep the full version in their user agent and may leave `window.chrome`
+out, so R44 and R48 pass them as `not-applicable` with `embedder` true. UA-CH brands that name
+`Chromium` alone do not make an embedder: Linux distributions' Chromium and the Chromium that
+Playwright and Puppeteer drive name no product either. An embedder whose user agent names neither
+token, such as some CEF apps, can therefore hit R44 or R48.
 R42 leaves Android WebView out (`webview` true): it sends client hints only from version 117, and
 in-app browsers that replace the whole user agent send none.
 

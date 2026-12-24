@@ -341,11 +341,11 @@ def test_chromium_embedders_keep_the_full_version_and_may_lack_window_chrome() -
     )  # fmt: skip
     for ref in ("R44", "R48"):
         assert electron[ref].finding == "not-applicable" and electron[ref].params["embedder"]
-    # CEF and other embedders name no product of their own in UA-CH.
-    cef = run(
+    # Brands that name Chromium alone are not an embedder: Playwright's Chromium names no product.
+    plain = run(
         {"env.uach": {"brands": CHROMIUM_ONLY_BRANDS}, "ext.automation": {"chromeKeys": None}}
     )
-    assert cef["R44"].params == {"uaBrowser": "chrome", "embedder": True}
+    assert plain["R44"].finding == "chrome-object-missing"
     # Google Chrome itself still needs window.chrome.
     assert run({"ext.automation": {"chromeKeys": None}})["R44"].finding == "chrome-object-missing"
 
