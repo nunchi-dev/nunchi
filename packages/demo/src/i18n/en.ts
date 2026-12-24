@@ -338,6 +338,7 @@ export const en = {
       webdriver: 'WebDriver automation',
       'headless-chrome': 'Headless Chrome',
       datacenter: 'Data-centre address',
+      'virtual-machine': 'Virtual machine',
       vpn: 'VPN',
       proxy: 'Proxy',
       tor: 'Tor',
@@ -622,7 +623,74 @@ export const en = {
     'proxy-list': () => 'The address is on a list of open proxies.',
     'getters-replaced': (p: P) =>
       `A script replaced functions that come with the browser (${p.tampered}). Privacy extensions do this too.`,
-    // Deferred to rules-v2 (W5); kept for when it arrives.
+    // rules-v2 (R26–R50, I04–I07).
+    'uach-on-non-chromium': (p: P) =>
+      `The User-Agent claims ${p.engine}, yet the browser exposes User-Agent Client Hints, which only Chromium has.`,
+    'uach-version-mismatch': (p: P) =>
+      `The User-Agent claims Chromium ${p.uaMajor}, but the client hints name version ${p.brandMajor}.`,
+    'uach-mobile-mismatch': (p: P) =>
+      `The User-Agent says mobile is ${p.uaMobile}, but the client hints say ${p.uachMobile}.`,
+    'sec-ch-ua-mismatch': (p: P) =>
+      `The Sec-CH-UA header and JavaScript name different brands (header only: ${p.headerOnly ?? 'none'}; JavaScript only: ${p.jsOnly ?? 'none'}).`,
+    'http-ua-differs': () =>
+      'The User-Agent header that reached the server differs from the one JavaScript reports.',
+    'vendor-mismatch': (p: P) =>
+      `navigator.vendor is “${p.observed}”, but ${p.engine} reports “${p.expected}”.`,
+    'product-sub-mismatch': (p: P) =>
+      `navigator.productSub is ${p.observed}, but ${p.engine} reports ${p.expected}.`,
+    'oscpu-outside-gecko': (p: P) =>
+      `navigator.oscpu exists, but only Firefox has it, and the User-Agent claims ${p.engine}.`,
+    'oscpu-os-mismatch': (p: P) =>
+      `navigator.oscpu names ${p.oscpuOs}, but the User-Agent claims ${p.uaOs}.`,
+    'chromium-only-api': (p: P) =>
+      `The browser has ${p.apis}, which only Chromium has, but the User-Agent claims ${p.engine}.`,
+    'mobile-without-touch': (p: P) =>
+      `The User-Agent claims ${p.uaOs}, a phone or tablet, but the browser reports ${p.maxTouchPoints} touch points.`,
+    'mobile-with-fine-pointer': (p: P) =>
+      `The User-Agent claims ${p.uaOs}, but the main pointer is a mouse, not a finger.`,
+    'dpr-resolution-mismatch': (p: P) =>
+      `JavaScript reports a pixel ratio of ${p.devicePixelRatio}, but CSS measures ${p.resolutionDppx}.`,
+    'color-depth-mismatch': (p: P) =>
+      `JavaScript reports ${p.colorDepth}-bit colour, but CSS measures ${p.colorBits} bits per channel.`,
+    'headless-brand': (p: P) => `The client hints name a headless browser: ${p.brands}.`,
+    'h2-window-mismatch': (p: P) =>
+      `The HTTP/2 window update ${p.observed} does not match ${p.engine} (expected ${p.expected}).`,
+    'gecko-with-grease': () =>
+      'The User-Agent claims Firefox, but the TLS handshake has GREASE values, which Firefox never sends.',
+    'sec-fetch-missing': (p: P) =>
+      `The request carried no Sec-Fetch headers, which ${p.engine} sends on every request.`,
+    'client-hints-missing': (p: P) =>
+      `The User-Agent claims Chromium ${p.uaMajor}, but the request carried no Sec-CH-UA header.`,
+    'pdf-plugins-mismatch': (p: P) =>
+      `The built-in PDF viewer is ${p.pdfViewerEnabled}, but the browser lists ${p.plugins} plugins.`,
+    'chrome-object-missing': () =>
+      'The User-Agent claims desktop Chrome, but the page has no window.chrome object.',
+    'touch-pointer-mismatch': (p: P) =>
+      `The browser reports ${p.maxTouchPoints} touch points, but CSS says a touch pointer is ${p.anyPointerCoarse}.`,
+    'orientation-mismatch': (p: P) =>
+      `The screen is ${p.width} × ${p.height}, but its orientation says ${p.orientationType}.`,
+    'model-outside-android': (p: P) =>
+      `The client hints name a device model, which only Android does, on ${p.platform}.`,
+    'unreduced-user-agent': (p: P) =>
+      `Chrome ${p.uaMajor} freezes parts of its User-Agent, but these are not frozen: ${p.tokens}.`,
+    'tcp-timestamps-on-windows': () =>
+      'The TCP handshake carries timestamps, which Windows does not send, but the User-Agent claims Windows.',
+    'tcp-timestamps-missing': (p: P) =>
+      `The TCP handshake carries no timestamps, which ${p.uaOs} always sends.`,
+    'no-grease-brand': (p: P) =>
+      `The client hints lack the made-up brand Chromium always adds: ${p.brands}.`,
+    'full-version-mismatch': (p: P) =>
+      `The full versions in the client hints disagree with the brands for ${p.brands}.`,
+    'rfp-standard-values': (p: P) =>
+      `The browser shows the fixed values of Firefox resistFingerprinting: ${p.indicators}.`,
+    'software-detected': (p: P) => `Installed fonts come with other software: ${p.fonts}.`,
+    'virtual-machine': (p: P) => `The graphics adapter is a virtual machine’s (${p.renderer}).`,
+    'remote-desktop': (p: P) =>
+      `The graphics adapter is a remote desktop’s (${p.renderer}): you may be using this browser through a remote connection.`,
+    emulator: (p: P) => `The graphics renderer is a phone emulator’s (${p.renderer}).`,
+    'layer-contradictions': (p: P) =>
+      `Several layers that an anti-detect browser rewrites contradict each other: ${p.rules}.`,
+    // By rule id, for I04's findings that have no message of their own.
     'standardized-values': () =>
       'Fonts and the graphics renderer match the standard values of a fingerprinting protection.',
   },
@@ -642,6 +710,11 @@ export const en = {
     'untrusted-events': 'untrusted events',
     'clicks-without-movement': 'clicks without pointer movement',
     'straight-movement': 'perfectly straight pointer movement',
+    'webgl-renderer-mozilla': 'the graphics renderer is “Mozilla”',
+    'screen-is-viewport': 'the screen is the size of the window',
+    'utc-timezone': 'the time zone is UTC',
+    'standard-core-count': 'the standard processor count',
+    'no-speech-voices': 'no speech voices',
   } as Record<string, string>,
 };
 
