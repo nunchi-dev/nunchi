@@ -9,6 +9,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Extension observer: the workers and worklets a page starts (`worker.start`: kind, scheme, the
+  http(s) script URL, module or not, and the script that started it). Their code is not observed,
+  so the popup says how many the page started, and Radar's report gives `startedWorkers` per site
+  and `sitesWithWorkers` in its summary (service workers, which Radar blocks, are left out there).
 - Research dashboard on a server's statistics: with `NUNCHI_REPORT_API_BASE=/` the dev and
   preview servers answer `GET /v1/stats` and `GET /v1/anomalies` from the capture server's operator
   listener (`NUNCHI_ADMIN_URL`, `NUNCHI_ADMIN_TOKEN`, which stay out of the page), for requests
@@ -30,6 +34,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   with the catalog it serves (`css-probe-bits-v1`, Go `DecodeCutOff`) when it seals the bundle.
   Before, only `nunchi-probes lab` decoded them, so rule R25 skipped every bundle that
   `nunchi-server` sealed. The visitor report reads the adapters' text values beside it.
+- `natMapping` in `derived/network.json`: a capture server that runs its STUN/TURN probe classifies
+  the session's STUN requests and accepted TURN authentications (`nat-mapping-v1`, Go
+  `stun.ClassifyMapping`) when it seals the bundle, one RFC 4787 verdict per transport and address
+  family, as the W4 contract and the registry's `media.ice` `derived` entry describe.
 - Collect payload and SDK contract: the `sharedworker` execution context (payload `ctx` and
   registry `contexts`), `skipped[].ctx` for skips outside the window, the tagged form of JavaScript
   values JSON cannot carry (`$js`, schema `$defs/jsTagged`, including strings with unpaired
@@ -43,6 +51,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   Chrome/Edge and Firefox archives, the source archive that addons.mozilla.org asks for, and the
   store icons; every build carries the project's LICENSE and NOTICE and the licences of the
   libraries bundled into it. Draft privacy policy and store text in `packages/extension/store/`.
+
+- Release automation, prepared and not in use (`docs/releasing.md`): a tag-driven release workflow
+  that builds the npm packages, the `nunchi-server` binaries, the Python package and the extension
+  archives reproducibly, writes a CycloneDX 1.6 SBOM for each artifact, signs every file with
+  Sigstore and attests its SLSA build provenance. Publishing to GitHub Releases (as a draft), npm
+  and PyPI stays off until a repository variable turns it on; only a tag pushed on a commit of
+  `main` releases, and every other run is a dry run. An OpenSSF Scorecard workflow (pushes to
+  `main`, weekly and on branch protection changes) reports to code scanning. The Python package
+  carries the classifier `Private :: Do Not Upload` until its first release.
 
 ### Changed
 

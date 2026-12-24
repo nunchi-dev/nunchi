@@ -3664,7 +3664,7 @@ signals:
     catalogRef: A8
     title: Microphone track settings, capabilities and device labels
     version: 1
-    status: planned
+    status: implemented
     tier: T3
     category: audio
     stability: S
@@ -3672,7 +3672,39 @@ signals:
     cost: cheap
     contexts: [window]
     requires: { secureContext: true, permission: [microphone] }
+    timeoutMs: 30000
+    params: { audio: true, video: false }
+    raw:
+      - {
+          name: label,
+          type: string,
+          nullable: true,
+          description: "The track's label (device name)",
+        }
+      - {
+          name: settings,
+          type: object,
+          nullable: true,
+          description: "getSettings(), keys sorted, values in the jsvalue form (sampleRate, sampleSize,
+            channelCount, echoCancellation, autoGainControl, noiseSuppression, latency where the
+            browser has them), without deviceId and groupId: random per-origin identifiers that
+            hw.device-list reads",
+        }
+      - {
+          name: capabilities,
+          type: object,
+          nullable: true,
+          description: "getCapabilities() the same way (no deviceId or groupId); null where the
+            browser has no such method",
+        }
+      - {
+          name: supportedConstraints,
+          type: "string[]",
+          nullable: true,
+          description: "Keys of mediaDevices.getSupportedConstraints() that are true, sorted",
+        }
     sideEffects: [may_prompt]
+    notes: "Opens the microphone only after consent and stops the track as soon as it is read; records no audio."
 
   - id: audio.acoustic-response
     catalogRef: A9
@@ -4559,6 +4591,12 @@ signals:
           type: "object[]",
           description: "Server context only: every stun observation of the session in order. Type message: instance, transport, server and client addresses, method, methodCode, class, transactionId, attribute types in wire order, username, software, attribution (credential or source-address) and the raw message in base64 (at most 1600 bytes). Type turn-auth: instance, transport, server, client, method, username, realm, verdict",
         }
+    derived:
+      - {
+          name: natMapping,
+          algo: nat-mapping-v1,
+          description: "RFC 4787 mapping behaviour of the session's STUN requests and accepted TURN authentications, one verdict per transport and address family: algo, transport, family, behavior (endpoint-independent, address-dependent, address-and-port-dependent, endpoint-dependent or unknown), serverIps, servers and mappedAddresses. Requests of every page nonce of the session count together",
+        }
     sideEffects: [network_probe]
     refs: ["plan §4.6 M6"]
     notes: The client collector is createIceCollector (packages/sdk/src/collectors/network). The SDK gives it the ICE servers of the collection plan, which asks for the signal only when the capture server runs its STUN/TURN probe; without iceServers only host candidates (mDNS names) are gathered. The probe's observations, in network/stun.jsonl, are linked to the srflx candidates.
@@ -5397,15 +5435,34 @@ signals:
     catalogRef: S4
     title: Push subscription endpoint
     version: 1
-    status: planned
+    status: implemented
     tier: T3
     category: storage
     stability: S
     repro: raw
     cost: cheap
-    contexts: [window, serviceworker]
+    contexts: [window]
     requires: { secureContext: true, permission: [notifications] }
-    sideEffects: [may_prompt]
+    timeoutMs: 15000
+    raw:
+      - {
+          name: registrations,
+          type: "object[]",
+          nullable: true,
+          description: "{scope, pushService, endpointSha256, expirationTime} per service worker
+            registration of the origin. pushService is the origin of the endpoint URL;
+            endpointSha256 is the hex SHA-256 of 'nunchi/storage.push-endpoint/v1', the page
+            origin and the endpoint, joined by newlines (UTF-8). Both null where it has no push
+            subscription; registrations null when they could not be listed",
+        }
+      - {
+          name: supportedContentEncodings,
+          type: "string[]",
+          nullable: true,
+          description: PushManager.supportedContentEncodings,
+        }
+      - { name: errors, type: object, description: API -> error of that call }
+    notes: "Reads the subscriptions the page already made and never subscribes: a new subscription would connect the browser to its push service and leave state behind the page. Nothing here prompts; the notifications consent gates it because the endpoint identifies the browser profile. The endpoint is a capability (anyone who knows it can push to that browser), so it never leaves the page: only its push service and a hash keyed by the page origin, which match the same subscription on the same site and nothing across sites (ADR 0008, an exception to ADR 0002)."
 
   # ── Extensions, installed software and execution environment ─────────────────────────────────
   - id: ext.adblock

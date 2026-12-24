@@ -15,6 +15,7 @@ import { instrumentFrames } from './instrument/frames.ts';
 import { instrumentNetwork } from './instrument/network.ts';
 import { instrumentWebgl } from './instrument/webgl.ts';
 import { instrumentRtc } from './instrument/webrtc.ts';
+import { instrumentWorkers } from './instrument/workers.ts';
 import { P } from './pristine.ts';
 import { Recorder, type RecorderOptions } from './recorder.ts';
 
@@ -26,6 +27,7 @@ const INSTRUMENTS = [
   instrumentFonts,
   instrumentRtc,
   instrumentNetwork,
+  instrumentWorkers,
 ];
 
 export function installObserver(win: Win, options: RecorderOptions): Recorder | undefined {
