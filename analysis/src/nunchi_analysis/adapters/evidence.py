@@ -248,6 +248,9 @@ class BlobFiles(Mapping[str, bytes]):
     :class:`~nunchi_analysis.evidence.BundleTooLargeError` before it is read.
     """
 
+    checks_digests: Final = True
+    """Every blob read is checked against its SHA-256 (``derive``'s ``sha256-v1`` relies on it)."""
+
     def __init__(self, root: Path, directory: Path, budget: MemoryBudget | None = None) -> None:
         self._root = root
         self._budget = budget

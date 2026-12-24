@@ -166,13 +166,14 @@ gap of every field they read.
   (a `BundleFormatError`) before the step that would go past it. The default, `None`, checks
   nothing. `recompute`, `verify`, `RawEvidence.from_bundle` and `load_blobs` take the same
   `memory_budget`. They count what they read with it: `recompute` the bundle and each blob an
-  adapter reads (twice its size, one at a time); `verify` also the recorded suite, the recomputed
-  documents and, for each stored file that differs, parsing it and the recomputed one again, and
-  the stored values each mismatch keeps (comparing writes no long value out again); `from_bundle`
-  also `derived/network.json`, read whole a second time. A `MemoryBudget` given to several of them
-  counts what they hold together, and keeps counting what a call held after its result is dropped:
-  give one only to calls whose results are alive at once, and make a new one for each bundle. The
-  budget bounds reading the files, not the derivations that follow. It reads
+  adapter or a derivation such as `sha256-v1` reads (twice its size, one at a time); `verify` also
+  the recorded suite, the recomputed documents and, for each stored file that differs, parsing it
+  and the recomputed one again, and the stored values each mismatch keeps (comparing writes no
+  long value out again); `from_bundle` also `derived/network.json`, read whole a second time. A
+  `MemoryBudget` given to several of them counts what they hold together, and keeps counting what
+  a call held after its result is dropped: give one only to calls whose results are alive at once,
+  and make a new one for each bundle. The budget bounds reading the files, not the derivations
+  that follow. It reads
   `manifest.json` and `client/signals.jsonl` when present and,
   `client/payloads/<payloadId>.json` (envelopes, in manifest segment order, else by `startedAt`;
   an envelope without a manifest segment or whose `payloadId` differs from its file name is an
@@ -301,7 +302,9 @@ from nunchi_analysis.versioning import SUITES, LATEST_SUITE, get_suite, Suite, A
 | `derive-v1` | normalizers, L1 hashes, registry derivations, L2–L4 layers ([derivations.md](derivations.md)) |
 | `derive-v2` | `derive-v1` with `device-fp-v2`, `norm-env.uach-v2` and `norm-audio.speech-voices-v2`, plus rule set `rules-v1` → `derived/anomalies.json` ([rules.md](rules.md)) and the service adapters → `derived/adapters.json` ([adapters](../../docs/adapters/README.md)) |
 | `derive-v3` | `derive-v2` with the lists of `env.api-surface` and `render.webgpu` as sets, and normalizers that hash only what the browser or the device decides of `engine.timers`, `media.sdp`, `env.storage`, `hw.device-list`, `hw.generic-sensors` and `hw.motion-sensors` ([derivations.md](derivations.md#suite-derive-v3), issue #84) |
-| `derive-v4` | `derive-v3` with `norm-css.nojs-probes-v2`, which hashes a set of CSS probes that the page cut off as its catalog, version and `cutOff` ([derivations.md](derivations.md#suite-derive-v4), issue #83); latest |
+| `derive-v4` | `derive-v3` with `norm-css.nojs-probes-v2`, which hashes a set of CSS probes that the page cut off as its catalog, version and `cutOff` ([derivations.md](derivations.md#suite-derive-v4), issue #83) |
+| `derive-v5` | `derive-v4` with `norm-css.nojs-probes-v3`, which hashes a CSS measurement that loaded two intervals as the one whose last load came last ([derivations.md](derivations.md#suite-derive-v5), issue #50) |
+| `derive-v6` | `derive-v5` with the blob hashes `sha256-v1` (`pcmSha256`, `variantHashes`), rule set `rules-v2` (R26–R50, I04–I07, `reference-v2`) and `verdicts-v2` ([derivations.md](derivations.md#suite-derive-v6), [rules.md](rules.md#rule-set-rules-v2)); latest |
 
 ### `derived/fingerprints.json` (`derivedVersion` 1)
 

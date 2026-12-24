@@ -29,7 +29,7 @@ from nunchi_analysis.adapters.evidence import RawEvidence, load_blobs
 from nunchi_analysis.adapters.registry import get_adapter
 from nunchi_analysis.adapters.report import ADAPTERS_FILE, adapters_document
 from nunchi_analysis.canonical import canonical_bytes
-from nunchi_analysis.derive import compute_derivation
+from nunchi_analysis.derive import Blobs, compute_derivation, reads_blobs
 from nunchi_analysis.evidence import (
     MAX_JSON_DEPTH,
     BundleFormatError,
@@ -43,7 +43,7 @@ from nunchi_analysis.evidence import (
 )
 from nunchi_analysis.layers import compute_layer, signal_hash
 from nunchi_analysis.normalize import NormalizedEvidence, normalize_evidence
-from nunchi_analysis.rules import SEVERITIES, VERDICTS, evaluate, rule_reference, verdicts
+from nunchi_analysis.rules import SEVERITIES, VERDICT_ALGOS, evaluate, rule_reference, verdicts
 from nunchi_analysis.versioning import Suite, UnknownAlgorithmError, get_suite
 
 __all__ = [
@@ -181,26 +181,39 @@ def _signal_entries(
     return entries
 
 
-def _derived_entries(evidence: Evidence, suite: Suite, used: dict[str, str]) -> dict[str, Any]:
+def _derived_entries(
+    evidence: Evidence, suite: Suite, used: dict[str, str], blobs: Blobs
+) -> dict[str, Any]:
+    """Registry-declared derivations of the primary record of each signal. A value is written in
+    digest form like any value built from a record; the values of derive-v1 to derive-v4 never
+    are, so their documents do not change."""
     out: dict[str, dict[str, Any]] = {}
     for slot, algo in suite.derivations.items():
         signal_id, _, name = slot.partition(":")
         record = evidence.primary(signal_id)
         if record is None or not record.ok:
             continue
+        value = compute_derivation(algo, record, blobs=blobs)
         out.setdefault(signal_id, {})[name] = {
             "algo": algo,
-            "value": compute_derivation(algo, record),
+            "value": embedded(value, level=_ENTRY_LEVEL),
         }
         used[slot] = algo
     return out
 
 
-def _fingerprints(evidence: Evidence, suite: Suite) -> dict[str, Any]:
+def _suite_reads_blobs(suite: Suite) -> bool:
+    """Whether a derivation of ``suite`` reads blobs (``sha256-v1``)."""
+    return any(
+        reads_blobs(algo, slot.partition(":")[0]) for slot, algo in suite.derivations.items()
+    )
+
+
+def _fingerprints(evidence: Evidence, suite: Suite, blobs: Blobs) -> dict[str, Any]:
     normalized = normalize_evidence(evidence, suite=suite.name)
     used: dict[str, str] = {"canonical": suite.canonical, **suite.merge_slot()}
     signals = _signal_entries(evidence, normalized, suite, used)
-    derived = _derived_entries(evidence, suite, used)
+    derived = _derived_entries(evidence, suite, used, blobs)
     layers: dict[str, Any] = {}
     for layer, algo in suite.layers.items():
         value = compute_layer(layer, algo, evidence, normalized, suite.signal_hash)
@@ -237,10 +250,10 @@ def _anomalies(evidence: Evidence, suite: Suite) -> dict[str, Any]:
             citation["value"] = embedded(citation["value"], level=_CITATION_LEVEL)
     document: dict[str, Any] = {}
     if suite.verdicts is not None:
-        if suite.verdicts != VERDICTS:
+        if suite.verdicts not in VERDICT_ALGOS:
             raise UnknownAlgorithmError(f"unknown verdict algorithm {suite.verdicts!r}")
         algorithms["verdicts"] = suite.verdicts
-        document["verdicts"] = verdicts(results, evidence)
+        document["verdicts"] = verdicts(results, evidence, suite.verdicts)
     return {
         **document,
         "algorithms": dict(sorted(algorithms.items())),
@@ -321,13 +334,15 @@ def recompute(
     ``suite`` defaults to the latest suite. To check a stored bundle, pass the suite recorded in
     its ``derived/fingerprints.json`` (``verify`` does this).
 
-    ``blobs`` gives an ``Evidence`` its blob bytes by SHA-256, which only the adapters read; one
-    that is not given is a gap there (``blob-missing``). A bundle directory has its own, read
-    when the suite pins adapters.
+    ``blobs`` gives an ``Evidence`` its blob bytes by SHA-256, which the adapters and the
+    derivations that read blobs (``sha256-v1``) read; one that is not given is a gap there
+    (``blob-missing``, a ``null`` hash). A bundle directory has its own, read when the suite pins
+    adapters or such a derivation.
 
     ``memory_budget`` bounds the memory that reading a bundle directory takes, as in
-    ``load_bundle``, the blobs the adapters read included (``load_blobs``). An ``Evidence`` has
-    been read already: give the budget to ``load_bundle`` and ``load_blobs`` instead.
+    ``load_bundle``, the blobs the adapters and those derivations read included (``load_blobs``).
+    An ``Evidence`` has been read already: give the budget to ``load_bundle`` and ``load_blobs``
+    instead.
     """
     budget = MemoryBudget.of(memory_budget)
     if isinstance(source, Evidence):
@@ -339,13 +354,15 @@ def recompute(
     else:
         loaded = load_bundle(source, memory_budget=budget)
     chosen = get_suite(suite)
+    if not isinstance(source, Evidence) and (chosen.adapters or _suite_reads_blobs(chosen)):
+        blobs = load_blobs(Path(source), loaded.manifest, memory_budget=budget)
     evidence = merged(loaded, chosen.merge)
-    documents: dict[str, Mapping[str, Any]] = {FINGERPRINTS_FILE: _fingerprints(evidence, chosen)}
+    documents: dict[str, Mapping[str, Any]] = {
+        FINGERPRINTS_FILE: _fingerprints(evidence, chosen, blobs or {})
+    }
     if chosen.rules is not None:
         documents[ANOMALIES_FILE] = _anomalies(evidence, chosen)
     if chosen.adapters:
-        if not isinstance(source, Evidence):
-            blobs = load_blobs(Path(source), loaded.manifest, memory_budget=budget)
         documents[ADAPTERS_FILE] = _adapters(loaded, chosen, blobs or {})
     return Derived(suite=chosen.name, documents=documents)
 

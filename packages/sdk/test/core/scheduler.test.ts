@@ -1,6 +1,12 @@
 import { describe, expect, it } from 'vitest';
+import { registryIndex } from '../../src/core/registry.js';
 import { runCollector } from '../../src/core/runner.js';
-import { type IdleScheduler, phaseOf, runSchedule } from '../../src/core/scheduler.js';
+import {
+  type IdleScheduler,
+  phaseOf,
+  runSchedule,
+  START_SLICE_MS,
+} from '../../src/core/scheduler.js';
 import type { Collector, RunReport } from '../../src/core/types.js';
 import { fakeEnvironment } from '../fake-env.js';
 
@@ -131,7 +137,8 @@ describe('phases', () => {
     const run = runSchedule(
       [
         collector({
-          id: 'env.intl',
+          id: 'engine.context-consistency',
+          phase: 't2',
           collect: async () => {
             started = true;
             return 1;
@@ -145,6 +152,141 @@ describe('phases', () => {
     for (const fire of pending) fire();
     await run;
     expect(started).toBe(true);
+  });
+
+  it('lets the page run once the t1 starts add up to START_SLICE_MS (review of #106)', async () => {
+    // Each collector's synchronous part takes 20 ms of the page's main thread.
+    let clock = 0;
+    const events: string[] = [];
+    const busy = (id: Collector['id']) =>
+      collector({
+        id,
+        collect: async () => {
+          events.push(id);
+          clock += 20;
+          return id;
+        },
+      });
+    const report = await runSchedule(
+      ['env.intl', 'env.screen', 'env.hardware', 'env.storage', 'env.uach'].map((id) =>
+        busy(id as Collector['id']),
+      ),
+      options({
+        env: { ...fakeEnvironment({}), now: () => clock },
+        yieldToPage: async () => {
+          events.push('page');
+        },
+      }),
+    );
+    expect(START_SLICE_MS).toBe(32);
+    expect(events).toEqual([
+      'env.intl',
+      'env.screen',
+      'page',
+      'env.hardware',
+      'env.storage',
+      'page',
+      'env.uach',
+    ]);
+    expect(report.results).toHaveLength(5);
+  });
+
+  it('gives the page a message task by default, not a background-priority one', async () => {
+    let clock = 0;
+    const events: string[] = [];
+    // The page's MessageChannel: a message posted to port2 reaches port1 in a task of its own.
+    class PageChannel {
+      readonly port1: { onmessage: (() => void) | null; close: () => void } = {
+        onmessage: null,
+        close: () => undefined,
+      };
+      readonly port2 = {
+        postMessage: () => {
+          events.push('page');
+          setTimeout(() => this.port1.onmessage?.(), 0);
+        },
+      };
+    }
+    await runSchedule(
+      (['env.intl', 'env.screen'] as const).map((id) =>
+        collector({
+          id,
+          collect: async () => {
+            events.push(id);
+            clock += 40;
+            return id;
+          },
+        }),
+      ),
+      options({
+        env: {
+          ...fakeEnvironment({ MessageChannel: PageChannel, scheduler: { postTask: () => {} } }),
+          now: () => clock,
+        },
+      }),
+    );
+    expect(events).toEqual(['env.intl', 'page', 'env.screen']);
+  });
+
+  it('starts t1 collectors right after t0, without waiting for an idle period (#63)', async () => {
+    const pending: Array<() => void> = [];
+    const manualIdle: IdleScheduler = (callback) => {
+      pending.push(() => callback({ didTimeout: true, timeRemaining: () => 0 }));
+    };
+    const started: string[] = [];
+    const run = runSchedule(
+      [
+        collector({
+          id: 'env.navigator',
+          phase: 't0',
+          collect: async () => {
+            started.push('t0');
+            return 0;
+          },
+        }),
+        collector({
+          id: 'env.intl',
+          collect: async () => {
+            started.push('t1');
+            return 1;
+          },
+        }),
+        collector({
+          id: 'engine.context-consistency',
+          phase: 't2',
+          collect: async () => {
+            started.push('t2');
+            return 2;
+          },
+        }),
+      ],
+      options({ idle: manualIdle }),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(started).toEqual(['t0', 't1']);
+    for (const fire of pending) fire();
+    await run;
+    expect(started).toEqual(['t0', 't1', 't2']);
+  });
+
+  it('starts t1 collectors costliest first and still reports them in registry order', async () => {
+    const started: string[] = [];
+    const make = (id: Collector['id'], cost: Collector['cost']) =>
+      collector({
+        id,
+        cost,
+        collect: async () => {
+          started.push(id);
+          return id;
+        },
+      });
+    const report = await runSchedule(
+      [make('env.intl', 'cheap'), make('render.fonts', 'medium'), make('render.canvas2d', 'heavy')],
+      options(),
+    );
+    expect(started).toEqual(['render.canvas2d', 'render.fonts', 'env.intl']);
+    const order = report.results.map((r) => r.id);
+    expect(order).toEqual([...order].sort((a, b) => registryIndex(a) - registryIndex(b)));
   });
 
   it('merges reports from other contexts as phase t2 and keeps their blobs', async () => {

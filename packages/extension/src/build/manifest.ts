@@ -1,7 +1,9 @@
 /**
  * Manifest V3 for Chromium browsers (Chrome, Edge) and Firefox. Differences: Chromium runs the
- * background as a service worker and supports `match_origin_as_fallback`; Firefox runs background
- * scripts as an event page and needs an add-on id.
+ * background as a service worker; Firefox runs background scripts as an event page and needs an
+ * add-on id. Both read `match_origin_as_fallback` (Chromium 99, Firefox 128): without it neither
+ * puts content scripts into frames whose origin is opaque (a sandboxed `srcdoc`, a blank frame a
+ * `data:` frame made), so code there would go unseen. The key adds no host permission.
  */
 
 export type Target = 'chrome' | 'firefox';
@@ -29,10 +31,11 @@ export function buildManifest(target: Target, version: string): Record<string, u
   const icons = Object.fromEntries(
     ICON_SIZES.map((size) => [String(size), `icons/icon-${size}.png`]),
   );
-  const frameCoverage =
-    target === 'chrome'
-      ? { all_frames: true, match_about_blank: true, match_origin_as_fallback: true }
-      : { all_frames: true, match_about_blank: true };
+  const frameCoverage = {
+    all_frames: true,
+    match_about_blank: true,
+    match_origin_as_fallback: true,
+  };
   const manifest: Record<string, unknown> = {
     manifest_version: 3,
     name: '__MSG_extName__',
