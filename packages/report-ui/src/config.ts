@@ -5,6 +5,11 @@ export interface DashboardConfig {
    * origin (`/` for its root). Empty means synthetic sample data.
    */
   readonly apiBase: string;
+  /**
+   * A statistics snapshot (`scripts/snapshot.mjs`): an http(s) URL, `//host/path`, or a path on
+   * the page's own origin (relative paths resolve against the page). Empty means none.
+   */
+  readonly snapshotUrl: string;
   readonly sourceUrl: string;
 }
 
@@ -19,11 +24,11 @@ const PAGE = new URL('https://page.invalid/');
  * a scheme so that it takes the page's, and a scheme in capitals is still a scheme. Any scheme
  * other than http(s) is refused.
  */
-export function apiSource(apiBase: string): string | null {
+export function apiSource(apiBase: string, variable = 'NUNCHI_REPORT_API_BASE'): string | null {
   if (apiBase === '') return null;
   const url = new URL(apiBase, PAGE);
   if (url.protocol !== 'https:' && url.protocol !== 'http:')
-    throw new Error(`NUNCHI_REPORT_API_BASE must be an http(s) URL or a path, got ${apiBase}`);
+    throw new Error(`${variable} must be an http(s) URL or a path, got ${apiBase}`);
   const explicit = /^[a-z][a-z\d+.-]*:/i.test(apiBase);
   if (!explicit && url.host === PAGE.host) return null;
   return explicit ? url.origin : url.host;
@@ -38,12 +43,23 @@ function apiBase(value: string | undefined): string {
   return base;
 }
 
+function snapshotUrl(value: string | undefined): string {
+  const trimmed = (value ?? '').trim();
+  if (trimmed !== '') apiSource(trimmed, 'NUNCHI_REPORT_SNAPSHOT_URL');
+  return trimmed;
+}
+
 export function readConfig(env: {
   readonly NUNCHI_REPORT_API_BASE?: string;
+  readonly NUNCHI_REPORT_SNAPSHOT_URL?: string;
   readonly NUNCHI_REPORT_SOURCE_URL?: string;
 }): DashboardConfig {
-  return {
+  const config = {
     apiBase: apiBase(env.NUNCHI_REPORT_API_BASE),
+    snapshotUrl: snapshotUrl(env.NUNCHI_REPORT_SNAPSHOT_URL),
     sourceUrl: env.NUNCHI_REPORT_SOURCE_URL?.trim() || DEFAULT_SOURCE_URL,
   };
+  if (config.apiBase && config.snapshotUrl)
+    throw new Error('Set NUNCHI_REPORT_API_BASE or NUNCHI_REPORT_SNAPSHOT_URL, not both');
+  return config;
 }

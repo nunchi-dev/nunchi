@@ -40,6 +40,17 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `replay` (`--max-bytes` for larger lab archives) and in `run --out` (with `--plan` or one run);
   env spec `network.jitterMs`, `lossPercent`, `mtu` and `proxy: http`, with proxy, VPN and
   lossy-link scenarios in `repro/envs/`.
+- Research dashboard on a server's statistics: with `NUNCHI_REPORT_API_BASE=/` the dev and
+  preview servers answer `GET /v1/stats` and `GET /v1/anomalies` from the capture server's operator
+  listener (`NUNCHI_ADMIN_URL`, `NUNCHI_ADMIN_TOKEN`, which stay out of the page), for requests
+  from this machine and for exactly those two paths, and
+  `pnpm --filter @nunchi/report-ui build:snapshot` builds a static dashboard from a snapshot of
+  them (`dist/snapshot.json`, checked against the schema). A snapshot build says when it was taken;
+  it leaves the pseudonymous anomaly list out unless `--with-anomalies` asks for it, and then says
+  that later withdrawals are not in it. `NUNCHI_REPORT_SNAPSHOT_URL` points a build at a snapshot
+  file written by `pnpm snapshot`. A dashboard on another origin reads `/v1/stats` without
+  cookies, with the server's stats token, which the reader types (kept for the tab, never built
+  in), and says that such a server lists no anomalies to it.
 - CSS probes that the SDK cut off (issue #83): when its 5 second limit removes the probes before
   their loads are over, the SDK requests the catalog version's `cutoff` URL, the capture server
   records it as a `cutoff` load, and both decoders (`decode(…, { cutOff: true })`, Go
