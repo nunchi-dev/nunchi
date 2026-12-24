@@ -2,7 +2,12 @@
 # The local tag is a content hash of the Docker build inputs in this directory, so editing any of
 # them builds a new image instead of reusing a stale one. This file holds runner settings only.
 name: chromium
-envs: [chromium-linux-swiftshader]
+# Env specs this image serves: the reference and the network scenarios run on the same image.
+envs:
+  - chromium-linux-swiftshader
+  - chromium-linux-proxy
+  - chromium-linux-vpn
+  - chromium-linux-lossy
 engine: chromium
 # Playwright channel "chromium": the full Chromium build in new headless mode, not the separate
 # headless shell, so that the environment matches a desktop Chromium as closely as possible.

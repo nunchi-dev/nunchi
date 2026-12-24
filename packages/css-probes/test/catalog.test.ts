@@ -1,7 +1,7 @@
 import { readFileSync, writeFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { CATALOG_V1 } from '../src/catalog-v1.js';
-import { CUT_OFF_PATH, decode } from '../src/decode.js';
+import { CUT_OFF_PATH, DECODE_ALGO_V1, DECODE_ALGO_V2, decode } from '../src/decode.js';
 import { catalogDocument, intervals } from '../src/generate.js';
 
 // The catalog document is committed so that the Go server (server/internal/cssprobe) can load
@@ -139,7 +139,44 @@ describe('committed catalog', () => {
         cutOff: true,
       },
     ];
-    const vectors = cases.map((c) => ({ ...c, result: decode(doc, c.hits, { cutOff: c.cutOff }) }));
+    // Version 2 (issue #50) reads the order of the hits: a Firefox-like page whose serif and
+    // monospace measurements loaded the interval of an earlier layout first, the same loads in the
+    // other order, a repeated load, and a cut-off set.
+    const firefox = ids(
+      'control.background',
+      'control.font',
+      'measure.serif-ch.860-920',
+      'measure.monospace-ch.850-900',
+      'measure.sans-serif-ch.880-888',
+      'measure.serif-ch.790-810',
+      'measure.monospace-ch.lt-850',
+      'control.frame',
+      'measure.scrollbar.ge-100',
+    );
+    const v2Cases: { name: string; hits: number[]; cutOff?: true }[] = [
+      { name: 'v2-desktop-chromium-like', hits: desktop },
+      { name: 'v2-two-intervals-settled', hits: firefox },
+      { name: 'v2-two-intervals-settled-reversed', hits: [...firefox].reverse() },
+      {
+        name: 'v2-two-intervals-settled-repeated',
+        hits: [...firefox, ...ids('measure.serif-ch.860-920')],
+      },
+      { name: 'v2-two-intervals-settled-cut-off', hits: firefox.slice(0, 6), cutOff: true },
+      {
+        name: 'v2-two-intervals-without-control',
+        hits: ids('control.font', 'measure.serif-ch.790-810', 'measure.serif-ch.860-920'),
+      },
+    ];
+    const vector =
+      (algo: typeof DECODE_ALGO_V1 | typeof DECODE_ALGO_V2) =>
+      (c: { name: string; hits: number[]; cutOff?: true }) => ({
+        ...c,
+        algo,
+        result: decode(doc, c.hits, { cutOff: c.cutOff, algo }),
+      });
+    const vectors = [...cases.map(vector(DECODE_ALGO_V1)), ...v2Cases.map(vector(DECODE_ALGO_V2))];
+    // Consumers pick a vector by its name (analysis/tests/synthetic.py).
+    expect(new Set(vectors.map((v) => v.name)).size).toBe(vectors.length);
     checkFile(
       vectorsFile,
       json({ catalog: doc.catalog, version: doc.version, cutOffPath: CUT_OFF_PATH, vectors }),

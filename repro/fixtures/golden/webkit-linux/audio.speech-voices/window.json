@@ -1,0 +1,44 @@
+{
+  "fixtureVersion": 1,
+  "signal": "audio.speech-voices",
+  "ctx": "window",
+  "sha256": "3e578ac51c97851d59690d6b38492c7a5f33ec69ec7d04722831a09572ac975f",
+  "record": {
+    "v": 1,
+    "ok": true,
+    "err": null,
+    "raw": {
+      "voices": [
+        {
+          "name": "kal",
+          "lang": "en-US",
+          "localService": false,
+          "default": true,
+          "voiceURI": ""
+        },
+        {
+          "name": "slt",
+          "lang": "en-US",
+          "localService": false,
+          "default": false,
+          "voiceURI": ""
+        },
+        {
+          "name": "rms",
+          "lang": "en-US",
+          "localService": false,
+          "default": false,
+          "voiceURI": ""
+        },
+        {
+          "name": "awb",
+          "lang": "en-US",
+          "localService": false,
+          "default": false,
+          "voiceURI": ""
+        }
+      ]
+    },
+    "runs": 1
+  }
+}
