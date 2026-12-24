@@ -325,8 +325,13 @@ describe('sandboxed iframe', () => {
     });
     // The page's CSP blocked the probe: the frame loads, and nothing says it is ready.
     iframe.dispatchEvent(new Event('load'));
-    await expect(report).rejects.toMatchObject({ name: 'NetworkError' });
-    expect(Date.now() - started).toBeLessThan(3000);
+    await expect(report).rejects.toMatchObject({
+      name: 'NetworkError',
+      message: 'iframe probe did not say it was ready within 3000 ms of load',
+    });
+    // Three seconds after load, well before the 10 s load limit.
+    expect(Date.now() - started).toBeGreaterThanOrEqual(2900);
+    expect(Date.now() - started).toBeLessThan(5000);
     expect([children.size, listeners.size]).toEqual([0, 0]);
   });
 

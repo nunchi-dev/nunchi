@@ -28,7 +28,7 @@ test('a slow download of the worker and iframe scripts costs none of their resul
 });
 
 // Review of #131: an iframe whose probe script cannot load says nothing, so the run waited for the
-// whole load limit. It now ends a second after the frame's load.
+// whole load limit. It now ends three seconds after the frame's load.
 test('an iframe probe that fails to load ends soon after the frame loads', async ({ harness }) => {
   await harness.page
     .context()
@@ -38,6 +38,11 @@ test('an iframe probe that fails to load ends soon after the frame loads', async
   const iframe = (outcome.report?.results ?? []).filter((r) => r.ctx === 'iframe');
   expect(iframe.length).toBeGreaterThan(0);
   expect(iframe.map((r) => r.err?.name)).toEqual(iframe.map(() => 'NetworkError'));
-  // Well before the 10 s load limit: a second after the frame's load.
-  for (const result of iframe) expect(result.ms).toBeLessThan(5000);
+  // Well before the 10 s load limit: three seconds after the frame's load.
+  for (const result of iframe) {
+    expect(result.err?.message).toBe(
+      'iframe probe did not say it was ready within 3000 ms of load',
+    );
+    expect(result.ms).toBeLessThan(8000);
+  }
 });

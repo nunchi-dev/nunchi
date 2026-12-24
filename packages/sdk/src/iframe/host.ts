@@ -10,11 +10,13 @@ export function defaultIframeScriptUrl(): string {
 
 /**
  * How long after the iframe's `load` the probe may take to say it is ready. Its module script is
- * deferred, so it has run by `load`; a probe that is still silent then did not load (blocked by
- * the page's Content Security Policy or by CORS), and the run ends at once instead of waiting
- * for the load limit.
+ * deferred, so it has usually run by `load`; a probe still silent this long after did not start
+ * (most often the page's Content Security Policy or CORS blocked its script), and the run ends
+ * instead of waiting for the load limit. Three seconds, not one: a freshly started WebKit, busy
+ * with the page's own work, once posted the ready message of a working probe more than a second
+ * after `load`.
  */
-const READY_AFTER_LOAD_MS = 1000;
+const READY_AFTER_LOAD_MS = 3000;
 
 const escapeAttribute = (value: string) =>
   value.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
@@ -61,9 +63,12 @@ export function runInSandboxedIframe(
       silent = setTimeout(() => {
         if (isReady) return;
         reject(
-          Object.assign(new Error('iframe probe did not start: its script did not load'), {
-            name: 'NetworkError',
-          }),
+          Object.assign(
+            new Error(
+              `iframe probe did not say it was ready within ${READY_AFTER_LOAD_MS} ms of load`,
+            ),
+            { name: 'NetworkError' },
+          ),
         );
       }, READY_AFTER_LOAD_MS);
     };
