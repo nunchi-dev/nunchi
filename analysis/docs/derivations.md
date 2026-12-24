@@ -171,9 +171,10 @@ server's record order, as W4's decoding algorithm `css-probe-bits-v2` settles it
 hit stay whole in `bitsLoaded`, which is aux. A layout that goes back to an interval it left
 (A, B, A) records A once, before B, and settles on B; and the records of a session's pages come
 together, so a later page closed before its final layout can settle on its first. Such a value is
-wrong without a sign beyond `unstable`, which stays in the decoded set. The measurements and canaries of catalog `nunchi-css` v1 are a pinned table, checked against
-the generated catalog and W4's decode vectors. A set with no such measurement hashes as in
-`norm-css.nojs-probes-v2`. `tests/golden/derive-v5/settled` pins the suite.
+wrong without a sign beyond `unstable`, which stays in the decoded set. The measurements and
+canaries of catalog `nunchi-css` v1 are a pinned table, checked against the generated catalog and
+W4's decode vectors. A set with no such measurement hashes as in `norm-css.nojs-probes-v2`.
+`tests/golden/derive-v5/settled` pins the suite.
 
 ## L1 signal hash (`signal-hash-v1`)
 
