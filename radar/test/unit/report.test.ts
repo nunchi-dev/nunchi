@@ -278,12 +278,25 @@ describe('buildReport', () => {
       sha256: sha,
       bytes: VENDOR_CODE.length,
     };
-    // The home page is clean; the first linked page loads the vendor; the second failed.
+    // The home page is clean; the first linked page loads the vendor and starts a worker; the
+    // second failed.
     await writeSite(1, 'one.example', [], [], { links: ['https://one.example/a'] });
     await writeSite(
       1,
       'one.example',
-      [canvas(1, VENDOR_URL, 'https://one.example/a')],
+      [
+        canvas(1, VENDOR_URL, 'https://one.example/a'),
+        {
+          ...event(
+            2,
+            VENDOR_URL,
+            'worker.start',
+            { type: 'dedicated', scheme: 'blob' },
+            'https://one.example/a',
+          ),
+          api: 'Worker',
+        },
+      ],
       [vendorScript],
       {
         page: 2,
@@ -322,6 +335,8 @@ describe('buildReport', () => {
       statuses: { ok: 2 },
       linkedPages: { visits: 2, completed: 1 },
       sitesWithFingerprinting: 2,
+      // Once for the site, from its linked page.
+      sitesWithWorkers: 1,
       vendors: [{ id: 'vendor', sites: 2 }],
     });
     expect(report.summary.techniques.canvas).toBe(2);
@@ -331,7 +346,7 @@ describe('buildReport', () => {
       'Radar also visited 2 linked page(s) of these sites, 1 of which loaded.',
     );
     expect(markdown).toContain(
-      '| 1 | one.example, page 2 (https://one.example/a) | ok (200) | Canvas |',
+      '| 1 | one.example, page 2 (https://one.example/a) | ok (200), 1 worker | Canvas |',
     );
     expect(markdown).toContain('### 1. one.example, page 2 (https://one.example/a)');
     expect(markdown).toContain('- 1. one.example, page 3 (https://one.example/b): error');

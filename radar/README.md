@@ -269,16 +269,19 @@ site: the first links of the home page, in the order the page lists them, to htt
 registrable domain the home page ended on, without user names, passwords, fragments or file paths
 such as PDFs and images, each page once (`/a`, `/a/index.html` and `/a?x=1` are one page, and the
 home page is not visited again). At the site's root the query names the page (`/?p=2`,
-`/index.php?page=about`), except for parameters that only say where a visitor came from
-(`utm_source`, `gclid`, `ref`); elsewhere `/item?id=1` and `/item?id=2` are one page. The links are read in a script world of Radar's own, so the page's
-code cannot change how Radar reads them.
+`/index.php?page=about`), except for parameters that only say where a visitor came from or which
+session they are in (`utm_source`, `gclid`, `ref`, `sid`, `PHPSESSID`); elsewhere `/item?id=1` and
+`/item?id=2` are one page. The links are read in a script world of Radar's own, so the page's code
+cannot change how Radar reads them.
 
 Radar skips links it should not follow. No link is taken from a home page that asks robots not to
-follow its links (`nofollow` or `none` in a `robots` or `nunchiradar` meta tag, or in an
-`X-Robots-Tag` header for all robots or for Radar), from links marked `rel="nofollow"`, `ugc` or
+follow its links (`nofollow` or `none`, apart by commas or spaces, in a `robots` or `nunchiradar`
+meta tag, or in an `X-Robots-Tag` header for all robots or for Radar; a robot's name applies up to
+the next name), from links marked `rel="nofollow"`, `ugc` or
 `sponsored`, or from links whose path or query names an account or shopping action (log in, log out,
 sign up, register, password, reset, delete, destroy, remove, unsubscribe, cart, checkout, basket,
-also written with an underscore or run together, as in `/users/sign_out` or `/deleteAccount`): a
+also in the plural and written with an underscore or run together, as in `/users/sign_out`,
+`/carts` or `/deleteAccount`): a
 visit loads a page as a link click would, and such a link can change state on the site. A
 directive's own value is not a robots directive (`max-image-preview: none` asks nothing of links).
 Nor are links taken from a home page that, once loaded, navigated by script to another site; a

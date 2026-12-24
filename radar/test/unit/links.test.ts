@@ -120,6 +120,8 @@ describe('pickLinks', () => {
           'https://www.shop.example/account/deleteAccount',
           'https://www.shop.example/myCart',
           'https://www.shop.example/sessions/destroy',
+          'https://www.shop.example/carts',
+          'https://www.shop.example/logins/new',
           'https://www.shop.example/news',
           'https://www.shop.example/cartier',
         ],
@@ -134,6 +136,8 @@ describe('pickLinks', () => {
       pickLinks(
         [
           'https://www.shop.example/?utm_source=nav&ref=x',
+          'https://www.shop.example/?PHPSESSID=abc',
+          'https://www.shop.example/?sid=1',
           'https://www.shop.example/?p=2',
           'https://www.shop.example/?p=2&utm_medium=web',
           'https://www.shop.example/index.php?page=about',
@@ -171,6 +175,10 @@ describe('headerSaysNofollow', () => {
     expect(headerSaysNofollow('unavailable_after: 25 Jun 2010 15:00:00 PST')).toBe(false);
     expect(headerSaysNofollow('max-image-preview: none')).toBe(false);
     expect(headerSaysNofollow('noindex, max-image-preview:none, max-snippet: 20')).toBe(false);
+    // A robot's name applies up to the next one.
+    expect(headerSaysNofollow('NunchiRadar: noindex, otherbot: nofollow')).toBe(false);
+    expect(headerSaysNofollow('otherbot: noindex, NunchiRadar: nofollow')).toBe(true);
+    expect(headerSaysNofollow('noindex nofollow')).toBe(true);
   });
 });
 
@@ -182,5 +190,10 @@ describe('directivesSayNofollow', () => {
     expect(directivesSayNofollow('max-image-preview:none')).toBe(false);
     expect(directivesSayNofollow('index, follow, max-image-preview: none')).toBe(false);
     expect(directivesSayNofollow('nofollowing')).toBe(false);
+    // Apart by spaces only, as some pages write them.
+    expect(directivesSayNofollow('noindex nofollow')).toBe(true);
+    expect(directivesSayNofollow('NOINDEX NOFOLLOW')).toBe(true);
+    expect(directivesSayNofollow('max-image-preview: none noindex')).toBe(false);
+    expect(directivesSayNofollow('max-image-preview: none nofollow')).toBe(true);
   });
 });

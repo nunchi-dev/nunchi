@@ -86,38 +86,38 @@ export async function readLinks(page: Page): Promise<unknown> {
 const VALUED_DIRECTIVE = /^(?:max-[a-z-]+|unavailable_after)$/i;
 
 /**
- * Whether comma-separated robots directives (a meta tag's content, a line of `X-Robots-Tag`) ask
- * crawlers not to follow links: `nofollow` or `none`, also after a crawler's name
- * (`nunchiradar: nofollow`), but not as the value of a directive (`max-image-preview: none`).
+ * Whether robots directives (a meta tag's content, a line of `X-Robots-Tag`) ask Radar not to
+ * follow links: `nofollow` or `none`, apart by commas or by spaces (`noindex nofollow`), for all
+ * crawlers or after Radar's name (`nunchiradar: nofollow`). A crawler's name applies to the
+ * directives after it, up to the next name, so `otherbot: nofollow` asks nothing of Radar. The value
+ * of a directive that takes one (`max-image-preview: none`) is not a directive.
  */
 export function directivesSayNofollow(directives: string): boolean {
-  for (const part of directives.split(',')) {
-    let directive = part.trim();
-    const named = /^([A-Za-z][\w-]*)\s*:\s*(.*)$/.exec(directive);
+  const ours = CRAWLER_TOKEN.toLowerCase();
+  let agent: string | undefined;
+  for (const token of directives.replace(/\s*:\s*/g, ':').split(/[\s,]+/)) {
+    let directive = token;
+    const named = /^([A-Za-z][\w-]*):(.*)$/.exec(token);
     if (named) {
-      if (VALUED_DIRECTIVE.test(named[1] ?? '')) continue;
-      directive = (named[2] ?? '').trim();
+      const name = (named[1] ?? '').toLowerCase();
+      if (VALUED_DIRECTIVE.test(name)) continue;
+      agent = name;
+      directive = named[2] ?? '';
     }
-    if (/^(?:nofollow|none)$/i.test(directive)) return true;
+    if ((agent === undefined || agent === ours) && /^(?:nofollow|none)$/i.test(directive)) {
+      return true;
+    }
   }
   return false;
 }
 
 /**
  * Whether an `X-Robots-Tag` header value asks crawlers not to follow the page's links, for all of
- * them or for Radar (`NunchiRadar: nofollow`). A line for another crawler (`otherbot: nofollow`)
- * does not count; directives that take a value themselves (`max-snippet: 20`) are not crawlers.
+ * them or for Radar (`NunchiRadar: nofollow`); each line of the header is read on its own.
  */
 export function headerSaysNofollow(value: string | undefined): boolean {
   if (value === undefined) return false;
-  for (const line of value.split('\n')) {
-    const named = /^\s*([A-Za-z][\w-]*)\s*:/.exec(line);
-    const agent = named?.[1]?.toLowerCase();
-    const forOther =
-      agent !== undefined && agent !== CRAWLER_TOKEN.toLowerCase() && !VALUED_DIRECTIVE.test(agent);
-    if (!forOther && directivesSayNofollow(line)) return true;
-  }
-  return false;
+  return value.split('\n').some((line) => directivesSayNofollow(line));
 }
 
 /** Paths that name files, not pages: visiting them would download or show a file. */
@@ -130,7 +130,7 @@ const FILE_PATH =
  * cart) may change something, and such pages are not what a site shows its visitors.
  */
 const ACTION_WORDS =
-  /(?:^|[^a-z])(?:log[-_]?out|log[-_]?off|sign[-_]?out|sign[-_]?off|log[-_]?in|sign[-_]?in|sign[-_]?up|register|registration|password|reset|delete|destroy|remove|unsubscribe|cart|checkout|basket)(?:[^a-z]|$)/i;
+  /(?:^|[^a-z])(?:log[-_]?out|log[-_]?off|sign[-_]?out|sign[-_]?off|log[-_]?in|sign[-_]?in|sign[-_]?up|register|registration|password|reset|delete|destroy|remove|unsubscribe|cart|checkout|basket)s?(?:[^a-z]|$)/i;
 
 /**
  * Whether a link's path or query names an account or shopping action. Words run together in
@@ -140,8 +140,12 @@ export function namesAction(pathAndQuery: string): boolean {
   return ACTION_WORDS.test(pathAndQuery.replace(/([a-z0-9])([A-Z])/g, '$1-$2'));
 }
 
-/** Query parameters that only say where a visitor came from: the same page with or without them. */
-const TRACKING_PARAM = /^(?:utm_[a-z_]*|gclid|fbclid|msclkid|ref)$/i;
+/**
+ * Query parameters that only say where a visitor came from or which session they are in: the same
+ * page with or without them.
+ */
+const TRACKING_PARAM =
+  /^(?:utm_[a-z_]*|gclid|fbclid|msclkid|ref|sid|sessionid|session_id|phpsessid|jsessionid)$/i;
 
 /**
  * The page a URL shows, without its scheme or fragment, and with `/index.html` as `/`. The query
