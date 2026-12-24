@@ -16,6 +16,7 @@ import (
 	"net/netip"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 	"weak"
@@ -36,6 +37,9 @@ const (
 	maxHello = 12 << 10
 	// maxMetaBytes bounds the JSON form of a connection's Initial meta (see Initial.bounded).
 	maxMetaBytes = 32 << 10
+	// connIDLen is the length of the connection IDs that the server chooses, which a client's
+	// short-header packets carry (settings.go).
+	connIDLen = 4
 )
 
 // What one connection may take, as the capture front server's connections over TCP (package
@@ -222,6 +226,11 @@ type Server struct {
 	open   map[*connection]struct{}                    // connections that are served
 	ending bool                                        // Serve ends: no connection is served any more
 
+	watches  *probe.Bounded[string, netip.Prefix, *h3watch] // by client address, of created connections (settings.go)
+	randoms  map[string]*h3watch                            // the same watches, by their ClientHello's random
+	watching atomic.Int64                                   // how many watches there are
+	cidLen   int                                            // connIDLen
+
 	tokenAge time.Duration // how long a connection's token proves an address for the next one: quic-go's default when zero
 }
 
@@ -239,6 +248,7 @@ type flow struct {
 	hello     []byte        // the ClientHello, once it is whole
 	conflict  bool          // whether a byte of the ClientHello came twice, with two values
 	seen      *helloSummary // what crypto/tls saw, once it did
+	h3        *h3watch      // the watch of its connection's control stream, once quic-go created that
 	started   time.Time
 }
 
@@ -281,9 +291,11 @@ func New(cfg Config, rec store.Recorder, tlsConf *tls.Config, handler http.Handl
 		return nil, errors.New("quiccap: Admit counts proven addresses: it needs RequireRetry")
 	}
 	s := &Server{cfg: cfg, rec: rec, tls: tlsConf, handler: handler, log: cfg.Logger, rate: probe.NewRate(nil),
-		flows:  probe.NewBounded[string, netip.Prefix, *flow](cfg.MaxFlows, cfg.MaxFlowsPerPrefix),
-		pinned: probe.NewBounded[string, netip.Prefix, *flow](cfg.MaxPinned, 4*cfg.MaxFlowsPerPrefix),
-		open:   map[*connection]struct{}{}}
+		flows:   probe.NewBounded[string, netip.Prefix, *flow](cfg.MaxFlows, cfg.MaxFlowsPerPrefix),
+		pinned:  probe.NewBounded[string, netip.Prefix, *flow](cfg.MaxPinned, 4*cfg.MaxFlowsPerPrefix),
+		open:    map[*connection]struct{}{},
+		watches: probe.NewBounded[string, netip.Prefix, *h3watch](cfg.MaxPinned, 4*cfg.MaxFlowsPerPrefix),
+		randoms: map[string]*h3watch{}, cidLen: connIDLen}
 	if s.log == nil {
 		s.log = slog.Default()
 	}
@@ -313,7 +325,8 @@ func (s *Server) Run(ctx context.Context) error {
 // another address, with the cookies that are in it.
 func (s *Server) Serve(ctx context.Context, pc net.PacketConn) error {
 	tr := &quic.Transport{
-		Conn: &capturingConn{PacketConn: pc, s: s},
+		Conn:               &capturingConn{PacketConn: pc, s: s},
+		ConnectionIDLength: s.cidLen,
 		// Called when quic-go creates a connection for a client's Initial, before the handshake.
 		ConnContext: s.admit,
 		MaxTokenAge: s.tokenAge,
@@ -321,7 +334,7 @@ func (s *Server) Serve(ctx context.Context, pc net.PacketConn) error {
 		// gets a connection, while a real client proves its address within one round trip.
 		VerifySourceAddress: func(addr net.Addr) bool { return s.cfg.RequireRetry || s.crowded(addr) },
 	}
-	ln, err := tr.Listen(http3.ConfigureTLSConfig(watchHello(s.tls)), &quic.Config{
+	ln, err := tr.Listen(http3.ConfigureTLSConfig(s.watchHello(s.tls)), &quic.Config{
 		MaxIncomingStreams: maxStreams, MaxIncomingUniStreams: maxUniStreams,
 		InitialStreamReceiveWindow: maxUnread, MaxStreamReceiveWindow: maxUnread,
 		InitialConnectionReceiveWindow: maxUnread, MaxConnectionReceiveWindow: maxUnread,
@@ -418,8 +431,15 @@ func (s *Server) pinFlow(ctx context.Context, info *quic.ClientInfo) (context.Co
 	}
 	s.pinned.Delete(key)
 	s.pinned.Add(key, probe.SourcePrefix(info.RemoteAddr), f)
+	w := s.newWatch(key, probe.SourcePrefix(info.RemoteAddr), f.version)
+	f.mu.Lock()
+	f.h3 = w
+	f.mu.Unlock()
 	p := weak.Make(f) // what hangs on the context stays for as long as the connection does
-	context.AfterFunc(ctx, func() { s.unpin(key, p.Value()) })
+	context.AfterFunc(ctx, func() {
+		s.unpin(key, p.Value())
+		w.end()
+	})
 	return context.WithValue(ctx, flowKey{}, p), nil
 }
 
@@ -460,6 +480,13 @@ func (s *Server) expire(now time.Time) {
 		s.pinned.Delete(addr)
 		return true
 	})
+	s.watches.Range(func(addr string, w *h3watch) bool {
+		if now.Sub(w.started) < watchTTL {
+			return false
+		}
+		s.dropWatch(addr, w)
+		return true
+	})
 }
 
 // record registers an accepted connection and its first flight with the store, and returns its id.
@@ -470,6 +497,19 @@ func (s *Server) record(conn *quic.Conn) (id string) {
 	key := conn.RemoteAddr().String()
 	f := flightOf(conn.Context()) // and no other that came from the address
 	s.unpin(key, f)
+
+	var w *h3watch
+	if f != nil {
+		f.mu.Lock()
+		w = f.h3
+		f.mu.Unlock()
+	}
+	claimed := false
+	defer func() {
+		if w != nil && !claimed {
+			w.end()
+		}
+	}()
 
 	id = store.NewID("c")
 	if s.cfg.OnAccept != nil {
@@ -490,6 +530,10 @@ func (s *Server) record(conn *quic.Conn) (id string) {
 	if f != nil {
 		meta, hello := f.describe(s.cfg.Instance)
 		s.storeFlight(ctx, id, key, hello, meta.bounded())
+	}
+	if w != nil {
+		claimed = true
+		w.claim(ctx, id)
 	}
 	return id
 }
@@ -714,6 +758,7 @@ func (cc *capturingConn) ReadFrom(p []byte) (int, net.Addr, error) {
 		if n > 0 && p[0]&0x80 != 0 && cc.s.rate.Count(probe.SourcePrefix(addr)) > cc.s.cfg.MaxPerNetwork {
 			continue
 		}
+		cc.s.watchDatagram(p[:n], addr)
 		cc.s.track(p[:n], addr)
 		return n, addr, nil
 	}

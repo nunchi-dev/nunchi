@@ -378,7 +378,9 @@ func TestConnectionWithoutARecordEnds(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		return conns, slices.ContainsFunc(conns, func(c store.ConnRecord) bool { return c.Transport == "quic" && len(c.Captures) == 1 })
+		return conns, slices.ContainsFunc(conns, func(c store.ConnRecord) bool {
+			return c.Transport == "quic" && slices.ContainsFunc(c.Captures, func(cp store.Capture) bool { return cp.Kind == store.CaptureQUICInitial })
+		})
 	}
 	// At most 20 requests, below the server's 30 resumptions of a session a minute, further and
 	// further apart up to a second: some 14 s in all for GOAWAY to arrive.

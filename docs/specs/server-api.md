@@ -476,6 +476,13 @@ else, says so in place of these values.
   which has all that `ja4Quic` is made of. The values of the transport parameters and of the key
   shares are not in it: a client with a QUIC stack of its own can have others recorded than it
   used, as it can use any. Request heads over HTTP/3 are not captured.
+- The client's HTTP/3 SETTINGS are captured too, `h3-settings`: the start of its control stream,
+  in wire order, with the settings that quic-go keeps in a map or drops (the order,
+  `SETTINGS_MAX_FIELD_SECTION_SIZE`, GREASE). The server opens the client's first 24 datagrams of
+  the connection, with the keys that its TLS library gives to its key log, on a copy, and keeps the
+  control stream's first frame and nothing else of them. It forgets the keys once it has the frame,
+  10 s after the connection was made, or when the connection ends. A server whose TLS
+  configuration has a key log of its own still writes every line to it.
 
 ### Probes
 

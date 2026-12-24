@@ -144,11 +144,11 @@ func TestClientsProveTheirAddress(t *testing.T) {
 	}
 	resp.Body.Close()
 	conns := r.rec.Conns()
-	if admitted.Load() != 1 || len(conns) != 1 || len(conns[0].Captures) != 1 {
+	if admitted.Load() != 1 || len(conns) != 1 || len(initials(conns[0])) != 1 {
 		t.Fatalf("%d admitted, connections %+v", admitted.Load(), conns)
 	}
 	var m Initial
-	if err := json.Unmarshal(conns[0].Captures[0].Meta, &m); err != nil {
+	if err := json.Unmarshal(initials(conns[0])[0].Meta, &m); err != nil {
 		t.Fatal(err)
 	}
 	if !m.Complete || len(m.Packets) == 0 || m.Packets[0].TokenLength == 0 || m.SNI != "localhost" {
@@ -184,12 +184,16 @@ func TestConnectionsThatAreNotAdmitted(t *testing.T) {
 }
 
 func TestCapturesThatAreNotAdmitted(t *testing.T) {
-	var asked atomic.Int64
+	var asked, settings atomic.Int64
 	r := run(t, Config{AdmitCapture: func(_ context.Context, id, remote string, n int) bool {
-		if !strings.HasPrefix(id, "c_") || !strings.HasPrefix(remote, "127.0.0.1:") || n < 1200 {
+		if !strings.HasPrefix(id, "c_") || !strings.HasPrefix(remote, "127.0.0.1:") {
 			t.Errorf("a capture of %d bytes of %q from %q", n, id, remote)
 		}
-		asked.Add(1)
+		if n < 1200 { // the settings, a few bytes and their meta
+			settings.Add(1)
+		} else {
+			asked.Add(1)
+		}
 		return false
 	}}, ok)
 	resp, err := r.client(t).Get("https://" + r.addr + "/")
@@ -197,6 +201,7 @@ func TestCapturesThatAreNotAdmitted(t *testing.T) {
 		t.Fatal(err)
 	}
 	resp.Body.Close()
+	eventually(t, "the settings are asked about", func() bool { return settings.Load() == 1 })
 	if conns := r.rec.Conns(); asked.Load() != 1 || len(conns) != 1 || len(conns[0].Captures) != 0 {
 		t.Fatalf("asked %d times: %+v", asked.Load(), conns)
 	}
@@ -718,4 +723,16 @@ func TestAcceptAndClosePair(t *testing.T) {
 			}
 		})
 	}
+}
+
+// initials returns the store.CaptureQUICInitial captures of a connection: the first flight, which
+// these tests look at. The settings capture has tests of its own (settings_test.go).
+func initials(c probe.MemoryConn) []probe.MemoryCapture {
+	var out []probe.MemoryCapture
+	for _, capture := range c.Captures {
+		if capture.Kind == store.CaptureQUICInitial {
+			out = append(out, capture)
+		}
+	}
+	return out
 }

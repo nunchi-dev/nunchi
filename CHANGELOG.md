@@ -9,6 +9,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- HTTP/3 SETTINGS in wire order (`net.http3.quic` version 2): quiccap opens the client's first
+  1-RTT packets with the key that crypto/tls writes to its key log, on a copy, and records the
+  start of its control stream as an `h3-settings` capture (`network/h3-settings.bin`, meta
+  `quiccap.H3Settings`), with what quic-go's map loses: the order, `MAX_FIELD_SECTION_SIZE` and
+  GREASE settings. Nothing else of those packets is kept, and the keys are forgotten with the
+  frame. No settings are hashed yet.
 - CSS probes that the SDK cut off (issue #83): when its 5 second limit removes the probes before
   their loads are over, the SDK requests the catalog version's `cutoff` URL, the capture server
   records it as a `cutoff` load, and both decoders (`decode(…, { cutOff: true })`, Go

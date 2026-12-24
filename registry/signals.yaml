@@ -272,8 +272,8 @@ signals:
 
   - id: net.http3.quic
     catalogRef: N5
-    title: QUIC Initial and HTTP/3 settings (transport parameters, ClientHello)
-    version: 1
+    title: QUIC Initial and HTTP/3 settings (transport parameters, ClientHello, SETTINGS)
+    version: 2
     status: implemented
     tier: T0
     category: network
@@ -285,7 +285,7 @@ signals:
       - {
           name: connections,
           type: "object[]",
-          description: "One per QUIC connection of the session: connId and meta, the quiccap.Initial of its first flight: the protected datagrams (base64) and their sizes, packets (type, length, packet number, DCID, SCID, token length, frames), complete (whether the whole ClientHello came, and is the one of the handshake, as far as the server's TLS library tells of that: the values of its transport parameters and key shares are not compared), TLS extension types in wire order, ALPN, SNI, the transport parameters extension code point and the transport parameters in wire order (id as a 0x-prefixed hex string, value in hex, name, int as a decimal string, grease), and omitted: the members left out of a meta that passed 32 KiB of JSON (packets, then the TLS extension types, ALPN, SNI and transport parameters), all recomputable from the datagrams. The ClientHello itself is the connection's quic-initial capture",
+          description: "One per QUIC connection of the session: connId and meta, the quiccap.Initial of its first flight: the protected datagrams (base64) and their sizes, packets (type, length, packet number, DCID, SCID, token length, frames), complete (whether the whole ClientHello came, and is the one of the handshake, as far as the server's TLS library tells of that: the values of its transport parameters and key shares are not compared), TLS extension types in wire order, ALPN, SNI, the transport parameters extension code point and the transport parameters in wire order (id as a 0x-prefixed hex string, value in hex, name, int as a decimal string, grease), and omitted: the members left out of a meta that passed 32 KiB of JSON (packets, then the TLS extension types, ALPN, SNI and transport parameters), all recomputable from the datagrams. The ClientHello itself is the connection's quic-initial capture. Version 2 adds settings, the quiccap.H3Settings of the client's HTTP/3 control stream, read from its 1-RTT packets: streamId, frameType (0x4 for SETTINGS, hex), length, the settings in wire order (id as a 0x-prefixed hex string, value as a decimal string, name, grease), settingsOmitted past 64, and complete. Its content, the stream type and the first frame as they came, is the connection's h3-settings capture. An entry has meta, settings or both",
         }
     derived:
       - {
