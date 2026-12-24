@@ -17,6 +17,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -34,6 +35,7 @@ import (
 	"github.com/nunchi-dev/nunchi/server/internal/contract"
 	"github.com/nunchi-dev/nunchi/server/internal/ingest"
 	"github.com/nunchi-dev/nunchi/server/internal/store"
+	"github.com/nunchi-dev/nunchi/server/internal/stun"
 )
 
 const (
@@ -315,24 +317,31 @@ func (s *testServer) fetch(raw, host string, h2 bool) (*http.Response, error) {
 	return resp, err
 }
 
-// gather sends what a browser that gathers ICE candidates sends to each of a plan's servers.
+// gather sends what a browser that gathers ICE candidates sends to each of a plan's servers, from
+// a socket of its own for each. The sockets stay open until the last server is asked, so that no
+// two of them get the same port and each server sees another mapped address.
 func (s *testServer) gather(servers []contract.ICEServer) error {
+	var conns []*net.UDPConn
+	defer func() {
+		for _, conn := range conns {
+			conn.Close()
+		}
+	}()
 	for _, u := range servers[1].URLs {
 		addr := strings.TrimSuffix(strings.TrimPrefix(u, "turn:"), "?transport=udp")
 		conn, err := net.ListenUDP("udp4", &net.UDPAddr{IP: s.from})
 		if err != nil {
 			return err
 		}
+		conns = append(conns, conn)
 		quiet := logging.NewDefaultLoggerFactory()
 		quiet.Writer = io.Discard
 		c, err := turn.NewClient(&turn.ClientConfig{STUNServerAddr: addr, TURNServerAddr: addr, Conn: conn, LoggerFactory: quiet,
 			Username: servers[1].Username, Password: servers[1].Credential, Realm: "nunchi"})
 		if err != nil {
-			conn.Close()
 			return err
 		}
 		err = func() error {
-			defer conn.Close()
 			defer c.Close()
 			if err := c.Listen(); err != nil {
 				return err
@@ -453,7 +462,9 @@ func TestVisitWithProbes(t *testing.T) {
 		"network/connections.jsonl": {`"transport":"quic"`, `"transport":"tcp"`, `"quic-initial":"network/quic-initial.bin"`},
 		"network/signals.jsonl":     {`"id":"net.dns.resolver"`, `"id":"media.ice"`, `"id":"css.nojs-probes"`, `"id":"net.http3.quic"`},
 		// cssBits: the CSS probe loads decoded with the served catalog, the bits that rule R25 reads.
-		"derived/network.json":     {`"ja4Quic":"q13`, `"cssBits":"css-probe-bits-v1"`, `"cssBits":{"algo":"css-probe-bits-v1"`, `"bits":"11`, `"catalog":"nunchi-css"`},
+		// natMapping: the STUN and TURN requests classified, one verdict for UDP over IPv4.
+		"derived/network.json": {`"ja4Quic":"q13`, `"cssBits":"css-probe-bits-v2"`, `"cssBits":{"algo":"css-probe-bits-v2"`, `"bits":"11`, `"catalog":"nunchi-css"`,
+			`"natMapping":"nat-mapping-v1"`, `"natMapping":[{"algo":"nat-mapping-v1"`, `"family":"ipv4"`, `"transport":"udp"}]`},
 		"network/quic-initial.bin": {"\x01\x00"}, // a ClientHello
 	} {
 		for _, want := range wants {
@@ -461,6 +472,27 @@ func TestVisitWithProbes(t *testing.T) {
 				t.Errorf("%s lacks %s:\n%.2000s", path, want, files[path])
 			}
 		}
+	}
+	// natMapping is the W4 formula over the bundle's own network/stun.jsonl, and its values are
+	// those of the visit: gather asks each of the two listeners of the one probe IP from a socket
+	// of its own, open at once, so each saw another mapped address, as a port-dependent NAT would
+	// map.
+	var derived struct {
+		Values struct {
+			NATMapping []stun.MappingVerdict `json:"natMapping"`
+		} `json:"values"`
+	}
+	if err := json.Unmarshal(files["derived/network.json"], &derived); err != nil {
+		t.Fatal(err)
+	}
+	natMapping := derived.Values.NATMapping
+	if recomputed := stun.ClassifyMapping(stun.MappingsFromRecords(files["network/stun.jsonl"])); !reflect.DeepEqual(natMapping, recomputed) {
+		t.Errorf("natMapping %+v, recomputed from network/stun.jsonl %+v", natMapping, recomputed)
+	}
+	wantMapping := []stun.MappingVerdict{{Algo: stun.MappingAlgo, Transport: "udp", Family: "ipv4", Behavior: stun.MappingAddressAndPortDependent,
+		ServerIPs: 1, Servers: len(s.probes.stunConns), MappedAddresses: len(s.probes.stunConns)}}
+	if !reflect.DeepEqual(natMapping, wantMapping) {
+		t.Errorf("natMapping %+v, want %+v", natMapping, wantMapping)
 	}
 	// Both listeners of the STUN probe were reached.
 	for _, c := range s.probes.stunConns {

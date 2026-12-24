@@ -63,13 +63,16 @@ def record_of(signal_id: str, raw: Any, refs: list[str]) -> SignalResult:
     )  # fmt: skip
 
 
-def test_derive_v5_pins_sha256_v1_and_earlier_suites_do_not() -> None:
-    v5 = SUITES["derive-v5"]
-    assert LATEST_SUITE == "derive-v5"
-    assert v5.derivations["audio.offline.compressor:pcmSha256"] == "sha256-v1"
-    assert v5.derivations["render.canvas2d:variantHashes"] == "sha256-v1"
-    assert (v5.rules, v5.verdicts) == ("rules-v2", "verdicts-v2")
-    for name in ("derive-v1", "derive-v2", "derive-v3", "derive-v4"):
+def test_derive_v6_pins_sha256_v1_and_earlier_suites_do_not() -> None:
+    v6 = SUITES["derive-v6"]
+    assert LATEST_SUITE == "derive-v6"
+    assert v6.derivations["audio.offline.compressor:pcmSha256"] == "sha256-v1"
+    assert v6.derivations["render.canvas2d:variantHashes"] == "sha256-v1"
+    assert (v6.rules, v6.verdicts) == ("rules-v2", "verdicts-v2")
+    # derive-v6 builds on derive-v5 and keeps its CSS normalizer.
+    assert v6.normalizers == SUITES["derive-v5"].normalizers
+    assert v6.normalizers["css.nojs-probes"] == "norm-css.nojs-probes-v3"
+    for name in ("derive-v1", "derive-v2", "derive-v3", "derive-v4", "derive-v5"):
         assert "sha256-v1" not in SUITES[name].derivations.values()
     assert reads_blobs("sha256-v1", "render.canvas2d")
     assert not reads_blobs("canvas-noise-v1", "render.canvas2d")
@@ -117,7 +120,7 @@ def test_recompute_reads_the_bundle_blobs(tmp_path: Path) -> None:
         blobs={**canvas_blobs(), "pcm.bin": PCM},
         session_id="s_sha256",
     )
-    derived = recompute(root, suite="derive-v5").fingerprints["derived"]
+    derived = recompute(root, suite="derive-v6").fingerprints["derived"]
     assert derived["audio.offline.compressor"]["pcmSha256"] == {
         "algo": "sha256-v1",
         "value": sha(PCM),
@@ -125,9 +128,9 @@ def test_recompute_reads_the_bundle_blobs(tmp_path: Path) -> None:
     hashes = derived["render.canvas2d"]["variantHashes"]["value"]
     assert all(entry["png"] or entry["rgba"] for entry in hashes)
     # An in-memory Evidence without blob bytes: the hashes are null.
-    in_memory = recompute(evidence(session()), suite="derive-v5").fingerprints["derived"]
+    in_memory = recompute(evidence(session()), suite="derive-v6").fingerprints["derived"]
     assert in_memory["audio.offline.compressor"]["pcmSha256"]["value"] is None
-    with_bytes = recompute(evidence(session()), suite="derive-v5", blobs={sha(PCM): PCM})
+    with_bytes = recompute(evidence(session()), suite="derive-v6", blobs={sha(PCM): PCM})
     assert with_bytes.fingerprints["derived"]["audio.offline.compressor"]["pcmSha256"][
         "value"
     ] == sha(PCM)
@@ -144,7 +147,7 @@ def test_a_damaged_blob_makes_only_its_own_hash_null(tmp_path: Path) -> None:
         session_id="s_damaged",
     )
     (root / "client" / "blobs" / f"{sha(PCM)}.bin").write_bytes(b"damaged")
-    derived = recompute(root, suite="derive-v5").fingerprints["derived"]
+    derived = recompute(root, suite="derive-v6").fingerprints["derived"]
     assert derived["audio.offline.compressor"]["pcmSha256"]["value"] is None
     hashes = derived["render.canvas2d"]["variantHashes"]["value"]
     assert all(entry["png"] or entry["rgba"] for entry in hashes)

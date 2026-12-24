@@ -33,6 +33,7 @@ from nunchi_analysis.evidence import (
     Skip,
     _by_source,
     _check_value,
+    _envelope,
     _registered,
     load_bundle,
     read_bundle_file,
@@ -408,7 +409,7 @@ class RawEvidence:
             session_id=next(iter(sids), ""),
             signals=accepted,
             skips=tuple(skips),
-            envelopes=tuple(payloads),
+            envelopes=tuple(map(_envelope, payloads)),  # the fields load_bundle keeps
             set_aside=refused,
             unknown=tuple(unknown),
         )

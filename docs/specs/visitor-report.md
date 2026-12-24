@@ -120,7 +120,7 @@ The `dns-country-vs-ip` rule gives no verdict in the same cases.
 
 Three verdicts, `bot`, `spoofing` and `privacy`, produced by `verdicts-v1` from the consistency
 rules of plan §5.7 and three indicators (suites `derive-v2` to `derive-v4`), or by `verdicts-v2`
-from rule set `rules-v2`, which adds 25 rules and four indicators (suite `derive-v5`). Each has an `outcome`, a `confidence`, `labels` and
+from rule set `rules-v2`, which adds 25 rules and four indicators (suite `derive-v6`). Each has an `outcome`, a `confidence`, `labels` and
 `evidence`.
 
 | `outcome`      | Bot and spoofing                                                            | Privacy                               |

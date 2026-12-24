@@ -1486,6 +1486,42 @@ describe('evidence a page shaped against the report (radar-r3-1)', () => {
     expect(prose).toContain('\\*\\*rival');
   });
 
+  it('says which visits started workers it could not observe', async () => {
+    const page = 'https://busy.example/';
+    const start = (seq: number, api: string, data: Record<string, unknown>, at = page) => ({
+      ...event(seq, `${at}app.js`, 'worker.start', data, at),
+      api,
+    });
+    await writeSite(
+      1,
+      'busy.example',
+      [
+        start(1, 'Worker', { type: 'dedicated', scheme: 'blob' }),
+        start(2, 'Worklet.addModule', { type: 'worklet', scheme: 'https' }),
+        // Radar blocks service workers, so a registration ran no code.
+        start(3, 'ServiceWorkerContainer.register', { type: 'service', scheme: 'https' }),
+      ],
+      [],
+      { suppressed: { 'worker.start ServiceWorkerContainer.register': 5 } },
+    );
+    await writeSite(2, 'calm.example', [], []);
+    await writeSite(
+      3,
+      'one.example',
+      [start(1, 'Worker', { type: 'dedicated', scheme: 'blob' }, 'https://one.example/')],
+      [],
+    );
+    await writeRun(undefined);
+    const report = await buildReport(store);
+    expect(report.sites.map((s) => s.startedWorkers)).toEqual([2, 0, 1]);
+    expect(report.summary.sitesWithWorkers).toBe(2);
+    const markdown = await readFile(join(dir, 'report.md'), 'utf8');
+    expect(markdown).toContain('| 1 | busy.example | ok (200), 2 workers |');
+    expect(markdown).toContain('| 3 | one.example | ok (200), 1 worker |');
+    expect(markdown).toContain('On 2 site(s) pages started workers or worklets');
+    expect(markdown).toContain('| 2 | calm.example | ok (200) |');
+  });
+
   // Review finding radar-r6-1: a visit that lost events read as clean.
   it('says which visits lost events', async () => {
     await writeSite(1, 'lost.example', [], [], { droppedEvents: 7 });

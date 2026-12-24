@@ -245,22 +245,33 @@ _DERIVE_V4: Final = replace(
 _DERIVE_V5: Final = replace(
     _DERIVE_V4,
     name="derive-v5",
+    normalizers={**_DERIVE_V4.normalizers, "css.nojs-probes": "norm-css.nojs-probes-v3"},
+)
+"""derive-v4, with each unstable CSS measurement of ``css.nojs-probes`` hashed as the interval
+that loaded last (issue #50)."""
+
+_DERIVE_V6: Final = replace(
+    _DERIVE_V5,
+    name="derive-v6",
     derivations={
-        **_DERIVE_V4.derivations,
+        **_DERIVE_V5.derivations,
         "render.canvas2d:variantHashes": "sha256-v1",
         "audio.offline.compressor:pcmSha256": "sha256-v1",
     },
     rules="rules-v2",
     verdicts="verdicts-v2",
 )
-"""derive-v4, with the SHA-256 of the canvas and audio blobs the bundle holds (``sha256-v1``),
+"""derive-v5, with the SHA-256 of the canvas and audio blobs the bundle holds (``sha256-v1``),
 the consistency rules of ``rules-v2`` (rules-v1 and 29 more, ``standardized-values`` among them)
 and the verdicts of ``verdicts-v2``, which add the ``firefox-rfp`` label."""
 
 SUITES: Final[Mapping[str, Suite]] = MappingProxyType(
-    {suite.name: suite for suite in (_DERIVE_V1, _DERIVE_V2, _DERIVE_V3, _DERIVE_V4, _DERIVE_V5)}
+    {
+        suite.name: suite
+        for suite in (_DERIVE_V1, _DERIVE_V2, _DERIVE_V3, _DERIVE_V4, _DERIVE_V5, _DERIVE_V6)
+    }
 )
-LATEST_SUITE: Final = "derive-v5"
+LATEST_SUITE: Final = "derive-v6"
 
 
 def get_suite(name: str | None = None) -> Suite:
