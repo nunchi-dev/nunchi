@@ -149,6 +149,23 @@ def _header_complete(ctx: RuleContext) -> Fact | None:
     return fact if fact is not None and fact.value is True else None
 
 
+_ELECTRON: Final = re.compile(r"\bElectron/[0-9]", re.ASCII)
+
+
+def _chromium_embedder(ctx: RuleContext, ua_text: str) -> bool:
+    """Whether a ``chrome`` user agent comes from a Chromium embedder rather than Google Chrome:
+    an Android WebView (``; wv)``), an Electron app (``Electron/``), or a browser whose UA-CH
+    brands are Chromium's alone (Electron, CEF and other embedders name no product). Embedders
+    keep the full version, may leave ``window.chrome`` out and may send no client hints."""
+    if _WEBVIEW in ua_text or _ELECTRON.search(ua_text):
+        return True
+    uach = _uach_brands(ctx)
+    if uach is None or not uach[0]:
+        return False
+    names = {brand for brand, _ in uach[0] if not _GREASE_BRAND.fullmatch(brand)}
+    return names == {"Chromium"}
+
+
 # ── R26 ──────────────────────────────────────────────────────────────────────────────────────────
 @rule(
     "R26",
@@ -598,12 +615,12 @@ def _sends_sec_fetch(ua: UserAgent, ua_text: str) -> bool | None:
     if ua.engine == "webkit":
         if ua.browser not in (None, "safari") or not ua.browser_version:
             return None
-        major, _, minor = ua.browser_version.partition(".")
-        head = minor.split(".")[0]
-        if not major.isascii() or not major.isdigit() or len(major) > 6:
+        first, _, rest = ua.browser_version.partition(".")
+        head = rest.split(".")[0]
+        if not first.isascii() or not first.isdigit() or len(first) > 6:
             return None
         version = (
-            int(major),
+            int(first),
             int(head) if head.isascii() and head.isdigit() and len(head) <= 6 else 0,
         )
         return version >= _SEC_FETCH_SAFARI
@@ -657,6 +674,8 @@ _CLIENT_HINTS_SINCE: Final = 90
     ("env.navigator", "net.http.headers", "net.tls.clienthello"),
 )
 def _r42(ctx: RuleContext) -> Outcome:
+    """Chromium sends Sec-CH-UA on every secure request from version 90. Android WebView is left
+    out: its in-app browsers send none before version 117 or with a replaced user agent."""
     claimed = ctx.claimed_ua()
     complete = _header_complete(ctx)
     tls = _secure_transport(ctx)
@@ -666,10 +685,21 @@ def _r42(ctx: RuleContext) -> Outcome:
     major = _ua_major(ua, ua_fact.value)
     if not ua.chromium or major is None or major < _CLIENT_HINTS_SINCE:
         return ok("not-applicable", {"uaBrowser": ua.browser}, ua_fact)
+    if _WEBVIEW in ua_fact.value:
+        # Android WebView sends client hints only from version 117, and not at all when the app
+        # replaces the whole user agent (in-app browsers do).
+        return ok("not-applicable", {"uaBrowser": ua.browser, "webview": True}, ua_fact)
     header = ctx.header("sec-ch-ua")
     if header is None:
         return hit("client-hints-missing", {"uaMajor": major}, ua_fact, complete, tls)
     return ok("present", {"uaMajor": major}, ua_fact, header)
+
+
+def _brave(ctx: RuleContext) -> bool:
+    traces = ctx.evidence.raw("env.privacy-traces")
+    return isinstance(traces, Mapping) and (
+        traces.get("brave") is True or traces.get("isBrave") is True
+    )
 
 
 # ── R43 ──────────────────────────────────────────────────────────────────────────────────────────
@@ -687,6 +717,10 @@ def _r43(ctx: RuleContext) -> Outcome:
     enabled = ctx.fact("env.navigator", "pdfViewerEnabled")
     if _flag(enabled) is None:
         return skip(["env.navigator/pdfViewerEnabled"])
+    claimed = ctx.claimed_ua()
+    if claimed is not None and claimed[0].os in ("ios", "ipados"):
+        # Not checked on iOS and iPadOS, where Safari's plugin list was not observed.
+        return ok("not-applicable", {"uaOs": claimed[0].os}, claimed[1])
     plugins = ctx.fact("env.navigator", "plugins")
     count: int | None = None
     if plugins is not None and isinstance(plugins.value, list):
@@ -697,6 +731,9 @@ def _r43(ctx: RuleContext) -> Outcome:
     if count is None:
         return skip(["env.navigator/plugins", "ext.automation/pluginsLength"], enabled)
     details = {"pdfViewerEnabled": enabled.value, "plugins": count}  # type: ignore[union-attr]
+    if not enabled.value and count > 0 and _brave(ctx):  # type: ignore[union-attr]
+        # Brave adds made-up plugins to the list (farbling), whatever the PDF viewer setting.
+        return ok("not-applicable", {**details, "brave": True}, enabled, plugins)
     if (enabled.value and count == 0) or (not enabled.value and count > 0):  # type: ignore[union-attr]
         return hit("pdf-plugins-mismatch", details, enabled, plugins)
     return ok("consistent", details, enabled, plugins)
@@ -719,7 +756,9 @@ def _r44(ctx: RuleContext) -> Outcome:
     ua, ua_fact = claimed
     if ua.browser != "chrome" or ua.engine != "blink" or ua.mobile or ua.os == "android":
         return ok("not-applicable", {"uaBrowser": ua.browser}, ua_fact)
-    if _WEBVIEW in ua_fact.value or "chromeKeys" not in record.raw:
+    if _chromium_embedder(ctx, ua_fact.value):
+        return ok("not-applicable", {"uaBrowser": ua.browser, "embedder": True}, ua_fact)
+    if "chromeKeys" not in record.raw:
         return skip(["ext.automation/chromeKeys"], ua_fact)
     keys = ctx.fact("ext.automation", "chromeKeys")
     if keys is None:
@@ -835,8 +874,11 @@ def _r48(ctx: RuleContext) -> Outcome:
     ua, ua_fact = claimed
     text = ua_fact.value
     match = _CHROME_FULL.search(text)
-    if ua.browser != "chrome" or ua.engine != "blink" or _WEBVIEW in text or match is None:
+    if ua.browser != "chrome" or ua.engine != "blink" or match is None:
         return ok("not-applicable", {"uaBrowser": ua.browser}, ua_fact)
+    if _chromium_embedder(ctx, text):
+        # WebView, Electron and CEF report their full Chromium version.
+        return ok("not-applicable", {"uaBrowser": ua.browser, "embedder": True}, ua_fact)
     major = int(match.group(1))
     if major < _REDUCED_SINCE:
         return ok("not-applicable", {"uaMajor": major}, ua_fact)
@@ -947,8 +989,10 @@ def _i04(ctx: RuleContext) -> Outcome:
     """Firefox's resistFingerprinting (and Tor Browser) replace values with fixed ones: the WebGL
     renderer is ``Mozilla``, the screen is the window (available area included), the time zone
     is UTC (or Atlantic/Reykjavik), the core count is a fixed number and no speech voice is
-    listed. Two of them are strong (a normal Firefox reports a sanitized GPU and a screen larger
-    than its available area); the indicator needs three, one strong."""
+    listed. The renderer is required: a normal Firefox reports a sanitized GPU name, while a
+    full-screen Firefox without a panel can show the screen as its window, a UTC time zone, a
+    common core count and no voices all at once. The indicator needs the ``Mozilla`` renderer and
+    two more of the values."""
     claimed = ctx.claimed_ua()
     if claimed is None:
         return skip(["env.navigator/userAgent"])
@@ -956,17 +1000,17 @@ def _i04(ctx: RuleContext) -> Outcome:
     if ua.engine != "gecko":
         return ok("not-applicable", {"engine": ua.engine}, ua_fact)
     found: list[str] = []
-    strong = 0
     checked = 0
     facts: list[Fact | None] = [ua_fact]
 
     renderer = ctx.fact("render.webgl-params", "renderer")
-    if _text(renderer) is not None:
-        checked += 1
-        if renderer.value == "Mozilla":  # type: ignore[union-attr]
-            found.append("webgl-renderer-mozilla")
-            strong += 1
-            facts.append(renderer)
+    if _text(renderer) is None:
+        return skip(["render.webgl-params/renderer"], ua_fact)
+    checked += 1
+    mozilla = renderer.value == "Mozilla"  # type: ignore[union-attr]
+    if mozilla:
+        found.append("webgl-renderer-mozilla")
+        facts.append(renderer)
 
     sizes = {
         name: ctx.fact("env.screen", name)
@@ -980,7 +1024,6 @@ def _i04(ctx: RuleContext) -> Outcome:
             and numbers["height"] == numbers["innerHeight"] == numbers["availHeight"]
         ):
             found.append("screen-is-viewport")
-            strong += 1
             facts.extend(sizes.values())
 
     zone = ctx.fact("env.intl", "timeZone")
@@ -1007,7 +1050,7 @@ def _i04(ctx: RuleContext) -> Outcome:
 
     if checked < _RFP_MIN_CHECKED:
         return skip(["standardized values to compare"], ua_fact)
-    if strong >= 1 and len(found) >= _RFP_MIN_FOUND:
+    if mozilla and len(found) >= _RFP_MIN_FOUND:
         return hit("rfp-standard-values", {"indicators": found}, *facts)
     return ok("not-standardized", {"indicators": found, "checked": checked}, ua_fact)
 
@@ -1016,45 +1059,38 @@ def _i04(ctx: RuleContext) -> Outcome:
 @rule(
     "I05",
     "software-hints",
-    "Installed fonts or the Windows version name installed software",
+    "Installed fonts name installed software",
     ("software",),
     "info",
-    ("render.fonts", "env.uach", "env.navigator"),
+    ("render.fonts",),
 )
 def _i05(ctx: RuleContext) -> Outcome:
-    """Catalog E3 (``ext.software-hints``): fonts that only an application installs (Microsoft
-    Office, Adobe's applications, Hancom Office) and Windows 11, which UA-CH tells apart from
-    Windows 10 by ``platformVersion`` 13 or more. It feeds no verdict: it describes the device."""
+    """Catalog E3 (``ext.software-hints``): fonts that only one application installs (Microsoft
+    Office, Adobe's applications, Hancom Office). Fonts that more than one product installs (the
+    HY fonts come with Hancom Office and with Korean Microsoft Office) name none. It feeds no
+    verdict: it describes the device."""
     probe = font_probe(ctx.evidence.raw("render.fonts"))
     probe_sets = ctx.fact("render.fonts", "probeSets")
-    platform = ctx.fact("env.uach", "highEntropy", "platform") or ctx.fact("env.uach", "platform")
-    version = ctx.fact("env.uach", "highEntropy", "platformVersion")
-    if probe is None and _text(version) is None:
-        return skip(["render.fonts/probeSets", "env.uach/highEntropy/platformVersion"])
+    if probe is None:
+        return skip(["render.fonts/probeSets"])
     hints: list[str] = []
-    cited: list[Fact | None] = []
     fonts: list[str] = []
-    if probe is not None:
-        detected = set(probe.detected)
-        for software, names in sorted(ctx.reference.software_fonts.items()):
-            found = sorted(name for name in names if name in detected)
-            if found:
-                hints.append(software)
-                fonts.extend(found)
-        if fonts:
-            cited.append(probe_sets)
-    major = _major(_text(version))
-    if _text(platform) == "Windows" and major is not None and major >= 13:
-        hints.append("windows-11")
-        cited.extend((platform, version))
+    detected = set(probe.detected)
+    for software, names in sorted(ctx.reference.software_fonts.items()):
+        found = sorted(name for name in names if name in detected)
+        if found:
+            hints.append(software)
+            fonts.extend(found)
     if hints:
-        return hit("software-detected", {"hints": hints, "fonts": sorted(fonts)[:20]}, *cited)
-    return ok("no-hints", {}, probe_sets, version)
+        return hit("software-detected", {"hints": hints, "fonts": sorted(fonts)[:20]}, probe_sets)
+    return ok("no-hints", {}, probe_sets)
 
 
 _VIRTUAL_RENDERER: Final = re.compile(r"virgl|virtio|qemu|hyper-?v|red hat", re.ASCII | re.I)
 _REMOTE_RENDERER: Final = re.compile(r"remote display|remotefx|citrix|indirect display", re.I)
 _EMULATOR_RENDERER: Final = re.compile(r"android emulator|emulator opengl|goldfish|ranchu", re.I)
+_ENVIRONMENT_FINDINGS: Final = ("virtual-machine", "remote-desktop", "emulator")
+"""Kinds of environment I06 recognises, in the order of precedence for its finding."""
 
 
 @rule(
@@ -1063,12 +1099,14 @@ _EMULATOR_RENDERER: Final = re.compile(r"android emulator|emulator opengl|goldfi
     "The graphics stack of a virtual machine, a remote desktop or a phone emulator",
     ("vm", "remote-desktop", "emulator"),
     "info",
-    ("render.webgl-params", "env.navigator"),
+    ("render.webgl-params",),
 )
 def _i06(ctx: RuleContext) -> Outcome:
     """Catalog E4 (``ext.vm-rdp-emulator``) from the WebGL renderer: a virtual GPU (VMware,
     VirtualBox, Parallels, QEMU's virgl or virtio, Hyper-V), a remote-display adapter, or an
-    Android emulator's translator, or a software renderer under an Android user agent."""
+    Android emulator's translator. A software renderer alone names none of them: Chrome renders
+    in software on real phones whose GPU it blocks. The finding is the first of
+    ``virtual-machine``, ``remote-desktop`` and ``emulator`` found; ``kinds`` lists them all."""
     identity = webgl_identity(ctx.evidence.raw("render.webgl-params"))
     renderer = (
         ctx.fact("render.webgl-params", *identity.renderer_path) if identity.renderer_path else None
@@ -1077,25 +1115,24 @@ def _i06(ctx: RuleContext) -> Outcome:
     if text is None:
         return skip(["render.webgl-params/unmaskedRenderer"])
     vendor = gpu_vendor(identity.renderer, identity.vendor, algo=GPU_VENDOR_V2)
-    claimed = ctx.claimed_ua()
-    android = claimed is not None and claimed[0].os == "android"
-    kinds: list[str] = []
-    if vendor in {"vmware", "virtualbox", "parallels"} or _VIRTUAL_RENDERER.search(text):
-        kinds.append("virtual-machine")
-    if _REMOTE_RENDERER.search(text):
-        kinds.append("remote-desktop")
-    if _EMULATOR_RENDERER.search(text) or (android and vendor == "software"):
-        kinds.append("emulator")
+    found = {
+        "virtual-machine": vendor in {"vmware", "virtualbox", "parallels"}
+        or _VIRTUAL_RENDERER.search(text) is not None,
+        "remote-desktop": _REMOTE_RENDERER.search(text) is not None,
+        "emulator": _EMULATOR_RENDERER.search(text) is not None,
+    }
+    kinds = [kind for kind in _ENVIRONMENT_FINDINGS if found[kind]]
     details = {"renderer": text, "gpuVendor": vendor}
     if kinds:
-        return hit("virtual-environment", {**details, "kinds": kinds}, renderer, *(
-            [claimed[1]] if android and claimed is not None else []
-        ))  # fmt: skip
+        return hit(kinds[0], {**details, "kinds": kinds}, renderer)
     return ok("physical", details, renderer)
 
 
 # Rules whose contradiction an anti-detect browser leaves, grouped by the layer it fails to keep
-# consistent; for R13 only its findings that contradict the claimed OS.
+# consistent; for R13 and R14 only their findings that contradict the claimed OS. Anti-detect
+# browsers rewrite the user agent in JavaScript, in UA-CH and in HTTP together, so a contradiction
+# between those (the ``override`` rules) points to a plain user-agent override instead: an
+# extension, or DevTools device emulation, which the ua-spoofing rules already report.
 _ANTIDETECT_GROUPS: Final = {
     "cross-context": "contexts",
     "css-vs-js": "css",
@@ -1103,14 +1140,21 @@ _ANTIDETECT_GROUPS: Final = {
     "webgl-renderer-vs-ua": "gpu",
     "webgpu-vs-webgl-vendor": "gpu",
     "fonts-vs-os": "fonts",
-    "sec-ch-ua-vs-js": "headers",
-    "http-ua-vs-js-ua": "headers",
-    "ua-vs-uach-brands": "engine",
-    "vendor-vs-engine": "engine",
-    "product-sub-vs-engine": "engine",
-    "oscpu-vs-engine": "engine",
-    "chromium-apis-vs-engine": "engine",
 }
+_ANTIDETECT_OVERRIDE: Final = frozenset(
+    {
+        "sec-ch-ua-vs-js",
+        "http-ua-vs-js-ua",
+        "ua-vs-uach-brands",
+        "vendor-vs-engine",
+        "product-sub-vs-engine",
+        "oscpu-vs-engine",
+        "chromium-apis-vs-engine",
+    }
+)
+# Layers that a user-agent override leaves consistent with the real device: DevTools emulation
+# changes the user agent, workers, CSS and hardware hints together, but not fonts or the GPU.
+_ANTIDETECT_DEEP: Final = frozenset({"contexts", "css", "hardware"})
 _ANTIDETECT_GPU_FINDINGS: Final = frozenset(
     {"apple-gpu-off-apple", "direct3d-off-windows", "metal-off-apple", "gpu-vendor-mismatch"}
 )
@@ -1118,7 +1162,8 @@ _ANTIDETECT_MIN_GROUPS: Final = 2
 
 
 def _antidetect_rules() -> list[Rule]:
-    return [r for r in (*RULES_V1, *RULES_V2_ADDED) if r.id in _ANTIDETECT_GROUPS]
+    names = {*_ANTIDETECT_GROUPS, *_ANTIDETECT_OVERRIDE}
+    return [r for r in (*RULES_V1, *RULES_V2_ADDED) if r.id in names]
 
 
 @rule(
@@ -1133,10 +1178,14 @@ def _antidetect_rules() -> list[Rule]:
 def _i07(ctx: RuleContext) -> Outcome:
     """Catalog E6 (``ext.antidetect``): anti-detect browsers rewrite the JavaScript surface to
     match a profile, and what they miss shows up as contradictions between layers (execution
-    contexts, CSS, hardware measurements, GPU, fonts, HTTP headers, engine properties). One
-    layer can be a misconfigured device; two or more point to a rewritten profile."""
+    contexts, CSS, hardware measurements, GPU, fonts). The indicator needs two such layers, one of
+    them contexts, CSS or hardware, and a high-severity contradiction among them, and no
+    contradiction between the user-agent strings themselves (``override``), which a plain
+    user-agent override leaves and an anti-detect browser does not."""
     groups: dict[str, list[str]] = {}
+    overrides: list[str] = []
     citations: list[Citation] = []
+    high = False
     evaluated = 0
     for checked in _antidetect_rules():
         outcome = checked.check(ctx)
@@ -1145,16 +1194,23 @@ def _i07(ctx: RuleContext) -> Outcome:
         evaluated += 1
         if outcome.status != "hit":
             continue
+        if checked.id in _ANTIDETECT_OVERRIDE:
+            overrides.append(checked.id)
+            continue
         if checked.id in ("webgl-renderer-vs-ua", "webgpu-vs-webgl-vendor") and (
             outcome.finding not in _ANTIDETECT_GPU_FINDINGS
         ):
             continue
         groups.setdefault(_ANTIDETECT_GROUPS[checked.id], []).append(checked.id)
         citations.extend(outcome.evidence)
+        high = high or checked.severity == "high"
     if evaluated == 0:
         return skip(["a rule of the anti-detect layers"])
     layers = sorted(groups)
     rules = sorted(rule_id for ids in groups.values() for rule_id in ids)
-    if len(layers) >= _ANTIDETECT_MIN_GROUPS:
-        return hit("layer-contradictions", {"layers": layers, "rules": rules}, *citations)
-    return ok("consistent-layers", {"layers": layers, "evaluated": evaluated})
+    details: dict[str, Any] = {"layers": layers, "rules": rules}
+    if overrides:
+        return ok("user-agent-override", {**details, "overrides": sorted(overrides)})
+    if len(layers) >= _ANTIDETECT_MIN_GROUPS and high and _ANTIDETECT_DEEP.intersection(layers):
+        return hit("layer-contradictions", details, *citations)
+    return ok("consistent-layers", {**details, "evaluated": evaluated})

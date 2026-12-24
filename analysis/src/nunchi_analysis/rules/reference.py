@@ -156,24 +156,9 @@ REFERENCE_V2: Final = replace(
     software_fonts={
         "microsoft-office": frozenset({"MS Outlook", "MS Reference Specialty", "MT Extra"}),
         "adobe": frozenset({"ZWAdobeF", "MYRIAD PRO", "Minion Pro", "ARNO PRO", "TRAJAN PRO"}),
+        # The HY fonts are left out: Korean Microsoft Office installs them too.
         "hancom-office": frozenset(
-            {
-                "HCR Batang",
-                "함초롬바탕",
-                "HCR Dotum",
-                "함초롬돋움",
-                "HYGothic-Extra",
-                "HY견고딕",
-                "HYHeadLine-Medium",
-                "HY헤드라인M",
-                "HYMyeongJo-Extra",
-                "HY견명조",
-                "HYGungSo-Bold",
-                "HYSinMyeongJo-Medium",
-                "HYGraphic-Medium",
-                "HYPost-Medium",
-                "Hancom Gothic",
-            }
+            {"HCR Batang", "함초롬바탕", "HCR Dotum", "함초롬돋움", "Hancom Gothic"}
         ),
     },
 )

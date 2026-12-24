@@ -16,12 +16,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   colour depth and orientation against CSS, HTTP/2 window, GREASE, missing fetch metadata and client
   hints, PDF viewer, `window.chrome`, frozen user-agent tokens, TCP timestamps) and four indicators:
   Firefox resistFingerprinting (`standardized-values`, label `firefox-rfp`), software hints from
-  fonts and the Windows version, virtual machines, remote desktops and emulators from the WebGL
-  renderer, and contradictions in several layers that anti-detect browsers rewrite. Reference data
-  `reference-v2` and verdicts `verdicts-v2` (labels `virtual-machine`, `remote-desktop`,
-  `emulator`, `firefox-rfp`) come with it. The suite also computes the registry derivation
-  `sha256-v1`: the SHA-256 of the audio and canvas blobs a record names, from the bytes the bundle
-  holds.
+  fonts, virtual machines, remote desktops and emulators from the WebGL renderer, and
+  contradictions in several layers that anti-detect browsers rewrite. Reference data
+  `reference-v2` and verdicts `verdicts-v2` (labels `virtual-machine`, `firefox-rfp`) come with it;
+  remote desktops, emulators and software hints feed no verdict. The suite also computes the
+  registry derivation `sha256-v1`: the SHA-256 of the audio and canvas blobs a record names, checked
+  against the bytes the bundle holds (`null` for a missing or damaged blob). The demo explains every
+  new finding in English and Korean.
 
 - CSS probes that the SDK cut off (issue #83): when its 5 second limit removes the probes before
   their loads are over, the SDK requests the catalog version's `cutoff` URL, the capture server

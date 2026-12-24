@@ -9,14 +9,14 @@ fixtures and is not implemented.
 
 from __future__ import annotations
 
-import hashlib
 import re
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any, Final
 
-from nunchi_analysis.canonical import canonical_bytes
+from nunchi_analysis.canonical import canonical_bytes, sha256_hex
 from nunchi_analysis.contract import SignalResult
+from nunchi_analysis.evidence import BundleFormatError
 from nunchi_analysis.versioning import UnknownAlgorithmError
 
 __all__ = [
@@ -204,7 +204,7 @@ _SHA256: Final = re.compile(r"[0-9a-fA-F]{64}")
 
 
 class _BlobHashes:
-    """SHA-256 of the blobs one record names, each blob read once however often it is named."""
+    """SHA-256 of the blobs one record names, each blob checked once however often it is named."""
 
     def __init__(self, record: SignalResult, blobs: Blobs) -> None:
         self._refs = {ref.lower() for ref in record.blob_refs if isinstance(ref, str)}
@@ -212,18 +212,33 @@ class _BlobHashes:
         self._seen: dict[str, str | None] = {}
 
     def __call__(self, claimed: Any) -> str | None:
-        """SHA-256 of the blob a raw field names, from its bytes. ``None`` when the field holds
-        no SHA-256, the record does not list it in ``blobRefs`` (a record cannot vouch for
-        another record's blob) or the bundle has no blob by that hash."""
+        """The SHA-256 a raw field names when the bundle holds a blob with those bytes. ``None``
+        when the field holds no SHA-256, the record does not list it in ``blobRefs`` (a record
+        cannot vouch for another record's blob), the bundle has no blob by that hash, or the
+        stored bytes do not hash to it (a damaged blob spoils its own value only)."""
         if not isinstance(claimed, str) or _SHA256.fullmatch(claimed) is None:
             return None
         digest = claimed.lower()
         if digest not in self._refs:
             return None
         if digest not in self._seen:
-            data = self._blobs.get(digest)
-            self._seen[digest] = hashlib.sha256(data).hexdigest() if data is not None else None
+            self._seen[digest] = _stored_sha256(self._blobs, digest)
         return self._seen[digest]
+
+
+def _stored_sha256(blobs: Blobs, digest: str) -> str | None:
+    """``digest`` when ``blobs`` holds bytes that hash to it, else ``None``. A blob store that
+    checks each blob against its name when reading it (``checks_digests``, as a bundle's
+    ``BlobFiles`` does) raises ``BundleFormatError`` for a damaged one and is not hashed twice."""
+    try:
+        data = blobs.get(digest)
+    except BundleFormatError:
+        return None
+    if data is None:
+        return None
+    if getattr(blobs, "checks_digests", False):
+        return digest
+    return digest if sha256_hex(data) == digest else None
 
 
 @_register("sha256-v1", "audio.offline.compressor", "pcmSha256", reads_blobs=True)

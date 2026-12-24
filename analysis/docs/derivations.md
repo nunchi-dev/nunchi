@@ -233,7 +233,7 @@ the full components.
 | ------------------------------ | ------------------ | ------------------------------------------------------------------------------------------- |
 | `env.screen:taskbarInsets`     | `screen-insets-v1` | `{top, right, bottom, left}` = screen minus available area per edge; all `null` when `isExtended` (several screens); an axis `null` without its offset or when the offset falls outside `[0, size − available]` (a screen away from the desktop's origin: `availLeft`/`availTop` are desktop coordinates) |
 | `env.screen:browserChrome`     | `window-chrome-v1` | `{width, height}` = outer minus inner window size                                           |
-| `audio.offline.compressor:pcmSha256` | `sha256-v1` | SHA-256 (lowercase hex) of the stored blob that `raw.pcmSha256` names, computed from the blob's bytes; `null` when the field is not a SHA-256, the record does not list it in `blobRefs`, or the bundle has no such blob (`derive-v5`) |
+| `audio.offline.compressor:pcmSha256` | `sha256-v1` | `raw.pcmSha256` (lowercase hex) when the bundle holds blob bytes that hash to it; `null` when the field is not a SHA-256, the record does not list it in `blobRefs`, the bundle has no such blob, or the stored blob's bytes hash to something else (`derive-v5`) |
 | `render.canvas2d:variantHashes` | `sha256-v1` | one `{name, run, png, rgba}` per entry of `raw.variants`, in order: the SHA-256 of the blobs that `pngSha256` and `rgbaSha256` name, each `null` as for `pcmSha256`; `run` only for a repeated variant; entries without a string `name` left out; `null` when `variants` is not a list (`derive-v5`) |
 | `render.canvas2d:noiseVerdict` | `canvas-noise-v1`  | `per-call` (record runs or a variant's runs differ), `per-site` (runs agree but the known-answer pattern deviates: noise seeded per site or session), `none`, or `unknown` |
 
@@ -245,9 +245,10 @@ their noise on, so the collector (W2) dropped that probe.
 `screen-insets-v1` and `window-chrome-v1` treat geometry outside the range of a WebIDL `long`
 as missing: no browser reports it, and the differences would leave the range of a double.
 
-`sha256-v1` checks the hashes a client claims against the bytes the bundle holds: a record can only
-name blobs of its own (`blobRefs`), and a blob is read when it is asked for and hashed once per
-record. `recompute(evidence, blobs=…)` gives an in-memory `Evidence` its blob bytes; without them
+`sha256-v1` checks the hashes a client claims against the bytes the bundle holds, so its value is
+the claimed hash or `null`, never another hash: a record can only name blobs of its own
+(`blobRefs`), and a blob is read when it is asked for and hashed once. A damaged blob (bytes that
+do not hash to its name) makes its own hash `null` and leaves the rest of the session as it is. `recompute(evidence, blobs=…)` gives an in-memory `Evidence` its blob bytes; without them
 every hash is `null`.
 
 Not implemented yet: `audio-cpu-class-v1` needs reference values per CPU class from lab fixtures.

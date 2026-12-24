@@ -9,9 +9,12 @@ confidence needs measured false-positive rates (plan §9 P3) and comes with a la
 
 ``verdicts-v2`` goes with rule set ``rules-v2``: it assigns R26 to R50 and ``standardized-values``
 to a verdict, adds the label ``firefox-rfp`` (``standardized-values``, which then takes the place
-of ``firefox-fpp``), the labels ``virtual-machine``, ``remote-desktop`` and ``emulator``
-(``vm-rdp-emulator``), sets ``headless-chrome`` from ``headless-uach-brand`` and
-``antidetect-browser`` from ``antidetect-signals`` too. ``software-hints`` feeds no verdict.
+of ``firefox-fpp``) and the label ``virtual-machine`` (``vm-rdp-emulator`` with that finding),
+sets ``headless-chrome`` from ``headless-uach-brand`` and ``antidetect-browser`` from
+``antidetect-signals`` too. ``software-hints`` feeds no verdict, and neither does
+``vm-rdp-emulator`` when it finds only a remote desktop or an emulator: people work through
+remote desktops, and Chrome on a phone whose GPU it blocks looks like one, so both describe the
+environment, not a bot. Both stay in the rule results.
 Outcomes and ordering are the same in both versions.
 
 Outcomes:
@@ -118,6 +121,9 @@ _RULE_VERDICT_V2: Final[Mapping[str, str]] = {
 _NO_VERDICT_V2: Final = frozenset({"software-hints"})
 """Indicators of ``rules-v2`` that describe the device and feed no verdict."""
 
+_NO_VERDICT_FINDINGS_V2: Final = frozenset({"remote-desktop", "emulator"})
+"""Findings of ``vm-rdp-emulator`` that describe the environment and feed no verdict."""
+
 _FINDING_VERDICT: Final[Mapping[str, str]] = {"software-renderer": "bot", "virtual-gpu": "bot"}
 """Findings that feed another verdict than their rule (``webgl-renderer-vs-ua``)."""
 
@@ -210,10 +216,10 @@ _SUMMARIES: Final[Mapping[str, str]] = {
     "rfp-standard-values": (
         "WebGL, screen, time zone, cores and voices match Firefox resistFingerprinting values."
     ),
-    "software-detected": "Installed fonts or the Windows version name installed software.",
-    "virtual-environment": (
-        "The graphics stack belongs to a virtual machine, remote desktop or emulator."
-    ),
+    "software-detected": "Installed fonts name installed software.",
+    "virtual-machine": "The graphics adapter is the virtual GPU of a virtual machine.",
+    "remote-desktop": "The graphics adapter is a remote desktop's display adapter.",
+    "emulator": "The graphics renderer is a phone emulator's.",
     "layer-contradictions": (
         "Two or more layers that anti-detect browsers rewrite contradict each other."
     ),
@@ -237,13 +243,11 @@ LABELS: Final = (
 LABELS_V2: Final = (
     *LABELS[:3],
     "virtual-machine",
-    "remote-desktop",
-    "emulator",
     *LABELS[3:8],
     "firefox-rfp",
     *LABELS[8:],
 )
-"""Label vocabulary of ``verdicts-v2``: the ``vm-rdp-emulator`` kinds follow ``datacenter`` and
+"""Label vocabulary of ``verdicts-v2``: ``virtual-machine`` follows ``datacenter`` and
 ``firefox-rfp`` follows ``firefox-fpp``."""
 
 _LABEL_VERDICT: Final[Mapping[str, str]] = {
@@ -251,8 +255,6 @@ _LABEL_VERDICT: Final[Mapping[str, str]] = {
     "headless-chrome": "bot",
     "datacenter": "bot",
     "virtual-machine": "bot",
-    "remote-desktop": "bot",
-    "emulator": "bot",
     "vpn": "privacy",
     "proxy": "privacy",
     "tor": "privacy",
@@ -341,12 +343,8 @@ def _labels(hits: Sequence[RuleResult], evidence: Evidence, algo: str) -> set[st
     if v2 and "headless-uach-brand" in by_id:
         labels.add("headless-chrome")
     environment = by_id.get("vm-rdp-emulator") if v2 else None
-    if environment is not None:
-        labels.update(
-            kind
-            for kind in _string_list(environment.params.get("kinds"))
-            if kind in ("virtual-machine", "remote-desktop", "emulator")
-        )
+    if environment is not None and environment.finding == "virtual-machine":
+        labels.add("virtual-machine")
     if v2 and "standardized-values" in by_id:
         # resistFingerprinting also randomizes canvas per site: firefox-fpp would say less.
         labels.add("firefox-rfp")
@@ -399,7 +397,16 @@ def verdicts(
     table = _RULE_VERDICT_V2 if algo == VERDICTS_V2 else _RULE_VERDICT
     vocabulary = LABELS_V2 if algo == VERDICTS_V2 else LABELS
     if algo == VERDICTS_V2:
-        results = [result for result in results if result.rule.id not in _NO_VERDICT_V2]
+        results = [
+            result
+            for result in results
+            if result.rule.id not in _NO_VERDICT_V2
+            and not (
+                result.rule.id == "vm-rdp-emulator"
+                and result.status == "hit"
+                and result.finding in _NO_VERDICT_FINDINGS_V2
+            )
+        ]
     hits = [result for result in results if result.status == "hit"]
     evaluated = dict.fromkeys(VERDICT_NAMES, False)
     for result in results:

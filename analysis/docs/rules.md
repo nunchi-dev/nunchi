@@ -299,19 +299,19 @@ browser passes with finding `not-applicable`.
 | R39 | `h2-window-vs-engine`         | The HTTP/2 connection window increment (`akamaiH2` field 2, or the stream 0 `WINDOW_UPDATE`) is not the engine's in `reference-v2` | `h2-window-mismatch`                                     | `engine`, `expected`, `observed`                   | medium   |
 | R40 | `tls-grease-vs-engine`        | A Gecko user agent whose ClientHello carries GREASE values (Firefox sends none)                                                    | `gecko-with-grease`                                      | `engine`                                           | medium   |
 | R41 | `sec-fetch-missing`           | A complete navigation request without `Sec-Fetch-*` headers from Chromium ≥ 80, Firefox ≥ 90 or Safari ≥ 16.4, over TLS           | `sec-fetch-missing`                                      | `engine`                                           | medium   |
-| R42 | `client-hints-missing`        | A complete navigation request without `Sec-CH-UA` from Chromium ≥ 90, over TLS                                                     | `client-hints-missing`                                   | `uaMajor`                                          | medium   |
-| R43 | `pdf-viewer-vs-plugins`       | `pdfViewerEnabled` true with no plugins, or false with plugins (the plugin list, else `ext.automation` `pluginsLength`)            | `pdf-plugins-mismatch`                                   | `pdfViewerEnabled`, `plugins`                      | medium   |
-| R44 | `chrome-object-missing`       | Desktop Chrome (not a WebView) whose `ext.automation` record finds no `window.chrome`                                              | `chrome-object-missing`                                  | none                                               | medium   |
+| R42 | `client-hints-missing`        | A complete navigation request without `Sec-CH-UA` from Chromium ≥ 90, over TLS (Android WebView left out)                          | `client-hints-missing`                                   | `uaMajor`                                          | medium   |
+| R43 | `pdf-viewer-vs-plugins`       | `pdfViewerEnabled` true with no plugins, or false with plugins (iOS, iPadOS and Brave's made-up plugins left out)                  | `pdf-plugins-mismatch`                                   | `pdfViewerEnabled`, `plugins`                      | medium   |
+| R44 | `chrome-object-missing`       | Desktop Chrome (not a Chromium embedder, see below) whose `ext.automation` record finds no `window.chrome`                         | `chrome-object-missing`                                  | none                                               | medium   |
 | R45 | `touch-points-vs-any-pointer` | `maxTouchPoints` above 0 and `(any-pointer: coarse)` disagree (Gecko is left out: it reports touch points without a touch screen)  | `touch-pointer-mismatch`                                 | `maxTouchPoints`, `anyPointerCoarse`               | low      |
 | R46 | `orientation-vs-screen`       | `screen.orientation.type` contradicts the screen's width and height (iOS, iPadOS and Gecko left out)                               | `orientation-mismatch`                                   | `orientationType`, `width`, `height`               | low      |
 | R47 | `uach-model-vs-platform`      | A non-empty UA-CH `model` on another platform than Android                                                                          | `model-outside-android`                                  | `platform`, `model`                                | low      |
-| R48 | `frozen-ua-tokens`            | Chrome ≥ 120 on desktop or Android (not a WebView) whose user agent lacks the reduced tokens (`.0.0.0`, frozen platform)           | `unreduced-user-agent`                                   | `uaMajor`, `uaOs`, `tokens`[]                      | medium   |
+| R48 | `frozen-ua-tokens`            | Chrome ≥ 120 on desktop or Android (not a Chromium embedder) whose user agent lacks the reduced tokens (`.0.0.0`, frozen platform)  | `unreduced-user-agent`                                   | `uaMajor`, `uaOs`, `tokens`[]                      | medium   |
 | R49 | `tcp-timestamps-vs-os`        | TCP timestamps (option 8) in a Windows SYN, or none in a macOS, iOS, Linux or Android SYN                                         | `tcp-timestamps-on-windows`, `tcp-timestamps-missing`    | `uaOs`, `timestamps`                               | low      |
 | R50 | `uach-brand-versions`         | No GREASE brand (`Not.A.Brand`) among the brands, or a full version whose major differs from its brand's                           | `no-grease-brand`, `full-version-mismatch`               | `brands`[]                                         | medium   |
-| I04 | `standardized-values`         | Indicator, Gecko only: three of the values that Firefox resistFingerprinting standardizes, one of them strong (see below)          | `rfp-standard-values`                                    | `indicators`[]                                     | info     |
-| I05 | `software-hints`              | Indicator: fonts that Microsoft Office, Adobe or Hancom Office install, or Windows 11 (UA-CH `platformVersion` major ≥ 13)         | `software-detected`                                      | `hints`[], `fonts`[] (at most 20)                  | info     |
-| I06 | `vm-rdp-emulator`             | Indicator: the WebGL renderer of a virtual machine, a remote desktop or an Android emulator                                       | `virtual-environment`                                    | `renderer`, `gpuVendor`, `kinds`[]                 | info     |
-| I07 | `antidetect-signals`          | Indicator: contradictions in two or more of the layers that anti-detect browsers rewrite                                          | `layer-contradictions`                                   | `layers`[], `rules`[]                              | info     |
+| I04 | `standardized-values`         | Indicator, Gecko only: the `Mozilla` WebGL renderer and two more values that resistFingerprinting standardizes (see below)          | `rfp-standard-values`                                    | `indicators`[]                                     | info     |
+| I05 | `software-hints`              | Indicator: fonts that only Microsoft Office, Adobe applications or Hancom Office install                                           | `software-detected`                                      | `hints`[], `fonts`[] (at most 20)                  | info     |
+| I06 | `vm-rdp-emulator`             | Indicator: the WebGL renderer of a virtual machine, a remote desktop or an Android emulator                                       | `virtual-machine`, `remote-desktop`, `emulator`          | `renderer`, `gpuVendor`, `kinds`[]                 | info     |
+| I07 | `antidetect-signals`          | Indicator: contradictions in two or more of the layers that anti-detect browsers rewrite, one of them high and deep (see below)    | `layer-contradictions`                                   | `layers`[], `rules`[]                              | info     |
 
 Targets of the new rules: ua-spoofing (R26–R35, R47, R48, R50), emulation (R34, R35, R45),
 js-spoofing (R36, R37, R45, R46), headless (R38, R43, R44), automation (R38, R40–R44), http-client
@@ -321,31 +321,49 @@ vm, remote-desktop and emulator (I06), anti-detect (I07).
 R41 and R42 read the request only when `net.http.headers` says it is `complete` and the connection
 has a TLS ClientHello: a plain HTTP request or one cut short proves nothing. They replace a rule on
 `navigator.language` against `languages`, which a browser's UI language can legitimately break.
+R39, R40 and R49 read the network: a TLS-intercepting proxy, antivirus HTTPS scanning or some VPNs
+replace the browser's TLS, HTTP/2 or TCP handshake with their own, and then these rules hit for a
+real browser. They are medium or low for this reason.
+
+A **Chromium embedder** is an Android WebView (`; wv)` in the user agent), an Electron app
+(`Electron/`), or a browser whose UA-CH brands, GREASE aside, are `Chromium` alone (CEF and other
+embedders name no product of their own). Embedders keep the full version in their user agent and
+may leave `window.chrome` out, so R44 and R48 pass them as `not-applicable` with `embedder` true.
+R42 leaves Android WebView out (`webview` true): it sends client hints only from version 117, and
+in-app browsers that replace the whole user agent send none.
 
 **I04 `standardized-values`** checks five indicators of Firefox resistFingerprinting:
 `webgl-renderer-mozilla` (the WebGL renderer is `Mozilla`, which Firefox reports only under RFP or
-`webgl.enable-renderer-query` false; strong), `screen-is-viewport` (screen size, available size and
-inner window size are one size; strong), `utc-timezone` (`UTC`, `Etc/UTC`, `Etc/GMT`, `GMT` or
+`webgl.enable-renderer-query` false), `screen-is-viewport` (screen size, available size and inner
+window size are one size), `utc-timezone` (`UTC`, `Etc/UTC`, `Etc/GMT`, `GMT` or
 `Atlantic/Reykjavik`), `standard-core-count` (`hardwareConcurrency` is RFP's value for the
-Firefox version and OS in `reference-v2`) and `no-speech-voices`. It skips with fewer than three
-checked, and hits with three found, one of them strong.
+Firefox version and OS in `reference-v2`) and `no-speech-voices`. It skips without a renderer or
+with fewer than three checked, and hits with the `Mozilla` renderer and two more found: a
+full-screen Firefox in a UTC container with no voices shows the other four without RFP.
+
+**I05 `software-hints`** reads only fonts (`reference-v2`): Hancom Office's own families, and not
+the HY fonts that Korean Microsoft Office installs too. Windows 11 is no longer a hint.
 
 **I06 `vm-rdp-emulator`** names `virtual-machine` (VMware, VirtualBox, Parallels, virgl, virtio,
 QEMU, Hyper-V, Red Hat), `remote-desktop` (Microsoft Remote Display Adapter, RemoteFX, Citrix,
-indirect display drivers) and `emulator` (Android Emulator, goldfish, ranchu, or an Android user
-agent on a software renderer).
+indirect display drivers) and `emulator` (Android Emulator, goldfish, ranchu). The finding is the
+first of the three found, and `kinds` lists them all. A software renderer alone names none of them:
+Chrome renders in software on real phones whose GPU it blocks.
 
 **I07 `antidetect-signals`** re-runs the checks of these rules, grouped by layer: contexts
 (`cross-context`), css (`css-vs-js`), hardware (`cpu-arch-vs-uach`), gpu (`webgl-renderer-vs-ua`
 findings `apple-gpu-off-apple`, `direct3d-off-windows`, `metal-off-apple`, and
-`webgpu-vs-webgl-vendor`), fonts (`fonts-vs-os`), headers (`sec-ch-ua-vs-js`, `http-ua-vs-js-ua`)
-and engine (`ua-vs-uach-brands`, `vendor-vs-engine`, `product-sub-vs-engine`, `oscpu-vs-engine`,
-`chromium-apis-vs-engine`). It hits with hits in two layers, passes with fewer, and skips when no
-rule of any layer was evaluated.
+`webgpu-vs-webgl-vendor`) and fonts (`fonts-vs-os`). It hits with hits in two layers, one of them
+contexts, css or hardware, and one of them high severity. A hit of `sec-ch-ua-vs-js`,
+`http-ua-vs-js-ua`, `ua-vs-uach-brands`, `vendor-vs-engine`, `product-sub-vs-engine`,
+`oscpu-vs-engine` or `chromium-apis-vs-engine` means a plain user-agent override, which an
+anti-detect browser does not leave: the indicator passes as `user-agent-override`. DevTools device
+emulation changes the user agent, the workers, CSS and hardware hints together and keeps the
+desktop's GPU and fonts, so it passes too. It skips when no rule of any layer was evaluated.
 
-I05 to I07 read values that other signals already collect (fonts, UA-CH, WebGL), so the registry
-signals `ext.software-hints`, `ext.vm-rdp-emulator` and `ext.antidetect` need no collector of their
-own.
+I05 to I07 read values that other signals already collect (fonts, WebGL and the rules above), so
+the registry signals `ext.software-hints`, `ext.vm-rdp-emulator` and `ext.antidetect` need no
+collector of their own.
 
 ### Reference data (`reference-v2`)
 
@@ -361,15 +379,17 @@ own.
 
 As `verdicts-v1`, with the new rules assigned: bot: `headless-uach-brand`, `tls-grease-vs-engine`,
 `sec-fetch-missing`, `client-hints-missing`, `pdf-viewer-vs-plugins`, `chrome-object-missing` and
-`vm-rdp-emulator`; privacy: `standardized-values`; spoofing: every other new rule, `antidetect-signals`
-included. `software-hints` describes the device and feeds no verdict. `confidence` stays `null`.
+`vm-rdp-emulator` (its `virtual-machine` finding); privacy: `standardized-values`; spoofing: every
+other new rule, `antidetect-signals` included. `software-hints` describes the device and feeds no
+verdict. `confidence` stays `null`.
 
-Labels, in this order: `webdriver`, `headless-chrome`, `datacenter`, `virtual-machine`,
-`remote-desktop`, `emulator` (bot), `vpn`, `proxy`, `tor`, `brave-farbling`, `firefox-fpp`,
-`firefox-rfp`, `safari-afp` (privacy), `antidetect-browser` (spoofing). New sources:
-`headless-chrome` also from `headless-uach-brand`; the three environment labels from the `kinds`
-of `vm-rdp-emulator`; `firefox-rfp` from `standardized-values`, which then replaces `firefox-fpp`;
-`antidetect-browser` also from `antidetect-signals`.
+Labels, in this order: `webdriver`, `headless-chrome`, `datacenter`, `virtual-machine` (bot),
+`vpn`, `proxy`, `tor`, `brave-farbling`, `firefox-fpp`, `firefox-rfp`, `safari-afp` (privacy),
+`antidetect-browser` (spoofing). New sources: `headless-chrome` also from `headless-uach-brand`;
+`virtual-machine` from `vm-rdp-emulator` when its finding is `virtual-machine`; `firefox-rfp` from
+`standardized-values`, which then replaces `firefox-fpp`; `antidetect-browser` also from
+`antidetect-signals`. A remote desktop or an emulator (`vm-rdp-emulator` findings `remote-desktop`
+and `emulator`) describes the visitor and feeds no verdict, as `software-hints` does.
 
 ## `derived/anomalies.json`
 

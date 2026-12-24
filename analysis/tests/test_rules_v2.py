@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import re
+from pathlib import Path
 from typing import Any
 
 import pytest
+from findings import hit_findings
 from synthetic import (
     CHROME_WIN_UA,
     CONSISTENT_NETWORK,
@@ -14,6 +17,8 @@ from synthetic import (
     consistent_session,
     evidence,
     firefox_webgl_raw,
+    signal,
+    snapshot,
 )
 
 from nunchi_analysis.rules import (
@@ -26,6 +31,7 @@ from nunchi_analysis.rules import (
     rule_reference,
     verdicts,
 )
+from nunchi_analysis.rules.engine import Citation, hit
 from nunchi_analysis.rules.verdicts import _RULE_VERDICT_V2, _SUMMARIES, LABELS_V2
 
 ANDROID_UA = (
@@ -118,6 +124,7 @@ def run(
     headers: list[list[str]] | None = None,
     network: dict[str, Any] | None = None,
     drop: tuple[str, ...] = (),
+    extra: list[dict[str, Any]] | None = None,
 ) -> dict[str, RuleResult]:
     servers: dict[str, dict[str, Any]] = {
         "net.http.headers": {"headers": CHROME_HEADERS if headers is None else headers}
@@ -125,6 +132,7 @@ def run(
     _merge(servers, server)
     client_records, server_records = consistent_session(client, servers)
     records = [r for r in [*client_records, *server_records] if r["id"] not in drop]
+    records.extend(extra or [])
     ev = evidence(
         records,
         network=CONSISTENT_NETWORK if network is None else network,
@@ -161,28 +169,18 @@ def test_every_v2_rule_has_a_verdict_and_every_hit_finding_a_summary() -> None:
 
     for rule in RULE_SETS["rules-v2"]:
         assert rule.id in _RULE_VERDICT_V2 or rule.id in _NO_VERDICT_V2
-    findings = {
-        "uach-on-non-chromium", "uach-version-mismatch", "uach-mobile-mismatch",
-        "sec-ch-ua-mismatch", "http-ua-differs", "vendor-mismatch", "product-sub-mismatch",
-        "oscpu-outside-gecko", "oscpu-os-mismatch", "chromium-only-api", "mobile-without-touch",
-        "mobile-with-fine-pointer", "dpr-resolution-mismatch", "color-depth-mismatch",
-        "headless-brand", "h2-window-mismatch", "gecko-with-grease", "sec-fetch-missing",
-        "client-hints-missing", "pdf-plugins-mismatch", "chrome-object-missing",
-        "touch-pointer-mismatch", "orientation-mismatch", "model-outside-android",
-        "unreduced-user-agent", "tcp-timestamps-on-windows", "tcp-timestamps-missing",
-        "no-grease-brand", "full-version-mismatch", "rfp-standard-values", "software-detected",
-        "virtual-environment", "layer-contradictions",
-    }  # fmt: skip
+    findings = set(hit_findings("catalog_v2.py"))
     assert findings <= set(_SUMMARIES)
-    assert LABELS_V2[: len(LABELS) + 4] != LABELS and set(LABELS) < set(LABELS_V2)
+    assert LABELS_V2[: len(LABELS) + 2] != LABELS and set(LABELS) < set(LABELS_V2)
+    assert "remote-desktop" not in LABELS_V2 and "emulator" not in LABELS_V2
     assert LABELS_V2.index("firefox-rfp") == LABELS_V2.index("firefox-fpp") + 1
 
 
 def test_the_consistent_chrome_profile_hits_no_new_rule() -> None:
     results = run()
     hits = {ref for ref, result in results.items() if result.status == "hit"}
-    assert hits == {"I05"}  # Windows 11 (platformVersion 19), a description, not a verdict
-    assert results["I05"].params["hints"] == ["windows-11"]
+    assert hits == set()
+    assert results["I05"].finding == "no-hints"
     for ref in ("R26", "R27", "R28", "R29", "R30", "R31", "R39", "R41", "R42", "R48", "R50"):
         assert results[ref].status == "pass", ref
 
@@ -313,6 +311,61 @@ def test_frozen_tokens_and_full_versions() -> None:
     assert mismatch["R50"].params["brands"] == ["Google Chrome"]
 
 
+ELECTRON_UA = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) "
+    "Code/1.96.0 Chrome/128.0.6613.186 Electron/32.2.6 Safari/537.36"
+)
+WEBVIEW_UA = (
+    "Mozilla/5.0 (Linux; Android 14; Pixel 8; wv) AppleWebKit/537.36 (KHTML, like Gecko) "
+    "Version/4.0 Chrome/116.0.5845.163 Mobile Safari/537.36"
+)
+CHROMIUM_ONLY_BRANDS = [
+    {"brand": "Chromium", "version": "143"},
+    {"brand": "Not A(Brand", "version": "24"},
+]
+
+
+def test_webviews_and_in_app_browsers_send_no_client_hints() -> None:
+    """Android WebView, and the in-app browsers built on it, may send no Sec-CH-UA."""
+    no_hints = [h for h in CHROME_HEADERS if not h[0].startswith("sec-ch-ua")]
+    webview = run({"env.navigator": {"userAgent": WEBVIEW_UA}},
+                  headers=[*no_hints, ["User-Agent", WEBVIEW_UA]])  # fmt: skip
+    assert (webview["R42"].finding, webview["R42"].params["webview"]) == ("not-applicable", True)
+
+
+def test_chromium_embedders_keep_the_full_version_and_may_lack_window_chrome() -> None:
+    electron = run(
+        {"env.navigator": {"userAgent": ELECTRON_UA}, "ext.automation": {"chromeKeys": None}},
+        headers=[h if h[0] != "User-Agent" else ["User-Agent", ELECTRON_UA]
+                 for h in CHROME_HEADERS],
+    )  # fmt: skip
+    for ref in ("R44", "R48"):
+        assert electron[ref].finding == "not-applicable" and electron[ref].params["embedder"]
+    # CEF and other embedders name no product of their own in UA-CH.
+    cef = run(
+        {"env.uach": {"brands": CHROMIUM_ONLY_BRANDS}, "ext.automation": {"chromeKeys": None}}
+    )
+    assert cef["R44"].params == {"uaBrowser": "chrome", "embedder": True}
+    # Google Chrome itself still needs window.chrome.
+    assert run({"ext.automation": {"chromeKeys": None}})["R44"].finding == "chrome-object-missing"
+
+
+def test_pdf_viewer_rule_leaves_ios_and_brave_alone() -> None:
+    no_plugins = {"pdfViewerEnabled": False}
+    iphone = run({"env.navigator": {"userAgent": IPHONE_UA, "pdfViewerEnabled": True,
+                                    "plugins": []}})  # fmt: skip
+    assert iphone["R43"].params == {"uaOs": "ios"}
+    brave = run({"env.navigator": no_plugins, "env.privacy-traces": {"brave": True}})
+    assert brave["R43"].finding == "not-applicable" and brave["R43"].params["brave"]
+    assert run({"env.navigator": no_plugins})["R43"].finding == "pdf-plugins-mismatch"
+
+
+def test_a_hit_leaves_out_facts_that_are_missing() -> None:
+    present = Citation("env.navigator", "window", "/raw/vendor", "Google Inc.")
+    outcome = hit("finding", {}, None, present, None, present)
+    assert outcome.evidence == (present,)
+
+
 RFP_CLIENT: dict[str, dict[str, Any]] = {
     "env.navigator": {**FIREFOX_CLIENT["env.navigator"], "userAgent": FIREFOX_WIN_UA},
     "env.hardware": {"hardwareConcurrency": 4, "deviceMemory": None, "maxTouchPoints": 0},
@@ -347,6 +400,22 @@ def test_standardized_values_recognise_resist_fingerprinting() -> None:
     assert run()["I04"].finding == "not-applicable"
 
 
+def test_a_firefox_container_is_not_resist_fingerprinting() -> None:
+    """A headless Firefox in a container has UTC, no voices and a window the size of its screen,
+    but its renderer names the real (software) GPU: only "Mozilla" is resistFingerprinting's."""
+    llvmpipe = "llvmpipe (LLVM 19.1.1, 256 bits)"
+    webgl = {"renderer": llvmpipe, "unmaskedRenderer": llvmpipe}
+    container = {**RFP_CLIENT, "render.webgl-params": webgl}
+    found = firefox(container)["I04"]
+    assert (found.status, found.finding) == ("pass", "not-standardized")
+    assert len(found.params["indicators"]) == 4
+    unknown = firefox({**RFP_CLIENT, "render.webgl-params": {"renderer": None}})["I04"]
+    assert unknown.params == {"missing": ["render.webgl-params/renderer"]}
+    # Other rules leave resistFingerprinting alone too.
+    rfp = firefox(RFP_CLIENT)
+    assert rfp["R36"].status == "pass" and rfp["R45"].finding == "not-applicable"
+
+
 def test_rfp_core_count_follows_the_firefox_version() -> None:
     old = FIREFOX_WIN_UA.replace("145.0", "128.0")
     client = {**RFP_CLIENT, "env.navigator": {**RFP_CLIENT["env.navigator"], "userAgent": old},
@@ -355,13 +424,13 @@ def test_rfp_core_count_follows_the_firefox_version() -> None:
     assert REFERENCE_V2.rfp_cores[0][0] == 143
 
 
-def test_software_hints_from_fonts() -> None:
+def software_fonts() -> dict[str, Any]:
     fonts = {
         "MS Outlook": [[391, 55], [372, 55], [391, 55]],
         "HCR Batang": [[391, 55], [372, 55], [391, 55]],
         "Arial": [[391, 55], [372, 55], [391, 55]],
     }
-    raw = {
+    return {
         "probeSets": {
             "nunchi": {
                 "method": "isolated-offset",
@@ -371,13 +440,11 @@ def test_software_hints_from_fonts() -> None:
             }
         }
     }
-    results = run(
-        {
-            "render.fonts": raw,
-            "env.uach": {"highEntropy": {"platformVersion": "10.0.0", "platform": "Windows"}},
-        }
-    )
-    found = results["I05"]
+
+
+def test_software_hints_from_fonts() -> None:
+    found = run({"render.fonts": software_fonts()})["I05"]
+    assert found.finding == "software-detected"
     assert found.params == {
         "hints": ["hancom-office", "microsoft-office"],
         "fonts": ["HCR Batang", "MS Outlook"],
@@ -400,19 +467,64 @@ def test_virtual_machines_remote_desktops_and_emulators() -> None:
     assert run()["I06"].finding == "physical"
 
 
-def test_antidetect_signals_need_two_layers() -> None:
-    one = run({"env.navigator": {"vendor": "Apple Computer, Inc."}})
-    assert one["I07"].status == "pass" and one["I07"].params["layers"] == ["engine"]
-    two = run(
-        {"env.navigator": {"vendor": "Apple Computer, Inc."}},
+APPLE_ON_WINDOWS = {"render.webgl-params": {"unmaskedRenderer": (
+    "ANGLE (Apple, ANGLE Metal Renderer: Apple M2, Unspecified Version)")}}  # fmt: skip
+PARIS_WORKER = signal("env.intl", {"timeZone": "Europe/Paris"}, ctx="worker")
+
+
+def antidetect() -> dict[str, RuleResult]:
+    """A Windows profile whose worker keeps another time zone and whose GPU is a Mac's."""
+    return run(APPLE_ON_WINDOWS, extra=[PARIS_WORKER])
+
+
+def test_antidetect_signals_need_two_deep_layers_with_a_high_contradiction() -> None:
+    assert run()["I07"].params == {"layers": [], "rules": [], "evaluated": 13}
+    found = antidetect()["I07"]
+    assert found.finding == "layer-contradictions"
+    assert found.params == {
+        "layers": ["contexts", "gpu"],
+        "rules": ["cross-context", "webgl-renderer-vs-ua", "webgpu-vs-webgl-vendor"],
+    }
+    assert found.evidence
+    # One layer is not enough, and neither are the GPU and the fonts without a deep layer.
+    assert run(APPLE_ON_WINDOWS)["I07"].finding == "consistent-layers"
+    assert run(extra=[PARIS_WORKER])["I07"].finding == "consistent-layers"
+
+
+def test_a_user_agent_override_is_not_an_antidetect_browser() -> None:
+    """Two user-agent strings that disagree are a plain override, which an anti-detect browser
+    does not leave."""
+    override = run(
+        {**APPLE_ON_WINDOWS, "env.navigator": {"vendor": "Apple Computer, Inc."}},
         headers=[h if h[0] != "User-Agent" else ["User-Agent", FIREFOX_WIN_UA]
                  for h in CHROME_HEADERS],
+        extra=[PARIS_WORKER],
     )  # fmt: skip
-    assert two["I07"].finding == "layer-contradictions"
-    assert two["I07"].params == {
-        "layers": ["engine", "headers"],
-        "rules": ["http-ua-vs-js-ua", "vendor-vs-engine"],
-    }
+    assert override["I07"].finding == "user-agent-override"
+    assert override["I07"].params["overrides"] == ["http-ua-vs-js-ua", "vendor-vs-engine"]
+
+
+def test_devtools_android_emulation_is_not_an_antidetect_browser() -> None:
+    """DevTools device emulation sends the phone's user agent everywhere, keeps the desktop's
+    fonts and GPU, and changes the workers, CSS and hardware hints with it."""
+    phone = {"userAgent": ANDROID_UA, "appVersion": ANDROID_UA.removeprefix("Mozilla/"),
+             "platform": "Linux armv81", "uaPlatform": "Android", "uaMobile": True}  # fmt: skip
+    contexts = [
+        signal("engine.context-consistency", snapshot(scope, **phone), ctx=ctx)
+        for scope, ctx in (("[object Window]", "window"),
+                           ("[object DedicatedWorkerGlobalScope]", "worker"))
+    ]  # fmt: skip
+    emulated = run(
+        {"env.navigator": {"userAgent": ANDROID_UA, "platform": "Linux armv81"},
+         "env.uach": {"mobile": True, "platform": "Android"}},
+        headers=[h if h[0] != "User-Agent" else ["User-Agent", ANDROID_UA]
+                 for h in CHROME_HEADERS],
+        drop=("engine.context-consistency",),
+        extra=contexts,
+    )  # fmt: skip
+    found = emulated["I07"]
+    assert (found.status, found.finding) == ("pass", "consistent-layers")
+    assert found.params["layers"] == ["gpu"]  # the desktop's Direct3D under Android
 
 
 def _verdicts(results: dict[str, RuleResult], client: dict[str, Any] | None = None) -> Any:
@@ -428,19 +540,41 @@ def test_verdicts_v2_labels() -> None:
     assert found["privacy"]["outcome"] == "detected"
     vm = run({"render.webgl-params": {"unmaskedRenderer": "VMware SVGA 3D"}})
     assert _verdicts(vm)["bot"]["labels"] == ["virtual-machine"]
-    two = run(
-        {"env.navigator": {"vendor": "Apple Computer, Inc."}},
-        headers=[h if h[0] != "User-Agent" else ["User-Agent", FIREFOX_WIN_UA]
-                 for h in CHROME_HEADERS],
-    )  # fmt: skip
-    assert "antidetect-browser" in _verdicts(two)["spoofing"]["labels"]
+    assert "antidetect-browser" in _verdicts(antidetect())["spoofing"]["labels"]
     clean = _verdicts(run())
     assert [clean[name]["outcome"] for name in ("bot", "spoofing", "privacy")] == [
         "not-detected", "not-detected", "not-detected",
     ]  # fmt: skip
-    # software-hints hit (Windows 11) and feeds no verdict.
-    assert all(
-        item["ruleId"] != "software-hints" for name in clean for item in clean[name]["evidence"]
-    )
+    # Installed software, remote desktops and emulators describe a visitor and feed no verdict.
+    fonts = run({"render.fonts": software_fonts()})
+    rdp = run({"render.webgl-params": {"unmaskedRenderer": "Microsoft Remote Display Adapter"}})
+    for described in (_verdicts(fonts), _verdicts(rdp)):
+        assert all(
+            item["ruleId"] not in ("software-hints", "vm-rdp-emulator")
+            for name in described for item in described[name]["evidence"]
+        )  # fmt: skip
+        assert described["bot"]["labels"] == []
     with pytest.raises(ValueError):
         verdicts([], evidence([]), "verdicts-v9")
+
+
+DEMO_MESSAGES = Path(__file__).parents[2] / "packages" / "demo" / "src" / "i18n"
+
+
+def _demo_keys(locale: str, block: str) -> set[str]:
+    """The keys of one block of the demo's messages (``evidence:`` or ``labels:``)."""
+    text = (DEMO_MESSAGES / f"{locale}.ts").read_text(encoding="utf-8")
+    opening = re.search(rf"^( *){block}: \{{\n", text, flags=re.MULTILINE)
+    assert opening is not None, block
+    indent = len(opening.group(1))
+    end = text.index("\n" + " " * indent + "}", opening.end())
+    body = text[opening.end() : end]
+    keys = re.findall(rf"^ {{{indent + 2}}}'?([a-z0-9-]+)'?:", body, flags=re.MULTILINE)
+    return set(keys)
+
+
+@pytest.mark.parametrize("locale", ["en", "ko"])
+def test_the_demo_explains_every_finding_and_label(locale: str) -> None:
+    findings = {*hit_findings("catalog.py"), *hit_findings("catalog_v2.py")}
+    assert findings - _demo_keys(locale, "evidence") == set()
+    assert set(LABELS_V2) - _demo_keys(locale, "labels") == set()

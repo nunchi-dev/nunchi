@@ -79,8 +79,8 @@ def test_pcm_hash_is_computed_from_the_blob() -> None:
     raw = audio_raw()
     record = record_of("audio.offline.compressor", raw, [raw["pcmSha256"]])
     assert compute_derivation("sha256-v1", record, blobs={sha(PCM): PCM}) == sha(PCM)
-    # The bytes decide: a blob stored under the claimed name with other bytes hashes as itself.
-    assert compute_derivation("sha256-v1", record, blobs={sha(PCM): b"other"}) == sha(b"other")
+    # A blob stored under the claimed name with other bytes is not the claimed one.
+    assert compute_derivation("sha256-v1", record, blobs={sha(PCM): b"other"}) is None
 
 
 def test_a_missing_blob_or_an_unlisted_ref_gives_null() -> None:
@@ -134,3 +134,17 @@ def test_recompute_reads_the_bundle_blobs(tmp_path: Path) -> None:
     # derive-v4 has no sha256-v1, so the same bundle gets no hashes there.
     v4 = recompute(root, suite="derive-v4").fingerprints["derived"]
     assert "audio.offline.compressor" not in v4
+
+
+def test_a_damaged_blob_makes_only_its_own_hash_null(tmp_path: Path) -> None:
+    root = write_bundle(
+        tmp_path / "bundle",
+        session(),
+        blobs={**canvas_blobs(), "pcm.bin": PCM},
+        session_id="s_damaged",
+    )
+    (root / "client" / "blobs" / f"{sha(PCM)}.bin").write_bytes(b"damaged")
+    derived = recompute(root, suite="derive-v5").fingerprints["derived"]
+    assert derived["audio.offline.compressor"]["pcmSha256"]["value"] is None
+    hashes = derived["render.canvas2d"]["variantHashes"]["value"]
+    assert all(entry["png"] or entry["rgba"] for entry in hashes)
