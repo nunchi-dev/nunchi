@@ -61,7 +61,13 @@ function fakeServiceWorkers(options: { activated?: boolean } = {}) {
   };
 }
 
-function serviceWorkerRunner(container: object, timeoutMs: number, stop?: AbortSignal) {
+/** Registration and activation count as the load: unless given, both limits are `timeoutMs`. */
+function serviceWorkerRunner(
+  container: object,
+  timeoutMs: number,
+  stop?: AbortSignal,
+  loadTimeoutMs = timeoutMs,
+) {
   const [runner] = createContextRunners(
     { navigator: { serviceWorker: container } },
     {
@@ -74,6 +80,7 @@ function serviceWorkerRunner(container: object, timeoutMs: number, stop?: AbortS
       serviceWorker: true,
       serviceWorkerUrl: 'https://lab.example/sdk/workers/sw.js',
       timeoutMs,
+      loadTimeoutMs,
       ...(stop ? { stop } : {}),
     },
   );
@@ -124,7 +131,7 @@ describe('dedicated worker', () => {
   });
   const blob = (sha256: string) => ({ sha256, mediaType: 'x/y', data: new Uint8Array(1) });
 
-  function run(timeoutMs: number, stop?: AbortSignal) {
+  function run(timeoutMs: number, stop?: AbortSignal, loadTimeoutMs = timeoutMs) {
     const { Worker, workers } = fakeWorkers();
     const [runner] = createContextRunners(
       { Worker },
@@ -137,6 +144,7 @@ describe('dedicated worker', () => {
         iframe: false,
         workerUrl: 'https://lab.example/sdk/workers/worker.js',
         timeoutMs,
+        loadTimeoutMs,
         ...(stop ? { stop } : {}),
       },
     );
@@ -171,6 +179,43 @@ describe('dedicated worker', () => {
     });
     expect(skipped).toEqual([{ id: 'env.storage', reason: 'unsupported' }]);
     expect(blobs.map(({ sha256 }) => sha256)).toEqual(['b1']);
+    expect(worker.terminated).toBe(true);
+  });
+
+  // Container check: over a slow connection the worker's script took most of the 3 s limit to
+  // download, and the worker then lost its results to that limit.
+  it('counts the collection limit from when the worker has loaded', async () => {
+    const { report, worker } = run(60, undefined, 5000);
+    // The script downloads for longer than the collection limit.
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    worker.send({ type: 'nunchi:skipped', skipped: [] });
+    for (const id of IDS) worker.send({ type: 'nunchi:result', result: result(id), blobs: [] });
+    worker.send({ type: 'nunchi:report', report: EMPTY_REPORT });
+    const { results } = await report;
+    expect(results.map(({ id, ok }) => [id, ok])).toEqual(IDS.map((id) => [id, true]));
+  });
+
+  it('still bounds a collection that starts late by the collection limit', async () => {
+    const { report, worker } = run(60, undefined, 5000);
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    worker.send({ type: 'nunchi:skipped', skipped: [] });
+    worker.send({ type: 'nunchi:result', result: result('env.intl'), blobs: [] });
+    const { results } = await report;
+    expect(results.filter(({ ok }) => ok).map(({ id }) => id)).toEqual(['env.intl']);
+    expect(results[0]?.err).toEqual({
+      name: 'TimeoutError',
+      message: 'dedicated worker exceeded 60 ms',
+    });
+  });
+
+  it('gives up on a worker that does not load in its load limit', async () => {
+    const { report, worker } = run(5000, undefined, 80);
+    const { results } = await report;
+    expect(results.every(({ ok }) => !ok)).toBe(true);
+    expect(results[0]?.err).toEqual({
+      name: 'TimeoutError',
+      message: 'dedicated worker did not load in 80 ms',
+    });
     expect(worker.terminated).toBe(true);
   });
 
@@ -244,10 +289,50 @@ describe('sandboxed iframe', () => {
       ids: [],
     };
     await expect(
-      runInSandboxedIframe(scope, 'https://lab.example/probe.js', request as RunRequest, 5000),
+      runInSandboxedIframe(scope, 'https://lab.example/probe.js', request as RunRequest, {
+        loadMs: 5000,
+        ms: 5000,
+        stop: undefined,
+      }),
     ).rejects.toThrow('not allowed');
     expect(listeners.size).toBe(0);
     expect(removed).toBe(1);
+  });
+
+  it('ends soon after load when the probe never says it is ready', async () => {
+    const listeners = new Set<unknown>();
+    const children = new Set<object>();
+    const iframe = Object.assign(new EventTarget(), {
+      setAttribute() {},
+      style: {},
+      contentWindow: null,
+      remove: () => children.delete(iframe),
+    });
+    const scope = {
+      document: {
+        createElement: () => iframe,
+        body: { appendChild: (child: object) => children.add(child) },
+      },
+      addEventListener: (_: string, listener: unknown) => listeners.add(listener),
+      removeEventListener: (_: string, listener: unknown) => listeners.delete(listener),
+    };
+    const request = { type: 'nunchi:run', id: 'r' } as RunRequest;
+    const started = Date.now();
+    const report = runInSandboxedIframe(scope, 'https://lab.example/probe.js', request, {
+      loadMs: 10_000,
+      ms: 3000,
+      stop: undefined,
+    });
+    // The page's CSP blocked the probe: the frame loads, and nothing says it is ready.
+    iframe.dispatchEvent(new Event('load'));
+    await expect(report).rejects.toMatchObject({
+      name: 'NetworkError',
+      message: 'iframe probe did not say it was ready within 3000 ms of load',
+    });
+    // Three seconds after load, well before the 10 s load limit.
+    expect(Date.now() - started).toBeGreaterThanOrEqual(2900);
+    expect(Date.now() - started).toBeLessThan(5000);
+    expect([children.size, listeners.size]).toEqual([0, 0]);
   });
 
   it('is removed as soon as the run is stopped', async () => {
@@ -269,7 +354,8 @@ describe('sandboxed iframe', () => {
     const stop = new AbortController();
     const request = { type: 'nunchi:run', id: 'r' } as RunRequest;
     const url = 'https://lab.example/probe.js';
-    const report = runInSandboxedIframe(scope, url, request, 5000, stop.signal);
+    const limit = { loadMs: 5000, ms: 5000, stop: stop.signal };
+    const report = runInSandboxedIframe(scope, url, request, limit);
     expect([children.size, listeners.size]).toEqual([1, 1]);
     stop.abort();
     await expect(report).rejects.toMatchObject({ name: 'AbortError' });
@@ -314,6 +400,16 @@ describe('probe service worker', () => {
     await vi.waitFor(() => expect(sw.unregisterCalls()).toBe(1));
     await settle();
     expect(sw.posted).toEqual([]);
+  });
+
+  it('counts registration and activation as the load, not as collection time', async () => {
+    const sw = fakeServiceWorkers({ activated: false });
+    sw.register();
+    const report = serviceWorkerRunner(sw.container, 60, undefined, 5000)();
+    // Activation takes longer than the collection limit; the probe then answers at once.
+    setTimeout(() => sw.activate(), 120);
+    expect(await report).toEqual(EMPTY_REPORT);
+    expect(sw.posted).toHaveLength(1);
   });
 
   it('unregisters once after the probe answered in time', async () => {

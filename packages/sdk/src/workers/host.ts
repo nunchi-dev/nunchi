@@ -3,9 +3,7 @@ import { BlobSink } from '../core/blobs.js';
 import { readProp } from '../core/read.js';
 import { failure, referencedBlobs } from '../core/runner.js';
 import type { ContextRunner } from '../core/scheduler.js';
-import { whenStopped } from '../core/stop.js';
 import { isTierAllowed } from '../core/tier.js';
-import { timeLimit } from '../core/time-limit.js';
 import type {
   Collector,
   ExecContext,
@@ -17,6 +15,7 @@ import type {
 } from '../core/types.js';
 import { randomId } from '../core/uuid.js';
 import { defaultIframeScriptUrl, runInSandboxedIframe } from '../iframe/host.js';
+import { type Limit, timeout } from './limit.js';
 import type { RunProgress, RunRequest, RunResponse } from './protocol.js';
 
 /** Where else the page runs collectors (phase t2). Each context is closed when it answers. */
@@ -37,8 +36,18 @@ export interface ContextOptions {
   readonly workerUrl?: string;
   readonly serviceWorkerUrl?: string;
   readonly iframeScriptUrl?: string;
-  /** Time limit per context (default 3000 ms). */
+  /**
+   * Time a context may collect, counted from when it has loaded and starts on the request
+   * (default 3000 ms).
+   */
   readonly timeoutMs?: number;
+  /**
+   * Time a context may take to load: to fetch and start its script (and, for the service worker,
+   * to register and activate) until it starts on the request (default 5000 ms). Over a slow
+   * connection the script's download alone can take seconds, and that time no longer counts
+   * against `timeoutMs`. A context takes at most `loadTimeoutMs` + `timeoutMs` in all.
+   */
+  readonly loadTimeoutMs?: number;
 }
 
 export interface HostRunOptions extends ContextOptions {
@@ -50,13 +59,8 @@ export interface HostRunOptions extends ContextOptions {
   readonly stop?: AbortSignal;
 }
 
-/** How long a context may take, and what ends it before. */
-interface Limit {
-  readonly ms: number;
-  readonly stop: AbortSignal | undefined;
-}
-
 const DEFAULT_TIMEOUT_MS = 3000;
+const DEFAULT_LOAD_TIMEOUT_MS = 5000;
 
 function defaultWorkerUrl(): string {
   return new URL('./worker.js', import.meta.url).href;
@@ -87,23 +91,13 @@ function idsFor(context: ExecContext, options: HostRunOptions): SignalId[] {
     .map((c) => c.id);
 }
 
-function timeout<T>(
-  promise: Promise<T>,
-  { ms, stop }: Limit,
-  what: string,
-  cleanup: () => void,
-): Promise<T> {
-  let inTime: () => void = () => undefined;
-  const limit = new Promise<never>((_, reject) => {
-    inTime = timeLimit(ms, () => {
-      reject(Object.assign(new Error(`${what} exceeded ${ms} ms`), { name: 'TimeoutError' }));
-    });
-    whenStopped(stop, () => reject(stop?.reason));
+/** A promise and the function that resolves it. */
+function signal(): { promise: Promise<void>; resolve: () => void } {
+  let resolve: () => void = () => undefined;
+  const promise = new Promise<void>((done) => {
+    resolve = done;
   });
-  return Promise.race([promise, limit]).finally(() => {
-    inTime();
-    cleanup();
-  });
+  return { promise, resolve };
 }
 
 function fromResponse(response: RunResponse): RunReport {
@@ -175,16 +169,22 @@ function guarded(
   };
 }
 
-/** Handles a worker's messages: results go to `arrived`, and the report or an error ends the run. */
+/**
+ * Handles a worker's messages: results go to `arrived`, and the report or an error ends the run.
+ * The first message of the run (its skipped list, posted as soon as the worker has the request)
+ * says the worker has loaded.
+ */
 function onAnswer(
   id: string,
   arrived: Arrived,
   resolve: (report: RunReport) => void,
   reject: (error: unknown) => void,
+  started: () => void,
 ): (event: MessageEvent) => void {
   return (event) => {
     const message = event.data as RunResponse | RunProgress | null;
     if (message?.id !== id) return;
+    started();
     if (message.type === 'nunchi:result' || message.type === 'nunchi:skipped') {
       arrived.add(message);
       return;
@@ -217,8 +217,9 @@ function runDedicatedWorker(
   const WorkerCtor = readProp(scope, 'Worker') as typeof Worker | undefined;
   if (typeof WorkerCtor !== 'function') return Promise.reject(new Error('Worker is not available'));
   const worker = new WorkerCtor(url, { type: 'module', name: 'nunchi-probe' });
+  const loaded = signal();
   const answered = new Promise<RunReport>((resolve, reject) => {
-    worker.onmessage = onAnswer(req.id, arrived, resolve, reject);
+    worker.onmessage = onAnswer(req.id, arrived, resolve, reject, loaded.resolve);
     worker.onerror = (event: ErrorEvent) => {
       event.preventDefault();
       reject(
@@ -227,7 +228,7 @@ function runDedicatedWorker(
     };
     worker.postMessage(req);
   });
-  return timeout(answered, limit, 'dedicated worker', () => worker.terminate());
+  return timeout(answered, loaded.promise, limit, 'dedicated worker', () => worker.terminate());
 }
 
 function runSharedWorker(
@@ -242,8 +243,9 @@ function runSharedWorker(
     return Promise.reject(new Error('SharedWorker is not available'));
   }
   const shared = new SharedCtor(url, { type: 'module', name: 'nunchi-probe' });
+  const loaded = signal();
   const answered = new Promise<RunReport>((resolve, reject) => {
-    shared.port.onmessage = onAnswer(req.id, arrived, resolve, reject);
+    shared.port.onmessage = onAnswer(req.id, arrived, resolve, reject, loaded.resolve);
     shared.onerror = (event: Event) => {
       event.preventDefault();
       reject(Object.assign(new Error('shared worker failed to load'), { name: 'WorkerError' }));
@@ -251,7 +253,7 @@ function runSharedWorker(
     shared.port.start();
     shared.port.postMessage(req);
   });
-  return timeout(answered, limit, 'shared worker', () => shared.port.close());
+  return timeout(answered, loaded.promise, limit, 'shared worker', () => shared.port.close());
 }
 
 async function runServiceWorker(scope: object, url: string, req: RunRequest, limit: Limit) {
@@ -265,8 +267,11 @@ async function runServiceWorker(scope: object, url: string, req: RunRequest, lim
   const probeScope = new URL('./nunchi-probe/', url).href;
   const registered = container.register(url, { scope: probeScope, type: 'module' });
   let ended = false;
+  const loaded = signal();
   const run = (async () => {
     const worker = await activeWorker(await registered);
+    // Registered and activated: what is left is the collection.
+    loaded.resolve();
     // register() and activation can outlast the deadline. The cleanup has then already queued
     // the unregistration, and a probe that collects for a run nobody waits for is a side effect.
     if (ended) throw new Error('service worker started after the deadline');
@@ -289,7 +294,7 @@ async function runServiceWorker(scope: object, url: string, req: RunRequest, lim
       channel.port1.close();
     }
   })();
-  return timeout(run, limit, 'service worker', () => {
+  return timeout(run, loaded.promise, limit, 'service worker', () => {
     ended = true;
     // Chained to register() itself, not to its result: a registration that resolves after the
     // deadline is removed as soon as it exists instead of staying in the visitor's profile.
@@ -315,7 +320,11 @@ function activeWorker(registration: ServiceWorkerRegistration): Promise<ServiceW
  */
 export function createContextRunners(scope: object, options: HostRunOptions): ContextRunner[] {
   const runners: ContextRunner[] = [];
-  const limit: Limit = { ms: options.timeoutMs ?? DEFAULT_TIMEOUT_MS, stop: options.stop };
+  const limit: Limit = {
+    loadMs: options.loadTimeoutMs ?? DEFAULT_LOAD_TIMEOUT_MS,
+    ms: options.timeoutMs ?? DEFAULT_TIMEOUT_MS,
+    stop: options.stop,
+  };
 
   const workerIds = idsFor('worker', options);
   const workerUrl = options.workerUrl ?? defaultWorkerUrl();
@@ -349,7 +358,7 @@ export function createContextRunners(scope: object, options: HostRunOptions): Co
     const iframeUrl = options.iframeScriptUrl ?? defaultIframeScriptUrl();
     runners.push(
       guarded(iframeIds, 'iframe', options, () =>
-        runInSandboxedIframe(scope, iframeUrl, request(iframeIds, options), limit.ms, limit.stop),
+        runInSandboxedIframe(scope, iframeUrl, request(iframeIds, options), limit),
       ),
     );
   }

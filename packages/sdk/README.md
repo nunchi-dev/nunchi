@@ -64,6 +64,19 @@ const report = await runCollectors(collectors, {
   reach and out of the layout. On another origin than the API's it asks for the stylesheet with
   CORS, so that the browser lists its loads and the SDK knows when they are over. A page with a
   Content Security Policy has to allow the probes.
+- **Worker and iframe contexts.** Phase t2 runs collectors in a dedicated worker, a shared worker,
+  the probe service worker and a sandboxed iframe (`contexts`, `ContextOptions` in
+  `src/workers/host.ts`). Each context first has `loadTimeoutMs` (default 5 s) to fetch and start
+  its script, then `timeoutMs` (default 3 s) to collect, counted from when it starts on the request,
+  so a download that takes seconds costs time but no results. An iframe whose probe never says it
+  is ready (most often the page's Content Security Policy or missing CORS headers block it) ends
+  three seconds after the frame loads. The main payload waits for the contexts, at most 8 s with the
+  defaults, and is not sent until they end: a visitor who leaves before then loses the whole
+  payload, the main thread's results included. The longer a context takes to load (3.5 s or more on
+  a slow link), the more visitors leave in that window. The entry files (`workers/worker.js`,
+  `workers/sw.js`, `iframe/probe.js`) import the collectors as separate modules: serve them bundled,
+  one file each. On a simulated fast 3G connection the unbundled worker (107 files, 474 KB) did not
+  start within 10 s, the bundled one (175 KB, 63 KB gzip) in about 2–4 s.
 
 ## Registering collectors
 
