@@ -281,9 +281,11 @@ TypeScript support (Node 22.18+ or 24).
   site's. A blank frame that a third-party script running in the page itself makes, such as an ad
   tag's "friendly iframe", has the page's origin, so the code written into it still counts as the
   page's: nothing the browser tells shows who wrote it. The browser tests check blank, nested blank,
-  `srcdoc`, sandboxed `srcdoc` and a `data:` frame's blank frames in Chromium; in Firefox, where the
-  test driver cannot load extensions, they check only that the observer names such code by its
-  document, and unit tests cover the rest.
+  `srcdoc`, sandboxed `srcdoc` and a `data:` frame's blank frames with the built extension in
+  Chromium, and all but the nested blank frame in Firefox, where the test driver cannot load
+  extensions and the test installs it through Firefox's remote debugging protocol. Both browsers
+  put the extension into frames with an opaque origin only because the manifest asks for it
+  (`match_origin_as_fallback`, Firefox 128 and later).
 - Local-network detection works on the host the page asked for. Public names that resolve to
   private addresses are not recognised.
 - Thresholds (16×16 canvases, 20 font families) follow published measurements and will produce

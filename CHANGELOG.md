@@ -99,6 +99,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - The Firefox build of the browser extension needs Firefox 140 (was 128), the first desktop
   version that reads its `data_collection_permissions` declaration. This is a choice, which clears
   a `web-ext lint` warning; 128 also accepts the declaration.
+- The Firefox build of the browser extension asks for `match_origin_as_fallback` as the Chromium
+  build does, so it also observes frames with an opaque origin (a sandboxed `srcdoc`, a blank
+  frame made by a `data:` frame); Firefox put no content script there before. A browser test
+  installs the Firefox build as a temporary add-on and checks these frames.
 
 ### Added
 
