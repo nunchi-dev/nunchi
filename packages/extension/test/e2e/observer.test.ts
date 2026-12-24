@@ -513,6 +513,18 @@ describe.each(engines)('observer in %s', (engine, _type, launch) => {
     expect(startedWorkers(starts, undefined)).toBe(5);
   });
 
+  // Review findings: a page cannot hide a start with a long name by breaking slice, and names
+  // alike in their first 200 characters still count apart.
+  it('records long shared worker names cut, and counts them apart', async () => {
+    const { events } = await observe(browser, 'workers-long-name', { waitMs: 500 });
+    const starts = events.filter((e) => e.kind === 'worker.start');
+    expect(starts.map((e) => e.data)).toEqual([
+      expect.objectContaining({ name: 'n'.repeat(200), nameCut: true }),
+      expect.objectContaining({ name: 'n'.repeat(200), nameCut: true }),
+    ]);
+    expect(startedWorkers(starts, undefined)).toBe(2);
+  });
+
   // Review finding: a page that replaces URL must not hide a start or change where it came from.
   it('records where a worker came from on a page that replaced URL', async () => {
     const { events } = await observe(browser, 'workers-url', { waitMs: 500 });

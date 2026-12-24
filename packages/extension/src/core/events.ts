@@ -153,7 +153,12 @@ export interface WorkerStartData {
    * 200 characters; absent when it could not be read without running page code.
    */
   name?: string;
-  /** The scope a service worker was registered for, for http and https scripts; absent when unread. */
+  /** The name was longer than 200 characters and `name` holds its start. */
+  nameCut?: true;
+  /**
+   * The scope a service worker was registered for, for http and https scripts; absent when it
+   * was not read.
+   */
   scope?: string;
 }
 

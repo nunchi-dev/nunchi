@@ -117,6 +117,9 @@ export const HTML_PAGES: Record<string, string> = {
   // Shared workers named 1 and 2 (two workers), one whose options a proxy guards (counted), and
   // the same shared worker and service worker started again from a same-origin frame (nothing new).
   'workers-names': `<script>new SharedWorker('/w.js'); new SharedWorker('/w.js', 1); new SharedWorker('/w.js', 2); new SharedWorker('/w.js', new Proxy({}, { getOwnPropertyDescriptor() { throw new Error('page'); } })); navigator.serviceWorker?.register('/w.js').catch(() => {}); const frame = document.createElement('iframe'); document.body.append(frame); new frame.contentWindow.SharedWorker('/w.js'); frame.contentWindow.navigator.serviceWorker?.register('/w.js', { scope: '/' }).catch(() => {});</script>`,
+  // Two shared workers whose names are alike in their first 200 characters, started after the
+  // page broke String.prototype.slice: both are recorded, cut with the original slice.
+  'workers-long-name': `<script>String.prototype.slice = () => { throw new Error('page'); }; const start = 'n'.repeat(200); new SharedWorker('/w.js', start + '1'); new SharedWorker('/w.js', start + '2');</script>`,
   // A page that replaced URL and broke the original's protocol getter before it starts a worker.
   'workers-url': `<script>const RealUrl = URL; window.URL = class { get protocol() { return 'blob:'; } get href() { return ''; } }; Object.defineProperty(RealUrl.prototype, 'protocol', { configurable: true, get() { throw new Error('page'); } }); new Worker('/w.js?secret=1');</script>`,
   // document.open() and document.write() after load replace the document in the same window.

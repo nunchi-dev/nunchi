@@ -55,6 +55,12 @@ describe('startedWorkers', () => {
       startedWorkers([shared(''), shared(''), shared('a'), shared(), shared()], undefined),
     ).toBe(4);
     expect(startedWorkers([service(root), service(root), service(), service()], undefined)).toBe(3);
+    // A cut name or URL may stand for different workers.
+    const cut = { ...shared('a'.repeat(200)), data: { ...shared('a').data, nameCut: true } };
+    expect(startedWorkers([cut, cut], undefined)).toBe(2);
+    const longUrl = `https://shop.example/${'u'.repeat(2048)}`.slice(0, 2048);
+    const long = { ...shared(''), data: { ...shared('').data, url: longUrl } };
+    expect(startedWorkers([long, long], undefined)).toBe(2);
     expect(
       startedWorkers(
         [
@@ -147,13 +153,16 @@ describe('sharedWorkerName', () => {
 
 describe('serviceWorkerScope', () => {
   const script = 'https://shop.example/js/sw.js';
-  it("resolves the scope against the script, by default the script's folder", () => {
-    expect(serviceWorkerScope(undefined, script)).toBe('https://shop.example/js/');
-    expect(serviceWorkerScope({}, script)).toBe('https://shop.example/js/');
-    expect(serviceWorkerScope({ scope: '/' }, script)).toBe('https://shop.example/');
-    expect(serviceWorkerScope({ scope: '/elsewhere/' }, script)).toBe(
+  const page = 'https://shop.example/a/b/page.html';
+  it("resolves a named scope against the page, by default the script's folder", () => {
+    expect(serviceWorkerScope(undefined, script, page)).toBe('https://shop.example/js/');
+    expect(serviceWorkerScope({}, script, page)).toBe('https://shop.example/js/');
+    expect(serviceWorkerScope({ scope: '/' }, script, page)).toBe('https://shop.example/');
+    expect(serviceWorkerScope({ scope: '/elsewhere/' }, script, page)).toBe(
       'https://shop.example/elsewhere/',
     );
+    // As Chromium and Firefox do: relative to the page, not to the script.
+    expect(serviceWorkerScope({ scope: 'x/' }, script, page)).toBe('https://shop.example/a/b/x/');
   });
 
   it('gives no scope where reading it would run page code', () => {
@@ -165,6 +174,7 @@ describe('serviceWorkerScope', () => {
           },
         },
         script,
+        page,
       ),
     ).toBeUndefined();
   });

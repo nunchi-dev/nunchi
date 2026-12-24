@@ -270,7 +270,9 @@ TypeScript support (Node 22.18+ or 24).
   into text) again, the same service worker script registered again for the same scope, and more
   modules in the same worklet. Starts in the page's same-origin frames share that count, since they
   reach the same shared and service workers. A start whose name or scope cannot be read without
-  running page code (a getter, a proxy) counts each time. Only starts in a document count: a worker started inside a worker, and worklets made by
+  running the page's getters (a getter, a proxy that throws), or whose name or URL was cut for its
+  event, counts each time. A scope the page names is resolved against the page, as the browser
+  does. Only starts in a document count: a worker started inside a worker, and worklets made by
   APIs the observer does not hook (`sharedStorage.createWorklet()`), are not seen; a script given
   as a Trusted Types URL counts with an unknown origin and no URL. `audioprocess` listeners added
   with `addEventListener` are not observed either.

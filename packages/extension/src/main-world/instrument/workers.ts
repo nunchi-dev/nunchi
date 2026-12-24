@@ -53,9 +53,10 @@ function primitiveText(value: unknown): string | undefined {
 }
 
 /**
- * The value of an options dictionary member as the browser reads it, without running page code:
- * a data property of the object or of its prototypes (`{ value: undefined }` when there is none).
- * Undefined when that is not possible: a getter, or a page's proxy that throws.
+ * The value of an options dictionary member as the browser reads it, without running the page's
+ * getters: a data property of the object or of its prototypes (`{ value: undefined }` when there
+ * is none). A page's proxy still sees the lookups (its traps run), as when `type` is read.
+ * Undefined when the value cannot be read that way: a getter, or a proxy that throws.
  */
 function optionOf(options: unknown, key: string): { value: unknown } | undefined {
   if (options === undefined || options === null) return { value: undefined };
@@ -88,14 +89,20 @@ export function sharedWorkerName(options: unknown): string | undefined {
 }
 
 /**
- * The scope a service worker is registered for, resolved against its script: the script's folder
- * unless the options name another. Undefined when it cannot be read without running page code.
+ * The scope a service worker is registered for, as the browser resolves it: a scope the options
+ * name against the document's base URL (`base`, the one the script was resolved against), and
+ * without one the script's folder. Undefined when it cannot be read without running a getter.
  */
-export function serviceWorkerScope(options: unknown, script: string): string | undefined {
+export function serviceWorkerScope(
+  options: unknown,
+  script: string,
+  base: string,
+): string | undefined {
   const scope = optionOf(options, 'scope');
   if (scope === undefined) return undefined;
-  const text = scope.value === undefined ? './' : primitiveText(scope.value);
-  return text === undefined ? undefined : locate(text, script)?.url;
+  if (scope.value === undefined) return locate('./', script)?.url;
+  const text = primitiveText(scope.value);
+  return text === undefined ? undefined : locate(text, base)?.url;
 }
 
 /** Characters of a shared worker's name kept in its event. */
@@ -119,9 +126,10 @@ export function instrumentWorkers(win: Win, rec: Recorder): void {
       // A string or a URL object, read through the original getter; anything else (a trusted
       // script URL) is not converted here, since that would run page code.
       text = typeof rawUrl === 'string' ? rawUrl : urlHref(rawUrl);
+      const documentBase = document ? baseUri(document) : undefined;
+      const base = typeof documentBase === 'string' ? documentBase : `${win.location.href}`;
       if (typeof text === 'string') {
-        const base = document ? baseUri(document) : undefined;
-        const where = locate(text, typeof base === 'string' ? base : `${win.location.href}`);
+        const where = locate(text, base);
         if (where) {
           data.scheme = where.scheme;
           if (where.url !== undefined) data.url = where.url;
@@ -133,7 +141,7 @@ export function instrumentWorkers(win: Win, rec: Recorder): void {
         if (descriptor && descriptor.value === 'module') data.module = true;
       }
       if (type === 'service' && data.url !== undefined) {
-        scope = serviceWorkerScope(options, data.url);
+        scope = serviceWorkerScope(options, data.url, base);
       }
     } catch {
       // The start counts even when where it came from cannot be read.
@@ -154,7 +162,13 @@ export function instrumentWorkers(win: Win, rec: Recorder): void {
     // The same script and name connect to the worker already running. A script or a name that is
     // not read here counts each time.
     const name = sharedWorkerName(options);
-    if (name !== undefined) data.name = name.length > NAME_LIMIT ? name.slice(0, NAME_LIMIT) : name;
+    if (name !== undefined && name.length > NAME_LIMIT) {
+      // Cut with the original slice; the count does not merge starts by a cut name.
+      data.name = sliceOf(name, 0, NAME_LIMIT);
+      data.nameCut = true;
+    } else if (name !== undefined) {
+      data.name = name;
+    }
     const script = data.url ?? text;
     if (script === undefined || name === undefined || firstTime(shared, `${script} ${name}`)) {
       note('SharedWorker', data);
