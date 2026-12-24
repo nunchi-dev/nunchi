@@ -344,24 +344,41 @@ When `stored` is false, `contributing` is false and `retainUntil`, `revisitTest`
 `GET /v1/revisit-tests/{testId}/result` compares the calling session with the one a re-visit test
 saved (plan §5.5) and answers `$defs/revisitResult`; example:
 [`schemas/examples/revisit-result.example.json`](../../schemas/examples/revisit-result.example.json).
-In version 1 the capture server compares identifier layers itself (`revisit-layers-v1`, defined
-by the analysis pipeline). The test saves, for 15 minutes, only each layer's algorithm, missing
-components and value, and each signal's L1 hash with its normalization and version; no raw values.
+The capture server compares the two visits itself. When both have a matching profile
+(`match-profile-v1`, built from the bundle and the hashes and canvas noise verdict that its
+analysis computed) and the profiles cover enough of `match-v0`'s attributes, `match-v0` decides,
+with the saved visit as its one candidate and no stored identifier: the test asks whether the
+fingerprint alone links the visits, and `changed.storageCleared` says whether the cookie did.
+Otherwise the identifier layers decide (`revisit-layers-v1`, defined by the analysis pipeline). The
+test saves, for 15 minutes, each layer's algorithm, missing components and value, each signal's L1
+hash with its normalization and version, and the matching profile sealed: every attribute that
+`match-v0` compares only for equality as a digest (SHA-256 of `match-seal-v1`, the attribute's name
+and the value, cut to 16 bytes, with no key), and as they are only the three it compares by more
+than that, the available screen width, the browser's major version and the canvas noise verdict. No
+other raw value. A digest has no key, so for an attribute of few values, such as the time zone, the
+address prefix or the OS, anyone who reads the store can try them all and find the value. A set of
+more than 512 members (fonts, voices, plugins, WebGL extensions) is left out of the sealed profile,
+and then of the comparison: `match-v0` scores the visits without it, which the analysis pipeline,
+comparing the whole set, need not do.
 
-| Field                                | Meaning                                                                                                                                                                                                                       |
-| ------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `algorithm`                          | Comparison algorithm, `revisit-layers-v1`.                                                                                                                                                                                    |
-| `layers`                             | `browserFP`, `deviceFP` and `networkFP`: `same` or `different` when both visits used the same algorithm and lack the same components, else `unknown`.                                                                         |
-| `outcome`                            | `same-visitor` when `browserFP` is `same`; otherwise `probable-link` when `deviceFP` is `same`; otherwise `new-visitor`.                                                                                                      |
-| `score`, `thresholds`                | Matching score and the thresholds τ_low and τ_high of a score-based comparison (`match-v0`, later); `null` in `revisit-layers-v1`.                                                                                            |
-| `elapsedSeconds`                     | Time between the two visits.                                                                                                                                                                                                  |
-| `changed`                            | What differs between the visits: `ip`, `ipPrefix`, `storageCleared`, `privateMode` (`null` while no collector estimates it), `userAgent`.                                                                                     |
-| `matchedSignals`, `differingSignals` | Signals present in both visits whose L1 hash matched, with equal normalization and version, and those whose hash differed. Strongest first: descending entropy for the visitor's OS in the latest statistics, then signal id. |
+| Field                                | Meaning                                                                                                                                                                                                                                                                                                                                |
+| ------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `algorithm`                          | Comparison algorithm, `match-v0` or `revisit-layers-v1`. `match-v0` keeps the analysis pipeline's name, the one id here outside `<name>-v<N>`.                                                                                                                                                                                         |
+| `layers`                             | `browserFP`, `deviceFP` and `networkFP`: `same` or `different` when both visits used the same algorithm and lack the same components, else `unknown`.                                                                                                                                                                                  |
+| `outcome`                            | `match-v0`: `same-visitor` when it links, `probable-link` when it holds the visitor as a candidate, `new-visitor` otherwise. `revisit-layers-v1`: `same-visitor` when `browserFP` is `same`; otherwise `probable-link` when `deviceFP` is `same`; otherwise `new-visitor`.                                                             |
+| `score`, `thresholds`                | `match-v0`'s score, `null` when it scored no candidate, and its thresholds τ_low and τ_high; both `null` in `revisit-layers-v1`.                                                                                                                                                                                                       |
+| `held`                               | Why `match-v0` did not link (`LinkDecision.held`, [analysis/docs/matching.md](../../analysis/docs/matching.md)): `hardware-differs:<attr>`, `hardware-one-sided:<attr>`, `hardware-noise:<attr>`, `hardware-unverified:<attr>`, `hardware-absent`, `private-mode` or `score`; empty for `same-visitor`; `null` in `revisit-layers-v1`. |
+| `elapsedSeconds`                     | Time between the two visits.                                                                                                                                                                                                                                                                                                           |
+| `changed`                            | What differs between the visits: `ip`, `ipPrefix`, `storageCleared`, `privateMode` (`null` while no collector estimates it), `userAgent`.                                                                                                                                                                                              |
+| `matchedSignals`, `differingSignals` | Signals present in both visits whose L1 hash matched, with equal normalization and version, and those whose hash differed. Strongest first: descending entropy for the visitor's OS in the latest statistics, then signal id.                                                                                                          |
 
 Chrome's incognito window keeps the browser fingerprint (`same-visitor`). Safari's private
 browsing, Firefox's private windows and Brave add canvas noise, which changes the browser layer
-but keeps the device layer (`probable-link`). A VPN changes only the network layer; the address
-change shows in `changed`.
+but keeps the device layer (`probable-link` in `revisit-layers-v1`). `match-v0` takes a canvas that
+differs only from the same network (the same /24 or /48): there it holds such a visitor as a
+candidate (`probable-link`), with `held` such as `[hardware-differs:canvas, hardware-noise:canvas,
+…]` when the noise changes on every read. From another network such a canvas leaves the visitor out
+(`new-visitor`, with `score` `null`). A VPN changes the network layer; the address change shows in `changed`.
 
 ## Versioning
 

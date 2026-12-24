@@ -66,6 +66,7 @@ type evidenceView struct {
 	dropped   map[string]int64         // network/dropped.json: kind → observations refused past a budget
 	onlyHTTP3 bool                     // whether every connection of network/connections.jsonl is one over HTTP/3
 	refused   bool                     // whether one over TCP lacks captures that its budgets refused
+	match     matchInput               // what a matching profile reads
 }
 
 func (s *Service) readFile(ctx context.Context, m *contract.BundleManifest, path string) ([]byte, bool, error) {
@@ -86,9 +87,19 @@ func (s *Service) evidence(ctx context.Context, m *contract.BundleManifest) (*ev
 		for line := range bytes.Lines(data) {
 			var r struct {
 				ID  string          `json:"id"`
+				OK  *bool           `json:"ok"`
 				Raw json.RawMessage `json:"raw"`
 			}
 			if json.Unmarshal(line, &r) == nil {
+				if matchServer[r.ID] { // the latest record, when it is ok
+					if ev.match.server == nil {
+						ev.match.server = map[string]json.RawMessage{}
+					}
+					ev.match.server[r.ID] = r.Raw
+					if r.OK != nil && !*r.OK || len(r.Raw) == 0 {
+						delete(ev.match.server, r.ID)
+					}
+				}
 				ev.records[r.ID] = object{}
 				if sh := shownServer[r.ID]; sh != nil {
 					ev.records[r.ID], _ = sh.read(r.Raw).(object)
@@ -111,6 +122,7 @@ func (s *Service) evidence(ctx context.Context, m *contract.BundleManifest) (*ev
 					ev.derived[name] = text
 				}
 			}
+			ev.match.ja4 = ev.derived["ja4"]
 		}
 	}
 	if data, ok, err := s.readFile(ctx, m, DroppedPath); err != nil {
@@ -132,6 +144,9 @@ func (s *Service) evidence(ctx context.Context, m *contract.BundleManifest) (*ev
 		return nil, err
 	} else if ok {
 		if ev.client, ev.hasClient, err = readClient(ctx, data); err != nil {
+			return nil, err
+		}
+		if ev.match.client, err = readMatchClient(ctx, data); err != nil {
 			return nil, err
 		}
 	}

@@ -6,12 +6,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
 
 	"github.com/nunchi-dev/nunchi/server/internal/contract"
 	"github.com/nunchi-dev/nunchi/server/internal/ingest/ipintel"
+	"github.com/nunchi-dev/nunchi/server/internal/match"
 	"github.com/nunchi-dev/nunchi/server/internal/netfp"
 	"github.com/nunchi-dev/nunchi/server/internal/store"
 )
@@ -190,10 +192,11 @@ type bundleView struct {
 	canvas                                    object // browser.canvas, whose noise the analysis says
 	networkAdapters                           []json.RawMessage
 	ip, prefix, userAgent, os                 string
+	match                                     matchInput
 }
 
 func (v *bundleView) size() int64 {
-	n := len(v.network) + len(v.ip) + len(v.prefix) + len(v.userAgent) + len(v.os)
+	n := len(v.network) + len(v.ip) + len(v.prefix) + len(v.userAgent) + len(v.os) + v.match.size()
 	for _, part := range v.browser {
 		n += len(part)
 	}
@@ -235,7 +238,7 @@ func (s *Service) bundleView(ctx context.Context, sid string) (*bundleView, erro
 
 func (s *Service) viewOf(ev *evidenceView) (*bundleView, error) {
 	m := ev.manifest
-	v := &bundleView{consentLevel: m.ConsentLevel, registryVersion: m.RegistryVersion, merkleRoot: m.MerkleRoot, files: len(m.Files)}
+	v := &bundleView{consentLevel: m.ConsentLevel, registryVersion: m.RegistryVersion, merkleRoot: m.MerkleRoot, files: len(m.Files), match: ev.match}
 	var errs []error
 	encode := func(value any) json.RawMessage {
 		data, err := json.Marshal(value)
@@ -284,17 +287,21 @@ func (v *bundleView) browserReport(analysis *analysisView) object {
 // session: of the current analysis, or of the one retired when new evidence arrived, until the
 // next.
 type analysisView struct {
-	layers         map[string]store.LayerPrint // nil without fingerprints
-	signals        map[string]store.SignalPrint
-	noise          string // of the canvas, "" when the analysis says none of the known ones
-	verdicts       json.RawMessage
-	verdictsAlgo   string
-	uniqueness     json.RawMessage
-	client, models []json.RawMessage // entries of adapters[], the models by fidelity
+	layers  map[string]store.LayerPrint // nil without fingerprints
+	signals map[string]store.SignalPrint
+	noise   string // of the canvas, "" when the analysis says none of the known ones
+	// canvas and audio are the L1 hashes a matching profile holds (match.CanvasNorm, match.AudioNorm
+	// under match.SignalHash) of the primary record, and canvasNoise the match.CanvasNoise verdict;
+	// "" when the analysis computed none of them.
+	canvas, audio, canvasNoise string
+	verdicts                   json.RawMessage
+	verdictsAlgo               string
+	uniqueness                 json.RawMessage
+	client, models             []json.RawMessage // entries of adapters[], the models by fidelity
 }
 
 func (v *analysisView) size() int64 {
-	n := len(v.verdicts) + len(v.uniqueness)
+	n := len(v.verdicts) + len(v.uniqueness) + len(v.canvas) + len(v.audio) + len(v.canvasNoise)
 	for _, part := range append(slices.Clone(v.client), v.models...) {
 		n += len(part)
 	}
@@ -399,19 +406,20 @@ func (v *analysisView) readFingerprints(load func(any) error) error {
 			Missing []json.RawMessage `json:"missing"`
 			Value   *string           `json:"value"`
 		} `json:"layers"`
-		Signals map[string]struct {
-			Window struct {
-				OK   *bool   `json:"ok"`
-				Hash *string `json:"hash"`
-				Norm string  `json:"norm"`
-				V    float64 `json:"v"`
-			} `json:"window"`
+		// Signals holds each signal's entry per execution context.
+		Signals map[string]map[string]struct {
+			OK   *bool   `json:"ok"`
+			Hash *string `json:"hash"`
+			Norm string  `json:"norm"`
+			V    float64 `json:"v"`
 		} `json:"signals"`
 		Derived map[string]struct {
 			NoiseVerdict struct {
-				Value string `json:"value"`
+				Algo  string `json:"algo"`
+				Value any    `json:"value"`
 			} `json:"noiseVerdict"`
 		} `json:"derived"`
+		Algorithms map[string]any `json:"algorithms"`
 	}
 	if err := load(&doc); err != nil {
 		return err
@@ -437,12 +445,34 @@ func (v *analysisView) readFingerprints(load func(any) error) error {
 	}
 	v.signals = map[string]store.SignalPrint{}
 	for id, sig := range doc.Signals {
-		if w := sig.Window; w.Hash != nil && (w.OK == nil || *w.OK) {
+		if w, ok := sig["window"]; ok && w.Hash != nil && (w.OK == nil || *w.OK) {
 			v.signals[id] = store.SignalPrint{Hash: *w.Hash, Norm: w.Norm, V: int(w.V)}
 		}
 	}
-	if n := doc.Derived["render.canvas2d"].NoiseVerdict.Value; slices.Contains([]string{"none", "per-call", "per-site", "unknown"}, n) {
+	noise := doc.Derived["render.canvas2d"].NoiseVerdict
+	if n, _ := noise.Value.(string); slices.Contains([]string{"none", "per-call", "per-site", "unknown"}, n) {
 		v.noise = n
+	}
+	// What a matching profile holds: the hash of a signal's primary record, the first context in
+	// preference order (contexts the order does not know by name), under the profile's normalizer.
+	if doc.Algorithms["signalHash"] == match.SignalHash {
+		primary := func(id, norm string) string {
+			ctxs := slices.Collect(maps.Keys(doc.Signals[id]))
+			if len(ctxs) == 0 {
+				return ""
+			}
+			first := slices.MinFunc(ctxs, func(a, b string) int {
+				return cmp.Or(contextRank(a)-contextRank(b), strings.Compare(a, b))
+			})
+			if e := doc.Signals[id][first]; e.Hash != nil && e.Norm == norm && (e.OK == nil || *e.OK) {
+				return *e.Hash
+			}
+			return ""
+		}
+		v.canvas, v.audio = primary("render.canvas2d", match.CanvasNorm), primary("audio.offline.compressor", match.AudioNorm)
+	}
+	if n, ok := noise.Value.(string); ok && noise.Algo == match.CanvasNoise {
+		v.canvasNoise = n
 	}
 	return nil
 }

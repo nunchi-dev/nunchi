@@ -79,7 +79,7 @@
 //
 //	token:<hash>                     a week after its last use  MaxTokens a session                            sessionBytes     goes
 //	visitor:{<visitor>}              30 days                    MaxVisitors a session                          visitorBytes     goes
-//	revisit:<test>                   15 minutes                 MaxRevisits a session                          revisitBytes     goes
+//	revisit:<test>                   15 minutes                 MaxRevisits a session                          what it stores   goes
 //	revisit:<test>:known             a day                      MaxRevisits a session                          revisitBytes     goes
 //
 //	analysis:anomaly-sessions        for good                   one entry a session                            sessionBytes     goes

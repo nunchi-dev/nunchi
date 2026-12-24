@@ -123,6 +123,7 @@ describe.each(PERSONA_IDS)('persona %s', (persona) => {
     );
     expect(result.score).toBeNull();
     expect(result.thresholds).toBeNull();
+    expect(result.held).toBeNull();
   });
 });
 

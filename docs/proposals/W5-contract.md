@@ -147,10 +147,10 @@ round 4 (analysis-metrics-matching-3) and is deferred until match-v0 answers rev
 
 ## 7. Why a score-based revisit comparison did not link
 
-**Status: deferred** (main session, review round 5). Revisit tests are answered by
-`revisit-layers-v1` today, where `held` would always be `null`. When match-v0 starts answering
-them, the main session opens a separate contract PR with the schema, the spec text and the
-example, reviewed together with W7. Until then the schema stays as it is.
+**Status: accepted** with the capture server's match-v0 (server/internal/match), which now
+answers revisit tests whose visits both have a matching profile. Round 5 deferred it to a separate
+contract PR; it lands in the same PR as the server change so that the schema never lacks a member
+the server sends. The schema, the spec text and the example are as below.
 
 - **Files**: `schemas/visitor-report.schema.json` (`$defs/revisitResult`), the revisit result
   table in `docs/specs/visitor-report.md`, `schemas/examples/revisit-result.example.json`.

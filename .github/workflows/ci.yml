@@ -67,6 +67,8 @@ jobs:
               - 'go.work'
               - 'packages/css-probes/generated/**'
               - 'repro/fixtures/**'
+              # The matcher's vectors, which the analysis writes.
+              - 'analysis/tests/vectors/match-v0.vectors.json'
             python:
               - *contracts
               - 'analysis/**'

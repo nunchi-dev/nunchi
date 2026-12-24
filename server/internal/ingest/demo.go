@@ -21,6 +21,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nunchi-dev/nunchi/server/internal/match"
 	"github.com/nunchi-dev/nunchi/server/internal/store"
 )
 
@@ -35,7 +36,8 @@ const (
 	FirstPartyCookie = "nunchi_vid"
 	// FirstPartyKind is the observation kind of the visitor id a session's request carried.
 	FirstPartyKind = "first-party"
-	// RevisitAlgorithm is the comparison of re-visit tests in this version.
+	// RevisitAlgorithm is the comparison of re-visit tests when either visit has no matching
+	// profile (RevisitMatch when both have one).
 	RevisitAlgorithm = "revisit-layers-v1"
 	revisitFor       = 15 * time.Minute
 )
@@ -770,6 +772,7 @@ type printOf struct {
 	layers                    map[string]store.LayerPrint
 	signals                   map[string]store.SignalPrint
 	ip, prefix, userAgent, os string
+	profile                   *match.Profile // nil without a bundle
 }
 
 // fingerprint reads the comparable parts of a session's analysis; ok is false while it is not
@@ -789,6 +792,7 @@ func (s *Service) fingerprint(ctx context.Context, sid string) (printOf, bool, e
 	if v != nil {
 		p.ip, p.prefix, p.userAgent, p.os = v.ip, v.prefix, v.userAgent, v.os
 	}
+	p.profile = matchProfile(v, analysis)
 	return p, true, nil
 }
 
@@ -851,6 +855,10 @@ func (s *Service) handleCreateRevisit(w http.ResponseWriter, r *http.Request, si
 		ID: base64.RawURLEncoding.EncodeToString(raw[:]), CreatedAt: now, ExpiresAt: expires, Layers: p.layers, Signals: p.signals,
 		SessionDigest: digestOf(sid), IPDigest: digestOf(p.ip), PrefixDigest: digestOf(p.prefix), UADigest: digestOf(p.userAgent),
 	}
+	if p.profile != nil {
+		sealed := p.profile.Seal()
+		test.Profile = &sealed
+	}
 	if err := s.saveRevisit(ctx, sid, test); err != nil {
 		s.adminErr(w, r, err)
 		return
@@ -912,8 +920,10 @@ func (s *Service) sameStorage(ctx context.Context, saved store.RevisitTest, sid 
 	return slices.ContainsFunc(append(replaced, sid), func(sid string) bool { return saved.SessionDigest == digestOf(sid) })
 }
 
-// compareRevisit is revisit-layers-v1 (W5): each layer is same or different when both visits used
-// the same algorithm and lack the same components, else unknown; the outcome follows browserFP,
+// compareRevisit compares each layer, same or different when both visits used the same algorithm
+// and lack the same components, else unknown. When both visits have a matching profile that covers
+// enough of match-v0's attributes, match-v0 decides the outcome and gives the score, its thresholds
+// and why it did not link (held); else revisit-layers-v1 (W5) does: the outcome follows browserFP,
 // then deviceFP.
 func (s *Service) compareRevisit(ctx context.Context, saved store.RevisitTest, current printOf, sid string) object {
 	layers := object{}
@@ -929,12 +939,25 @@ func (s *Service) compareRevisit(ctx context.Context, saved store.RevisitTest, c
 		}
 		layers[name] = verdict
 	}
-	outcome := "new-visitor"
-	switch {
-	case layers["browserFP"] == "same":
-		outcome = "same-visitor"
-	case layers["deviceFP"] == "same":
-		outcome = "probable-link"
+	algorithm, outcome := RevisitAlgorithm, "new-visitor"
+	var score, thresholds, held any
+	if saved.Profile != nil && current.profile != nil {
+		// A profile too thin to judge (coverage) leaves the outcome to the layers.
+		if d := s.matchRevisit(saved, current.profile); d.Rejected[saved.ID] != "coverage" {
+			algorithm, outcome, held = RevisitMatch, revisitOutcomes[d.Decision], d.Held
+			thresholds = object{"low": match.V0.TauLow, "high": match.V0.TauHigh}
+			if d.Score != nil {
+				score = *d.Score
+			}
+		}
+	}
+	if algorithm == RevisitAlgorithm {
+		switch {
+		case layers["browserFP"] == "same":
+			outcome = "same-visitor"
+		case layers["deviceFP"] == "same":
+			outcome = "probable-link"
+		}
 	}
 	matched, differing := []string{}, []string{}
 	for id, a := range saved.Signals {
@@ -959,8 +982,8 @@ func (s *Service) compareRevisit(ctx context.Context, saved store.RevisitTest, c
 	slices.SortFunc(matched, byStrength)
 	slices.SortFunc(differing, byStrength)
 	return object{
-		"testId": saved.ID, "algorithm": RevisitAlgorithm, "outcome": outcome, "layers": layers,
-		"score": nil, "thresholds": nil, "elapsedSeconds": max(0, s.now().Sub(saved.CreatedAt).Seconds()),
+		"testId": saved.ID, "algorithm": algorithm, "outcome": outcome, "layers": layers,
+		"score": score, "thresholds": thresholds, "held": held, "elapsedSeconds": max(0, s.now().Sub(saved.CreatedAt).Seconds()),
 		"changed": object{
 			"ip": saved.IPDigest != digestOf(current.ip), "ipPrefix": saved.PrefixDigest != digestOf(current.prefix),
 			"storageCleared": !s.sameStorage(ctx, saved, sid), "privateMode": nil,
