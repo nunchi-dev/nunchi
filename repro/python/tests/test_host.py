@@ -7,7 +7,7 @@ import pytest
 from conftest import REPO_ROOT, navigator_result
 
 from nunchi_repro.canonical import sha256_hex
-from nunchi_repro.envspec import EnvSpec
+from nunchi_repro.envspec import EnvSpec, EnvSpecError
 from nunchi_repro.runner.host import (
     Image,
     RunnerError,
@@ -15,6 +15,7 @@ from nunchi_repro.runner.host import (
     find_image,
     find_repo_root,
     run_job,
+    run_local_job,
     sdk_build,
     sdk_payload,
 )
@@ -199,36 +200,139 @@ def test_tool_output_is_decoded_as_utf8() -> None:
     assert seen[0]["errors"] == "replace"
 
 
-def test_network_latency_needs_net_admin_on_loopback_only(tmp_path: Path) -> None:
+def test_network_shaping_needs_net_admin_on_loopback_only(tmp_path: Path) -> None:
     image = find_image(ENV, REPO_ROOT / "repro" / "images")
     (tmp_path / "index.js").write_text("export {};")
-    slow = EnvSpec.from_dict(ENV.data | {"network": {"latencyMs": 80}})
     docker = FakeDocker({"runtime": {}, "origin": "http://127.0.0.1:1", "runs": []})
+
+    def command_for(network: dict[str, Any] | None) -> list[str]:
+        env = EnvSpec.from_dict(ENV.data | {"network": network}) if network else ENV
+        docker.commands.clear()
+        run_job(
+            env,
+            image,
+            image.tag,
+            repo_root=REPO_ROOT,
+            probes=[],
+            runs=3,
+            sdk_dist=tmp_path,
+            runner=docker,
+        )
+        (command,) = docker.commands
+        assert command[command.index("--network") + 1] == "none"
+        return command
+
+    for shaped in ({"latencyMs": 80}, {"lossPercent": 1}, {"mtu": 1420}):
+        command = command_for(shaped)
+        assert command[command.index("--cap-add") + 1] == "NET_ADMIN"
+    # A proxy alone runs inside the driver and changes nothing in the namespace.
+    assert "--cap-add" not in command_for({"proxy": "http"})
+    assert "--cap-add" not in command_for(None)
+
+
+def test_job_carries_the_network_scenario(tmp_path: Path) -> None:
+    image = find_image(ENV, REPO_ROOT / "repro" / "images")
+    seen: list[dict[str, Any]] = []
+
+    class Recording(FakeDocker):
+        def __call__(self, command: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+            mount = next(c for c in command if c.endswith("target=/work"))
+            work = Path(mount.split("source=", 1)[1].split(",", 1)[0])
+            seen.append(json.loads((work / "job.json").read_text()))
+            return super().__call__(command, **kwargs)
+
+    env = EnvSpec.from_dict(ENV.data | {"network": {"latencyMs": 150, "proxy": "http"}})
     run_job(
-        slow,
+        env,
         image,
         image.tag,
         repo_root=REPO_ROOT,
         probes=[],
         runs=3,
         sdk_dist=tmp_path,
-        runner=docker,
+        runner=Recording({"runtime": {}, "origin": "http://127.0.0.1:1", "runs": []}),
     )
-    (command,) = docker.commands
-    assert command[command.index("--cap-add") + 1] == "NET_ADMIN"
-    assert command[command.index("--network") + 1] == "none"
-    docker.commands.clear()
-    run_job(
-        ENV,
-        image,
-        image.tag,
+    (job,) = seen
+    assert job["engine"] == "chromium"
+    assert job["network"] == {
+        "netem": {"delayMs": 75, "jitterMs": 0, "lossPercent": 0},
+        "proxy": "http",
+    }
+
+
+def test_run_job_refuses_an_image_for_another_engine(tmp_path: Path) -> None:
+    firefox = EnvSpec.load(REPO_ROOT / "repro" / "envs" / "firefox-linux-llvmpipe.yaml")
+    assert find_image(firefox, REPO_ROOT / "repro" / "images").name == "firefox"
+    chromium = find_image(ENV, REPO_ROOT / "repro" / "images")
+    with pytest.raises(EnvSpecError, match="engine"):
+        run_job(
+            firefox,
+            chromium,
+            chromium.tag,
+            repo_root=REPO_ROOT,
+            probes=[],
+            runs=3,
+            sdk_dist=tmp_path,
+            runner=FakeDocker({}),
+        )
+
+
+LOCAL = EnvSpec.load(REPO_ROOT / "repro" / "envs" / "chromium-local.yaml")
+
+
+def test_run_local_job_runs_the_driver_on_the_host(tmp_path: Path) -> None:
+    seen: list[tuple[list[str], dict[str, Any], dict[str, Any]]] = []
+
+    def runner(command: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        job_path = Path(command[command.index("--job") + 1])
+        seen.append((command, kwargs, json.loads(job_path.read_text())))
+        Path(command[command.index("--out") + 1]).write_text(json.dumps({"runs": []}))
+        return subprocess.CompletedProcess(command, 0, "", "")
+
+    result = run_local_job(
+        LOCAL,
         repo_root=REPO_ROOT,
         probes=[],
-        runs=3,
+        runs=2,
         sdk_dist=tmp_path,
-        runner=docker,
+        python="/opt/py/bin/python3",
+        runner=runner,
+        host=("Linux", "x86_64"),
     )
-    assert "--cap-add" not in docker.commands[0]
+    assert result == {"runs": []}
+    ((command, kwargs, job),) = seen
+    assert command[:3] == ["/opt/py/bin/python3", "-m", "nunchi_repro.runner.driver"]
+    assert job["port"] == 0  # the host's own network: an ephemeral port
+    assert job["cpus"] == 2
+    assert job["channel"] is None and job["network"] is None
+    assert kwargs["env"]["TZ"] == "UTC"
+    assert kwargs["env"]["PYTHONPATH"].endswith("src")
+
+
+def test_run_local_job_refuses_another_host_or_runner(tmp_path: Path) -> None:
+    def never(command: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        raise AssertionError("must not run")
+
+    with pytest.raises(EnvSpecError, match="this host is macos/arm64"):
+        run_local_job(
+            LOCAL,
+            repo_root=REPO_ROOT,
+            probes=[],
+            runs=2,
+            sdk_dist=tmp_path,
+            runner=never,
+            host=("Darwin", "arm64"),
+        )
+    with pytest.raises(EnvSpecError, match="local-playwright"):
+        run_local_job(
+            ENV,
+            repo_root=REPO_ROOT,
+            probes=[],
+            runs=2,
+            sdk_dist=tmp_path,
+            runner=never,
+            host=("Linux", "x86_64"),
+        )
 
 
 def test_env_hardware_cpus_win_over_the_image_default(tmp_path: Path) -> None:

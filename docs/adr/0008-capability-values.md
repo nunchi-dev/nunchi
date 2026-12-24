@@ -1,6 +1,6 @@
 # ADR 0008: Values that grant access leave the page only hashed
 
-- Status: Proposed (PR #113)
+- Status: Accepted (PR #113)
 - Date: 2026-12-17
 
 ## Context

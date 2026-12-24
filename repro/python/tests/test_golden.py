@@ -7,6 +7,8 @@ from conftest import REPO_ROOT, navigator_result
 from nunchi_analysis.contract import SIGNALS
 
 from nunchi_repro.golden import (
+    HOST_DEPENDENT_RAW,
+    UNORDERED_RAW,
     UNPINNED_RAW,
     GoldenError,
     compare,
@@ -93,6 +95,84 @@ def test_the_unpinned_members_are_those_of_golden_signals() -> None:
             assert f" name: {member}," in entry, (signal, member)
             for name in nested:  # members of an object's items, which its description lists
                 assert re.search(rf"description: \"{{[^}}]*\b{name}\b", entry), (signal, name)
+
+
+def test_lists_an_engine_builds_in_no_fixed_order_are_sorted() -> None:
+    # Firefox resolves some globals lazily, so the order Object.getOwnPropertyNames reports varies
+    # from one run to the next while the set stays the same.
+    first = {"id": "env.api-surface", "ctx": "window", "raw": {"globalInterfaces": ["b", "a"]}}
+    second = first | {"raw": {"globalInterfaces": ["a", "b"]}}
+    assert golden_record(first, engine="firefox") == golden_record(second, engine="firefox")
+    assert golden_record(first, engine="chromium") != golden_record(second, engine="chromium")
+    assert golden_record(first).record["raw"] == {"globalInterfaces": ["b", "a"]}
+    for signals in UNORDERED_RAW.values():
+        assert set(signals) <= set(golden_signal_ids())
+
+
+def canvas_result(gradient: str) -> dict:
+    variants = [
+        {"name": "known-answer", "pngSha256": "aa" * 32, "error": None},
+        {"name": "gradients-blend", "pngSha256": gradient, "rgbaSha256": gradient[::-1]},
+    ]
+    blobs = {
+        ref: {"ref": ref, "sha256": digest, "mediaType": "image/png"}
+        for ref, digest in (("b0", "aa" * 32), ("b1", gradient), ("b2", gradient[::-1]))
+    }
+    result = {"id": "render.canvas2d", "ctx": "window", "ok": True, "raw": {"variants": variants}}
+    return result | {"blobRefs": list(blobs)}, blobs
+
+
+def test_scenes_an_engine_draws_by_the_host_cpu_are_not_golden_for_it() -> None:
+    # repro-core-r11-1: Firefox's software canvas follows the host's vector instructions in the
+    # gradients-blend scene; the scene stays in the record by name, without its pixels.
+    intel, amd = canvas_result("12" * 32), canvas_result("34" * 32)
+    firefox = [golden_record(*run, engine="firefox").record for run in (intel, amd)]
+    assert firefox[0] == firefox[1]
+    assert firefox[0]["raw"]["variants"][1] == {"name": "gradients-blend"}
+    assert firefox[0]["raw"]["variants"][0]["pngSha256"] == "aa" * 32
+    assert firefox[0]["blobs"] == [{"sha256": "aa" * 32, "mediaType": "image/png"}]
+    # Chromium and WebKit draw the same scene alike on both hosts, so their records keep it.
+    chromium = [golden_record(*run, engine="chromium").record for run in (intel, amd)]
+    assert chromium[0] != chromium[1]
+    assert len(chromium[0]["blobs"]) == 3
+    for signals in HOST_DEPENDENT_RAW.values():
+        assert set(signals) <= set(golden_signal_ids())
+
+
+def test_runs_on_one_host_compare_the_host_dependent_members_too() -> None:
+    # repro-core-r11-2: leaving them out of run-to-run comparisons would hide a scene that differs
+    # from one session to the next on the same host.
+    intel, amd = canvas_result("12" * 32), canvas_result("34" * 32)
+    full = [
+        golden_record(*run, engine="firefox", host_dependent=True).record for run in (intel, amd)
+    ]
+    assert full[0] != full[1]
+    assert full[0]["raw"]["variants"][1]["pngSha256"] == "12" * 32
+    assert len(full[0]["blobs"]) == 3
+    outputs = [
+        {"ctx": "window", "signals": [run[0]], "blobs": list(run[1].values())}
+        for run in (intel, amd)
+    ]
+    sets = [golden_set([output], engine="firefox", host_dependent=True) for output in outputs]
+    assert sets[0].digests() != sets[1].digests()
+    fixtures = [golden_set([output], engine="firefox") for output in outputs]
+    assert fixtures[0].digests() == fixtures[1].digests()
+
+
+def test_a_blob_other_raw_values_still_name_stays() -> None:
+    same = "aa" * 32
+    result, blobs = canvas_result(same)
+    record = golden_record(result, blobs, engine="firefox").record
+    assert record["raw"]["variants"][0]["pngSha256"] == same
+    assert [blob["sha256"] for blob in record["blobs"]] == [same, same, same]
+
+
+def test_the_firefox_fixtures_hold_no_host_dependent_pixels() -> None:
+    fixtures = REPO_ROOT / "repro" / "fixtures" / "golden" / "firefox-linux-llvmpipe"
+    for path in sorted((fixtures / "render.canvas2d").glob("*.json")):
+        variants = json.loads(path.read_text(encoding="utf-8"))["record"]["raw"]["variants"]
+        scene = next(variant for variant in variants if variant["name"] == "gradients-blend")
+        assert "pngSha256" not in scene and "rgbaSha256" not in scene, path
 
 
 def test_golden_set_tracks_contexts_skips_and_pending() -> None:

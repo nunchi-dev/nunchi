@@ -48,3 +48,17 @@ func TestICEServers(t *testing.T) {
 		t.Fatalf("ICEServers =\n%s\nwant\n%s", got, want)
 	}
 }
+
+// TURN over TCP and TLS gets an entry of its own, with the same credentials.
+func TestICEServersWithStreams(t *testing.T) {
+	got, err := json.Marshal(ICEServers([]string{"10.0.0.2:3478"}, "u", "c",
+		StreamURL("10.0.0.2:3478", false), StreamURL("turn.probe.test:5349", true)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `[{"urls":["stun:10.0.0.2:3478"]},{"urls":["turn:10.0.0.2:3478?transport=udp"],"username":"u","credential":"c"},` +
+		`{"urls":["turn:10.0.0.2:3478?transport=tcp","turns:turn.probe.test:5349?transport=tcp"],"username":"u","credential":"c"}]`
+	if string(got) != want {
+		t.Fatalf("ICEServers =\n%s\nwant\n%s", got, want)
+	}
+}

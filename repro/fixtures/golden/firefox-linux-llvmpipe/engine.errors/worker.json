@@ -1,0 +1,142 @@
+{
+  "fixtureVersion": 1,
+  "signal": "engine.errors",
+  "ctx": "worker",
+  "sha256": "391571555a7629c1be3a8ebf92f6ae77b24a19f16382b077f939a4054cf2b4b1",
+  "record": {
+    "v": 1,
+    "ok": true,
+    "err": null,
+    "raw": {
+      "errors": [
+        {
+          "probe": "null-property",
+          "error": {
+            "name": "TypeError",
+            "message": "can't access property \"x\" of null"
+          }
+        },
+        {
+          "probe": "undefined-call",
+          "error": {
+            "name": "TypeError",
+            "message": "undefined is not a function"
+          }
+        },
+        {
+          "probe": "not-a-function",
+          "error": {
+            "name": "TypeError",
+            "message": "({}) is not a function"
+          }
+        },
+        {
+          "probe": "array-length",
+          "error": {
+            "name": "RangeError",
+            "message": "invalid array length"
+          }
+        },
+        {
+          "probe": "string-repeat",
+          "error": {
+            "name": "RangeError",
+            "message": "repeat count must be non-negative"
+          }
+        },
+        {
+          "probe": "json-parse",
+          "error": {
+            "name": "SyntaxError",
+            "message": "JSON.parse: end of data while reading object contents at line 1 column 2 of the JSON data"
+          }
+        },
+        {
+          "probe": "bigint-fraction",
+          "error": {
+            "name": "RangeError",
+            "message": "1.5 can't be converted to BigInt because it isn't an integer"
+          }
+        },
+        {
+          "probe": "symbol-to-string",
+          "error": {
+            "name": "TypeError",
+            "message": "can't convert symbol to string"
+          }
+        },
+        {
+          "probe": "uri-decode",
+          "error": {
+            "name": "URIError",
+            "message": "malformed URI sequence"
+          }
+        },
+        {
+          "probe": "define-on-primitive",
+          "error": {
+            "name": "TypeError",
+            "message": "1 is not a non-null object"
+          }
+        },
+        {
+          "probe": "frozen-assign",
+          "error": {
+            "name": "TypeError",
+            "message": "\"a\" is read-only"
+          }
+        },
+        {
+          "probe": "in-primitive",
+          "error": {
+            "name": "TypeError",
+            "message": "right-hand side of 'in' should be an object, got number"
+          }
+        },
+        {
+          "probe": "new-arrow",
+          "error": {
+            "name": "TypeError",
+            "message": "() => undefined is not a constructor"
+          }
+        },
+        {
+          "probe": "to-fixed-range",
+          "error": {
+            "name": "RangeError",
+            "message": "precision 101 out of range"
+          }
+        },
+        {
+          "probe": "invalid-date",
+          "error": {
+            "name": "RangeError",
+            "message": "invalid date"
+          }
+        },
+        {
+          "probe": "regexp-syntax",
+          "error": {
+            "name": "SyntaxError",
+            "message": "unterminated parenthetical"
+          }
+        }
+      ],
+      "captureStackTrace": true,
+      "stackTraceLimit": 128,
+      "recursionError": {
+        "name": "InternalError",
+        "message": "too much recursion"
+      },
+      "nativeFunctionString": "function max() {\n    [native code]\n}",
+      "evalToStringLength": 37,
+      "errorOwnProperties": [
+        "fileName",
+        "lineNumber",
+        "columnNumber",
+        "message"
+      ]
+    },
+    "runs": 1
+  }
+}

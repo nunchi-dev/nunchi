@@ -1,0 +1,497 @@
+{
+  "fixtureVersion": 1,
+  "signal": "engine.lie-detection",
+  "ctx": "window",
+  "sha256": "b7585c5c654613fa9e52e10c5d840fe44840dacda73e8bab47ab0e794fdae650",
+  "record": {
+    "v": 1,
+    "ok": true,
+    "err": null,
+    "raw": {
+      "members": [
+        {
+          "member": "Navigator.prototype.userAgent",
+          "present": true,
+          "native": true,
+          "name": "get userAgent",
+          "length": 0,
+          "hasPrototype": false,
+          "shadowedOnInstance": false,
+          "foreignReceiver": {
+            "name": "TypeError",
+            "message": "'get userAgent' called on an object that does not implement interface Navigator."
+          },
+          "stackNamesExtension": false
+        },
+        {
+          "member": "Navigator.prototype.appVersion",
+          "present": true,
+          "native": true,
+          "name": "get appVersion",
+          "length": 0,
+          "hasPrototype": false,
+          "shadowedOnInstance": false,
+          "foreignReceiver": {
+            "name": "TypeError",
+            "message": "'get appVersion' called on an object that does not implement interface Navigator."
+          },
+          "stackNamesExtension": false
+        },
+        {
+          "member": "Navigator.prototype.platform",
+          "present": true,
+          "native": true,
+          "name": "get platform",
+          "length": 0,
+          "hasPrototype": false,
+          "shadowedOnInstance": false,
+          "foreignReceiver": {
+            "name": "TypeError",
+            "message": "'get platform' called on an object that does not implement interface Navigator."
+          },
+          "stackNamesExtension": false
+        },
+        {
+          "member": "Navigator.prototype.vendor",
+          "present": true,
+          "native": true,
+          "name": "get vendor",
+          "length": 0,
+          "hasPrototype": false,
+          "shadowedOnInstance": false,
+          "foreignReceiver": {
+            "name": "TypeError",
+            "message": "'get vendor' called on an object that does not implement interface Navigator."
+          },
+          "stackNamesExtension": false
+        },
+        {
+          "member": "Navigator.prototype.language",
+          "present": true,
+          "native": true,
+          "name": "get language",
+          "length": 0,
+          "hasPrototype": false,
+          "shadowedOnInstance": false,
+          "foreignReceiver": {
+            "name": "TypeError",
+            "message": "'get language' called on an object that does not implement interface Navigator."
+          },
+          "stackNamesExtension": false
+        },
+        {
+          "member": "Navigator.prototype.languages",
+          "present": true,
+          "native": true,
+          "name": "get languages",
+          "length": 0,
+          "hasPrototype": false,
+          "shadowedOnInstance": false,
+          "foreignReceiver": {
+            "name": "TypeError",
+            "message": "'get languages' called on an object that does not implement interface Navigator."
+          },
+          "stackNamesExtension": false
+        },
+        {
+          "member": "Navigator.prototype.hardwareConcurrency",
+          "present": true,
+          "native": true,
+          "name": "get hardwareConcurrency",
+          "length": 0,
+          "hasPrototype": false,
+          "shadowedOnInstance": false,
+          "foreignReceiver": {
+            "name": "TypeError",
+            "message": "'get hardwareConcurrency' called on an object that does not implement interface Navigator."
+          },
+          "stackNamesExtension": false
+        },
+        {
+          "member": "Navigator.prototype.deviceMemory",
+          "present": false,
+          "native": null,
+          "name": null,
+          "length": null,
+          "hasPrototype": null,
+          "shadowedOnInstance": null,
+          "foreignReceiver": null,
+          "stackNamesExtension": false
+        },
+        {
+          "member": "Navigator.prototype.maxTouchPoints",
+          "present": true,
+          "native": true,
+          "name": "get maxTouchPoints",
+          "length": 0,
+          "hasPrototype": false,
+          "shadowedOnInstance": false,
+          "foreignReceiver": {
+            "name": "TypeError",
+            "message": "'get maxTouchPoints' called on an object that does not implement interface Navigator."
+          },
+          "stackNamesExtension": false
+        },
+        {
+          "member": "Navigator.prototype.webdriver",
+          "present": true,
+          "native": true,
+          "name": "get webdriver",
+          "length": 0,
+          "hasPrototype": false,
+          "shadowedOnInstance": false,
+          "foreignReceiver": {
+            "name": "TypeError",
+            "message": "'get webdriver' called on an object that does not implement interface Navigator."
+          },
+          "stackNamesExtension": false
+        },
+        {
+          "member": "Navigator.prototype.plugins",
+          "present": true,
+          "native": true,
+          "name": "get plugins",
+          "length": 0,
+          "hasPrototype": false,
+          "shadowedOnInstance": false,
+          "foreignReceiver": {
+            "name": "TypeError",
+            "message": "'get plugins' called on an object that does not implement interface Navigator."
+          },
+          "stackNamesExtension": false
+        },
+        {
+          "member": "Navigator.prototype.userAgentData",
+          "present": false,
+          "native": null,
+          "name": null,
+          "length": null,
+          "hasPrototype": null,
+          "shadowedOnInstance": null,
+          "foreignReceiver": null,
+          "stackNamesExtension": false
+        },
+        {
+          "member": "Screen.prototype.width",
+          "present": true,
+          "native": true,
+          "name": "get width",
+          "length": 0,
+          "hasPrototype": false,
+          "shadowedOnInstance": false,
+          "foreignReceiver": {
+            "name": "TypeError",
+            "message": "'get width' called on an object that does not implement interface Screen."
+          },
+          "stackNamesExtension": false
+        },
+        {
+          "member": "Screen.prototype.height",
+          "present": true,
+          "native": true,
+          "name": "get height",
+          "length": 0,
+          "hasPrototype": false,
+          "shadowedOnInstance": false,
+          "foreignReceiver": {
+            "name": "TypeError",
+            "message": "'get height' called on an object that does not implement interface Screen."
+          },
+          "stackNamesExtension": false
+        },
+        {
+          "member": "Screen.prototype.availWidth",
+          "present": true,
+          "native": true,
+          "name": "get availWidth",
+          "length": 0,
+          "hasPrototype": false,
+          "shadowedOnInstance": false,
+          "foreignReceiver": {
+            "name": "TypeError",
+            "message": "'get availWidth' called on an object that does not implement interface Screen."
+          },
+          "stackNamesExtension": false
+        },
+        {
+          "member": "Screen.prototype.availHeight",
+          "present": true,
+          "native": true,
+          "name": "get availHeight",
+          "length": 0,
+          "hasPrototype": false,
+          "shadowedOnInstance": false,
+          "foreignReceiver": {
+            "name": "TypeError",
+            "message": "'get availHeight' called on an object that does not implement interface Screen."
+          },
+          "stackNamesExtension": false
+        },
+        {
+          "member": "Screen.prototype.colorDepth",
+          "present": true,
+          "native": true,
+          "name": "get colorDepth",
+          "length": 0,
+          "hasPrototype": false,
+          "shadowedOnInstance": false,
+          "foreignReceiver": {
+            "name": "TypeError",
+            "message": "'get colorDepth' called on an object that does not implement interface Screen."
+          },
+          "stackNamesExtension": false
+        },
+        {
+          "member": "HTMLCanvasElement.prototype.toDataURL",
+          "present": true,
+          "native": true,
+          "name": "toDataURL",
+          "length": 0,
+          "hasPrototype": false,
+          "shadowedOnInstance": null,
+          "foreignReceiver": {
+            "name": "TypeError",
+            "message": "'toDataURL' called on an object that does not implement interface HTMLCanvasElement."
+          },
+          "stackNamesExtension": false
+        },
+        {
+          "member": "HTMLCanvasElement.prototype.toBlob",
+          "present": true,
+          "native": true,
+          "name": "toBlob",
+          "length": 1,
+          "hasPrototype": false,
+          "shadowedOnInstance": null,
+          "foreignReceiver": {
+            "name": "TypeError",
+            "message": "'toBlob' called on an object that does not implement interface HTMLCanvasElement."
+          },
+          "stackNamesExtension": false
+        },
+        {
+          "member": "HTMLCanvasElement.prototype.getContext",
+          "present": true,
+          "native": true,
+          "name": "getContext",
+          "length": 1,
+          "hasPrototype": false,
+          "shadowedOnInstance": null,
+          "foreignReceiver": {
+            "name": "TypeError",
+            "message": "'getContext' called on an object that does not implement interface HTMLCanvasElement."
+          },
+          "stackNamesExtension": false
+        },
+        {
+          "member": "CanvasRenderingContext2D.prototype.getImageData",
+          "present": true,
+          "native": true,
+          "name": "getImageData",
+          "length": 4,
+          "hasPrototype": false,
+          "shadowedOnInstance": null,
+          "foreignReceiver": {
+            "name": "TypeError",
+            "message": "'getImageData' called on an object that does not implement interface CanvasRenderingContext2D."
+          },
+          "stackNamesExtension": false
+        },
+        {
+          "member": "CanvasRenderingContext2D.prototype.measureText",
+          "present": true,
+          "native": true,
+          "name": "measureText",
+          "length": 1,
+          "hasPrototype": false,
+          "shadowedOnInstance": null,
+          "foreignReceiver": {
+            "name": "TypeError",
+            "message": "'measureText' called on an object that does not implement interface CanvasRenderingContext2D."
+          },
+          "stackNamesExtension": false
+        },
+        {
+          "member": "CanvasRenderingContext2D.prototype.fillText",
+          "present": true,
+          "native": true,
+          "name": "fillText",
+          "length": 3,
+          "hasPrototype": false,
+          "shadowedOnInstance": null,
+          "foreignReceiver": {
+            "name": "TypeError",
+            "message": "'fillText' called on an object that does not implement interface CanvasRenderingContext2D."
+          },
+          "stackNamesExtension": false
+        },
+        {
+          "member": "WebGLRenderingContext.prototype.getParameter",
+          "present": true,
+          "native": true,
+          "name": "getParameter",
+          "length": 1,
+          "hasPrototype": false,
+          "shadowedOnInstance": null,
+          "foreignReceiver": {
+            "name": "TypeError",
+            "message": "'getParameter' called on an object that does not implement interface WebGLRenderingContext."
+          },
+          "stackNamesExtension": false
+        },
+        {
+          "member": "WebGLRenderingContext.prototype.readPixels",
+          "present": true,
+          "native": true,
+          "name": "readPixels",
+          "length": 7,
+          "hasPrototype": false,
+          "shadowedOnInstance": null,
+          "foreignReceiver": {
+            "name": "TypeError",
+            "message": "'readPixels' called on an object that does not implement interface WebGLRenderingContext."
+          },
+          "stackNamesExtension": false
+        },
+        {
+          "member": "WebGL2RenderingContext.prototype.getParameter",
+          "present": true,
+          "native": true,
+          "name": "getParameter",
+          "length": 1,
+          "hasPrototype": false,
+          "shadowedOnInstance": null,
+          "foreignReceiver": {
+            "name": "TypeError",
+            "message": "'getParameter' called on an object that does not implement interface WebGL2RenderingContext."
+          },
+          "stackNamesExtension": false
+        },
+        {
+          "member": "AudioBuffer.prototype.getChannelData",
+          "present": true,
+          "native": true,
+          "name": "getChannelData",
+          "length": 1,
+          "hasPrototype": false,
+          "shadowedOnInstance": null,
+          "foreignReceiver": {
+            "name": "TypeError",
+            "message": "'getChannelData' called on an object that does not implement interface AudioBuffer."
+          },
+          "stackNamesExtension": false
+        },
+        {
+          "member": "AnalyserNode.prototype.getFloatFrequencyData",
+          "present": true,
+          "native": true,
+          "name": "getFloatFrequencyData",
+          "length": 1,
+          "hasPrototype": false,
+          "shadowedOnInstance": null,
+          "foreignReceiver": {
+            "name": "TypeError",
+            "message": "'getFloatFrequencyData' called on an object that does not implement interface AnalyserNode."
+          },
+          "stackNamesExtension": false
+        },
+        {
+          "member": "Element.prototype.getBoundingClientRect",
+          "present": true,
+          "native": true,
+          "name": "getBoundingClientRect",
+          "length": 0,
+          "hasPrototype": false,
+          "shadowedOnInstance": null,
+          "foreignReceiver": {
+            "name": "TypeError",
+            "message": "'getBoundingClientRect' called on an object that does not implement interface Element."
+          },
+          "stackNamesExtension": false
+        },
+        {
+          "member": "Element.prototype.getClientRects",
+          "present": true,
+          "native": true,
+          "name": "getClientRects",
+          "length": 0,
+          "hasPrototype": false,
+          "shadowedOnInstance": null,
+          "foreignReceiver": {
+            "name": "TypeError",
+            "message": "'getClientRects' called on an object that does not implement interface Element."
+          },
+          "stackNamesExtension": false
+        },
+        {
+          "member": "Date.prototype.getTimezoneOffset",
+          "present": true,
+          "native": true,
+          "name": "getTimezoneOffset",
+          "length": 0,
+          "hasPrototype": false,
+          "shadowedOnInstance": null,
+          "foreignReceiver": {
+            "name": "TypeError",
+            "message": "Date.prototype.getTimezoneOffset called on incompatible Object"
+          },
+          "stackNamesExtension": false
+        },
+        {
+          "member": "Intl.DateTimeFormat.prototype.resolvedOptions",
+          "present": true,
+          "native": true,
+          "name": "resolvedOptions",
+          "length": 0,
+          "hasPrototype": false,
+          "shadowedOnInstance": null,
+          "foreignReceiver": {
+            "name": "TypeError",
+            "message": "resolvedOptions method called on incompatible Object"
+          },
+          "stackNamesExtension": false
+        },
+        {
+          "member": "Function.prototype.toString",
+          "present": true,
+          "native": true,
+          "name": "toString",
+          "length": 0,
+          "hasPrototype": false,
+          "shadowedOnInstance": null,
+          "foreignReceiver": {
+            "name": "TypeError",
+            "message": "Function.prototype.toString called on incompatible object"
+          },
+          "stackNamesExtension": false
+        },
+        {
+          "member": "Permissions.prototype.query",
+          "present": true,
+          "native": true,
+          "name": "query",
+          "length": 1,
+          "hasPrototype": false,
+          "shadowedOnInstance": null,
+          "foreignReceiver": "promise",
+          "stackNamesExtension": false
+        },
+        {
+          "member": "MediaDevices.prototype.enumerateDevices",
+          "present": true,
+          "native": true,
+          "name": "enumerateDevices",
+          "length": 0,
+          "hasPrototype": false,
+          "shadowedOnInstance": null,
+          "foreignReceiver": "promise",
+          "stackNamesExtension": false
+        }
+      ],
+      "toStringNative": true,
+      "cleanFrameMismatches": [],
+      "cleanFrameError": null
+    },
+    "runs": 1
+  }
+}

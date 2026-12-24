@@ -187,8 +187,15 @@ type Config struct {
 	AnomaliesScope string
 	// AllowedOrigins enables CORS with credentials for these origins (exact match).
 	AllowedOrigins []string
-	Limits         Limits
-	Rates          Rates
+	// StatsOrigins lets pages of these origins (exact match) read GET /v1/stats on the admin
+	// listener, without credentials beyond its bearer token. Empty (the default) keeps the admin
+	// listener closed to every page of another origin; no other admin route opens to them.
+	StatsOrigins []string
+	// StatsToken, when set, is a bearer token that reads GET /v1/stats on the admin listener and no
+	// other admin route: the one for a dashboard's page to hold. Empty (the default): none.
+	StatsToken string
+	Limits     Limits
+	Rates      Rates
 	// PlanTTL sets expiresAt of plans (default 5 minutes); LockTTL their lockTtlMs (15 s).
 	PlanTTL time.Duration
 	LockTTL time.Duration

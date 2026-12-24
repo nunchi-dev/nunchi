@@ -2,10 +2,10 @@ import { apiSource } from './config.js';
 
 /**
  * Content-Security-Policy of the built dashboard: same-origin scripts, styles, fonts and images
- * only. The API origin is allowed for fetch when the API lives on another host.
+ * only. The API's (or the snapshot's) origin is allowed for fetch when it lives on another host.
  */
-export function contentSecurityPolicy(apiBase: string): string {
-  const source = apiSource(apiBase);
+export function contentSecurityPolicy(apiBase: string, snapshotUrl = ''): string {
+  const source = apiSource(apiBase) ?? apiSource(snapshotUrl, 'NUNCHI_REPORT_SNAPSHOT_URL');
   const api = source ? ` ${source}` : '';
   return [
     "default-src 'self'",

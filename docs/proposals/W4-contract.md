@@ -318,7 +318,10 @@ Proposed content (implemented in `server/internal/probe` and `server/internal/st
   `1767225600:n_0190f3a27c417c3e9a513f0c2b8e4d17` → `NeGkgk1XW28TRn32g6d3LaW31Mg=`.
 - **ICE servers** (`stun.ICEServers`): one entry with `stun:` URLs for every probe address and one
   with `turn:<addr>?transport=udp` URLs and the credentials, so every address records the page's
-  mapped address.
+  mapped address. A server with TURN over TCP or TLS adds a third entry with the same credentials:
+  `turn:<addr>?transport=tcp` and `turns:<host>:<port>?transport=tcp`, whose host is one that the
+  TLS certificate names. Their records carry `transport` `tcp` or `tls`; NAT mapping counts UDP
+  alone.
 - **NAT mapping** needs two probe IPs; an alternate port on the first distinguishes address-dependent
   from address-and-port-dependent mapping. Binding requests without credentials are attributed to
   the page that authenticated from the same source at the same probe address within 15 s.
@@ -450,7 +453,6 @@ keeps it out of review diffs.
 - ~~HTTP/3 SETTINGS: quic-go keeps only a map (order and `MAX_FIELD_SECTION_SIZE` are lost).~~ Done:
   quiccap reads them from the client's 1-RTT packets with the key log (`h3-settings` capture,
   `net.http3.quic` version 2).
-- TURN over TCP and TLS (`turn:...?transport=tcp`, `turns:`) for networks that block UDP.
 - IPv6 in the lab; CGNAT-style port reuse tests for the attribution window.
 - Catalog v2: interval bounds from lab data (`repro/envs`), and a probe for fractional layout units
   (Chromium and WebKit snap to 1/64 px, Gecko to 1/60 px). In the lab, Chromium loaded _both_

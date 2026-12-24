@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
+import platform
 import subprocess
 import tempfile
 import uuid
@@ -28,6 +30,7 @@ __all__ = [
     "find_image",
     "find_repo_root",
     "run_job",
+    "run_local_job",
     "sdk_build",
     "sdk_payload",
 ]
@@ -158,19 +161,17 @@ def run_job(
 ) -> dict[str, Any]:
     """Runs the probes ``runs`` times in fresh browsers inside the pinned image."""
     env.require_runner()
-    job: dict[str, Any] = {
-        "engine": image.engine,
-        "channel": image.channel,
-        "launchArgs": env.launch_args(),
-        "contextOptions": env.context_options(),
-        "runs": runs,
-        "probes": list(probes),
-        "harness": "/opt/nunchi/harness",
-        "sdk": "/opt/nunchi/sdk",
-        "vendor": "/opt/nunchi/vendor" if vendor else None,
-        "timeoutMs": 120000,
-        "netemDelayMs": env.netem_delay_ms(),
-    }
+    if env.runner != "docker-playwright":
+        raise EnvSpecError(f"{env.name}: runner {env.runner!r} does not use a container image")
+    if image.engine != env.engine:
+        raise EnvSpecError(
+            f"{env.name}: browser {env.browser!r} needs engine {env.engine!r}, "
+            f"but image {image.name} runs {image.engine!r}"
+        )
+    job = _job(env, probes, runs, channel=image.channel)
+    job |= {"harness": "/opt/nunchi/harness", "sdk": "/opt/nunchi/sdk"}
+    if vendor:
+        job["vendor"] = "/opt/nunchi/vendor"
     with tempfile.TemporaryDirectory(prefix="nunchi-run-") as work:
         work_dir = Path(work)
         (work_dir / "job.json").write_text(json.dumps(job), encoding="utf-8")
@@ -181,8 +182,10 @@ def run_job(
             # fixed CPU set makes it identical on every host with at least that many CPUs. The env
             # spec's hardware.cpus wins over the image default.
             command += ["--cpuset-cpus", f"0-{int(cpus) - 1}"]
-        if job["netemDelayMs"]:
-            # tc/netem on the container's own loopback: no access to any other network.
+        network = job.get("network") or {}
+        if network.get("netem") or network.get("mtu"):
+            # tc/netem and the MTU of the container's own loopback: no access to any other
+            # network, which --network none keeps out.
             command += ["--cap-add", "NET_ADMIN"]
         command += _mount(repo_root / "repro" / "python" / "src", "/opt/nunchi/py")
         command += _mount(repo_root / "repro" / "harness", "/opt/nunchi/harness")
@@ -203,6 +206,113 @@ def run_job(
             errors="replace",
             check=False,
             timeout=timeout_s,
+        )
+        result_path = work_dir / "result.json"
+        if not result_path.is_file():
+            raise RunnerError(
+                f"runner produced no result (exit {completed.returncode}):\n"
+                f"{completed.stderr[-4000:]}"
+            )
+        result = json.loads(result_path.read_text(encoding="utf-8"))
+    if "error" in result:
+        raise RunnerError(f"driver failed:\n{result['error']}")
+    return result
+
+
+HOST_OS = {"Linux": "linux", "Darwin": "macos", "Windows": "windows"}
+HOST_ARCH = {"x86_64": "x86_64", "AMD64": "x86_64", "arm64": "arm64", "aarch64": "arm64"}
+
+
+def _job(
+    env: EnvSpec,
+    probes: Sequence[Mapping[str, Any]],
+    runs: int,
+    *,
+    channel: str | None,
+) -> dict[str, Any]:
+    """The driver job both runners share; paths are filled in by the caller."""
+    job: dict[str, Any] = {
+        "engine": env.engine,
+        "channel": channel,
+        "launchArgs": env.launch_args(),
+        "contextOptions": env.context_options(),
+        "runs": runs,
+        "probes": list(probes),
+        "vendor": None,
+        "timeoutMs": 120000,
+        "network": env.network_job(),
+    }
+    prefs = env.firefox_user_prefs()
+    if prefs:
+        job["firefoxUserPrefs"] = prefs
+    display = env.display()
+    if display:
+        job["display"] = display
+    return job
+
+
+def run_local_job(
+    env: EnvSpec,
+    *,
+    repo_root: Path,
+    probes: Sequence[Mapping[str, Any]],
+    runs: int,
+    sdk_dist: Path,
+    vendor: Path | None = None,
+    python: str = "python3",
+    runner: Runner = subprocess.run,
+    timeout_s: int = 900,
+    host: tuple[str, str] | None = None,
+) -> dict[str, Any]:
+    """Runs the probes with the host's own Playwright and browsers (runner local-playwright).
+
+    No container: the browser build, fonts and GPU stack are whatever the host has installed, so
+    a run documents the host rather than a pinned image, and only CPU affinity (Linux) and the
+    browser context settings are pinned. The loopback server takes an ephemeral port and the
+    route gate still blocks every other origin, but the browser shares the host's network
+    namespace, so network scenarios are refused.
+    """
+    env.require_runner()
+    if env.runner != "local-playwright":
+        raise EnvSpecError(f"{env.name}: runner {env.runner!r} is not local-playwright")
+    system, machine = host or (platform.system(), platform.machine())
+    family = HOST_OS.get(system, system.lower())
+    arch = HOST_ARCH.get(machine, machine)
+    declared = env.data["os"]
+    if (declared["family"], declared["arch"]) != (family, arch):
+        raise EnvSpecError(
+            f"{env.name}: declares {declared['family']}/{declared['arch']}, "
+            f"but this host is {family}/{arch}"
+        )
+    # browser "chrome" is the host's installed Google Chrome; otherwise Playwright's own build.
+    job = _job(env, probes, runs, channel="chrome" if env.browser == "chrome" else None)
+    job |= {
+        "harness": str((repo_root / "repro" / "harness").resolve()),
+        "sdk": str(sdk_dist.resolve()),
+        "vendor": str(vendor.resolve()) if vendor else None,
+        "port": 0,
+        "cpus": (env.data.get("hardware") or {}).get("cpus"),
+    }
+    process_env = dict(os.environ) | env.container_env()
+    process_env |= {
+        "PYTHONPATH": str((repo_root / "repro" / "python" / "src").resolve()),
+        "PYTHONDONTWRITEBYTECODE": "1",
+    }
+    with tempfile.TemporaryDirectory(prefix="nunchi-run-") as work:
+        work_dir = Path(work)
+        (work_dir / "job.json").write_text(json.dumps(job), encoding="utf-8")
+        command = [python, "-m", "nunchi_repro.runner.driver"]
+        command += ["--job", str(work_dir / "job.json"), "--out", str(work_dir / "result.json")]
+        completed = runner(
+            command,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+            timeout=timeout_s,
+            env=process_env,
+            cwd=work_dir,
         )
         result_path = work_dir / "result.json"
         if not result_path.is_file():

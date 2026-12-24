@@ -50,7 +50,8 @@ type MappingVerdict struct {
 }
 
 // MappingsFromRecords extracts mappings from network/stun.jsonl lines of one session (whole
-// store.Observation lines or bare records): STUN requests and successful TURN authentications.
+// store.Observation lines or bare records): STUN requests and successful TURN authentications that
+// came over UDP.
 // Unparseable lines are skipped.
 func MappingsFromRecords(jsonl []byte) []Mapping {
 	var out []Mapping
@@ -69,6 +70,11 @@ func MappingsFromRecords(jsonl []byte) []Mapping {
 			continue
 		}
 		if r.Type != TypeMessage && (r.Type != TypeTURNAuth || r.Verdict == nil || !*r.Verdict) {
+			continue
+		}
+		// A TCP or TLS connection has a mapping of its own, so it tells nothing of how the NAT maps
+		// one socket's packets to several destinations: only UDP requests count.
+		if r.Transport != TransportUDP {
 			continue
 		}
 		server, err1 := netip.ParseAddrPort(r.Server)

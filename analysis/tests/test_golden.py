@@ -13,7 +13,10 @@ from typing import Any
 
 import pytest
 from synthetic import (
+    CHROME_SEC_CH_UA,
+    CHROME_WIN_UA,
     CONSISTENT_NETWORK,
+    FIREFOX_WIN_UA,
     NETWORK_VALUES,
     PAGE_NONCE,
     chrome_windows_session,
@@ -59,7 +62,11 @@ def build_digest_record(root: Path) -> None:
 
 
 def write_one_page(
-    root: Path, client: list[dict[str, Any]], server: list[dict[str, Any]], session_id: str
+    root: Path,
+    client: list[dict[str, Any]],
+    server: list[dict[str, Any]],
+    session_id: str,
+    blobs: dict[str, bytes] | None = None,
 ) -> None:
     """A bundle of one page: one payload, and the CSS probe loads its page requested."""
     write_bundle(
@@ -70,6 +77,7 @@ def write_one_page(
         session_id=session_id,
         envelopes=[page_payload("p_golden", PAGE_NONCE, client, sid=session_id)],
         css_probes=[css_probe(PAGE_NONCE)],
+        blobs=blobs,
     )
 
 
@@ -137,6 +145,86 @@ def build_settled(root: Path) -> None:
     write_one_page(root, client, server, "s_golden_settled")
 
 
+CHROME_REQUEST_HEADERS = {
+    "net.http.headers": {
+        "headers": [
+            ["Host", "lab.example"],
+            ["sec-ch-ua", CHROME_SEC_CH_UA],
+            ["sec-ch-ua-mobile", "?0"],
+            ["sec-ch-ua-platform", '"Windows"'],
+            ["User-Agent", CHROME_WIN_UA],
+            ["Sec-Fetch-Site", "none"],
+            ["Sec-Fetch-Mode", "navigate"],
+            ["Sec-Fetch-Dest", "document"],
+            ["Accept-Language", "ko-KR,ko;q=0.9,en-US;q=0.8,en;q=0.7"],
+        ]
+    }
+}
+"""The request as Chrome sends it, with client hints and fetch metadata, which rules-v2 checks
+(R41, R42) and the consistent profile's three headers leave out."""
+
+
+def _blob_session(client: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], dict[str, bytes]]:
+    """The records with ``blobRefs`` naming the canvas and audio blobs, and those blobs' bytes."""
+    blobs: dict[str, bytes] = {}
+    out: list[dict[str, Any]] = []
+    for record in client:
+        raw = record.get("raw")
+        if record["id"] == "audio.offline.compressor":
+            refs = [raw["pcmSha256"]]
+            blobs["pcm.bin"] = b"synthetic-pcm:compressor"
+        elif record["id"] == "render.canvas2d":
+            refs = []
+            for variant in raw["variants"]:
+                name = variant["name"]
+                if "pngSha256" in variant:
+                    refs.append(variant["pngSha256"])
+                    blobs[f"{name}.png"] = f"synthetic-png:{name}".encode()
+                if "rgbaSha256" in variant:
+                    refs.append(variant["rgbaSha256"])
+                    blobs[f"{name}.rgba.bin"] = f"synthetic-rgba:{name}".encode()
+            refs = sorted(set(refs))
+        else:
+            out.append(record)
+            continue
+        out.append({**record, "blobRefs": refs})
+    # The known-answer scene's PNG is left out, so one hash is null.
+    del blobs["known-answer.png"]
+    return out, blobs
+
+
+def build_v6_consistent(root: Path) -> None:
+    """The consistent profile with Chrome's request headers and its canvas and audio blobs, which
+    derive-v6 hashes (sha256-v1) and checks with rules-v2."""
+    client, server = consistent_session(server=CHROME_REQUEST_HEADERS)
+    client, blobs = _blob_session(client)
+    write_one_page(root, client, server, "s_golden_v6_consistent", blobs)
+
+
+def build_v6_contradictions(root: Path) -> None:
+    """Chrome claims that rules-v2 contradicts in several layers: an Apple vendor string, a
+    Firefox HTTP user agent, a headless brand and a virtual machine's GPU."""
+    headers = [
+        h if h[0] != "User-Agent" else ["User-Agent", FIREFOX_WIN_UA]
+        for h in CHROME_REQUEST_HEADERS["net.http.headers"]["headers"]
+    ]
+    brands = [
+        {"brand": "HeadlessChrome", "version": "143"},
+        {"brand": "Chromium", "version": "143"},
+        {"brand": "Not A(Brand", "version": "24"},
+    ]
+    client, server = consistent_session(
+        client={
+            "env.navigator": {"vendor": "Apple Computer, Inc."},
+            "env.uach": {"brands": brands},
+            "render.webgl-params": {"unmaskedRenderer": "VMware SVGA 3D"},
+        },
+        server={"net.http.headers": {"headers": headers}},
+    )
+    client, blobs = _blob_session(client)
+    write_one_page(root, client, server, "s_golden_v6_contradictions", blobs)
+
+
 BUNDLES = {
     "derive-v1/chrome-windows": ("derive-v1", build_chrome_windows),
     "derive-v1/digest-record": ("derive-v1", build_digest_record),
@@ -145,6 +233,8 @@ BUNDLES = {
     "derive-v3/per-visit": ("derive-v3", build_per_visit),
     "derive-v4/cut-off": ("derive-v4", build_cut_off),
     "derive-v5/settled": ("derive-v5", build_settled),
+    "derive-v6/consistent": ("derive-v6", build_v6_consistent),
+    "derive-v6/contradictions": ("derive-v6", build_v6_contradictions),
 }
 
 

@@ -6,6 +6,7 @@ import { readConfig } from '../src/config.js';
 import { contentSecurityPolicy } from '../src/csp.js';
 import {
   LiveStatsSource,
+  NOT_SHARED,
   PAGE_SIZE,
   SampleStatsSource,
   StatsSourceError,
@@ -45,11 +46,12 @@ describe('SampleStatsSource', () => {
 describe('LiveStatsSource', () => {
   const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
 
-  it('requests the documented endpoints with credentials', async () => {
+  it('requests the documented endpoints without cookies', async () => {
     const fetchImpl = vi.fn(async () => json({ items: [], next: null }));
     const source = new LiveStatsSource(
       'https://stats.example/api/',
       fetchImpl as unknown as typeof fetch,
+      'https://stats.example/dashboard/',
     );
     await source.loadAnomalies({ os: 'macos', severity: 'high', cursor: '40' }, signal);
     await source.loadStats(signal);
@@ -58,7 +60,43 @@ describe('LiveStatsSource', () => {
       'https://stats.example/api/v1/anomalies?os=macos&severity=high&cursor=40',
       'https://stats.example/api/v1/stats',
     ]);
-    expect(calls[0]?.[1].credentials).toBe('include');
+    // A server that shares /v1/stats with other origins sends no Allow-Credentials, so a request
+    // with cookies would come back unreadable.
+    expect(calls.every(([, init]) => init.credentials === 'omit')).toBe(true);
+    expect(calls[1]?.[1].headers).toEqual({ accept: 'application/json' });
+  });
+
+  it('sends the token as a bearer token, and drops a blank one', async () => {
+    const fetchImpl = vi.fn(async () => json({}));
+    const source = new LiveStatsSource('/api', fetchImpl as unknown as typeof fetch);
+    source.setToken('  s3cret ');
+    expect(source.hasToken).toBe(true);
+    await source.loadStats(signal);
+    source.setToken('   ');
+    expect(source.hasToken).toBe(false);
+    await source.loadStats(signal);
+    const calls = fetchImpl.mock.calls as unknown as [string, RequestInit][];
+    expect(calls.map(([, init]) => init.headers)).toEqual([
+      { accept: 'application/json', authorization: 'Bearer s3cret' },
+      { accept: 'application/json' },
+    ]);
+  });
+
+  it('asks another origin for statistics only, never for the anomaly list', async () => {
+    const fetchImpl = vi.fn(async () => json({}));
+    const page = 'https://dash.example/';
+    for (const base of ['https://stats.example', '//stats.example/api', 'http://dash.example']) {
+      const source = new LiveStatsSource(base, fetchImpl as unknown as typeof fetch, page);
+      expect(source.crossOrigin).toBe(true);
+      expect(source.anomaliesShared).toBe(false);
+      await expect(source.loadAnomalies({}, signal)).rejects.toMatchObject({ code: NOT_SHARED });
+    }
+    expect(fetchImpl).not.toHaveBeenCalled();
+    for (const base of ['/', '/api', 'https://dash.example/api']) {
+      expect(
+        new LiveStatsSource(base, fetchImpl as unknown as typeof fetch, page).crossOrigin,
+      ).toBe(false);
+    }
   });
 
   it('carries the problem code of a failure, and none for a plain answer', async () => {
