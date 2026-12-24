@@ -12,8 +12,12 @@ import { fakeContext, fakeEnvironment } from '../../fake-env.js';
 
 interface Calls {
   draws: number[];
-  /** Every u_stall the collector set: one per calibration round. */
+  /** Every u_stall the collector set: 0 and the stall for each calibration measurement. */
   stalls: number[];
+  /** With `drawCost`: the clock that a pixel read (the end of a draw) advances. */
+  clock?: number;
+  /** Milliseconds a draw takes with the current stall. */
+  drawCost?: (stall: number) => number;
   lost: number;
   dispatches: number;
   destroyed: number;
@@ -30,6 +34,10 @@ function fakeGl(calls: Calls) {
     uniform1i: (location: { name: string }, value: number) => {
       if (location.name === 'u_target') calls.draws.push(value);
       if (location.name === 'u_stall') calls.stalls.push(value);
+    },
+    readPixels: () => {
+      if (calls.drawCost)
+        calls.clock = (calls.clock ?? 0) + calls.drawCost(calls.stalls.at(-1) ?? 0);
     },
     getExtension: (name: string) =>
       name === 'WEBGL_lose_context' ? { loseContext: () => calls.lost++ } : null,
@@ -123,9 +131,12 @@ describe('render.gpu-timing', () => {
       timer: 'performance.now',
     });
     // Every draw reads 0.25 ms on this clock, under the 4 ms target (16 steps of 0.25 ms): after
-    // the warm-up, the calibration raises the stall to its maximum, a few probes of vertex 0 per
-    // round (the first stall is set for the warm-up and again for its probes).
-    expect(calls.stalls).toEqual([4096, 4096, 32_768, 262_144, stallIterations.max]);
+    // the warm-up, the calibration raises the stall to its maximum. Each round probes vertex 0
+    // without the stall (0) and with it; the first stall is set for the warm-up.
+    expect(calls.stalls).toEqual([
+      4096,
+      ...[4096, 32_768, 262_144, stallIterations.max].flatMap((stall) => [0, stall]),
+    ]);
     expect(drawn?.stallIterations).toBe(stallIterations.max);
     const probes = warmup + (calls.stalls.length - 1) * stallIterations.probes;
     expect(calls.draws.slice(0, probes)).toEqual(Array(probes).fill(0));
@@ -196,13 +207,38 @@ describe('render.gpu-timing', () => {
     expect(nextIterations(524_288, 0, 8)).toBe(GPU_TIMING_PARAMS.drawnapart.stallIterations.max);
   });
 
-  it('stops at the calibration once a draw reaches the target', async () => {
+  /** A context whose clock moves only by the draws' cost (and 1 µs per read). */
+  const costed = (calls: Calls, drawCost: (stall: number) => number) => {
+    calls.drawCost = drawCost;
+    const ctx = fakeContext(browser(calls), { consentTier: 'T4' });
+    const now = () => {
+      calls.clock = (calls.clock ?? 0) + 0.001;
+      return calls.clock;
+    };
+    return { ...ctx, env: { ...ctx.env, now } };
+  };
+
+  it('stops at the calibration once the stall itself reaches the target', async () => {
     const calls = fresh();
-    // 20 ms per read: the first probes already last more than the 8 ms target.
-    const raw = await gpuTimingCollector.collect(fakeContext(browser(calls), { tickMs: 20 }));
+    // 1 ms of overhead, and 10 ms of stall at the start value: over the 8 ms target at once.
+    // The first reading is confirmed three more times before calibration ends.
+    const raw = await gpuTimingCollector.collect(costed(calls, (stall) => 1 + (stall / 4096) * 10));
     const { start } = GPU_TIMING_PARAMS.drawnapart.stallIterations;
-    expect(calls.stalls).toEqual([start, start]);
-    expect(raw.traces[0]?.stallIterations).toBe(4096);
+    expect(calls.stalls).toEqual([start, 0, start, 0, start, 0, start, 0, start]);
+    expect(raw.traces[0]?.stallIterations).toBe(start);
+  });
+
+  it('does not take a draw overhead over the target for the stall (review 4 of #118)', async () => {
+    const calls = fresh();
+    // A busy machine: 20 ms per draw whatever the stall, and 0.1 ms per 4096 iterations on top.
+    // The whole draw passes the target (1 ms on this fine clock) at the start value; the stall
+    // does not. Calibration used to stop there.
+    const raw = await gpuTimingCollector.collect(costed(calls, (stall) => 20 + stall / 40_960));
+    const { start } = GPU_TIMING_PARAMS.drawnapart.stallIterations;
+    const stall = raw.traces[0]?.stallIterations ?? 0;
+    expect(stall).toBeGreaterThanOrEqual(8 * start);
+    // ×8, then by target over reading: it ends near 1 ms of stall, not far beyond.
+    expect(stall).toBeLessThanOrEqual(16 * start);
   });
 
   it('keeps its own time cap when the context gives no deadline', async () => {

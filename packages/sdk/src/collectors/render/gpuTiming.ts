@@ -191,11 +191,6 @@ export function nextIterations(iterations: number, medianMs: number, targetMs: n
   return Math.min(max, Math.ceil(iterations * factor));
 }
 
-function median(values: readonly number[]): number {
-  const sorted = [...values].sort((a, b) => a - b);
-  return sorted[Math.floor(sorted.length / 2)] ?? 0;
-}
-
 const contexts = new GlContexts();
 const devices = new Set<GPUDevice>();
 
@@ -260,16 +255,39 @@ async function drawnApart(
         if (pageHidden(ctx.env.global)) throw hiddenError();
         probes.push(timedDraw(0));
       }
-      return median(probes);
+      // The shortest reading: on a busy machine (SwiftShader draws on the CPU) the others include
+      // time spent waiting for a core, which made calibration stop at a fraction of its target.
+      return Math.min(...probes);
     };
-    for (let round = 0; ; round++) {
+    // A draw costs a fixed overhead (submission, the pixel read) besides the stall. On a busy
+    // machine that overhead alone can reach the target, and calibration stopped at the start value;
+    // so the stall's own time, over a draw without it, is what has to reach the target.
+    // Both are measured each time, one after the other, so a change in load affects both.
+    // A stall lost in the overhead's own jitter reads as 0: grow it by ×2 then, not the ×8 that an
+    // unmeasurably short draw gets, so a busy machine does not overshoot the target.
+    let overheadMs = 0;
+    const stallMs = async (): Promise<number> => {
+      gl.uniform1i(stall, 0);
+      overheadMs = await probe();
       gl.uniform1i(stall, iterations);
-      let took = await probe();
-      // Under load the start value can read as long enough when it is not: measure it once more
-      // and keep the shorter reading.
-      if (round === 0 && took >= targetMs) took = Math.min(took, await probe());
-      if (took >= targetMs || iterations >= calibration.max || ctx.env.now() >= stopAt) break;
-      iterations = nextIterations(iterations, took, targetMs);
+      return Math.max(0, (await probe()) - overheadMs);
+    };
+    // Calibration may take half of what is left, so a stall that never reads long enough (or a
+    // slow clock) still leaves time for the trace.
+    const calibrateUntil = ctx.env.now() + (stopAt - ctx.env.now()) / 2;
+    for (let round = 0; ; round++) {
+      let took = await stallMs();
+      // Under load the start value can read as long enough when it is not: measure it up to three
+      // more times and keep the shortest reading.
+      for (let again = 0; round === 0 && took >= targetMs && again < 3; again++) {
+        took = Math.min(took, await stallMs());
+      }
+      if (took >= targetMs || iterations >= calibration.max || ctx.env.now() >= calibrateUntil)
+        break;
+      iterations =
+        took === 0 && overheadMs >= targetMs
+          ? Math.min(calibration.max, iterations * 2)
+          : nextIterations(iterations, took, targetMs);
     }
     const samples: number[] = [];
     const total = warmup + points * rounds;
