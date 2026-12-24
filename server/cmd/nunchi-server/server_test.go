@@ -1094,3 +1094,27 @@ func writeCertificate(t *testing.T, dir, host string) (cert, key string) {
 	}
 	return filepath.Join(dir, "cert.pem"), filepath.Join(dir, "key.pem")
 }
+
+// With catalog versions 1 and 2 loaded, plans carry version 2, the newest, and a page that a
+// version 1 plan embedded still gets its stylesheet.
+func TestPlansCarryTheNewestCatalog(t *testing.T) {
+	v2 := filepath.Join(filepath.Dir(testCatalog), "nunchi-css.v2.json")
+	s := startServer(t, nil, "-css-catalog", testCatalog+","+v2)
+	b := s.browser()
+	plan := b.plan(b.tcp, b.session(b.tcp))
+	if plan.Probes == nil {
+		t.Fatal("the plan has no probes")
+	}
+	css := "/" + plan.Probes.CSSProbeStylesheetURL
+	if !strings.HasSuffix(css, "/2/s.css") {
+		t.Fatalf("the plan's stylesheet is %s", css)
+	}
+	// Bit 209 is the last of the layout unit, which version 1 does not have.
+	if a := b.call(b.tcp, http.MethodGet, css, nil); a.status != http.StatusOK || !strings.Contains(string(a.body), "h/209") {
+		t.Errorf("version 2: %d, layout unit in it %v", a.status, strings.Contains(string(a.body), "h/209"))
+	}
+	v1 := strings.TrimSuffix(css, "2/s.css") + "1/s.css"
+	if a := b.call(b.tcp, http.MethodGet, v1, nil); a.status != http.StatusOK || strings.Contains(string(a.body), "h/209") || !strings.Contains(string(a.body), "h/206") {
+		t.Errorf("version 1: %d, layout unit in it %v", a.status, strings.Contains(string(a.body), "h/209"))
+	}
+}

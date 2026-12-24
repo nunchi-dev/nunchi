@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { CATALOG_V1 } from '../src/catalog-v1.js';
+import { CATALOG_V2 } from '../src/catalog-v2.js';
 import {
   CONTROL_BACKGROUND,
   CONTROL_FONT,
@@ -294,54 +295,87 @@ describe('generate', () => {
       measure({ kind: 'container', group: 'c', role: 'canary', style: '', conditions }),
     ).not.toThrow();
   });
+
+  it('lays repeated boxes side by side before the container they size', () => {
+    const measure = (count: number) =>
+      generate({
+        name: 't',
+        version: 1,
+        groups: [
+          small.groups[0],
+          {
+            kind: 'container',
+            group: 'm',
+            repeat: { count, style: 'width:calc(1px / 3)' },
+            style: 'width:100%',
+            bounds: [1],
+          },
+        ],
+      } as ProbeCatalog);
+    const out = measure(3);
+    const box = /class="(ncm\d+)"/.exec(out.html)?.[1];
+    expect(out.html).toContain(
+      `<div class="${box}w"><div class="${box}r"><i></i><i></i><i></i></div><div class="${box}">`,
+    );
+    expect(out.stylesheet).toContain(
+      `.ncp .${box}r:not(#ncp){display:flex!important;width:max-content!important`,
+    );
+    expect(out.stylesheet).toContain('width:calc(1px / 3)!important');
+    expect(() => measure(0)).toThrow(/repeat count 0/);
+    expect(() => measure(1001)).toThrow(/repeat count 1001/);
+  });
 });
 
-describe('catalog v1', () => {
-  const doc = catalogDocument(CATALOG_V1);
+for (const [name, catalog] of [
+  ['catalog v1', CATALOG_V1],
+  ['catalog v2', CATALOG_V2],
+] as const)
+  describe(name, () => {
+    const doc = catalogDocument(catalog);
 
-  it('has unique ids, controls, canaries and well-formed conditions', () => {
-    const ids = doc.bits.map((b) => b.id);
-    expect(new Set(ids).size).toBe(ids.length);
-    expect(doc.bits.filter((b) => b.role === 'control').map((b) => b.id)).toEqual([
-      CONTROL_BACKGROUND,
-      CONTROL_FONT,
-      CONTROL_FRAME,
-    ]);
-    expect(doc.bits.filter((b) => b.role === 'canary')).toHaveLength(3);
-    for (const b of doc.bits) {
-      expect(ids, b.id).toContain(b.control);
-      expect(b.condition, b.id).not.toMatch(/[\n{};]/);
-      let depth = 0;
-      for (const c of b.condition) {
-        depth += c === '(' ? 1 : c === ')' ? -1 : 0;
-        expect(depth, b.id).toBeGreaterThanOrEqual(0);
+    it('has unique ids, controls, canaries and well-formed conditions', () => {
+      const ids = doc.bits.map((b) => b.id);
+      expect(new Set(ids).size).toBe(ids.length);
+      expect(doc.bits.filter((b) => b.role === 'control').map((b) => b.id)).toEqual([
+        CONTROL_BACKGROUND,
+        CONTROL_FONT,
+        CONTROL_FRAME,
+      ]);
+      expect(doc.bits.filter((b) => b.role === 'canary')).toHaveLength(3);
+      for (const b of doc.bits) {
+        expect(ids, b.id).toContain(b.control);
+        expect(b.condition, b.id).not.toMatch(/[\n{};]/);
+        let depth = 0;
+        for (const c of b.condition) {
+          depth += c === '(' ? 1 : c === ')' ? -1 : 0;
+          expect(depth, b.id).toBeGreaterThanOrEqual(0);
+        }
+        expect(depth, b.id).toBe(0);
       }
-      expect(depth, b.id).toBe(0);
-    }
-  });
+    });
 
-  it('references every bit exactly once and every element it styles', () => {
-    for (const b of doc.bits) {
-      expect(doc.stylesheet.split(`url(h/${b.bit})`), b.id).toHaveLength(2);
-    }
-    // The page's markup and the probe frame's document.
-    const markup = doc.html + frameDocument(doc.html);
-    for (const [, el] of doc.stylesheet.matchAll(/#(ncp\d+)\{/g)) {
-      expect(markup, el).toContain(`id="${el}"`);
-    }
-    for (const [, box] of doc.stylesheet.matchAll(/@container (ncm\d+) /g)) {
-      expect(markup, box).toContain(`class="${box}"`);
-    }
-    expect(doc.stylesheet).not.toMatch(/url\((?!h\/\d+\))/);
-  });
+    it('references every bit exactly once and every element it styles', () => {
+      for (const b of doc.bits) {
+        expect(doc.stylesheet.split(`url(h/${b.bit})`), b.id).toHaveLength(2);
+      }
+      // The page's markup and the probe frame's document.
+      const markup = doc.html + frameDocument(doc.html);
+      for (const [, el] of doc.stylesheet.matchAll(/#(ncp\d+)\{/g)) {
+        expect(markup, el).toContain(`id="${el}"`);
+      }
+      for (const [, box] of doc.stylesheet.matchAll(/@container (ncm\d+) /g)) {
+        expect(markup, box).toContain(`class="${box}"`);
+      }
+      expect(doc.stylesheet).not.toMatch(/url\((?!h\/\d+\))/);
+    });
 
-  it('keeps braces balanced in the stylesheet', () => {
-    let depth = 0;
-    for (const c of doc.stylesheet) {
-      if (c === '{') depth++;
-      if (c === '}') depth--;
-      expect(depth).toBeGreaterThanOrEqual(0);
-    }
-    expect(depth).toBe(0);
+    it('keeps braces balanced in the stylesheet', () => {
+      let depth = 0;
+      for (const c of doc.stylesheet) {
+        if (c === '{') depth++;
+        if (c === '}') depth--;
+        expect(depth).toBeGreaterThanOrEqual(0);
+      }
+      expect(depth).toBe(0);
+    });
   });
-});

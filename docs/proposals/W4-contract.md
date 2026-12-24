@@ -238,7 +238,7 @@ the Go types in `server/internal/{stun,dnsauth,cssprobe,quiccap}`.
 | `dns`        | `query`      | `transport`, `resolver` (source address), `server`, `id`, `opcode`, `flags` {`rd`,`cd`,`ad`,`z`}, `qname` (as received, letter case kept), `qtype`, `qclass`, `edns` {`version`,`udpSize`,`do`,`flagBits`,`options` (the first 32) [{`code`,`size`,`data` (hex, values up to 64 bytes),`ecs`}],`optionCount` (when the query had more)} or null, `rcode` (answered), `raw` (base64) |
 | `dns`        | `fetch`      | `host` (as received), `client`, `method`, `path`, `proto`, `tls`, `userAgent`, `cut` (values cut short); the observation carries `connId`                                                                                                                                                                                                                                           |
 | `css-probes` | `stylesheet` | `catalog`, `version`, `path`, `client`, `proto`, `headers` (accept, accept-encoding, accept-language, purpose, sec-fetch-dest/mode/site, sec-purpose, user-agent, via), `cut` (values cut short); the observation carries `connId`                                                                                                                                                  |
-| `css-probes` | `cutoff`     | as `stylesheet`: the page cut the loads off before they were over (issue #83)                                                                                                                                                                                                                                                                                                       |
+| `css-probes` | `cutoff`     | as `stylesheet`: the page cut the loads off before they were over (issue #83); one that ingest made from the payload's `probes.cssCutOff` has `source: "payload"` and no request fields                                                                                                                                                                                             |
 | `css-probes` | `hit`        | as `stylesheet`, plus `bit`                                                                                                                                                                                                                                                                                                                                                         |
 
 QUIC first flights are captures, not observations: `store.CaptureQUICInitial` with the ClientHello
@@ -300,7 +300,9 @@ Proposed content (implemented in `server/internal/probe` and `server/internal/st
 - **CSS probe.** Stylesheet `<prefix><nonce>-<tag>/<version>/s.css` with the CSS tag; loads
   `<prefix><nonce>-<tag>/<version>/h/<bit>`, answered `204 No Content`, `Cache-Control: no-store`.
   A page that cut the loads off requests `<prefix><nonce>-<tag>/<version>/cutoff`, answered the
-  same way and recorded as `cutoff` (issue #83).
+  same way and recorded as `cutoff` (issue #83). Its payload says so as well (`probes.cssCutOff`),
+  and ingest records a `cutoff` of that version with `source: "payload"` under the payload's nonce,
+  for a version the server serves.
   `<version>` is the catalog version in decimal digits without sign or leading zeros; any other
   spelling is answered 404 and not recorded. The prefix is `/cp/` under the collection API's base
   (`cssprobe.Config.Prefix`, for example `/api/cp/` when the API is served under `/api`). The
@@ -457,4 +459,11 @@ keeps it out of review diffs.
 - Catalog v2: interval bounds from lab data (`repro/envs`), and a probe for fractional layout units
   (Chromium and WebKit snap to 1/64 px, Gecko to 1/60 px). In the lab, Chromium loaded _both_
   intervals of a container sized `calc(1px / 3)` against a 0.33 px threshold, with a fixed width
-  and with a shrink-wrapped one, so v1 leaves it out.
+  and with a shrink-wrapped one, so v1 leaves it out. Version 2 (`packages/css-probes`, catalog-v2)
+  adds `measure.layout-unit` as the sum of 192 such boxes (63px or 64px), and `measure.page-zoom`,
+  without which a page's CSS `zoom` would move that sum. A reader takes the layout unit only where
+  `measure.page-zoom` loaded `99.5-120.5` and no other interval and the layout unit one interval:
+  an unstable page zoom drops it even when `css-probe-bits-v2` settles it on `99.5-120.5`. A zoom
+  within a scrollbar's width of 1 (about 0.99 to 1.015 on a 1280px viewport) still reads as none,
+  and Firefox at 1.01 then reads Chromium's 63px. The bounds wait for lab data from more than
+  Linux containers, and deployments for an analysis suite that reads version 2.

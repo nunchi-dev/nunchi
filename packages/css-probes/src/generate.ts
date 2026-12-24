@@ -301,12 +301,22 @@ class Generator {
     }
     const container = `<div class="${box}">${elements.join('')}</div>`;
     const html = group.frame ? this.frame : this.html;
-    if (group.wrap === undefined && group.wrapStyle === undefined) {
+    if (group.wrap === undefined && group.wrapStyle === undefined && group.repeat === undefined) {
       html.push(container);
       return;
     }
+    let repeated = '';
+    if (group.repeat) {
+      const { count, style } = group.repeat;
+      if (!Number.isInteger(count) || count < 1 || count > 1000) {
+        throw new Error(`${group.group}: repeat count ${count} is not between 1 and 1000`);
+      }
+      this.css.push(rule(`.ncp .${box}r${LIFT}`, 'display:flex;width:max-content;height:1px'));
+      this.css.push(rule(`.ncp .${box}r${LIFT}>i${LIFT}`, `flex:none;height:1px;${style}`));
+      repeated = `<div class="${box}r">${'<i></i>'.repeat(count)}</div>`;
+    }
     this.css.push(rule(`.${box}w`, group.wrapStyle ?? 'display:inline-block'));
-    html.push(`<div class="${box}w">${group.wrap ?? ''}${container}</div>`);
+    html.push(`<div class="${box}w">${repeated}${group.wrap ?? ''}${container}</div>`);
   }
 }
 

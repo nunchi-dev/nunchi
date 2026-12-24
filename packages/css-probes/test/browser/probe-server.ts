@@ -6,9 +6,9 @@ import { type DecodeResult, decode } from '../../src/decode.js';
 import { embedMarkup } from '../../src/generate.js';
 import type { CatalogDocument } from '../../src/types.js';
 
-/** The generated catalog, the document the capture server loads. */
+/** The newest generated catalog, the document the capture server loads (version 2 holds 1). */
 export const catalog: CatalogDocument = JSON.parse(
-  readFileSync(new URL('../../generated/nunchi-css.v1.json', import.meta.url), 'utf8'),
+  readFileSync(new URL('../../generated/nunchi-css.v2.json', import.meta.url), 'utf8'),
 );
 
 /** A host page around the probe markup. */
@@ -97,7 +97,7 @@ export class ProbeServer {
         host.switchLang === undefined
           ? ''
           : `<script>setTimeout(()=>{document.documentElement.lang=${JSON.stringify(host.switchLang)}},700)</script>`;
-      const stylesheet = `/cp/${m[1]}/1/s.css`;
+      const stylesheet = `/cp/${m[1]}/${catalog.version}/s.css`;
       // As the capture server and the SDK embed it: the frame links the page's stylesheet URL.
       let probes = embedMarkup(catalog.html, stylesheet);
       if (host.below) {
@@ -115,7 +115,8 @@ export class ProbeServer {
       );
       return;
     }
-    m = /^\/cp\/([a-z0-9]+)\/1\/s\.css$/.exec(path);
+    m = /^\/cp\/([a-z0-9]+)\/(\d+)\/s\.css$/.exec(path);
+    if (m && Number(m[2]) !== catalog.version) m = null;
     if (m) {
       res.writeHead(200, {
         'content-type': 'text/css; charset=utf-8',
@@ -124,7 +125,7 @@ export class ProbeServer {
       res.end(catalog.stylesheet);
       return;
     }
-    m = /^\/cp\/([a-z0-9]+)\/1\/h\/(\d+)$/.exec(path);
+    m = /^\/cp\/([a-z0-9]+)\/\d+\/h\/(\d+)$/.exec(path);
     if (m?.[1] && m[2]) {
       this.hits.get(m[1])?.push(Number(m[2]));
       res.writeHead(204, { 'cache-control': 'no-store' });
