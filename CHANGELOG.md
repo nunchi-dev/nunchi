@@ -9,6 +9,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- CSS probe catalog version 2 (`CATALOG_V2`, `generated/nunchi-css.v2.json`): version 1 with every
+  bit kept, and `measure.layout-unit` after it, 192 boxes of `calc(1px / 3)` that are 63px wide
+  where the engine lays out in 1/64 px (Chromium, WebKit) and 64px where it does in 1/60 px
+  (Gecko). The generator's container measurements take `repeat`. Deployments keep serving version
+  1 until `-css-catalog` names the new file; analysis reads version 1 only so far.
 - Extension observer: the workers and worklets a page starts (`worker.start`: kind, scheme, the
   http(s) script URL, module or not, and the script that started it). Their code is not observed,
   so the popup says how many the page started, and Radar's report gives `startedWorkers` per site

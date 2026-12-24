@@ -105,11 +105,10 @@ function probesMessage(id: string, probes: ProbeReport): SentMessage | null {
  * when the page has none of that version. The SDK puts it on the page while it is measured.
  */
 export async function cssProbeMarkup(stylesheetUrl: string): Promise<string | null> {
-  const { CATALOG_V1, embedMarkup, generate } = await import('@nunchi/css-probes');
+  const { CATALOG_V1, CATALOG_V2, embedMarkup, generate } = await import('@nunchi/css-probes');
   const version = new URL(stylesheetUrl).pathname.split('/').at(-2);
-  return version === String(CATALOG_V1.version)
-    ? embedMarkup(generate(CATALOG_V1).html, stylesheetUrl)
-    : null;
+  const catalog = [CATALOG_V1, CATALOG_V2].find((c) => version === String(c.version));
+  return catalog ? embedMarkup(generate(catalog).html, stylesheetUrl) : null;
 }
 
 /**

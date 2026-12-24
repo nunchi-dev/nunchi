@@ -454,4 +454,6 @@ keeps it out of review diffs.
 - Catalog v2: interval bounds from lab data (`repro/envs`), and a probe for fractional layout units
   (Chromium and WebKit snap to 1/64 px, Gecko to 1/60 px). In the lab, Chromium loaded _both_
   intervals of a container sized `calc(1px / 3)` against a 0.33 px threshold, with a fixed width
-  and with a shrink-wrapped one, so v1 leaves it out.
+  and with a shrink-wrapped one, so v1 leaves it out. Version 2 (`packages/css-probes`, catalog-v2)
+  adds `measure.layout-unit` as the sum of 192 such boxes (63px or 64px); the bounds wait for lab
+  data from more than Linux containers, and analysis for a suite that reads version 2.
