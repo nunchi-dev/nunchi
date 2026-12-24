@@ -57,6 +57,7 @@ export const EVENT_KINDS = [
   'rtc.media',
   'rtc.read',
   'net.request',
+  'worker.start',
 ] as const;
 
 export type EventKind = (typeof EVENT_KINDS)[number];
@@ -136,6 +137,29 @@ export interface CanvasReadbackData {
   /** The canvas element was attached to the document at readback time. */
   connected: boolean;
   offscreen: boolean;
+}
+
+/** A worker, service worker or worklet the page started (`worker.start`). */
+export interface WorkerStartData {
+  type: 'dedicated' | 'shared' | 'service' | 'worklet';
+  /** Where its script comes from; `other` when the observer could not tell. */
+  scheme: 'http' | 'https' | 'blob' | 'data' | 'other';
+  /** The script's URL, without the fragment, for http and https only. */
+  url?: string;
+  /** Started as a module (`{ type: 'module' }`). */
+  module?: boolean;
+  /**
+   * A shared worker's name as the browser turns it into text (`''` when none was given), cut to
+   * 200 characters; absent when it could not be read without running page code.
+   */
+  name?: string;
+  /** The name was longer than 200 characters and `name` holds its start. */
+  nameCut?: true;
+  /**
+   * The scope a service worker was registered for, for http and https scripts; absent when it
+   * was not read.
+   */
+  scope?: string;
 }
 
 export interface AudioNodeInfo {

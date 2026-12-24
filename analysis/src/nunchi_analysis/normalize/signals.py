@@ -625,6 +625,82 @@ def _css_probes_cut_off(raw: Mapping[str, Any]) -> dict[str, Any]:
     return out
 
 
+_CSS_MEASUREMENTS: Final[Mapping[tuple[str, int], Mapping[str, tuple[int, tuple[int, ...]]]]] = {
+    ("nunchi-css", 1): {
+        "measure.serif-ch": (0, tuple(range(133, 141))),
+        "measure.sans-serif-ch": (0, tuple(range(141, 150))),
+        "measure.monospace-ch": (0, tuple(range(150, 156))),
+        "measure.system-ui-ch": (0, tuple(range(156, 165))),
+        "measure.serif-lh": (0, tuple(range(165, 174))),
+        "measure.button": (0, tuple(range(174, 183))),
+        "measure.file-input": (0, tuple(range(183, 192))),
+        "measure.scrollbar": (206, tuple(range(192, 201))),
+        "measure.safe-area-top": (0, tuple(range(201, 206))),
+    },
+}
+"""The container measurements of each catalog version, as W4's generator writes them
+(packages/css-probes/generated): each one's control bit and the bits of its intervals, of which
+one loads on a settled layout."""
+
+_CSS_CANARIES: Final[Mapping[tuple[str, int], frozenset[int]]] = {
+    ("nunchi-css", 1): frozenset({2, 3, 4}),
+}
+"""The canary bits of each catalog version: a client that loads one loads every URL, and its bits
+carry no condition (css-probe-bits ``preload``)."""
+
+
+def _settle_measurements(raw: Mapping[str, Any], hits: list[Any]) -> dict[str, int]:
+    """For each unstable measurement (two or more of its intervals loaded, its control loaded), the
+    interval whose last load came last among ``hits``, as css-probe-bits-v2 settles it (issue #50:
+    Firefox lays a text measurement out once before its fonts are ready). Empty for a catalog
+    version without a pinned table and for a client that preloads."""
+    catalog, version = raw.get("catalog"), raw.get("version")
+    if not isinstance(catalog, str) or not _integer(version):
+        return {}
+    measurements = _CSS_MEASUREMENTS.get((catalog, version))
+    if measurements is None or _CSS_CANARIES[catalog, version].intersection(
+        bit for bit in hits if _integer(bit)
+    ):
+        return {}
+    last = {bit: position for position, bit in enumerate(hits) if _integer(bit)}
+    settled: dict[str, int] = {}
+    for group, (control, intervals) in measurements.items():
+        loaded = [bit for bit in intervals if bit in last]
+        if control in last and len(loaded) > 1:
+            settled[group] = max(loaded, key=last.__getitem__)
+    return settled
+
+
+@register("css.nojs-probes", 3, hashed=("catalog", "version", "bits", "cutOff"))
+def _css_probes_settled(raw: Mapping[str, Any]) -> dict[str, Any]:
+    """As version 2, with each unstable measurement settled on the interval whose last load came
+    last, as css-probe-bits-v2 decodes it (issue #50): Firefox can load a text measurement's
+    interval for the layout before its fonts are ready and then the final one, so ``bits`` holds
+    only the final interval, and the bits that hit stay whole in ``bitsLoaded``, which is not
+    hashed. The order is the capture server's record order. A set with no unstable measurement
+    hashes as in version 2, under this version's algorithm id."""
+    out = _css_probes_cut_off(raw)
+    loads = raw.get("loads")
+    if "bits" not in out or not isinstance(loads, list):
+        return out
+    hits = [
+        load.get("bit") for load in loads if isinstance(load, Mapping) and load.get("type") == "hit"
+    ]
+    settled = _settle_measurements(raw, hits)
+    if settled:
+        measurements = _CSS_MEASUREMENTS[(raw["catalog"], raw["version"])]
+        dropped = {
+            bit
+            for group, final in settled.items()
+            for bit in measurements[group][1]
+            if bit != final
+        }
+        out["bitsLoaded"] = out["bits"]
+        out["bits"] = [bit for bit in out["bits"] if bit not in dropped]
+        out["settled"] = settled
+    return out
+
+
 # ── Suite derive-v3 (issue #84) ─────────────────────────────────────────────────────────────────
 #
 # Lists that are sets, in an order that changes from visit to visit of one browser, and signals

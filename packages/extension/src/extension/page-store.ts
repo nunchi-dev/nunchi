@@ -11,6 +11,7 @@ import type { DocRef, ObserverBatch, PageEvent } from '../core/events.ts';
 import { type Finding, observedTechniques, severityRank } from '../core/findings.ts';
 import { isTupleOrigin } from '../core/site.ts';
 import { DETECTOR_VERSION } from '../core/version.ts';
+import { startedWorkers } from '../core/workers.ts';
 import type { PageView } from './messages.ts';
 import type { NotifyLevel } from './settings.ts';
 
@@ -346,6 +347,7 @@ export function toView(state: PageState): PageView {
     eventCount: state.events.length,
     dropped: state.dropped,
     documents: state.documents.length,
+    workers: startedWorkers(state.events, state.suppressed),
     detectorVersion: DETECTOR_VERSION,
   };
 }

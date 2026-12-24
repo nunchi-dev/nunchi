@@ -464,7 +464,7 @@ func TestVisitWithProbes(t *testing.T) {
 			`"settings":{"complete":true,"frameType":"0x4"`, `"name":"SETTINGS_MAX_FIELD_SECTION_SIZE"`},
 		// cssBits: the CSS probe loads decoded with the served catalog, the bits that rule R25 reads.
 		// natMapping: the STUN and TURN requests classified, one verdict for UDP over IPv4.
-		"derived/network.json": {`"ja4Quic":"q13`, `"cssBits":"css-probe-bits-v1"`, `"cssBits":{"algo":"css-probe-bits-v1"`, `"bits":"11`, `"catalog":"nunchi-css"`,
+		"derived/network.json": {`"ja4Quic":"q13`, `"cssBits":"css-probe-bits-v2"`, `"cssBits":{"algo":"css-probe-bits-v2"`, `"bits":"11`, `"catalog":"nunchi-css"`,
 			`"natMapping":"nat-mapping-v1"`, `"natMapping":[{"algo":"nat-mapping-v1"`, `"family":"ipv4"`, `"transport":"udp"}]`},
 		"network/quic-initial.bin": {"\x01\x00"}, // a ClientHello
 		"network/h3-settings.bin":  {"\x00\x04"}, // the control stream's type and a SETTINGS frame

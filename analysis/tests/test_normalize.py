@@ -1,9 +1,12 @@
+import json
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 import pytest
 from synthetic import (
+    CSS_PROBE_ORIGINAL,
+    CSS_PROBE_VECTORS,
     audio_raw,
     canvas_raw,
     chrome_windows_session,
@@ -286,6 +289,96 @@ def test_css_probes_v2_hash_a_whole_set_as_v1() -> None:
     # A cut-off load of another catalog version says nothing of this one.
     other = {**raw, "loads": [*raw["loads"], _cut_off_load(version=2)]}
     assert _css_v2(other)[0].hashed == v1.hashed
+
+
+def _css_hits(*bits: int, catalog: str = "nunchi-css", version: int = 1) -> dict[str, Any]:
+    """A ``css.nojs-probes`` record whose loads hit ``bits`` in this order."""
+    raw = _server()["css.nojs-probes"]
+    stylesheet, hit = raw["loads"][0], raw["loads"][1]
+    loads = [{**stylesheet, "catalog": catalog, "version": version}]
+    loads += [
+        {**hit, "catalog": catalog, "version": version, "path": f"/api/cp/n/1/h/{bit}", "bit": bit}
+        for bit in bits
+    ]
+    return {**raw, "catalog": catalog, "version": version, "loads": loads}
+
+
+def _css_v3(raw: object) -> tuple[Any, str]:
+    norm = normalize_raw("css.nojs-probes", raw, ctx="server", algo="norm-css.nojs-probes-v3")
+    return norm, signal_hash("signal-hash-v1", "css.nojs-probes", 1, norm.algo, norm.hashed)
+
+
+SERIF_920 = 137  # measure.serif-ch.920-980 of catalog nunchi-css v1
+SERIF_860 = 136  # measure.serif-ch.860-920
+MONO_LT_850 = 150  # measure.monospace-ch.lt-850
+
+
+def test_css_probes_v3_settle_a_measurement_on_the_interval_that_loaded_last() -> None:
+    # Issue #50: Firefox lays serif-ch out once before its fonts are ready, then again.
+    settled = _css_hits(0, 1, SERIF_860, MONO_LT_850, SERIF_920)
+    norm, digest = _css_v3(settled)
+    assert norm.hashed["bits"] == [0, 1, SERIF_920, MONO_LT_850]
+    assert norm.get("bitsLoaded") == [0, 1, SERIF_860, SERIF_920, MONO_LT_850]
+    assert norm.get("settled") == {"measure.serif-ch": SERIF_920}
+    assert _css_v3(_css_hits(0, 1, SERIF_920, MONO_LT_850))[1] == digest
+    # The order decides, by each bit's last load; another final interval hashes apart.
+    assert _css_v3(_css_hits(0, 1, SERIF_920, SERIF_860))[1] != digest
+    assert _css_v3(_css_hits(0, 1, SERIF_920, SERIF_860, SERIF_920, MONO_LT_850))[1] == digest
+
+
+def test_css_probes_v3_hash_every_other_set_as_v2() -> None:
+    for raw in (
+        _css_hits(0, 1, SERIF_920, MONO_LT_850),  # stable
+        _css_hits(1, SERIF_860, SERIF_920),  # the measurement's control did not load
+        _css_hits(0, 2, SERIF_860, SERIF_920),  # a canary loaded: the client preloads
+        _css_hits(0, SERIF_860, SERIF_920, version=2),  # no table for this catalog version
+        {**_css_hits(0, SERIF_860, SERIF_920), "loads": "?"},
+    ):
+        v2 = normalize_raw("css.nojs-probes", raw, ctx="server", algo="norm-css.nojs-probes-v2")
+        norm = _css_v3(raw)[0]
+        assert norm.hashed == v2.hashed
+        assert norm.get("settled") is None
+    cut = _css_hits(0, SERIF_860, SERIF_920)
+    cut["loads"].append(_cut_off_load())
+    assert _css_v3(cut)[0].hashed == {"catalog": "nunchi-css", "version": 1, "cutOff": True}
+
+
+def test_css_probes_v3_settle_as_w4s_decoder() -> None:
+    """The pinned measurements are W4's generated catalog's, and they settle every decode vector
+    of css-probe-bits-v2 on the interval W4's decoder settles it on."""
+    from nunchi_analysis.normalize.signals import _CSS_CANARIES, _CSS_MEASUREMENTS
+
+    catalog_path = CSS_PROBE_ORIGINAL.with_name("nunchi-css.v1.json")
+    if not catalog_path.exists():
+        pytest.skip(f"{catalog_path} is not in this checkout")
+    catalog = json.loads(catalog_path.read_text(encoding="utf-8"))
+    by_id = {b["id"]: b["bit"] for b in catalog["bits"]}
+    measurements: dict[str, tuple[int, list[int]]] = {}
+    for b in catalog["bits"]:
+        if b["role"] == "probe" and b["kind"] == "container":
+            _control, bits = measurements.setdefault(b["group"], (by_id[b["control"]], []))
+            bits.append(b["bit"])
+    pinned = _CSS_MEASUREMENTS[("nunchi-css", 1)]
+    assert {group: (c, list(bits)) for group, (c, bits) in pinned.items()} == measurements
+    assert _CSS_CANARIES[("nunchi-css", 1)] == {
+        b["bit"] for b in catalog["bits"] if b["role"] == "canary"
+    }
+    vectors = json.loads(CSS_PROBE_VECTORS.read_text(encoding="utf-8"))["vectors"]
+    checked = 0
+    for vector in vectors:
+        if vector["algo"] != "css-probe-bits-v2" or vector["result"].get("preload"):
+            continue
+        raw = _css_hits(*vector["hits"])
+        if vector.get("cutOff"):
+            raw["loads"].append(_cut_off_load())
+        norm = _css_v3(raw)[0]
+        expected = vector["result"].get("settled", {})
+        if vector.get("cutOff"):
+            assert norm.get("settled") is None
+            continue
+        assert {g: by_id[i] for g, i in expected.items()} == (norm.get("settled") or {})
+        checked += 1
+    assert checked >= 4
 
 
 def test_css_probes_v1_still_read_a_cut_off_load_as_nothing() -> None:
@@ -679,6 +772,16 @@ def test_derive_v3_hashes_one_browser_alike_at_each_visit(tmp_path: Path) -> Non
     # Every other signal hashes as in derive-v2.
     v2, v3 = get_suite("derive-v2").normalizers, get_suite("derive-v3").normalizers
     assert {name: algo for name, algo in v3.items() if name not in names} == dict(v2)
+
+
+def test_derive_v5_is_derive_v4_with_settled_css_measurements() -> None:
+    # Issue #50: derive-v4 is frozen on main, so the normalizer comes in a new suite.
+    v4, v5 = get_suite("derive-v4").normalizers, get_suite("derive-v5").normalizers
+    assert dict(v5) == {**v4, "css.nojs-probes": "norm-css.nojs-probes-v3"}
+    assert replace(get_suite("derive-v5"), name="derive-v4", normalizers=v4) == get_suite(
+        "derive-v4"
+    )
+    assert get_suite().name == "derive-v5"
 
 
 def test_derive_v4_is_derive_v3_with_cut_off_css_probe_sets_alike() -> None:

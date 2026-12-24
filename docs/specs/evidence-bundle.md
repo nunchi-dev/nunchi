@@ -249,10 +249,14 @@ Every file under `derived/` has exactly one writer:
   (Shown indented for reading; the stored file is canonical.) The analysis pipeline documents the
   structure of its files with the `nunchi_analysis` package.
 
-  A capture server that serves CSS probes also writes `cssBits` (`css-probe-bits-v1`): the
-  session's `network/css-probes.jsonl` loads, decoded with the catalog it serves as Go's
-  `cssprobe.DecodeCutOff` gives them (`bits`, `values`, `preload`, `cutOff` and the rest of the
-  decode result, an object where the other values are text). It decodes the catalog and version
+  A capture server that serves CSS probes also writes `cssBits` (`css-probe-bits-v2`): the
+  session's `network/css-probes.jsonl` loads, in the order of their lines, decoded with the
+  catalog it serves as Go's `cssprobe.DecodeCutOff` gives them (`bits`, `values`, `preload`,
+  `cutOff`, `unstable`, `settled` and the rest of the decode result, an object where the other
+  values are text). Version 2 reads a measurement that loaded more than one interval as the
+  interval whose last load came last (issue #50); bundles sealed before it hold
+  `css-probe-bits-v1`, which reads every loaded interval true, and `cssprobe.DecodeVersion`
+  recomputes either. It decodes the catalog and version
   of the session's first load, with the hits of every page nonce, and marks the set cut off when
   any page requested its `cutoff` URL. A session without loads, or whose loads name a catalog
   version the server does not serve, gets the algorithm and no value. A session with loads and no
