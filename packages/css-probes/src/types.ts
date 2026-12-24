@@ -102,6 +102,13 @@ export interface MeasureGroup {
   /** Declarations for the shrink-wrapping box (default `display: inline-block`), also `!important`. */
   wrapStyle?: string;
   /**
+   * Boxes laid out side by side before the container inside the shrink-wrapping box, `count` of
+   * them, each sized by `style` (also `!important`): the container is as wide as their sum. Each
+   * box's size is rounded to the engine's layout unit, so a sum of many fractional sizes tells
+   * the unit apart (catalog version 2, `measure.layout-unit`).
+   */
+  repeat?: { count: number; style: string };
+  /**
    * Measure in the probe frame, an `<iframe srcdoc>` with a document of its own, for sizes that
    * host rules reaching every element of the page would change (a global `::-webkit-scrollbar`).
    * Its bits depend on the frame's control, `control.frame`, which the catalog must define.

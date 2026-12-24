@@ -459,4 +459,11 @@ keeps it out of review diffs.
 - Catalog v2: interval bounds from lab data (`repro/envs`), and a probe for fractional layout units
   (Chromium and WebKit snap to 1/64 px, Gecko to 1/60 px). In the lab, Chromium loaded _both_
   intervals of a container sized `calc(1px / 3)` against a 0.33 px threshold, with a fixed width
-  and with a shrink-wrapped one, so v1 leaves it out.
+  and with a shrink-wrapped one, so v1 leaves it out. Version 2 (`packages/css-probes`, catalog-v2)
+  adds `measure.layout-unit` as the sum of 192 such boxes (63px or 64px), and `measure.page-zoom`,
+  without which a page's CSS `zoom` would move that sum. A reader takes the layout unit only where
+  `measure.page-zoom` loaded `99.5-120.5` and no other interval and the layout unit one interval:
+  an unstable page zoom drops it even when `css-probe-bits-v2` settles it on `99.5-120.5`. A zoom
+  within a scrollbar's width of 1 (about 0.99 to 1.015 on a 1280px viewport) still reads as none,
+  and Firefox at 1.01 then reads Chromium's 63px. The bounds wait for lab data from more than
+  Linux containers, and deployments for an analysis suite that reads version 2.

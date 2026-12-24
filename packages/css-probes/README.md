@@ -38,6 +38,37 @@ fonts, `lh` (a client without `lh` keeps a 1px fallback width and loads `measure
 the widths of a `<button>` and an `<input type="file">`, the scrollbar width and the top safe-area
 inset.
 
+`CATALOG_V2` (`src/catalog-v2.ts`) is version 1, every bit under its number and id, and six bits
+after it (213 in all):
+
+- `measure.layout-unit`, the engine's layout unit. The markup lays 192 boxes of `calc(1px / 3)`
+  side by side before the container (`repeat` in a measurement), and each box is rounded to the
+  unit: 63px in all where it is 1/64 px (Chromium, WebKit, `lt-63.5`) and 64px where it is 1/60 px
+  (Gecko, `63.5-64.5`), at every device pixel ratio that the browser tests try. One such box alone
+  sits too close to any threshold (Chromium loaded both intervals against 0.33px), so version 1
+  left it out.
+- `measure.page-zoom`, whether the page zooms the probes (CSS `zoom` on an ancestor). A zoom rounds
+  the boxes in the zoomed layout and moves their sum across the bounds (Chromium reads 64px at
+  zooms 0.75, 1.5 and 3, Gecko 62px at 0.67 and 65px at 1.33). A fixed box as wide as the viewport
+  in the zoomed CSS pixels holds a container of `100vw - 100% + 100px`: 100px and any scrollbar
+  without a zoom, 5% of the viewport more or less at a zoom of 1.05 or 0.95. A transformed or
+  contained ancestor of the probes also reads another interval.
+
+The layout unit counts only where `measure.page-zoom` loaded `99.5-120.5` and no other interval,
+and `measure.layout-unit` loaded one interval. Chromium loads two intervals of the page zoom near
+a zoom of 1 (0.99, 1.01, and 1.05 on a 400px viewport), and `css-probe-bits-v2` settles such a
+measurement on one of them, so a page zoom listed as unstable drops the layout unit even when it
+settles on `99.5-120.5`. What the page zoom cannot see: a zoom within a scrollbar's width of 1
+(about 0.99 to 1.015 on a 1280px viewport, less on a wider one) reads as none, and Firefox at 1.01
+then reads 63px, Chromium's value. Such zooms are rare; the reading is a likely value there, not a
+sure one.
+
+The other bounds stay version 1's: the lab data so far, Linux containers and the reports in this
+README, contradicts none of them. The capture server serves version 2 when `-css-catalog` names its
+file, and its plans then carry it (the newest version). Analysis reads version 1's tables only so
+far: rule R25 and the settling of `norm-css.nojs-probes-v3` (issue #50) leave a version 2 set
+alone, so a deployment switches to version 2 only once an analysis suite reads it.
+
 Measurements are encoded one-hot (exactly one interval loads), so a page costs one request per
 measurement instead of one per threshold. A measured size that changes while the client lays out
 the page can load a second interval; `decode` lists such a measurement as unstable. Bit numbers
@@ -140,9 +171,10 @@ sent before the probes ended has no such field.
 
 ## Generated files
 
-`generated/nunchi-css.v1.json` is the catalog document the server loads (bit table, stylesheet,
-markup); `generated/nunchi-css.v1.vectors.json` pins decoder results that the TypeScript and Go
-tests both check. Regenerate after changing the generator:
+`generated/nunchi-css.v1.json` and `generated/nunchi-css.v2.json` are the catalog documents the
+server loads (bit table, stylesheet, markup); `generated/nunchi-css.v1.vectors.json` pins decoder
+results that the TypeScript and Go tests both check. The browser tests load version 2, which holds
+version 1. Regenerate after changing the generator:
 
 ```sh
 UPDATE_CATALOG=1 pnpm --filter @nunchi/css-probes test

@@ -129,12 +129,16 @@ describe('what the page lets the SDK do', () => {
     expect(ran.filter((entry) => !/^T[01] /.test(entry))).toEqual([]);
   });
 
-  it('gives the markup of the CSS probes only for a stylesheet of the same version', async () => {
+  it('gives the markup of the CSS probes only for a stylesheet of a version it has', async () => {
     const url = 'https://api.example/base/cp/n_3b7e19c25d4f8a60-hw5tdx2kcm4pr7nb/1/s.css';
     const markup = await cssProbeMarkup(url);
     expect(markup).toContain(url);
     expect(markup).not.toContain('{{stylesheet}}');
-    expect(await cssProbeMarkup(url.replace('/1/', '/2/'))).toBeNull();
+    // Version 2 adds the layout unit: 192 boxes before its container.
+    const v2 = await cssProbeMarkup(url.replace('/1/', '/2/'));
+    expect(v2).toContain(url.replace('/1/', '/2/'));
+    expect(v2?.length).toBeGreaterThan((markup?.length ?? 0) + 192 * '<i></i>'.length);
+    expect(await cssProbeMarkup(url.replace('/1/', '/3/'))).toBeNull();
   });
 });
 

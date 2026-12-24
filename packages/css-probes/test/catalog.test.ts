@@ -1,6 +1,7 @@
 import { readFileSync, writeFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { CATALOG_V1 } from '../src/catalog-v1.js';
+import { CATALOG_V2 } from '../src/catalog-v2.js';
 import { CUT_OFF_PATH, DECODE_ALGO_V1, DECODE_ALGO_V2, decode } from '../src/decode.js';
 import { catalogDocument, intervals } from '../src/generate.js';
 
@@ -10,6 +11,7 @@ import { catalogDocument, intervals } from '../src/generate.js';
 const update = process.env.UPDATE_CATALOG === '1';
 const catalogFile = new URL('../generated/nunchi-css.v1.json', import.meta.url);
 const vectorsFile = new URL('../generated/nunchi-css.v1.vectors.json', import.meta.url);
+const catalogFileV2 = new URL('../generated/nunchi-css.v2.json', import.meta.url);
 
 const json = (value: unknown) => `${JSON.stringify(value, null, 2)}\n`;
 
@@ -46,6 +48,37 @@ describe('serif-lh measurement', () => {
     // Korean Windows (default serif: 23px line height) and the old 4000px auto width no longer
     // share an interval with the fallback.
     expect(intervalOf(2300)).toBe('ge-2200');
+  });
+});
+
+// Version 2 is version 1 and, after it, the layout unit: a decoder or analysis table of version 1
+// reads the same bits of version 2.
+describe('catalog version 2', () => {
+  const v1 = catalogDocument(CATALOG_V1);
+  const v2 = catalogDocument(CATALOG_V2);
+
+  it('matches the generator', () => {
+    checkFile(catalogFileV2, json(v2));
+  });
+
+  it('keeps every bit of version 1 under its number and id', () => {
+    expect(v2.bits.slice(0, v1.bits.length)).toEqual(v1.bits);
+    expect(v2.bits.slice(v1.bits.length).map(({ id }) => id)).toEqual([
+      'measure.layout-unit.lt-63.5',
+      'measure.layout-unit.63.5-64.5',
+      'measure.layout-unit.ge-64.5',
+      'measure.page-zoom.lt-99.5',
+      'measure.page-zoom.99.5-120.5',
+      'measure.page-zoom.ge-120.5',
+    ]);
+  });
+
+  it('decodes the layout unit like any measurement', () => {
+    const bit = (id: string) => v2.bits.find((b) => b.id === id)?.bit ?? -1;
+    const r = decode(v2, [bit('control.background'), bit('measure.layout-unit.lt-63.5')]);
+    expect(r.values?.['measure.layout-unit.lt-63.5']).toBe(true);
+    expect(r.values?.['measure.layout-unit.63.5-64.5']).toBe(false);
+    expect(r.unstable).toBeUndefined();
   });
 });
 

@@ -1,4 +1,5 @@
 export { CATALOG_V1 } from './catalog-v1.js';
+export { CATALOG_V2 } from './catalog-v2.js';
 export {
   CUT_OFF_PATH,
   DECODE_ALGO,

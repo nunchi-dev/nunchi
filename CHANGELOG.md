@@ -9,6 +9,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- CSS probe catalog version 2 (`CATALOG_V2`, `generated/nunchi-css.v2.json`): version 1 with every
+  bit kept, and two measurements after it. `measure.layout-unit` is 192 boxes of `calc(1px / 3)`,
+  63px wide where the engine lays out in 1/64 px (Chromium, WebKit) and 64px where it does in
+  1/60 px (Gecko); `measure.page-zoom` tells a page whose CSS `zoom` would move that sum. The
+  generator's container measurements take `repeat`. Deployments keep serving version 1 until
+  `-css-catalog` names the new file, which server releases now ship beside version 1. Analysis
+  reads version 1 only so far (rule R25 and the #50 settling skip a version 2 set), so switch a
+  deployment only once an analysis suite reads version 2.
 - HTTP/3 SETTINGS in wire order (`net.http3.quic` version 2): quiccap opens the client's first
   1-RTT packets with the key that crypto/tls writes to its key log, on a copy, and records the
   start of its control stream as an `h3-settings` capture (`network/h3-settings.bin`, meta
