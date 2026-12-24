@@ -11,11 +11,11 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "marked": "^18.4.0"
+    "marked": "^18.4.2"
   },
   "devDependencies": {
-    "@types/node": "^24.19.4",
-    "typescript": "^7.0.2",
+    "@types/node": "^24.19.5",
+    "typescript": "^7.1.2",
     "vitest": "^5.1.2"
   }
 }
