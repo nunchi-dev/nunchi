@@ -69,6 +69,10 @@ type Record struct {
 	// Cut lists the values above that were longer than the record keeps ("path",
 	// "headers.<name>"), with the size and SHA-256 of each whole value.
 	Cut probe.Cuts `json:"cut,omitempty"`
+	// Source is SourcePayload for a cutoff record that ingest made from a payload (PayloadCutOff),
+	// which has no request: its path, client and protocol are empty and it has no headers. A
+	// record of a request has none.
+	Source string `json:"source,omitempty"`
 }
 
 // Config configures the probe endpoints.

@@ -35,6 +35,7 @@ var captureFile = map[string]string{
 	store.CaptureHTTP1Request:   "network/h1-request",
 	store.CaptureTLSRecords:     "network/tls-records",
 	store.CaptureQUICInitial:    "network/quic-initial",
+	store.CaptureHTTP3Settings:  "network/h3-settings",
 }
 
 // blobExt maps client blob media types to file extensions.

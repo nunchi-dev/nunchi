@@ -34,12 +34,13 @@ function clipBytes(clip: ReferenceClip): ArrayBuffer {
  * Decodes small synthetic clips (MP3, AAC, Opus, Vorbis, FLAC and a WAV control) with
  * `decodeAudioData`. Hypothesis under test (plan §4.5, registry status `research`): platform
  * decoders (AudioToolbox, Media Foundation, FFmpeg builds) return different PCM. Each clip is
- * decoded at its native rate so that resampling does not mask decoder differences.
+ * decoded at its native rate so that resampling does not mask decoder differences. T4: it runs
+ * only in research mode, so the six decodes never add to a default run.
  */
 export const audioDecodeCollector: ParamCollector<AudioDecodeRaw> = {
   id: 'audio.decode',
   version: 1,
-  tier: 'T1',
+  tier: 'T4',
   stability: 'S',
   cost: 'medium',
   contexts: ['window'],

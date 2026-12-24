@@ -160,11 +160,14 @@ load has no value instead of reading false, so a slow link does not turn into a 
 The other fields are unchanged, and the result of a set that was not cut off has no `cutOff`
 field.
 
-What it does not catch: Firefox lists no image that a stylesheet of another origin loads, so the
-SDK cannot tell that image loads were cut off there, and those probes (most of them are background
-images) still read false on a slow link. A cut-off request that the SDK cancels after two round
-trips of the stylesheet, or that arrives after the payload, is not recorded either; such a set
-decodes as before.
+Firefox lists no image that a stylesheet of another origin loads, so the SDK loads such a stylesheet
+without applying it and adopts a copy of its rules in the page and in the probe frame, whose images
+Firefox lists, each still loaded once. What it does not catch: where that copy fails, the SDK
+cannot tell in Firefox that image loads were cut off, and those probes (most of them are background
+images) still read false on a slow link. The payload carries the cut too (`probes.cssCutOff`), so
+a cut-off request that the SDK cancels after two round trips of the stylesheet, that the page's
+policy blocks, or that arrives after the payload, still marks the set; only a payload that a beacon
+sent before the probes ended has no such field.
 
 ## Generated files
 

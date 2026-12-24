@@ -16,6 +16,11 @@
 // crafted first flight reaches, leaves out the members derived from its datagrams
 // (Initial.Omitted). Requests carry the connection id
 // (store.WithConnID), so the front server binds the connection to the session of its requests as
-// it does for TCP. HTTP/3 SETTINGS are not captured yet: quic-go does not expose the raw frame
-// (see docs/proposals/W4-contract.md).
+// it does for TCP.
+//
+// The client's HTTP/3 SETTINGS, which quic-go reads into a map, are read from its 1-RTT packets
+// (settings.go): crypto/tls hands the connection's client application traffic secret to the key
+// log, the first datagrams of the client are opened with it on a copy, and the start of its
+// control stream is stored as a store.CaptureHTTP3Settings capture (H3Settings as meta). Nothing
+// else of those packets is kept, and the secret and keys are dropped with the watch.
 package quiccap

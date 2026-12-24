@@ -17,6 +17,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `-css-catalog` names the new file, which server releases now ship beside version 1. Analysis
   reads version 1 only so far (rule R25 and the #50 settling skip a version 2 set), so switch a
   deployment only once an analysis suite reads version 2.
+- HTTP/3 SETTINGS in wire order (`net.http3.quic` version 2): quiccap opens the client's first
+  1-RTT packets with the key that crypto/tls writes to its key log, on a copy, and records the
+  start of its control stream as an `h3-settings` capture (`network/h3-settings.bin`, meta
+  `quiccap.H3Settings`), with what quic-go's map loses: the order, `MAX_FIELD_SECTION_SIZE` and
+  GREASE settings. Nothing else of those packets is kept, and the keys are forgotten with the
+  frame, at most 10 s after the connection came. The capture can come once a session bound the
+  connection: the store then keeps the connection's records as long as the session's, and a session
+  that contributes counts it among what its network keeps. No settings are hashed yet.
 - TURN over TCP and TLS for networks that block UDP: with `-turn-tcp-listen` and
   `-turn-tls-listen` (`-turn-tls-public` names the host that the TLS certificate covers) the STUN/TURN
   probe also takes STUN messages over TCP connections, and plans add an `iceServers` entry with
@@ -72,7 +80,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   records it as a `cutoff` load, and both decoders (`decode(…, { cutOff: true })`, Go
   `DecodeCutOff`) give values only for the probes that loaded instead of reading the rest as false.
   Suite `derive-v4` is `derive-v3` with the normalizer `norm-css.nojs-probes-v2`,
-  which hashes a cut-off set as its catalog, version and `cutOff`.
+  which hashes a cut-off set as its catalog, version and `cutOff`. The payload carries the cut as
+  well (`probes.cssCutOff`), and ingest records it under the payload's nonce, so a cut-off request
+  that the SDK cancels, that the page's policy blocks or that comes after the payload still marks
+  the set. Firefox, which lists no image of a stylesheet of another origin, now lists them: there
+  (told by `-moz-appearance`, which only Gecko takes) the SDK loads such a stylesheet before the
+  probe markup is on the page and turns it off once it is in, and the page and the probe frame
+  adopt a copy of its rules (`adoptedStyleSheets`), so a Firefox page also finishes when its loads
+  are over and is marked when they were cut off. Chromium and WebKit link it as before.
 - CSS measurements that load two intervals (issue #50; Firefox lays `serif-ch` and
   `monospace-ch` out once before its fonts are ready): decoding algorithm `css-probe-bits-v2`,
   now the default in TypeScript (`decode`) and Go (`Decode`, `DecodeCutOff`), reads such a

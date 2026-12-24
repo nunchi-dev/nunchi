@@ -176,14 +176,14 @@ func TestServeHTTP3(t *testing.T) {
 	if c.Conn.ID != ids[0] || c.Conn.Transport != "quic" || c.Conn.Listener != "quic" || len(c.Sessions) != 1 {
 		t.Fatalf("connection %+v", c.Conn)
 	}
-	if len(c.Captures) != 1 || c.Captures[0].Kind != store.CaptureQUICInitial || c.Captures[0].MediaType != MediaType {
-		t.Fatalf("captures %+v", c.Captures)
+	if len(initials(c)) != 1 || initials(c)[0].Kind != store.CaptureQUICInitial || initials(c)[0].MediaType != MediaType {
+		t.Fatalf("captures %+v", initials(c))
 	}
-	if content := c.Captures[0].Content; len(content) < 4 || content[0] != 0x01 {
+	if content := initials(c)[0].Content; len(content) < 4 || content[0] != 0x01 {
 		t.Fatalf("capture content is not a ClientHello: %x", content)
 	}
 	var m Initial
-	if err := json.Unmarshal(c.Captures[0].Meta, &m); err != nil {
+	if err := json.Unmarshal(initials(c)[0].Meta, &m); err != nil {
 		t.Fatal(err)
 	}
 	if !m.Complete || m.Version != Version1 || len(m.ALPN) == 0 || m.ALPN[0] != "h3" || m.SNI != "localhost" {
@@ -485,11 +485,11 @@ func TestServeHTTP3UnderPressure(t *testing.T) {
 	}
 	resp.Body.Close()
 	conns := rec.Conns()
-	if len(conns) != 1 || len(conns[0].Captures) != 1 {
+	if len(conns) != 1 || len(initials(conns[0])) != 1 {
 		t.Fatalf("connections %+v", conns)
 	}
 	var m Initial
-	if err := json.Unmarshal(conns[0].Captures[0].Meta, &m); err != nil {
+	if err := json.Unmarshal(initials(conns[0])[0].Meta, &m); err != nil {
 		t.Fatal(err)
 	}
 	if !m.Complete || len(m.ALPN) == 0 || m.ALPN[0] != "h3" {

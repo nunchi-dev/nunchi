@@ -285,6 +285,40 @@ func TestConnectionsThatAreNotKept(t *testing.T) {
 	}
 }
 
+// A capture that comes once its connection is bound to a contributed session, as HTTP/3 SETTINGS
+// can, counts among what its network keeps, and is not stored without room (review round 1 of
+// #128). For a session that is not contributed, it counts nowhere.
+func TestLateCapturesAreKept(t *testing.T) {
+	ctx := context.Background()
+	h, start, choose := keptHarness(t, 1<<20)
+	const network = "192.0.2.0/24"
+	sid, other := start("192.0.2.77:1", 0), start("192.0.2.77:1", 0)
+	if rec := choose(sid, true); rec.Code != http.StatusOK {
+		t.Fatalf("opt-in = %d %s", rec.Code, rec.Body)
+	}
+	id := h.openConn(0x0a0a)
+	h.svc.bindLive(store.WithConnID(ctx, id), sid)
+	before := h.kept(network)
+	if !h.svc.KeepLateCapture(ctx, id, 300) {
+		t.Fatal("a late capture within the share is refused")
+	}
+	if got := h.kept(network) - before; got != captureBytes+300 {
+		t.Errorf("the late capture counts %d, want %d", got, captureBytes+300)
+	}
+	h.svc.cfg.Rates.KeptPerPrefix = h.kept(network)
+	if h.svc.KeepLateCapture(ctx, id, 300) {
+		t.Error("a late capture past the share is stored")
+	}
+	if rec, _, _ := h.st.ConnRecord(ctx, id); rec.Dropped != 1 {
+		t.Errorf("the refused capture is not counted as dropped: %d", rec.Dropped)
+	}
+	notKept := h.openConn(0x0a0a)
+	h.svc.bindLive(store.WithConnID(ctx, notKept), other)
+	if !h.svc.KeepLateCapture(ctx, notKept, 300) || h.kept(network) != h.svc.cfg.Rates.KeptPerPrefix {
+		t.Error("a late capture of a session that is not contributed is refused, or counts")
+	}
+}
+
 // A session whose visitor opted out again is kept for its hour, so nothing of it is refused for
 // what its network keeps. If its visitor opts in once more, all that it has by then counts, and the
 // feed items of the change.

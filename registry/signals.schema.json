@@ -115,6 +115,10 @@
               "minItems": 1,
               "uniqueItems": true,
               "items": { "type": "string" }
+            },
+            "consentCall": {
+              "type": "boolean",
+              "description": "Runs only from collectAfterConsent (the consent click), never in collect() or its interaction phase."
             }
           }
         },
@@ -152,7 +156,8 @@
               "may_prompt",
               "network_probe",
               "writes_storage",
-              "starts_sensor"
+              "starts_sensor",
+              "plays_sound"
             ]
           }
         },

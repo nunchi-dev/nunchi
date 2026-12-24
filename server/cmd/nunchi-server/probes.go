@@ -368,6 +368,7 @@ func openProbes(s *probeSettings, rec store.Recorder, tlsPort int, tlsConf *tls.
 		}
 		p.params.Stylesheet = func(nonce string) string { return p.css.PlanStylesheetPath(nonce, version) }
 		p.params.CSSCatalogs = s.cssCatalogs // bundles decode the loads into cssBits
+		p.params.Instance = instanceName
 	}
 	if s.flags.h3Listen != "" {
 		if p.h3Conn, err = net.ListenPacket("udp", s.flags.h3Listen); err != nil {
@@ -575,6 +576,7 @@ func (p *probes) openHTTP3(rec store.Recorder, tlsCfg *tls.Config, handler http.
 		AdmitCapture: func(ctx context.Context, connID, remote string, n int) bool {
 			return svc.AdmitCapture(ctx, connID, remote, flightWeight*n)
 		},
+		KeepLate: svc.KeepLateCapture,
 		OnOpen: func(ctx context.Context, connID, remote string) {
 			svc.TrackConn(connID)
 			fs.RecordIPIntel(ctx, connID, remote)

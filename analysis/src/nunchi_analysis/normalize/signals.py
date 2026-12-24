@@ -561,11 +561,14 @@ def _presence_only(raw: Mapping[str, Any]) -> dict[str, Any]:
 for _signal_id in (
     "net.rtt",
     "net.dns.resolver",
-    "net.http3.quic",
     "storage.session-correlation",
     "media.ice",
 ):
     register(_signal_id, 1, hashed=())(_presence_only)
+
+# Version 2 of net.http3.quic adds each connection's HTTP/3 settings; it is hashed no more than
+# version 1, so one normalizer reads both.
+register("net.http3.quic", 1, raw_versions=(1, 2), hashed=())(_presence_only)
 
 
 @register("css.nojs-probes", 1, hashed=("catalog", "version", "bits"))
