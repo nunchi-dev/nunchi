@@ -149,6 +149,10 @@
     "placeholders": { "seconds": { "content": "$1", "example": "1.2" } }
   },
   "popup_low_confidence": { "message": "확신도 낮은 관찰" },
+  "popup_workers": {
+    "message": "이 페이지는 워커·워크릿을 $COUNT$개 시작했습니다. 그 안의 코드가 하는 일은 관찰하지 않습니다.",
+    "placeholders": { "count": { "content": "$1", "example": "2" } }
+  },
   "popup_dropped": {
     "message": "이후 이벤트 $COUNT$개는 저장하지 않았습니다.",
     "placeholders": { "count": { "content": "$1", "example": "40" } }

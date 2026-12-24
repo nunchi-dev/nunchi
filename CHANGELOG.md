@@ -9,6 +9,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Extension observer: the workers and worklets a page starts (`worker.start`: kind, scheme, the
+  http(s) script URL, module or not, and the script that started it). Their code is not observed,
+  so the popup says how many the page started, and Radar's report gives `startedWorkers` per site
+  and `sitesWithWorkers` in its summary (service workers, which Radar blocks, are left out there).
 - CSS probes that the SDK cut off (issue #83): when its 5 second limit removes the probes before
   their loads are over, the SDK requests the catalog version's `cutoff` URL, the capture server
   records it as a `cutoff` load, and both decoders (`decode(…, { cutOff: true })`, Go
