@@ -14,13 +14,13 @@
   },
   "dependencies": {
     "@nunchi/extension": "workspace:*",
-    "playwright": "^1.65.1",
-    "rolldown": "^1.3.4",
-    "tldts": "^7.6.4"
+    "playwright": "^1.66.1",
+    "rolldown": "^1.5.1",
+    "tldts": "^7.6.10"
   },
   "devDependencies": {
-    "@types/node": "^24.19.4",
-    "typescript": "^7.0.2",
+    "@types/node": "^24.19.5",
+    "typescript": "^7.1.2",
     "vitest": "^5.1.2"
   }
 }
