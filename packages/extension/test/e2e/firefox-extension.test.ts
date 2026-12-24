@@ -86,9 +86,13 @@ class Debugger {
     });
   }
 
+  /**
+   * Sends a request and waits for its answer: the next packet from that actor without a `type`,
+   * which is how answers differ from the notifications an actor also sends (`addonListChanged`).
+   */
   async request(to: string, type: string, fields: Record<string, unknown> = {}): Promise<Packet> {
     this.socket.write(packetOf({ to, type, ...fields }));
-    return this.next((p) => p.from === to);
+    return this.next((p) => p.from === to && p.type === undefined);
   }
 
   send(packet: Record<string, unknown>): void {
@@ -105,6 +109,10 @@ function packetOf(packet: Record<string, unknown>): string {
   return `${Buffer.byteLength(text)}:${text}`;
 }
 
+/**
+ * A port nothing listens on now. Another process could take it before Firefox does; the browser
+ * test files run one after another (vitest.e2e.config.ts), so none of them competes for it.
+ */
 async function freePort(): Promise<number> {
   const server = createServer();
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
@@ -204,6 +212,7 @@ describe('extension in Firefox', () => {
     const tabId = (await background(
       `return (await browser.tabs.query({ url: ${JSON.stringify(url)} }))[0]?.id ?? -1`,
     )) as number;
+    if (tabId < 0) throw new Error(`the extension sees no tab for ${url}`);
     let state: StoredState | undefined;
     for (let attempt = 0; attempt < 40; attempt++) {
       state = (await background(
@@ -223,6 +232,7 @@ describe('extension in Firefox', () => {
       { name: 'own-srcdoc', url: 'about:srcdoc', origin: SITE },
       { name: 'widget-blank', url: 'about:blank', origin: TRACKER },
       { name: 'widget-srcdoc', url: 'about:srcdoc', origin: TRACKER },
+      { name: 'widget-nested-blank', url: 'about:blank', origin: TRACKER },
       { name: 'own-sandboxed-srcdoc', url: 'about:srcdoc', origin: SITE, sandboxed: true },
       { name: 'widget-sandboxed-srcdoc', url: 'about:srcdoc', origin: TRACKER, sandboxed: true },
       { name: 'own-opaque-blank', url: 'about:blank', origin: 'null' },
