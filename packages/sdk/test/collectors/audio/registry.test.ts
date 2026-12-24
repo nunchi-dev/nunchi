@@ -6,7 +6,7 @@ import { registryMetadataSuite } from '../_shared/registry.js';
 describe('audio collectors match the registry', () => {
   registryMetadataSuite(
     [...audioCollectors, audioDecodeCollector],
-    ['A1', 'A2', 'A3', 'A4', 'A5', 'A6', 'A7'],
+    ['A1', 'A2', 'A3', 'A4', 'A5', 'A6', 'A7', 'A8'],
     ['audio.decode'],
   );
 
