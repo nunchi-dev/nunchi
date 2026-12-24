@@ -237,6 +237,14 @@ jobs:
             exit 1
           fi
       - run: go vet ./...
+      # internal/rtt has code for macOS and Windows alone, with a check of the Windows struct's
+      # layout that runs where the package compiles: vet it for those systems here, where no macOS
+      # runner is needed (go-rtt runs its tests there when the package changes).
+      - name: go vet internal/rtt for macOS and Windows
+        run: |
+          GOOS=darwin GOARCH=arm64 go vet ./internal/rtt
+          GOOS=darwin GOARCH=amd64 go vet ./internal/rtt
+          for arch in amd64 386 arm64; do GOOS=windows GOARCH=$arch go vet ./internal/rtt; done
       - run: go test ./...
       # Once, with the stable release: the race detector makes the tests several times slower. Those of
       # internal/ingest took 401 s of the 600 s that a package has by default.
