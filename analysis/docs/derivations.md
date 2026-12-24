@@ -4,8 +4,9 @@ Every value below is a pure function of the raw records of one session. Ids are 
 `main` ([versioning rules](api.md#versioning-rules)); the golden bundle
 `tests/golden/derive-v1/chrome-windows` pins the whole suite byte for byte. Suite `derive-v2` runs
 the same derivations plus the consistency rules ([rules.md](rules.md)). Suite `derive-v3` adds the
-normalizers of [suite `derive-v3`](#suite-derive-v3) (issue #84), and suite `derive-v4` the one of
-[suite `derive-v4`](#suite-derive-v4) (issue #83).
+normalizers of [suite `derive-v3`](#suite-derive-v3) (issue #84), suite `derive-v4` the one of
+[suite `derive-v4`](#suite-derive-v4) (issue #83), and suite `derive-v5` the one of
+[suite `derive-v5`](#suite-derive-v5) (issue #50).
 
 ## Canonical JSON (`canonical-json-v1`)
 
@@ -100,6 +101,7 @@ connection and visit.
 | `norm-net.ip.intel-v1`                                                                                         | `asn`, `asnType`, `country`, `tor`, `vpn`, `proxy`, `hosting`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          | the address, `ipVersion`, `prefix`, `asOrg`, `asNetwork`, city, coordinates, accuracy, `sources` (refreshed files), bookkeeping                                                                                                       |
 | `norm-css.nojs-probes-v1`                                                                                      | `catalog`, `version`, `bits` (the bits of the probe loads that hit, sorted)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            | `loads` (paths with the page's nonce, client addresses, request headers)                                                                                                                                                              |
 | `norm-css.nojs-probes-v2`                                                                                      | as v1; when a load is the page's `cutoff` load (issue #83), `catalog`, `version` and `cutOff` only, so that every cut-off set hashes alike (`derive-v4`)                                                                                                                                                                                                                                                                                                                                                                                                                               | as v1, and `bitsLoaded` (the bits that hit before the cut)                                                                                                                                                                            |
+| `norm-css.nojs-probes-v3`                                                                                      | as v2; of each container measurement of catalog `nunchi-css` v1 whose control and two or more intervals loaded (issue #50), only the interval whose last load came last, in the order of the loads; nothing settles when a canary loaded (`derive-v5`)                                                                                                                                                                                                                                                                                                                                 | as v2, `bitsLoaded` (every bit that hit) and `settled` (measurement to final bit) when it settled one                                                                                                                                 |
 | `norm-net.rtt-v1`, `norm-net.dns.resolver-v1`, `norm-net.http3.quic-v1`, `norm-storage.session-correlation-v1`, `norm-media.ice-v1` | nothing: per-visit observations hash their presence until stable members are declared (QUIC is fingerprinted by `ja4Quic` in `derived/network.json`)                                                                                                                                                                                                                                                                                                                                                                                                                                   | everything                                                                                                                                                                                                                            |
 
 ### Suite `derive-v3`
@@ -157,6 +159,22 @@ a set with that load hashes as its catalog, version and `cutOff` alone: alike on
 visit, and apart from every complete set. The bits that hit move to `bitsLoaded`, which is aux. A
 set without the cut-off load hashes the members of `norm-css.nojs-probes-v1`.
 `tests/golden/derive-v4/cut-off` pins the suite.
+
+### Suite `derive-v5`
+
+`derive-v5` is `derive-v4` with `norm-css.nojs-probes-v3` for `css.nojs-probes` (issue #50).
+Firefox can lay a text measurement out once before its fonts are ready and then again, so the
+page loads two intervals of one measurement (`measure.serif-ch`, `measure.monospace-ch`), and
+whether the first layout's interval reaches the network varies from visit to visit. The
+normalizer keeps, of each such measurement, the interval whose last load came last in the capture
+server's record order, as W4's decoding algorithm `css-probe-bits-v2` settles it; the bits that
+hit stay whole in `bitsLoaded`, which is aux. A layout that goes back to an interval it left
+(A, B, A) records A once, before B, and settles on B; and the records of a session's pages come
+together, so a later page closed before its final layout can settle on its first. Such a value is
+wrong without a sign beyond `unstable`, which stays in the decoded set. The measurements and
+canaries of catalog `nunchi-css` v1 are a pinned table, checked against the generated catalog and
+W4's decode vectors. A set with no such measurement hashes as in `norm-css.nojs-probes-v2`.
+`tests/golden/derive-v5/settled` pins the suite.
 
 ## L1 signal hash (`signal-hash-v1`)
 

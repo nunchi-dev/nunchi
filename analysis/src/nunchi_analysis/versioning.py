@@ -242,10 +242,18 @@ _DERIVE_V4: Final = replace(
 """derive-v3, with a set of ``css.nojs-probes`` that the page cut off hashed alike on every visit
 (issue #83)."""
 
-SUITES: Final[Mapping[str, Suite]] = MappingProxyType(
-    {suite.name: suite for suite in (_DERIVE_V1, _DERIVE_V2, _DERIVE_V3, _DERIVE_V4)}
+_DERIVE_V5: Final = replace(
+    _DERIVE_V4,
+    name="derive-v5",
+    normalizers={**_DERIVE_V4.normalizers, "css.nojs-probes": "norm-css.nojs-probes-v3"},
 )
-LATEST_SUITE: Final = "derive-v4"
+"""derive-v4, with each unstable CSS measurement of ``css.nojs-probes`` hashed as the interval
+that loaded last (issue #50)."""
+
+SUITES: Final[Mapping[str, Suite]] = MappingProxyType(
+    {suite.name: suite for suite in (_DERIVE_V1, _DERIVE_V2, _DERIVE_V3, _DERIVE_V4, _DERIVE_V5)}
+)
+LATEST_SUITE: Final = "derive-v5"
 
 
 def get_suite(name: str | None = None) -> Suite:
