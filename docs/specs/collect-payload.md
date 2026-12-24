@@ -83,6 +83,12 @@ cleared.
 | `planId`    | Collection plan the payload follows; absent when no plan was obtained.                                            |
 | `envDigest` | SHA-256 of the canonical environment summary sent with the plan request.                                          |
 
+`probes` tells what became of the plan's probes when there is something to tell, and is absent
+otherwise. Its one field so far, `cssCutOff`, is the catalog version of CSS probes whose loads the
+SDK cut off at its time limit. Ingest records it as a `cutoff` load of that version under the
+payload's nonce, as the cut-off URL would be ([probe parameters](dedup.md#probe-parameters)), and
+ignores a version that the server does not serve.
+
 ## Signal results
 
 Each element of `signals` mirrors one collector run:

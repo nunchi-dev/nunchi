@@ -454,22 +454,28 @@ async function ownerRun(
       ...(page ? { page } : {}),
     };
     const deferred = report?.deferred ?? [];
+    const payload: Omit<PendingBody, 'payloadId'> = {
+      ...base,
+      nonce,
+      signals: report?.results ?? [],
+      ...(report ? { skipped: skippedOf(report, deferred) } : {}),
+      ...(report && report.blobs.length > 0 ? { blobs: toPayloadBlobs(report.blobs) } : {}),
+    };
     const outgoing = isStopped(options)
       ? null
-      : startPayload(options, scope, fetchFn, 'main', {
-          ...base,
-          nonce,
-          signals: report?.results ?? [],
-          ...(report ? { skipped: skippedOf(report, deferred) } : {}),
-          ...(report && report.blobs.length > 0 ? { blobs: toPayloadBlobs(report.blobs) } : {}),
-        });
+      : startPayload(options, scope, fetchFn, 'main', payload);
     // The probes may take seconds more: a visitor who leaves meanwhile has the payload sent with a
     // beacon, or by a later page of the tab, if it is small enough. A full first run is over the
     // 64 KiB that Chromium and WebKit give a beacon, and over what the tab keeps: it is lost there.
-    const [probed] = await Promise.all([
+    const [{ cssCutOff, ...probed }] = await Promise.all([
       probing,
       plan?.probes ? outgoing?.sender.prepare() : undefined,
     ]);
+    // The cut URL may never reach the probe server: the payload tells it too, unless a beacon has
+    // already gone out with the body as it was.
+    if (outgoing && cssCutOff !== undefined && !isStopped(options)) {
+      await outgoing.sender.prepare({ ...payload, probes: { cssCutOff } });
+    }
     try {
       options.onProbes?.({ iceServers, ...probed });
     } catch {

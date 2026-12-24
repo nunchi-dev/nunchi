@@ -153,10 +153,17 @@ beside an element that shows the PNG alone. Where it shows neither, as where the
 forbids `data:` images, the SDK decodes the sample instead (`createImageBitmap` of a `Blob`) and
 takes a type that decodes. A set of types that the browser does not take loads nothing and is left
 out. A set whose types it cannot tell (no sample, or neither way works) counts only when the last
-listed load came less than a round trip of the stylesheet before the limit. A cut-off request that
-is cancelled or comes after the payload is not recorded, and that set decodes as one that was not
-cut off. Firefox lists no image that a stylesheet of another origin loads, so its cut-off images are
-not detected and still read false.
+listed load came less than a round trip of the stylesheet before the limit. The payload tells the
+server too (`probes.cssCutOff`, the catalog version): the cut-off request can be cancelled, blocked
+by the page's policy or come after the payload, and ingest then records the cut itself, under the
+payload's nonce before the payload uses it up (`data.source: "payload"`). A payload sent by a
+beacon before the probes ended carries no such field. Firefox lists no image that a stylesheet of
+another origin loads, only those of a sheet that the page makes. So when the stylesheet has another
+origin, the SDK links it with `media="not all"`, where it loads and applies nowhere, and once it is
+in, the page adopts a copy of its rules (`adoptedStyleSheets`, URLs made absolute); the probe frame
+links no stylesheet and adopts a copy without the font rules once it has loaded. Every load comes
+from a copy, once. Where the rules cannot be copied, the stylesheet applies itself (and the frame
+links it), as before, and Firefox's cut-off images are not detected and still read false.
 
 A page that sets a Content Security Policy has to allow the probes, or they fail as the policy's
 own console errors:

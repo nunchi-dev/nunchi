@@ -451,6 +451,66 @@ describe('the CSS probes', () => {
     expect(left()).toEqual([]);
   });
 
+  // Firefox lists no image of a stylesheet of another origin, and does list those of a sheet that
+  // the page makes: the page adopts a copy of the rules, and the stylesheet applies nowhere.
+  describe('of another origin', () => {
+    const rules = [
+      { type: 1, cssText: '#a { background-image: url("h/0"); }' },
+      { type: 5, cssText: '@font-face { font-family: ncf1; src: url("h/1"); }' },
+    ];
+    const withSheets = (constructable: boolean) => {
+      const at = page();
+      const document = at.scope.document as typeof at.scope.document & {
+        adoptedStyleSheets: { text: string }[];
+      };
+      document.adoptedStyleSheets = [];
+      if (constructable) {
+        Object.assign(at.scope, {
+          CSSStyleSheet: class {
+            text = '';
+            replaceSync(text: string) {
+              this.text = text;
+            }
+          },
+        });
+      }
+      return { ...at, document };
+    };
+
+    it('are made by a copy of its rules that the page adopts', async () => {
+      const { scope, links, document, end } = withSheets(true);
+      const { promise } = run(scope, { cssProbeStylesheetUrl: CSS }, withMarkup({ limitMs: 2000 }));
+      await turn();
+      const [link] = links();
+      expect(link).toMatchObject({ crossOrigin: 'anonymous', media: 'not all' });
+      Object.assign(link as object, { sheet: { cssRules: rules } });
+      link?.fire('load');
+      await turn();
+      expect(document.adoptedStyleSheets.map(({ text }) => text)).toEqual([
+        `#a { background-image: url("${CSS_URL.replace('s.css', 'h/0')}"); }\n` +
+          `@font-face { font-family: ncf1; src: url("${CSS_URL.replace('s.css', 'h/1')}"); }`,
+      ]);
+      end(hit(0));
+      await promise;
+      // Off the page again with the probes.
+      expect(document.adoptedStyleSheets).toEqual([]);
+    });
+
+    it('come from the stylesheet itself where the page makes no sheet', async () => {
+      const { scope, links, document, end } = withSheets(false);
+      const { promise } = run(scope, { cssProbeStylesheetUrl: CSS }, withMarkup({ limitMs: 2000 }));
+      await turn();
+      const [link] = links();
+      Object.assign(link as object, { sheet: { cssRules: rules } });
+      link?.fire('load');
+      await turn();
+      expect(link?.media).toBe('');
+      expect(document.adoptedStyleSheets).toEqual([]);
+      end(hit(0));
+      await promise;
+    });
+  });
+
   // Issue #83: loads that the limit cut off read as false conditions unless the servers learn of
   // the cut.
   describe('cut off by the limit', () => {
@@ -487,7 +547,10 @@ describe('the CSS probes', () => {
       await turn(100);
       expect(done()).toBe(false);
       cut?.fire('error'); // the probe server answers 204
-      expect((await promise).cssProbeUrls).toEqual([CSS_URL, hit(0), hit(1), hit(2), CUT_URL]);
+      const report = await promise;
+      expect(report.cssProbeUrls).toEqual([CSS_URL, hit(0), hit(1), hit(2), CUT_URL]);
+      // The payload tells the server too, with the catalog version of the stylesheet's path.
+      expect(report.cssCutOff).toBe(1);
     });
 
     it('wait for the cut URL no longer than two round trips of the stylesheet', async () => {
@@ -745,7 +808,9 @@ describe('the CSS probes', () => {
       await turn();
       links()[0]?.fire('load');
       end(hit(0));
-      expect((await promise).cssProbeUrls).toEqual([CSS_URL, hit(0)]);
+      const report = await promise;
+      expect(report.cssProbeUrls).toEqual([CSS_URL, hit(0)]);
+      expect(report).not.toHaveProperty('cssCutOff');
       expect(images()).toEqual([]);
     });
 
@@ -811,7 +876,10 @@ describe('the CSS probes', () => {
       await turn(250);
       images()[0]?.fire('error');
       violate(CUT_URL);
-      expect((await promise).cssProbeUrls).toEqual([CSS_URL]);
+      const report = await promise;
+      expect(report.cssProbeUrls).toEqual([CSS_URL]);
+      // The payload still tells the server, which never saw the cut URL.
+      expect(report.cssCutOff).toBe(1);
     });
   });
 
@@ -984,6 +1052,36 @@ describe('collect()', () => {
     });
     expect(requests.at(-1)).toBe('https://api.example/base/collect');
   });
+
+  // The cut URL can be cancelled, or reach the probe server after the payload has used the nonce
+  // up: the payload tells the server that the CSS probes were cut off.
+  it('tells in the payload that the limit cut the CSS probes off', async () => {
+    const at = page();
+    const bodies: string[] = [];
+    const done = collect({
+      endpoint: 'https://api.example/base',
+      sid: 's_probes_cut',
+      nonce: 'n_3b7e19c25d4f8a60',
+      collectors: [navigator],
+      contexts: false,
+      scope: at.scope,
+      fetch: async (url: string, init?: RequestInit) => {
+        if (url.endsWith('/collect'))
+          bodies.push(await new Response(init?.body as BodyInit).text());
+        const plan = { ...planOf('full'), probes: { cssProbeStylesheetUrl: CSS } };
+        return Response.json(url.endsWith('/plan') ? plan : { status: 'stored', nonce: 'n_next' });
+      },
+      cssProbeMarkup: () => 'm',
+    });
+    await vi.waitFor(() => expect(at.links()).toHaveLength(1));
+    at.links()[0]?.fire('load');
+    // Nothing is listed until the limit: the loads may have been cut off.
+    await vi.waitFor(() => expect(at.images()[0]?.src).toBe(CUT_URL), { timeout: 7000 });
+    at.images()[0]?.fire('error');
+    expect((await done).status).toBe('sent');
+    expect(bodies).toHaveLength(1);
+    expect(JSON.parse(bodies[0] ?? '{}').probes).toEqual({ cssCutOff: 1 });
+  }, 10_000);
 
   describe('when the visitor leaves while the probes are under way', () => {
     const kept = () => {
