@@ -9,6 +9,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Round-trip times off Linux: `net.rtt` version 2 reads the kernel's TCP statistics on macOS
+  (`TCP_CONNECTION_INFO`, whole milliseconds) and Windows 10 1703 and later (`SIO_TCP_INFO`), with
+  `source` naming which and `unavailable` the members it lacks. Before, a capture server off Linux
+  recorded no `tcpInfo`. macOS gives whole milliseconds, so an RTT under 1 ms reads 0 there. CI runs
+  the package's tests on macOS and Windows, where they read real values, and vets the package for
+  both on Linux.
 - CSS probe catalog version 2 (`CATALOG_V2`, `generated/nunchi-css.v2.json`): version 1 with every
   bit kept, and two measurements after it. `measure.layout-unit` is 192 boxes of `calc(1px / 3)`,
   63px wide where the engine lays out in 1/64 px (Chromium, WebKit) and 64px where it does in

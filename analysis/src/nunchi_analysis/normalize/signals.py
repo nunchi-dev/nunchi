@@ -559,12 +559,15 @@ def _presence_only(raw: Mapping[str, Any]) -> dict[str, Any]:
 
 
 for _signal_id in (
-    "net.rtt",
     "net.dns.resolver",
     "storage.session-correlation",
     "media.ice",
 ):
     register(_signal_id, 1, hashed=())(_presence_only)
+
+# Version 2 of net.rtt adds the macOS and Windows sources and the members they lack; nothing of it
+# is hashed, so one normalizer reads both.
+register("net.rtt", 1, raw_versions=(1, 2), hashed=())(_presence_only)
 
 # Version 2 of net.http3.quic adds each connection's HTTP/3 settings; it is hashed no more than
 # version 1, so one normalizer reads both.

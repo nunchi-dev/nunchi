@@ -475,8 +475,11 @@ earlier raw shape was ever produced. Fields per entry (per connection; see secti
 - `net.tcp.syn`: `ipVersion`, `ttl`, `df`, `ipId`, `tos`, `flowLabel`, `ipOptionsLength`, `window`,
   `windowScale`, `mss`, `optionKinds`, `timestampValue`, `timestampEcho`, `flags`, `seq`,
   `payloadLength`, `synCount`.
-- `net.rtt`: `tcpInfo` (samples: `rttUs`, `rttVarUs`, `minRttUs`, `rcvRttUs`, `sndMss`, `rcvMss`,
-  `advMss`, `pmtu`, `options`, `retransmits`, `totalRetrans`, `segsIn`, `segsOut`), `handshakeUs`.
+- `net.rtt`: `tcpInfo` (samples: `source`, `state`, `rttUs`, `rttVarUs`, `minRttUs`, `rcvRttUs`,
+  `sndMss`, `rcvMss`, `advMss`, `pmtu`, `options`, `retransmits`, `totalRetrans`, `segsIn`,
+  `segsOut`, `reordering`, and from version 2 `unavailable`: the members that macOS's
+  `TCP_CONNECTION_INFO` or Windows's `SIO_TCP_INFO` lacks, which read 0). macOS's times are whole
+  milliseconds, so its `rttUs` and `rttVarUs` of 0 mean under 1 ms. `handshakeUs`.
 - `net.ip.intel`:
   - Address fields: `ip` (no zone, IPv4-mapped addresses unmapped), `ipVersion`, `prefix` (/24 or /48).
   - ASN source: `asn`, `asOrg`, `asNetwork`.
