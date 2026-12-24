@@ -95,7 +95,9 @@ from lowercase identifiers (`<sha256>`, `<payloadId>`).
   `{kind, signal, at, connId?, nonce?, data}`. A bundle has the file of every kind the session
   observed, and only those:
   - `tls`: handshake outcomes;
-  - `rtt`: `TCP_INFO` samples;
+  - `rtt`: the kernel's TCP statistics of the connection (`TCP_INFO` on Linux,
+    `TCP_CONNECTION_INFO` on macOS, `SIO_TCP_INFO` on Windows; `source` says which, `unavailable`
+    the members it lacks);
   - `ip-intel`: the IP intelligence lookup made when each connection was accepted, with the
     identity of the sources it used;
   - `dns`, `stun` and `css-probes`: the probes. A CSS probe observation is one request for a probe

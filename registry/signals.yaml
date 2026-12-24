@@ -355,7 +355,7 @@ signals:
   - id: net.rtt
     catalogRef: N7
     title: Round-trip times (TCP_INFO, TLS, WebSocket, multi-region vector)
-    version: 1
+    version: 2
     status: implemented
     tier: T0
     category: network
@@ -367,7 +367,7 @@ signals:
       - {
           name: tcpInfo,
           type: "object[]",
-          description: "The kernel's TCP_INFO, read once the TLS handshake, if any, is over: {source, state, rttUs, rttVarUs, minRttUs, rcvRttUs, sndMss, rcvMss, advMss, pmtu, options, retransmits, totalRetrans, segsIn, segsOut, reordering}, times in microseconds. Empty off Linux",
+          description: "The kernel's statistics of the connection, read once the TLS handshake, if any, is over: {source, state, rttUs, rttVarUs, minRttUs, rcvRttUs, sndMss, rcvMss, advMss, pmtu, options, retransmits, totalRetrans, segsIn, segsOut, reordering, unavailable?}, times in microseconds. source is tcp_info (Linux getsockopt TCP_INFO), tcp_connection_info (macOS TCP_CONNECTION_INFO, whose times are whole milliseconds) or sio_tcp_info (Windows SIO_TCP_INFO version 0); state is the source's own number (established: 1 on Linux, 4 on macOS and Windows). unavailable names the members the source does not have, which read 0 (none on Linux). Version 2 adds the macOS and Windows sources and unavailable; version 1 was Linux alone. Empty on other systems",
         }
       - {
           name: handshakeUs,

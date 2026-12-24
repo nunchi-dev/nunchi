@@ -14,7 +14,7 @@ HTTP/2 fingerprints would be the proxy's. See the plan, sections 6 and 8.
 | `internal/tlscap` | raw ClientHello capture before TLS termination; JA3, JA3N, JA4 | W3 |
 | `internal/h2cap` | HTTP/2 preface and frame capture; Akamai fingerprint | W3 |
 | `internal/h1cap` | raw HTTP/1.1 request bytes; header order; JA4H | W3 |
-| `internal/rtt` | TCP_INFO and WebSocket round-trip measurements | W3 |
+| `internal/rtt` | Kernel TCP statistics (Linux, macOS, Windows) and WebSocket round-trip measurements | W3 |
 | `internal/ingest` | `/collect` endpoint, payload validation, session correlation | W3 |
 | `internal/bundle` | evidence-bundle writer, Merkle root, optional signing | W3 |
 | `internal/probe` | what the probes share: nonces, tags, budgets, limits of a network | W4 |

@@ -304,6 +304,21 @@ def test_per_visit_server_observations_hash_presence_only() -> None:
         assert normalize_raw(signal_id, records[signal_id], ctx="server").hashed == {}
 
 
+def test_rtt_v2_from_macos_and_windows_hashes_presence_only() -> None:
+    """Version 2 of net.rtt adds the macOS and Windows sources, which lack some members."""
+    windows = {
+        "source": "sio_tcp_info",
+        "state": 4,
+        "rttUs": 812,
+        "minRttUs": 790,
+        "sndMss": 1460,
+        "unavailable": ["rttVarUs", "rcvRttUs", "options"],
+    }
+    norm = normalize_raw("net.rtt", {"tcpInfo": [windows], "handshakeUs": 4100}, v=2, ctx="server")
+    assert norm.algo == "norm-net.rtt-v1"
+    assert norm.hashed == {}
+
+
 def test_ice_observations_hash_presence_only() -> None:
     """Review round 2, analysis-core-5: W3 writes W4's STUN observations as the media.ice server
     record (nonce, ports, transaction ids), and the window record lists ICE candidates."""
