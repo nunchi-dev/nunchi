@@ -223,4 +223,7 @@ func TestAdminSettings(t *testing.T) {
 	if _, err := adminSettings(serveFlags{adminListen: "127.0.0.1:0", statsTokenFile: stats}); err == nil {
 		t.Error("a stats token in both the file and the environment was accepted")
 	}
+	if _, err := adminSettings(serveFlags{}); err == nil {
+		t.Error("a stats token in the environment without -admin-listen was accepted")
+	}
 }

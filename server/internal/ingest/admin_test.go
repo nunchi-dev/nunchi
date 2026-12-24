@@ -539,7 +539,7 @@ func TestStatsOrigins(t *testing.T) {
 			"Access-Control-Request-Private-Network": "true",
 		})
 		if pre.Code != http.StatusNoContent || pre.Header().Get("Access-Control-Allow-Origin") != dash ||
-			pre.Header().Get("Access-Control-Allow-Methods") != "GET" || pre.Header().Get("Access-Control-Allow-Headers") != "Authorization" ||
+			pre.Header().Get("Access-Control-Allow-Methods") != "GET, HEAD" || pre.Header().Get("Access-Control-Allow-Headers") != "Authorization" ||
 			pre.Header().Get("Access-Control-Allow-Private-Network") != "true" || pre.Header().Get("Access-Control-Allow-Credentials") != "" || pre.Body.Len() != 0 {
 			t.Errorf("loopback %v: preflight = %d %v", loopback, pre.Code, pre.Header())
 		}
@@ -693,6 +693,25 @@ func TestStatsToken(t *testing.T) {
 		if rec.Code != http.StatusForbidden || rec.Header().Get("Access-Control-Allow-Origin") != "" {
 			t.Errorf("GET /v1/stats from %q = %d %v", near, rec.Code, rec.Header())
 		}
+	}
+	// Firefox asks again before a HEAD.
+	pre := httptest.NewRequest(http.MethodOptions, "/v1/stats", nil)
+	pre.Host = "127.0.0.1:9090"
+	pre.Header.Set("Origin", dash)
+	pre.Header.Set("Access-Control-Request-Method", http.MethodHead)
+	rec := httptest.NewRecorder()
+	loop.ServeHTTP(rec, pre)
+	if rec.Code != http.StatusNoContent || rec.Header().Get("Access-Control-Allow-Origin") != dash {
+		t.Errorf("HEAD preflight = %d %v", rec.Code, rec.Header())
+	}
+	// With stats origins and neither token, a page of one reads nothing (nunchi-server does not
+	// start so); a request without Origin is answered as on any listener without a token.
+	open := adminGuard(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) }), "", "", true, []string{dash})
+	if rec := call(open, http.MethodGet, "/v1/stats", dash, ""); rec.Code != http.StatusUnauthorized {
+		t.Errorf("no token at all: a page reads %d", rec.Code)
+	}
+	if rec := call(open, http.MethodGet, "/v1/stats", "", ""); rec.Code != http.StatusOK {
+		t.Errorf("no token at all: a request without Origin = %d", rec.Code)
 	}
 	// A 503 while starting carries Vary too.
 	starting := AdminStarting(token, statsToken, false, []string{dash})

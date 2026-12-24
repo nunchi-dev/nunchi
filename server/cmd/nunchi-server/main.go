@@ -404,6 +404,9 @@ func run(ctx context.Context, f *serveFlags, log *slog.Logger, ready func(*insta
 		log.Info("admin listener", "addr", listeners.admin.Addr().String(), "tls", admin.tls != nil,
 			"clientCertificates", admin.tls != nil && admin.tls.ClientCAs != nil, "token", admin.token != "",
 			"statsToken", admin.statsToken != "", "statsOrigins", len(admin.statsOrigins))
+		if len(admin.statsOrigins) > 0 && admin.statsToken == "" {
+			log.Warn("-stats-origins without -stats-token-file: a dashboard's page needs the admin token, which exports bundles and writes; give it a stats token instead")
+		}
 	}
 	if ready != nil {
 		ready(&instance{listeners, prb, st, svc})
@@ -562,7 +565,7 @@ func adminSettings(f serveFlags) (*adminConfig, error) {
 		if f.adminTLSCert != "" || f.adminTLSKey != "" || f.adminClientCA != "" || f.adminTokenFile != "" {
 			return nil, errors.New("the -admin-* flags need -admin-listen")
 		}
-		if f.statsOrigins != "" || f.statsTokenFile != "" {
+		if f.statsOrigins != "" || f.statsTokenFile != "" || os.Getenv(statsTokenEnv) != "" {
 			return nil, errors.New("-stats-origins and -stats-token-file need -admin-listen: /v1/stats is served there")
 		}
 		return nil, nil

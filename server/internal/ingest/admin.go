@@ -86,9 +86,10 @@ func AdminStarting(token, statsToken string, loopback bool, statsOrigins []strin
 // token is the admin token, which every request needs when it is set. statsToken, when it is set,
 // reads the statistics (GET or HEAD /v1/stats) and nothing else, so that a dashboard's page holds no
 // token that exports bundles or writes. A listener without an admin token, which only a loopback
-// one may be, still takes no read from a page of the stats origins without the stats token.
+// one may be, takes requests without a token, but those of a page of the stats origins, which need
+// the stats token: with none, such a page reads nothing (nunchi-server does not start so).
 func adminGuard(h http.Handler, token, statsToken string, loopback bool, statsOrigins []string) http.Handler {
-	if token != "" || statsToken != "" {
+	if token != "" || statsToken != "" || len(statsOrigins) > 0 {
 		want, wantStats := []byte("Bearer "+token), []byte("Bearer "+statsToken)
 		next := h
 		h = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -143,7 +144,10 @@ func statsRead(r *http.Request) bool {
 	case http.MethodGet, http.MethodHead:
 		return true
 	case http.MethodOptions:
-		return r.Header.Get("Access-Control-Request-Method") == http.MethodGet
+		switch r.Header.Get("Access-Control-Request-Method") {
+		case http.MethodGet, http.MethodHead: // Firefox asks again for a HEAD
+			return true
+		}
 	}
 	return false
 }
@@ -171,7 +175,7 @@ func statsCORS(next http.Handler, origins []string) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
-		h.Set("Access-Control-Allow-Methods", "GET")
+		h.Set("Access-Control-Allow-Methods", "GET, HEAD")
 		h.Set("Access-Control-Allow-Headers", "Authorization")
 		h.Set("Access-Control-Max-Age", "600")
 		if r.Header.Get("Access-Control-Request-Private-Network") == "true" {
