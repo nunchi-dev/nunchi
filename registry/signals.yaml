@@ -3172,8 +3172,9 @@ signals:
             max: 1048576,
             targetTimerSteps: 16,
             minDrawMs: 1,
-            maxDrawMs: 16,
+            maxDrawMs: 8,
             probes: 3,
+            yieldEveryMs: 16,
           }
         rounds: 16
         warmup: 4
@@ -3216,7 +3217,7 @@ signals:
         }
     sideEffects: [must_release_gpu]
     refs: ["https://github.com/drawnapart/drawnapart", "research/gpu-webgpu-timing.md"]
-    notes: "Research mode only. Records raw traces for at most params.maxDurationMs; telling devices apart from them needs enrollment data and a classifier, which the analysis side does not have yet. drawnapart-webgl2 is a simplified form: one stalled vertex per draw, timed until a pixel read returns; its stall is calibrated first so that one draw lasts params.drawnapart.stallIterations.targetTimerSteps steps of the timer (1 to 16 ms), since a draw shorter than the timer's step reads as 0. Not started, and stopped, in a hidden page; research collectors run one at a time. Every WebGL context is lost and every WebGPU device destroyed when the run ends."
+    notes: "Research mode only. Records raw traces for at most params.maxDurationMs; telling devices apart from them needs enrollment data and a classifier, which the analysis side does not have yet. drawnapart-webgl2 is a simplified form: one stalled vertex per draw, timed until a pixel read returns; its stall is calibrated first after untimed warm-up draws, so that one draw lasts params.drawnapart.stallIterations.targetTimerSteps steps of the timer (1 to 8 ms), since a draw shorter than the timer's step reads as 0. Not started, and stopped, in a hidden page; research collectors run one at a time. Every WebGL context is lost and every WebGPU device destroyed when the run ends."
 
   # ── Audio ────────────────────────────────────────────────────────────────────────────────────
   - id: audio.offline.compressor

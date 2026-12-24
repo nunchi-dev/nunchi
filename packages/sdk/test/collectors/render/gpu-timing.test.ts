@@ -122,11 +122,12 @@ describe('render.gpu-timing', () => {
       error: null,
       timer: 'performance.now',
     });
-    // Every draw reads 0.25 ms on this clock, under the 4 ms target (16 steps of 0.25 ms): the
-    // calibration raises the stall to its maximum, a few probes of vertex 0 per round.
-    expect(calls.stalls).toEqual([4096, 32_768, 262_144, stallIterations.max]);
+    // Every draw reads 0.25 ms on this clock, under the 4 ms target (16 steps of 0.25 ms): after
+    // the warm-up, the calibration raises the stall to its maximum, a few probes of vertex 0 per
+    // round (the first stall is set for the warm-up and again for its probes).
+    expect(calls.stalls).toEqual([4096, 4096, 32_768, 262_144, stallIterations.max]);
     expect(drawn?.stallIterations).toBe(stallIterations.max);
-    const probes = calls.stalls.length * stallIterations.probes;
+    const probes = warmup + (calls.stalls.length - 1) * stallIterations.probes;
     expect(calls.draws.slice(0, probes)).toEqual(Array(probes).fill(0));
     const timed = calls.draws.slice(probes);
     expect(drawn?.iterations).toBe(points * rounds);
@@ -182,24 +183,35 @@ describe('render.gpu-timing', () => {
     expect(calls.lost).toBe(1);
   });
 
-  it('aims a draw at 16 timer steps within 1 to 16 ms, and scales the stall toward it', () => {
+  it('aims a draw at 16 timer steps within 1 to 8 ms, and scales the stall toward it', () => {
     expect(targetDrawMs(0.005)).toBe(1);
     expect(targetDrawMs(0.1)).toBeCloseTo(1.6);
-    expect(targetDrawMs(1)).toBe(16);
-    expect(targetDrawMs(null)).toBe(16);
+    expect(targetDrawMs(1)).toBe(8);
+    expect(targetDrawMs(null)).toBe(8);
     // Below the timer's step (0 ms): ×8. Close to the target: at least doubled. Capped at max.
-    expect(nextIterations(4096, 0, 16)).toBe(32_768);
-    expect(nextIterations(4096, 12, 16)).toBe(8192);
-    expect(nextIterations(4096, 4, 16)).toBe(16_384);
-    expect(nextIterations(524_288, 0, 16)).toBe(GPU_TIMING_PARAMS.drawnapart.stallIterations.max);
+    expect(nextIterations(4096, 0, 8)).toBe(32_768);
+    expect(nextIterations(4096, 6, 8)).toBe(8192);
+    expect(nextIterations(4096, 2, 8)).toBe(16_384);
+    expect(nextIterations(524_288, 0, 8)).toBe(GPU_TIMING_PARAMS.drawnapart.stallIterations.max);
   });
 
   it('stops at the calibration once a draw reaches the target', async () => {
     const calls = fresh();
-    // 20 ms per read: the first probes already last more than the 16 ms target.
+    // 20 ms per read: the first probes already last more than the 8 ms target.
     const raw = await gpuTimingCollector.collect(fakeContext(browser(calls), { tickMs: 20 }));
-    expect(calls.stalls).toEqual([GPU_TIMING_PARAMS.drawnapart.stallIterations.start]);
+    const { start } = GPU_TIMING_PARAMS.drawnapart.stallIterations;
+    expect(calls.stalls).toEqual([start, start]);
     expect(raw.traces[0]?.stallIterations).toBe(4096);
+  });
+
+  it('keeps its own time cap when the context gives no deadline', async () => {
+    const calls = fresh();
+    // No deadline (Infinity): 50 ms per read still ends the trace at params.maxDurationMs.
+    const raw = await gpuTimingCollector.collect(
+      fakeContext(browser(calls), { tickMs: 50, deadline: Number.NaN }),
+    );
+    expect(raw.durationMs).toBeLessThan(GPU_TIMING_PARAMS.maxDurationMs + 1000);
+    expect(raw.traces[0]?.iterations).toBeGreaterThan(0);
   });
 
   it('does not start in a hidden page', async () => {

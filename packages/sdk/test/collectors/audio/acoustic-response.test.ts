@@ -18,7 +18,11 @@ interface Log {
 }
 
 /** A live context whose analyser hears -100 dB of room, and -40 dB once the sweep started. */
-function fakeBrowser(log: Log, options: { stuck?: boolean; hidden?: boolean } = {}) {
+function fakeBrowser(
+  log: Log,
+  options: { stuck?: boolean; hidden?: boolean; hideOnSweep?: boolean } = {},
+) {
+  const document = { hidden: options.hidden === true };
   let playing = false;
   const node = (name: string, extra: object = {}) => ({
     name,
@@ -58,6 +62,7 @@ function fakeBrowser(log: Log, options: { stuck?: boolean; hidden?: boolean } = 
         buffer: null,
         start: () => {
           playing = true;
+          if (options.hideOnSweep) document.hidden = true;
           log.events.push('start');
         },
         stop: () => log.events.push('stop'),
@@ -73,7 +78,7 @@ function fakeBrowser(log: Log, options: { stuck?: boolean; hidden?: boolean } = 
   };
   return {
     AudioContext: FakeAudioContext,
-    document: { hidden: options.hidden === true },
+    document,
     navigator: {
       mediaDevices: {
         getUserMedia: async (constraints: unknown) => {
@@ -97,8 +102,17 @@ describe('audio.acoustic-response', () => {
       consentCall: true,
     };
     expect(skipReason(acousticResponseCollector, { ...base, consentTier: 'T3' })).toBe('consent');
-    // Outside collectAfterConsent (the consent click) it is not in the run's plan at all.
-    expect(skipReason(acousticResponseCollector, { ...base, consentCall: false })).toBe('plan');
+    // Outside collectAfterConsent, or called when the click no longer counts, it is not the
+    // consent click.
+    expect(skipReason(acousticResponseCollector, { ...base, consentCall: false })).toBe(
+      'user-activation',
+    );
+    expect(skipReason(acousticResponseCollector, { ...base, transientActivation: false })).toBe(
+      'user-activation',
+    );
+    expect(
+      skipReason(acousticResponseCollector, { ...base, transientActivation: true }),
+    ).toBeNull();
     expect(
       skipReason(acousticResponseCollector, { ...base, grantedPermissions: ['microphone'] }),
     ).toBe('permission');
@@ -167,6 +181,18 @@ describe('audio.acoustic-response', () => {
       acousticResponseCollector.collect(fakeContext(fakeBrowser(log, { stuck: true }))),
     ).rejects.toMatchObject({ name: 'InvalidStateError' });
     expect(log.events).not.toContain('start');
+    expect(log.events).toContain('track stop');
+    expect(log.events).toContain('close');
+  });
+
+  it('stops the sweep and keeps no value when the page is hidden while it plays', async () => {
+    const log = fresh();
+    await expect(
+      acousticResponseCollector.collect(
+        fakeContext(fakeBrowser(log, { hideOnSweep: true }), { tickMs: 50 }),
+      ),
+    ).rejects.toMatchObject({ name: 'InvalidStateError' });
+    expect(log.events.filter((e) => e === 'stop').length).toBeGreaterThan(0);
     expect(log.events).toContain('track stop');
     expect(log.events).toContain('close');
   });

@@ -153,9 +153,10 @@ describe('phases', () => {
     });
     const grants = { consentTier: 'T4', grantedPermissions: ['microphone'] };
     const main = await runSchedule([acoustic], options(grants));
-    // Not waiting for the first interaction: any key or pointer input would start it.
+    // Not waiting for the first interaction: any key or pointer input would start it. The payload
+    // lists it as waiting on user activation, which only the consent click gives it.
     expect(main.deferred).toEqual([]);
-    expect(main.skipped).toEqual([{ id: 'audio.acoustic-response', reason: 'plan' }]);
+    expect(main.skipped).toEqual([{ id: 'audio.acoustic-response', reason: 'user-activation' }]);
     const active = fakeEnvironment({}, { tickMs: 1, userActivation: true });
     const click = await runSchedule(
       [acoustic],

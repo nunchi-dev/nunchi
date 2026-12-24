@@ -70,8 +70,10 @@ test('runs from collectAfterConsent at T4 without ids, and not from the same cal
   page,
 }) => {
   await harness.openCollect({ autorun: '0' });
-  const consent = (consentTier: 'T3' | 'T4') =>
-    page.evaluate(async (consentTier) => {
+  // A click right before each call: collectAfterConsent checks that the click still counts.
+  const consent = async (consentTier: 'T3' | 'T4') => {
+    await page.mouse.click(5, 5);
+    return page.evaluate(async (consentTier) => {
       const sdk = window.__nunchiSdk;
       if (!sdk) throw new Error('SDK missing');
       const options = (window as unknown as { __nunchiOptions: Parameters<typeof sdk.collect>[0] })
@@ -90,6 +92,7 @@ test('runs from collectAfterConsent at T4 without ids, and not from the same cal
         skipped: outcome.report?.skipped ?? [],
       };
     }, consentTier);
+  };
   const t3 = await consent('T3');
   expect(t3.results.map((entry) => entry[0])).not.toContain('audio.acoustic-response');
   expect(t3.skipped).toContainEqual({ id: 'audio.acoustic-response', reason: 'consent' });

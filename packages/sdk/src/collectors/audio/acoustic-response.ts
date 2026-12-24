@@ -179,6 +179,11 @@ async function measure(
     const sweepEnd = ctx.env.now() + params.sweep.durationMs + params.tailMs;
     while (ctx.env.now() < sweepEnd && !ctx.signal.aborted) {
       await sleep(params.pollMs, ctx.signal);
+      // The tab was hidden while the sweep played: stop the sound, keep no value.
+      if (pageHidden(ctx.env.global)) {
+        call(source, 'stop');
+        throw hiddenError();
+      }
       analyser.getFloatFrequencyData(bins);
       bandPowers(bins, ranges).forEach((power, band) => {
         response[band] = Math.max(response[band] ?? 0, power);

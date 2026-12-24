@@ -2,7 +2,7 @@ import { BlobSink } from './blobs.js';
 import { readProp } from './read.js';
 import { registryIndex } from './registry.js';
 import { failure, partition, type RunOptions, referencedBlobs, runCollector } from './runner.js';
-import type { Collector, ExecContext, Phase, RunReport, SignalResult } from './types.js';
+import type { Collector, ExecContext, Phase, RunReport, SignalId, SignalResult } from './types.js';
 
 /** Phases in execution order (plan §7.3). */
 export const PHASE_ORDER: readonly Phase[] = ['t0', 't1', 't2', 't3', 't4', 't5', 'research'];
@@ -140,12 +140,13 @@ export async function runSchedule(
   // that runs now but needs user activation the page does not have yet (research-mode
   // audio.live.fft) waits for it instead of being skipped. Runs of given phases report the skip.
   const waitForActivation = options.phases === undefined;
-  const waiting = waitForActivation
-    ? now.filter((c) => parts.skipped.some((s) => s.id === c.id && s.reason === 'user-activation'))
-    : [];
-  const skipped = waitForActivation
-    ? parts.skipped.filter((s) => s.reason !== 'user-activation')
-    : parts.skipped;
+  // A collector that runs only from the consent click (requires.consentCall) does not wait: any
+  // first input would start it.
+  const waits = (id: SignalId) =>
+    parts.skipped.some((s) => s.id === id && s.reason === 'user-activation') &&
+    !now.some((c) => c.id === id && c.requires?.consentCall === true);
+  const waiting = waitForActivation ? now.filter((c) => waits(c.id)) : [];
+  const skipped = waitForActivation ? parts.skipped.filter((s) => !waits(s.id)) : parts.skipped;
   // Collectors of a later phase run after the visitor interacted, with a fresh environment, and
   // their activation requirement is checked then. Checked now, before any interaction, it would
   // skip them instead of deferring them (hw.motion-sensors would never run).

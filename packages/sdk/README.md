@@ -107,9 +107,12 @@ A T4 collector runs only in research mode, when the visitor consented to tier T4
 one-second sweep that the visitor hears and listens with the microphone, so it also needs the
 `microphone` grant, `ACOUSTIC_RESPONSE_GRANT` (`acoustic-response`) and a user gesture, and it
 runs only from `collectAfterConsent` (`requires.consentCall`): call it with `consentTier: 'T4'` and
-both grants from the click that grants them, and it runs A9 together with the T3 reads (pass `ids:
-['audio.acoustic-response']` for A9 alone). `collect()` and its interaction phase never run A9,
-whatever the tier, so no unrelated first key press or click starts the sweep. A9 and
+both grants in the click handler itself, before anything else waits, and it runs A9 together with
+the T3 reads (pass `ids: ['audio.acoustic-response']` for A9 alone). Where the browser has
+`navigator.userActivation.isActive`, a call made when the click no longer counts (Safari keeps it
+for about a second) skips A9 with reason `user-activation`. `collect()` and its interaction phase
+never run A9, whatever the tier, so no unrelated first key press or click starts the sweep; its
+payload lists A9 as skipped with reason `user-activation`. A9 and
 `render.gpu-timing` do not run in a hidden page, and research collectors run one at a time.
 
 `src/collectors/index.ts` merges the arrays: a new category adds one import line and one spread

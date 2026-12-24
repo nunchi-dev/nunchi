@@ -80,14 +80,17 @@ export const GPU_TIMING_PARAMS = Object.freeze({
      * Loop iterations of the stalled vertex: calibrated before the trace, from `start` and doubled
      * (or more) until one timed draw lasts `targetTimerSteps` steps of the timer, within
      * [minDrawMs, maxDrawMs], or `max` is reached. A draw shorter than the timer's step reads as 0.
+     * `warmup` untimed draws come first, so the shader's first, slow draw is not a probe. The page
+     * gets a turn once draws add up to `yieldEveryMs`.
      */
     stallIterations: {
       start: 4096,
       max: 1_048_576,
       targetTimerSteps: 16,
       minDrawMs: 1,
-      maxDrawMs: 16,
+      maxDrawMs: 8,
       probes: 3,
+      yieldEveryMs: 16,
     },
     rounds: 16,
     warmup: 4,
@@ -232,7 +235,7 @@ async function drawnApart(
     const stall = gl.getUniformLocation(program, 'u_stall');
     const target = gl.getUniformLocation(program, 'u_target');
     const pixel = new Uint8Array(4);
-    const pause = slicedYield(ctx.signal, ctx.env.now);
+    const pause = slicedYield(ctx.signal, ctx.env.now, calibration.yieldEveryMs);
     const timedDraw = (vertex: number): number => {
       gl.uniform1i(target, vertex);
       const start = ctx.env.now();
@@ -244,6 +247,11 @@ async function drawnApart(
     // Calibration: a draw a few timer steps long, so the trace is not mostly zeros.
     const targetMs = targetDrawMs(timerResolutionMs);
     let iterations = calibration.start;
+    gl.uniform1i(stall, iterations);
+    for (let run = 0; run < warmup; run++) {
+      await pause();
+      timedDraw(0);
+    }
     for (;;) {
       gl.uniform1i(stall, iterations);
       const probes: number[] = [];
@@ -400,7 +408,10 @@ export const gpuTimingCollector: ParamCollector<GpuTimingRaw> = {
     if (pageHidden(ctx.env.global)) throw hiddenError();
     const started = ctx.env.now();
     // Leave the end of the time limit for the blobs and the release of the contexts.
-    const stopAt = Math.min(started + GPU_TIMING_PARAMS.maxDurationMs, ctx.deadline - 1000);
+    const stopAt = Math.min(
+      started + GPU_TIMING_PARAMS.maxDurationMs,
+      Number.isFinite(ctx.deadline) ? ctx.deadline - 1000 : Number.POSITIVE_INFINITY,
+    );
     const traces: GpuTimingTrace[] = [];
     for (const method of GPU_TIMING_PARAMS.methods) {
       stopIfAborted(ctx.signal);

@@ -74,7 +74,7 @@ test.describe('research signals (T4 only)', () => {
     // Outside the consent click (collect() and its interaction phase) it is not in the plan.
     const notConsentCall = await runInPage(page, ['audio.acoustic-response'], 'T4', true, both);
     expect(notConsentCall.results).toEqual([]);
-    expect(['plan', 'unsupported']).toContain(notConsentCall.skipped[0]?.reason);
+    expect(['user-activation', 'unsupported']).toContain(notConsentCall.skipped[0]?.reason);
     const noGrant = await runInPage(
       page,
       ['audio.acoustic-response'],

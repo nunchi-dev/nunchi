@@ -94,6 +94,8 @@ export async function collectDirect<T = unknown>(
           context: 'window',
           consentTier,
           signal: controller.signal,
+          // As the runner sets it: a collector that ends before its limit measures against it.
+          deadline: performance.now() + collector.timeoutMs,
           attachBlob: async (blob: { mediaType: string; data: ArrayBuffer | ArrayBufferView }) => {
             const { data } = blob;
             const bytes = ArrayBuffer.isView(data)
