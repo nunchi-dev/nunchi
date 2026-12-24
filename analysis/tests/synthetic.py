@@ -902,8 +902,11 @@ def write_bundle(
     envelopes: Iterable[Mapping[str, Any]] = (),
     dropped: Mapping[str, int] | None = None,
     css_probes: Iterable[Mapping[str, Any]] = (),
+    blobs: Mapping[str, bytes] | None = None,
 ) -> Path:
     """Write a synthetic bundle directory (manifest, client and optional server records).
+    ``blobs`` writes each value to ``client/blobs/<sha256>.<ext>`` with role ``client-blob``, the
+    extension taken from its key (``"pcm.bin"``, ``"text.png"``).
     ``dropped`` writes ``network/dropped.json`` with those counts by observation kind, and
     ``css_probes`` writes those observations to ``network/css-probes.jsonl``.
 
@@ -923,6 +926,10 @@ def write_bundle(
         return b"".join(json.dumps(r, ensure_ascii=False).encode("utf-8") + b"\n" for r in records)
 
     put("client/signals.jsonl", jsonl(client), "application/x-ndjson", "client-raw")
+    for name, data in sorted((blobs or {}).items()):
+        ext = name.rpartition(".")[2]
+        media_type = "image/png" if ext == "png" else "application/octet-stream"
+        put(f"client/blobs/{sha256_hex(data)}.{ext}", data, media_type, "client-blob")
     server = list(server)
     if server:
         put("network/signals.jsonl", jsonl(server), "application/x-ndjson", "network-raw")

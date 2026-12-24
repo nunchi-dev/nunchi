@@ -9,6 +9,21 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Suite `derive-v6`, the latest: `derive-v5` with rule set `rules-v2`, which keeps the rules of
+  `rules-v1` and adds 25 consistency rules (R26 to R50: UA-CH brands, mobile flag and versions,
+  `Sec-CH-UA` and `User-Agent` headers against JavaScript, `vendor`, `productSub`, `oscpu` and
+  Chromium-only APIs against the engine, touch and pointer against phone user agents, pixel ratio,
+  colour depth and orientation against CSS, HTTP/2 window, GREASE, missing fetch metadata and client
+  hints, PDF viewer, `window.chrome`, frozen user-agent tokens, TCP timestamps) and four indicators:
+  Firefox resistFingerprinting (`standardized-values`, label `firefox-rfp`), software hints from
+  fonts, virtual machines, remote desktops and emulators from the WebGL renderer, and
+  contradictions in several layers that anti-detect browsers rewrite. Reference data
+  `reference-v2` and verdicts `verdicts-v2` (labels `virtual-machine`, `firefox-rfp`) come with it;
+  remote desktops, emulators and software hints feed no verdict. The suite also computes the
+  registry derivation `sha256-v1`: the SHA-256 of the audio and canvas blobs a record names, checked
+  against the bytes the bundle holds (`null` for a missing or damaged blob). The demo explains every
+  new finding in English and Korean.
+
 - Extension observer: the workers and worklets a page starts (`worker.start`: kind, scheme, the
   http(s) script URL, module or not, and the script that started it). Their code is not observed,
   so the popup says how many the page started, and Radar's report gives `startedWorkers` per site
@@ -24,7 +39,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   now the default in TypeScript (`decode`) and Go (`Decode`, `DecodeCutOff`), reads such a
   measurement as the interval whose last load came last and lists it in `settled`;
   `css-probe-bits-v1` stays computable (`{ algo: DECODE_ALGO_V1 }`, Go `DecodeVersion`). Suite
-  `derive-v5`, the latest, is `derive-v4` with `norm-css.nojs-probes-v3`, which hashes only that
+  `derive-v5` is `derive-v4` with `norm-css.nojs-probes-v3`, which hashes only that
   interval.
 - `cssBits` in `derived/network.json`: the capture server decodes the session's CSS probe loads
   with the catalog it serves (`css-probe-bits-v2`, Go `DecodeCutOff`) when it seals the bundle.
