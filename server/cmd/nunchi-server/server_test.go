@@ -459,13 +459,15 @@ func TestVisitWithProbes(t *testing.T) {
 		"network/dns.jsonl":         {`"type":"query"`, `"type":"fetch"`, `"seq":1`, testZone},
 		"network/stun.jsonl":        {`"type":"message"`, `"type":"turn-auth"`},
 		"network/css-probes.jsonl":  {`"type":"stylesheet"`, `"type":"hit"`, `"proto":"HTTP/3.0"`},
-		"network/connections.jsonl": {`"transport":"quic"`, `"transport":"tcp"`, `"quic-initial":"network/quic-initial.bin"`},
-		"network/signals.jsonl":     {`"id":"net.dns.resolver"`, `"id":"media.ice"`, `"id":"css.nojs-probes"`, `"id":"net.http3.quic"`},
+		"network/connections.jsonl": {`"transport":"quic"`, `"transport":"tcp"`, `"quic-initial":"network/quic-initial.bin"`, `"h3-settings":"network/h3-settings.bin"`},
+		"network/signals.jsonl": {`"id":"net.dns.resolver"`, `"id":"media.ice"`, `"id":"css.nojs-probes"`, `"id":"net.http3.quic"`,
+			`"settings":{"complete":true,"frameType":"0x4"`, `"name":"SETTINGS_MAX_FIELD_SECTION_SIZE"`},
 		// cssBits: the CSS probe loads decoded with the served catalog, the bits that rule R25 reads.
 		// natMapping: the STUN and TURN requests classified, one verdict for UDP over IPv4.
 		"derived/network.json": {`"ja4Quic":"q13`, `"cssBits":"css-probe-bits-v2"`, `"cssBits":{"algo":"css-probe-bits-v2"`, `"bits":"11`, `"catalog":"nunchi-css"`,
 			`"natMapping":"nat-mapping-v1"`, `"natMapping":[{"algo":"nat-mapping-v1"`, `"family":"ipv4"`, `"transport":"udp"}]`},
 		"network/quic-initial.bin": {"\x01\x00"}, // a ClientHello
+		"network/h3-settings.bin":  {"\x00\x04"}, // the control stream's type and a SETTINGS frame
 	} {
 		for _, want := range wants {
 			if !strings.Contains(string(files[path]), want) {
@@ -748,9 +750,15 @@ func TestHTTP3GoesThroughTheGates(t *testing.T) {
 		s := startServer(t, &rates, allProbes()...)
 		b := s.browser()
 		sess := b.session(b.udp)
-		conns, err := s.store.SessionConns(context.Background(), sess.SID)
-		if err != nil || len(conns) != 1 || conns[0].Transport != "quic" || len(conns[0].Captures) != 0 || conns[0].Dropped != 1 {
-			t.Errorf("connections %+v, %v", conns, err)
+		// The first flight and the settings are refused alike; the settings come a little later.
+		var conns []store.ConnRecord
+		eventually(t, "both captures are refused", func() bool {
+			var err error
+			conns, err = s.store.SessionConns(context.Background(), sess.SID)
+			return err == nil && len(conns) == 1 && conns[0].Dropped == 2
+		})
+		if conns[0].Transport != "quic" || len(conns[0].Captures) != 0 {
+			t.Errorf("connections %+v", conns)
 		}
 	})
 	t.Run("addresses", func(t *testing.T) {
