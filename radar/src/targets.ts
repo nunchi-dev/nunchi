@@ -11,6 +11,11 @@ export interface Target {
   rank: number;
   domain: string;
   url: string;
+  /**
+   * For a linked page of the site visited besides its home page (`--pages`), its number: 2 for
+   * the first. Absent for the home page.
+   */
+  page?: number;
 }
 
 const RESERVED_SUFFIXES = ['.localhost', '.test', '.example', '.invalid'];

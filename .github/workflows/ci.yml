@@ -27,6 +27,7 @@ jobs:
       cssprobesmac: ${{ steps.filter.outputs.cssprobesmac }}
       demo: ${{ steps.filter.outputs.demo }}
       extension: ${{ steps.filter.outputs.extension }}
+      radar: ${{ steps.filter.outputs.radar }}
       deploy: ${{ steps.filter.outputs.deploy }}
     steps:
       - uses: actions/checkout@v7
@@ -85,6 +86,12 @@ jobs:
               - 'packages/css-probes/**'
               - '.github/workflows/ci.yml'
             extension:
+              - 'packages/extension/**'
+              - 'pnpm-lock.yaml'
+              - '.github/workflows/ci.yml'
+            # Radar crawls with the extension's observer.
+            radar:
+              - 'radar/**'
               - 'packages/extension/**'
               - 'pnpm-lock.yaml'
               - '.github/workflows/ci.yml'
@@ -360,6 +367,46 @@ jobs:
           pactl info
       - run: pnpm --filter @nunchi/extension test:browser
 
+  # Radar's crawls of local servers with Chromium: the safety tests, the attribution tests and the
+  # self-test of 100 synthetic sites.
+  radar-browser:
+    name: radar browser tests
+    needs: changes
+    if: needs.changes.outputs.radar == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Read the Playwright version
+        id: playwright
+        working-directory: radar
+        run: echo "version=$(pnpm exec playwright --version | awk '{print $2}')" >> "$GITHUB_OUTPUT"
+      - name: Cache Playwright browsers
+        id: browsers
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-radar-${{ runner.os }}-${{ steps.playwright.outputs.version }}-chromium
+      - name: Install Chromium with its system libraries
+        if: steps.browsers.outputs.cache-hit != 'true'
+        working-directory: radar
+        run: pnpm exec playwright install --with-deps chromium
+      - name: Install Chromium's system libraries
+        if: steps.browsers.outputs.cache-hit == 'true'
+        working-directory: radar
+        run: pnpm exec playwright install-deps chromium
+      # Radar runs Chromium with its sandbox, which needs unprivileged user namespaces; Ubuntu's
+      # AppArmor policy restricts them on the runner.
+      - name: Allow Chromium's sandbox
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - run: pnpm --filter @nunchi/radar test:browser
+
   # The demo page against the real capture server in Chromium, Firefox and WebKit, all of it on the
   # runner's loopback interface (packages/demo/test/browser/stack.mjs builds and starts both), and
   # with the real analysis worker behind that (packages/demo/test/browser/chain.ts).
@@ -587,6 +634,7 @@ jobs:
         python,
         sdk-browser,
         extension-browser,
+        radar-browser,
         demo-browser,
         css-probes-browser,
         css-probes-macos,
