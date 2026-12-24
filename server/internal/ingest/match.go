@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"slices"
+	"strings"
 
 	"github.com/nunchi-dev/nunchi/server/internal/match"
 	"github.com/nunchi-dev/nunchi/server/internal/store"
@@ -35,6 +36,23 @@ func contextRank(ctx string) int {
 	return len(contextPreference)
 }
 
+// filedUnder is the context a record is filed under (the analysis pipeline's record_context): its
+// ctx, but sharedworker for a worker record whose raw globalScope names a SharedWorkerGlobalScope.
+func filedUnder(ctx string, raw json.RawMessage) string {
+	if ctx != "worker" {
+		return ctx
+	}
+	var r struct {
+		GlobalScope any `json:"globalScope"`
+	}
+	if json.Unmarshal(raw, &r) == nil {
+		if scope, ok := r.GlobalScope.(string); ok && strings.Contains(scope, "SharedWorkerGlobalScope") {
+			return "sharedworker"
+		}
+	}
+	return ctx
+}
+
 // readMatchClient reads client/signals.jsonl for match-profile-v1: of each signal it reads, the
 // raw value of the primary record (the latest of the first context in preference order, contexts
 // of one rank in the order they came), when that record is ok. A client record claiming the server
@@ -62,6 +80,7 @@ func readMatchClient(ctx context.Context, data []byte) (map[string]json.RawMessa
 		if json.Unmarshal(text, &l) != nil || !matchClient[l.ID] || l.Ctx == "server" {
 			continue
 		}
+		l.Ctx = filedUnder(l.Ctx, l.Raw)
 		c := seen[l.ID]
 		if c == nil {
 			c = &contexts{latest: map[string]record{}}

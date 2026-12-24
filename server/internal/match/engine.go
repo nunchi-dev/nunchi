@@ -188,6 +188,8 @@ func major(v string) int {
 func comparable(kind string, v Value) bool {
 	switch kind {
 	case set:
+		// engine.py's _comparable also takes a list or a tuple as a set. Extract makes every set
+		// attribute a Set, and a list stays a List, so no profile of Go's reaches that case.
 		return v.Kind == Set
 	case numeric:
 		return v.Kind == Number

@@ -231,3 +231,24 @@ func TestFingerprintsGiveTheProfileHashes(t *testing.T) {
 		t.Errorf("other suite: canvas %q, noise %q", v.canvas, v.canvasNoise)
 	}
 }
+
+// A worker record from a shared worker is filed under sharedworker, as the analysis pipeline files
+// it (record_context): a dedicated worker's record outranks it.
+func TestMatchClientSharedWorker(t *testing.T) {
+	lines := strings.Join([]string{
+		`{"id":"env.navigator","ctx":"worker","ok":true,"raw":{"globalScope":"[object DedicatedWorkerGlobalScope]","platform":"dedicated"}}`,
+		`{"id":"env.navigator","ctx":"worker","ok":true,"raw":{"globalScope":"[object SharedWorkerGlobalScope]","platform":"shared"}}`,
+	}, "\n")
+	got, err := readMatchClient(context.Background(), []byte(lines))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(got["env.navigator"]), `"dedicated"`) {
+		t.Errorf("env.navigator = %s, want the dedicated worker's", got["env.navigator"])
+	}
+	// Alone, the shared worker's record is the one there is.
+	got, _ = readMatchClient(context.Background(), []byte(strings.Split(lines, "\n")[1]))
+	if !strings.Contains(string(got["env.navigator"]), `"shared"`) {
+		t.Errorf("env.navigator alone = %s", got["env.navigator"])
+	}
+}

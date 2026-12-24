@@ -413,8 +413,10 @@ func TestRevisitTestsOfASession(t *testing.T) {
 			ids = append(ids, test.TestID)
 		}
 	}
-	if got := h.kept(notes[notePrefix]) - before; got != store.MaxRevisits*revisitBytes || len(ids) != store.MaxRevisits {
-		t.Errorf("%d tests count %d bytes", len(ids), got)
+	// Each test counts its keys and its JSON, the sealed profile in it. They are all alike.
+	last, _, _ := h.st.Revisit(ctx, ids[len(ids)-1])
+	if got, want := h.kept(notes[notePrefix])-before, store.MaxRevisits*(revisitBytes+revisitTestBytes(last)); got != want || len(ids) != store.MaxRevisits || revisitTestBytes(last) < 100 {
+		t.Errorf("%d tests count %d bytes, not %d", len(ids), got, want)
 	}
 	if rec := h.demoCall(http.MethodDelete, "/v1/report", sid, ""); rec.Code != http.StatusOK {
 		t.Fatalf("the deletion = %d %s", rec.Code, rec.Body)

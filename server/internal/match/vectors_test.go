@@ -279,3 +279,41 @@ func TestSealingIsIdempotentAndDropsLargeSets(t *testing.T) {
 		t.Errorf("a sealed profile does not survive JSON: %v\n%s", err, data)
 	}
 }
+
+// A set of more than MaxSetMembers members is left out of a sealed profile, and of the observation
+// that Match seals to compare with it: the decision is the one of the raw profiles without the set,
+// which can differ from the analysis pipeline's, which compares the whole set.
+func TestLargeSetsLeftOutOnBothSides(t *testing.T) {
+	members := make([]string, MaxSetMembers+88)
+	for i := range members {
+		members[i] = "voice " + strings.Repeat("x", i%7) + string(rune('a'+i%26)) + strings.Repeat("y", i/26)
+	}
+	v := readVectors(t)
+	checked := 0
+	for _, c := range decisionCases(t, v) {
+		if len(c.candidates) != 1 || c.obs.get("voices").Kind == Set {
+			continue
+		}
+		obs, cand := *c.obs, *c.candidates[0].Profile
+		obs.Attrs, cand.Attrs = maps.Clone(obs.Attrs), maps.Clone(cand.Attrs)
+		delete(cand.Attrs, "voices")
+		without := []Candidate{c.candidates[0]}
+		withoutCand := cand
+		without[0].Profile = &withoutCand
+		want := V0.Match(&obs, without)
+
+		obs.set("voices", SetValue(members))
+		cand.set("voices", SetValue(members[:MaxSetMembers+3]))
+		sealed := cand.Seal()
+		got := V0.Match(&obs, []Candidate{{ID: c.candidates[0].ID, Profile: &sealed, LastSeen: c.candidates[0].LastSeen}})
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: with the large sets %v %+v\nwithout them %v %+v", c.name, *got.Score, got, *want.Score, want)
+		}
+		if checked++; checked == 20 {
+			break
+		}
+	}
+	if checked == 0 {
+		t.Fatal("no case without voices")
+	}
+}

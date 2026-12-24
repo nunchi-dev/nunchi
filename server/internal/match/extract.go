@@ -141,7 +141,16 @@ func digestOf(v any) Value {
 }
 
 // header is the first request header name (in lower case) of net.http.headers.
-func header(raw map[string]any, name string) string {
+// keptText is a text that the analysis pipeline keeps when it is empty (ja4, a request header), as
+// it keeps no other: present, it is a value.
+func keptText(s string, present bool) Value {
+	if !present {
+		return Value{}
+	}
+	return Value{Kind: Text, Text: s}
+}
+
+func header(raw map[string]any, name string) (string, bool) {
 	entries, _ := raw["headers"].([]any)
 	for _, entry := range entries {
 		var key, value any
@@ -157,11 +166,11 @@ func header(raw map[string]any, name string) string {
 			continue
 		}
 		if k, ok := key.(string); ok && strings.ToLower(k) == name {
-			s, _ := value.(string)
-			return s
+			s, ok := value.(string)
+			return s, ok
 		}
 	}
-	return ""
+	return "", false
 }
 
 // cpuArch reads the sign byte of a NaN from engine.math.
@@ -199,9 +208,9 @@ func Extract(ev Evidence, storedID string) Profile {
 	p := Profile{StoredID: storedID}
 	set := func(name string, v Value) { p.set(name, v) }
 
-	ja4, _ := ev.Network["ja4"].(string)
+	ja4, hasJA4 := ev.Network["ja4"].(string)
 	set("ipPrefix", TextValue(ipPrefix(textOf(object(ev.Server["net.ip.intel"]), "ip"))))
-	set("ja4", TextValue(ja4))
+	set("ja4", keptText(ja4, hasJA4))
 	set("os", TextValue(os))
 	set("browser", TextValue(browser))
 	set("browserVersion", TextValue(browserVersion))
@@ -224,7 +233,7 @@ func Extract(ev Evidence, storedID string) Profile {
 	if languages, ok := navigator["languages"].([]any); ok {
 		set("languages", ListValue(languages))
 	}
-	set("acceptLanguage", TextValue(header(object(ev.Server["net.http.headers"]), "accept-language")))
+	set("acceptLanguage", keptText(header(object(ev.Server["net.http.headers"]), "accept-language")))
 	set("webglExtensions", stringSet(webgl["extensions"], plain))
 	set("webglParameters", digestOf(webgl["parameters"]))
 	set("math", digestOf(engine["results"]))

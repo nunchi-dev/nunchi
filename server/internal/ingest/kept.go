@@ -2,6 +2,7 @@ package ingest
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"strconv"
@@ -25,7 +26,9 @@ const (
 	// captures.
 	sessionBytes = 32 << 10
 	// nonceBytes is for a page nonce, visitorBytes for a visitor id that a session is filed under,
-	// and revisitBytes for a re-visit test.
+	// and revisitBytes for a re-visit test's id and keys. The test itself counts as its JSON
+	// (revisitTestBytes): its sealed profile can take tens of KiB, a session keeps one test at a
+	// time (store.SaveRevisit), and a test that replaces another is counted as well.
 	nonceBytes, visitorBytes, revisitBytes = 512, 512, 512
 	// connBytes is for a connection.
 	connBytes = 4 << 10
@@ -66,6 +69,11 @@ func (s *Service) heldBytes(ctx context.Context, sid string) (int64, error) {
 		return 0, err
 	}
 	held += int64(visitors)*visitorBytes + int64(revisits)*revisitBytes
+	if test, open, err := s.st.SessionRevisit(ctx, sid); err != nil {
+		return 0, err
+	} else if open {
+		held += revisitTestBytes(test)
+	}
 	segs, err := s.st.Segments(ctx, sid)
 	if err != nil {
 		return 0, err
@@ -205,10 +213,19 @@ func (s *Service) saveRevisit(ctx context.Context, sid string, test store.Revisi
 	} else if n >= store.MaxRevisits {
 		return s.errVisitFull("this visit has saved as many re-visit tests as it may")
 	}
-	if !s.keepMore(ctx, sid, revisitBytes) {
+	if !s.keepMore(ctx, sid, revisitBytes+revisitTestBytes(test)) {
 		return s.errKept()
 	}
 	return s.st.SaveRevisit(ctx, sid, test)
+}
+
+// revisitTestBytes is about what a re-visit test takes in the store: its JSON.
+func revisitTestBytes(test store.RevisitTest) int64 {
+	b, err := json.Marshal(test)
+	if err != nil {
+		return 0
+	}
+	return int64(len(b))
 }
 
 // errVisitFull is the answer to a request of which a session takes no more.
