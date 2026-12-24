@@ -224,8 +224,11 @@ describe('the CSS probes', () => {
     await turn();
     expect(markup).toHaveBeenCalledExactlyOnceWith(CSS_URL);
     expect(links()).toMatchObject([{ rel: 'stylesheet', href: CSS_URL, parentNode: head }]);
-    expect(root.children[0]?.children.map(({ tag }) => tag)).toEqual([`markup for ${CSS_URL}`]);
+    // A stylesheet of another origin is in before its markup (below, of another origin).
+    expect(root.children).toEqual([]);
     links()[0]?.fire('load');
+    await turn();
+    expect(root.children[0]?.children.map(({ tag }) => tag)).toEqual([`markup for ${CSS_URL}`]);
     // Loads below the stylesheet's path keep it there; others do not count.
     for (let bit = 0; bit < 3; bit++) {
       end(hit(bit));
@@ -244,12 +247,14 @@ describe('the CSS probes', () => {
   });
 
   it('are hidden by the page itself, before their stylesheet can hide them', async () => {
-    const { scope, root } = page();
+    const { scope, root, links } = page();
     const { promise } = run(
       scope,
       { cssProbeStylesheetUrl: CSS },
-      withMarkup({ limitMs: 30 }), // it never loads
+      withMarkup({ limitMs: 200 }), // nothing it links loads
     );
+    await turn();
+    links()[0]?.fire('load');
     await turn();
     const [host] = root.children;
     expect(host?.attributes.get('aria-hidden')).toBe('true');
@@ -483,10 +488,15 @@ describe('the CSS probes', () => {
       const { promise } = run(scope, { cssProbeStylesheetUrl: CSS }, withMarkup({ limitMs: 2000 }));
       await turn();
       const [link] = links();
-      expect(link).toMatchObject({ crossOrigin: 'anonymous', media: 'not all' });
-      Object.assign(link as object, { sheet: { cssRules: rules } });
+      expect(link).toMatchObject({ crossOrigin: 'anonymous', media: '' });
+      // The markup comes once the stylesheet is in and off.
+      expect(document.documentElement.children).toHaveLength(0);
+      const sheet = { cssRules: rules, disabled: false };
+      Object.assign(link as object, { sheet });
       link?.fire('load');
       await turn();
+      expect(sheet.disabled).toBe(true);
+      expect(document.documentElement.children).toHaveLength(1);
       expect(document.adoptedStyleSheets.map(({ text }) => text)).toEqual([
         `#a { background-image: url("${CSS_URL.replace('s.css', 'h/0')}"); }\n` +
           `@font-face { font-family: ncf1; src: url("${CSS_URL.replace('s.css', 'h/1')}"); }`,
@@ -502,11 +512,12 @@ describe('the CSS probes', () => {
       const { promise } = run(scope, { cssProbeStylesheetUrl: CSS }, withMarkup({ limitMs: 2000 }));
       await turn();
       const [link] = links();
-      expect(link?.media).toBe('not all');
-      Object.assign(link as object, { sheet: { cssRules: rules } });
+      const sheet = { cssRules: rules, disabled: false };
+      Object.assign(link as object, { sheet });
       link?.fire('load');
       await turn();
-      expect(link?.media).toBe('');
+      expect(sheet.disabled).toBe(false);
+      expect(document.documentElement.children).toHaveLength(1);
       expect(document.adoptedStyleSheets).toEqual([]);
       end(hit(0));
       await promise;
@@ -934,13 +945,15 @@ describe('a stopped run', () => {
   });
 
   it('waits for none, cancels the image and takes the CSS probes off the page', async () => {
-    const { scope, head, root, left, images } = page();
+    const { scope, head, root, left, images, links } = page();
     const controller = new AbortController();
     const { promise } = run(scope, both, {
       cssProbeMarkup: () => 'm',
       signal: controller.signal,
       limitMs: 60_000,
     });
+    await turn();
+    links()[0]?.fire('load');
     await turn();
     expect([head.children.length, root.children.length]).toEqual([1, 1]);
     controller.abort();

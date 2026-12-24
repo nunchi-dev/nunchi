@@ -69,6 +69,8 @@ func cssBits(catalogs []*cssprobe.Catalog, loads []store.Observation) (algo stri
 // closed or used already takes nothing, which is right: only the payload that uses the nonce tells
 // of its loads. A version the server does not serve is ignored.
 func (s *Service) recordCSSCutOff(ctx context.Context, p *contract.CollectPayload, at time.Time) {
+	// admitPayload has checked that the nonce is the payload's own session's: a payload that names
+	// another session's nonce is refused before it comes here.
 	if p.Probes == nil || p.Probes.CSSCutOff == 0 {
 		return
 	}

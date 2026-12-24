@@ -372,12 +372,14 @@ async function loadCssProbes(
   link.rel = 'stylesheet';
   // Chromium and WebKit list what the stylesheet of another origin loads when it was asked for with
   // CORS, which the probe paths answer for every page. Firefox lists its fonts and no image, but
-  // lists those of a sheet that the page makes. So such a stylesheet only loads, applying nowhere,
-  // and the page and the probe frame adopt a copy of its rules (below), which makes every load.
+  // lists those of a sheet that the page makes. So such a stylesheet only loads, before the markup
+  // is on the page, and is turned off; the page and the probe frame adopt a copy of its rules
+  // (below), which makes every load. Not `media="not all"`: WebKit holds back a stylesheet whose
+  // media does not match until the page's other loads are over, and asks for it again when its
+  // media changes while it loads.
   const crossOrigin = new URL(url).origin !== readProp(readProp(scope, 'location'), 'origin');
   if (crossOrigin) {
     link.crossOrigin = 'anonymous';
-    link.media = 'not all';
     for (const frame of frames) unlink(Parser, frame);
   }
   link.href = url;
@@ -418,18 +420,24 @@ async function loadCssProbes(
   let took = 0;
   try {
     const started = Date.now();
-    const start = () => {
-      (document.head ?? document.documentElement).append(link);
+    const markup = () => {
       // Beside the body: no rule or layout of the page's own content counts it.
       document.documentElement.append(host);
       pageFamilies = familiesOf(scope, host);
     };
+    const start = () => {
+      (document.head ?? document.documentElement).append(link);
+      if (!crossOrigin) markup();
+    };
     if (!(await request(document, url, link, limit, start, () => requested(url)))) return;
     took = Date.now() - started;
     if (crossOrigin) {
+      const sheet = link.sheet;
+      if (sheet) sheet.disabled = true;
+      markup();
       copies.push(...copyRules(scope, document, link));
       // Where the rules cannot be copied, the stylesheet applies after all.
-      if (copies.length === 0) link.media = '';
+      if (copies.length === 0 && sheet) sheet.disabled = false;
     }
     // The frame loads the stylesheet again (of the page's origin), in some engines only after the
     // page has it, or takes a copy of its rules (of another origin), and only its own Resource

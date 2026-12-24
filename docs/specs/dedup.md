@@ -159,11 +159,14 @@ by the page's policy or come after the payload, and ingest then records the cut 
 payload's nonce before the payload uses it up (`data.source: "payload"`). A payload sent by a
 beacon before the probes ended carries no such field. Firefox lists no image that a stylesheet of
 another origin loads, only those of a sheet that the page makes. So when the stylesheet has another
-origin, the SDK links it with `media="not all"`, where it loads and applies nowhere, and once it is
-in, the page adopts a copy of its rules (`adoptedStyleSheets`, URLs made absolute); the probe frame
-links no stylesheet and adopts a copy without the font rules once it has loaded. Every load comes
-from a copy, once. Where the rules cannot be copied, the stylesheet applies itself (and the frame
-links it), as before, and Firefox's cut-off images are not detected and still read false.
+origin, the SDK links it before the probe markup is on the page and, once it is in, turns it off,
+adds the markup and has the page adopt a copy of its rules (`adoptedStyleSheets`, URLs made
+absolute); the probe frame links no stylesheet and adopts a copy without the font rules once it has
+loaded. Every load comes from a copy, once. Not `media="not all"`: WebKit holds back a stylesheet
+whose media does not match while the page has other loads under way, and asks for it again when the
+media changes during the load. Where the rules cannot be copied, the stylesheet is turned on again
+(and the frame links it), as before, and Firefox's cut-off images are not detected and still read
+false.
 
 A page that sets a Content Security Policy has to allow the probes, or they fail as the policy's
 own console errors:
