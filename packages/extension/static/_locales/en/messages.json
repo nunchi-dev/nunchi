@@ -135,6 +135,8 @@
   "popup_scripts": { "message": "Scripts" },
   "popup_inline": { "message": "inline" },
   "popup_third_party_frame": { "message": "inline in a third-party frame" },
+  "popup_sandboxed_frame": { "message": "inline in a sandboxed frame" },
+  "popup_opaque_frame": { "message": "inline in a sandboxed or unknown-origin frame" },
   "popup_same_site": { "message": "same site" },
   "popup_third_party": { "message": "third party" },
   "popup_unknown_script": { "message": "The calling script could not be identified." },
@@ -147,6 +149,10 @@
     "placeholders": { "seconds": { "content": "$1", "example": "1.2" } }
   },
   "popup_low_confidence": { "message": "Low-confidence observations" },
+  "popup_workers": {
+    "message": "Workers and worklets this page started: $COUNT$. What their code does is not observed.",
+    "placeholders": { "count": { "content": "$1", "example": "2" } }
+  },
   "popup_dropped": {
     "message": "$COUNT$ later events were not stored.",
     "placeholders": { "count": { "content": "$1", "example": "40" } }

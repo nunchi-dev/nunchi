@@ -9,7 +9,9 @@
 import { analyze } from '../core/analyze.ts';
 import type { DocRef, ObserverBatch, PageEvent } from '../core/events.ts';
 import { type Finding, observedTechniques, severityRank } from '../core/findings.ts';
+import { isTupleOrigin } from '../core/site.ts';
 import { DETECTOR_VERSION } from '../core/version.ts';
+import { startedWorkers } from '../core/workers.ts';
 import type { PageView } from './messages.ts';
 import type { NotifyLevel } from './settings.ts';
 
@@ -26,6 +28,12 @@ export const MAX_PAGE_CHARS = 1_500_000;
  * scratch frames), so the least recently used are forgotten first.
  */
 export const MAX_PAGE_FRAMES = 500;
+/**
+ * Documents (observer document ids) remembered per page, with the owner each one's first batch
+ * had. The ids are the page's own, so a page that keeps making new ones would otherwise grow the
+ * list without end; the least recently used are forgotten first.
+ */
+export const MAX_PAGE_DOCUMENTS = 2 * MAX_PAGE_FRAMES;
 /**
  * Pages kept per tab besides the current one, for a return from the back/forward cache, which
  * keeps about as many documents per tab.
@@ -58,12 +66,25 @@ export interface PageState {
   events: PageEvent[];
   dropped: number;
   suppressed: Record<string, number>;
+  /** Observer document ids the page's batches came from, oldest use first (`MAX_PAGE_DOCUMENTS`). */
   documents: string[];
+  /**
+   * The relay and owner (origin, sandboxed) each document's first batch had, by document id. A
+   * document keeps them, so that it is one document, stored and counted once.
+   */
+  owners?: Record<string, DocumentOwner>;
   findings: Finding[];
   /** Finding ids already announced by a notification for this page. */
   notified: string[];
   /** Characters of JSON the events and their documents take (see `MAX_PAGE_CHARS`). */
   chars?: number;
+}
+
+/** The relay a document's first batch came through, and the origin the browser or relay gave it. */
+export interface DocumentOwner {
+  relay: string;
+  origin?: string;
+  sandboxed?: true;
 }
 
 /** A page as it is stored: its events name their document by its place in `docs`. */
@@ -77,13 +98,18 @@ function eventChars(event: PageEvent): number {
   return JSON.stringify({ ...event, doc: undefined }).length;
 }
 
+/** One document as stored: the same id through another relay is another document. */
+function docKey(doc: DocRef): string {
+  return `${doc.id} ${doc.url} ${doc.origin ?? ''}${doc.sandboxed ? ' sandboxed' : ''}`;
+}
+
 /** JSON characters of a page's events and, once each, their documents. */
 function pageChars(events: readonly PageEvent[]): number {
   const docs = new Set<string>();
   let chars = 0;
   for (const event of events) {
     chars += eventChars(event);
-    const key = `${event.doc.id} ${event.doc.url}`;
+    const key = docKey(event.doc);
     if (!docs.has(key)) {
       docs.add(key);
       chars += JSON.stringify(event.doc).length;
@@ -148,6 +174,43 @@ export function countLost(state: PageState, batch: ObserverBatch): void {
   state.dropped += batch.events.length + (batch.dropped ?? 0);
 }
 
+/** Characters of an origin the background accepts; a longer one is not an origin a browser gives. */
+export const MAX_ORIGIN_LENGTH = 2048;
+
+/**
+ * The origin of the document a batch came from: the browser's word where it gives one
+ * (`MessageSender.origin`, Chromium), else the relay's, which reads it in the isolated world
+ * (Firefox). Only a serialized origin is taken: `null` for an opaque one, or a scheme and a host.
+ */
+export function documentOrigin(fromBrowser: unknown, fromRelay: unknown): string | undefined {
+  for (const value of [fromBrowser, fromRelay]) {
+    if (typeof value !== 'string' || value.length > MAX_ORIGIN_LENGTH) continue;
+    if (value === 'null' || isTupleOrigin(value)) return value;
+  }
+  return undefined;
+}
+
+/**
+ * Whose code runs in the document a batch came from. That is its origin, except for a sandboxed
+ * `srcdoc` document: its own origin is opaque (`null`), but only the frame that holds it can write
+ * it, so the code is that frame's. The relay tells that frame's origin only for such a document.
+ */
+export function documentOwner(
+  origin: string | undefined,
+  parentOrigin: unknown,
+): { origin?: string; sandboxed?: true } {
+  if (origin === undefined) return {};
+  if (
+    origin === 'null' &&
+    typeof parentOrigin === 'string' &&
+    parentOrigin.length <= MAX_ORIGIN_LENGTH &&
+    isTupleOrigin(parentOrigin)
+  ) {
+    return { origin: parentOrigin, sandboxed: true };
+  }
+  return { origin };
+}
+
 /**
  * Appends a batch. Returns false when the batch is not from this page: from an earlier top-level
  * document, or from a frame document that did not start under this one.
@@ -155,7 +218,12 @@ export function countLost(state: PageState, batch: ObserverBatch): void {
 export function addBatch(
   state: PageState,
   batch: ObserverBatch,
-  source: { relayDocId: string; top: boolean },
+  source: {
+    relayDocId: string;
+    top: boolean;
+    origin?: string | undefined;
+    sandboxed?: true | undefined;
+  },
 ): boolean {
   if (source.top) {
     if (state.topDoc === '') state.topDoc = source.relayDocId;
@@ -169,7 +237,25 @@ export function addBatch(
     state.suppressed[key] = (state.suppressed[key] ?? 0) + count;
   }
   state.dropped += batch.dropped ?? 0;
-  const events = batch.events.map((event) => ({ ...event, doc: batch.doc }));
+  // The document's origin comes from the browser or the relay, never from the batch. A document
+  // keeps the one its first batch had, so that it is one document, stored and counted once, but
+  // only for batches through the same relay: the id is the page's own.
+  state.owners ??= {};
+  const known = Object.hasOwn(state.owners, batch.doc.id) ? state.owners[batch.doc.id] : undefined;
+  // The same id through another relay is another document, with its own owner and its own size.
+  const other = known !== undefined && known.relay !== source.relayDocId;
+  let owner: { origin?: string | undefined; sandboxed?: true | undefined } = source;
+  if (known !== undefined && !other) owner = known;
+  else if (known === undefined) {
+    const entry: DocumentOwner = { relay: source.relayDocId };
+    if (source.origin !== undefined) entry.origin = source.origin;
+    if (source.sandboxed) entry.sandboxed = true;
+    state.owners[batch.doc.id] = entry;
+  }
+  const doc: DocRef = { id: batch.doc.id, url: batch.doc.url, top: batch.doc.top };
+  if (owner.origin !== undefined) doc.origin = owner.origin;
+  if (owner.sandboxed && owner.origin !== undefined) doc.sandboxed = true;
+  const events = batch.events.map((event) => ({ ...event, doc }));
   // The observer's report of a request replaces the webRequest listener's report of the same
   // request, which usually arrives first.
   const urls = new Set(
@@ -181,11 +267,19 @@ export function addBatch(
     );
     delete state.chars;
   }
-  if (!state.documents.includes(batch.doc.id)) {
-    state.documents.push(batch.doc.id);
-    state.chars = (state.chars ?? pageChars(state.events)) + JSON.stringify(batch.doc).length;
+  const seen = state.documents.includes(doc.id);
+  if (!seen && state.documents.length >= MAX_PAGE_DOCUMENTS) {
+    // A forgotten document's events stay; a later batch of it counts its document again.
+    for (const id of state.documents.splice(0, state.documents.length - MAX_PAGE_DOCUMENTS + 1)) {
+      delete state.owners[id];
+    }
+  }
+  touch(state.documents, doc.id, MAX_PAGE_DOCUMENTS);
+  if (!seen) {
+    state.chars = (state.chars ?? pageChars(state.events)) + JSON.stringify(doc).length;
   }
   addEvents(state, events);
+  if (other) delete state.chars;
   return true;
 }
 
@@ -253,6 +347,7 @@ export function toView(state: PageState): PageView {
     eventCount: state.events.length,
     dropped: state.dropped,
     documents: state.documents.length,
+    workers: startedWorkers(state.events, state.suppressed),
     detectorVersion: DETECTOR_VERSION,
   };
 }
@@ -262,7 +357,7 @@ export function toStored(state: PageState): StoredPage {
   const docs: DocRef[] = [];
   const places = new Map<string, number>();
   const events = state.events.map((event) => {
-    const key = `${event.doc.id} ${event.doc.url}`;
+    const key = docKey(event.doc);
     let place = places.get(key);
     if (place === undefined) {
       place = docs.push(event.doc) - 1;
@@ -295,6 +390,15 @@ export function restorePage(raw: unknown): PageState | undefined {
   const state = { ...rest, events } as PageState;
   if (!Array.isArray(state.frames)) state.frames = [];
   if (!Array.isArray(state.documentIds)) state.documentIds = [];
+  if (!Array.isArray(state.documents)) state.documents = [];
+  if (state.documents.length > MAX_PAGE_DOCUMENTS) {
+    state.documents = state.documents.slice(-MAX_PAGE_DOCUMENTS);
+  }
+  if (typeof state.owners !== 'object' || state.owners === null) delete state.owners;
+  else {
+    const kept = new Set(state.documents);
+    for (const id of Object.keys(state.owners)) if (!kept.has(id)) delete state.owners[id];
+  }
   return state;
 }
 

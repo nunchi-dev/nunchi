@@ -81,11 +81,47 @@ const FRAME_PROBE = `const f = document.getElementById('f'); const c = f.content
 const READ_IN = (d: string) =>
   `(() => { const c = ${d}.createElement('canvas'); c.width = c.height = 20; c.getContext('2d').fillText('x', 2, 15); c.toDataURL(); })();`;
 
+/**
+ * Inline code that reads back a canvas with text, for frames without a URL of their own (issue
+ * #64): a script element put into an `about:blank` frame, which keeps that URL (`document.open()`
+ * would give it its opener's), or a `srcdoc`. It has no double quotes, for the attribute.
+ */
+const INLINE_PROBE = `const c = document.createElement('canvas'); c.width = 220; c.height = 30; c.getContext('2d').fillText('Cwm fjordbank', 2, 15); c.toDataURL();`;
+/**
+ * Code that runs in about:blank itself: Chromium names an inline handler's frame
+ * about:blank, while a script element inserted from the parent reads as the parent's.
+ */
+const BLANK_CHILD = `<iframe id="b"></iframe><script>document.getElementById('b').contentDocument.body.innerHTML = ${JSON.stringify(`<img src="data:," onerror="${INLINE_PROBE}">`)};</script>`;
+const SRCDOC_CHILD = `<iframe srcdoc="<script>${INLINE_PROBE}</script>"></iframe>`;
+/** A sandboxed `srcdoc` (no `allow-same-origin`), whose own origin is opaque. */
+const SANDBOXED_SRCDOC_CHILD = `<iframe sandbox="allow-scripts" srcdoc="<script>${INLINE_PROBE}</script>"></iframe>`;
+/**
+ * A blank frame that a `data:` frame made: it has that frame's opaque origin, and nothing says
+ * whose it is (review of PR #104). Chromium gives a blank frame that a sandboxed srcdoc makes an
+ * origin of its own that its maker cannot write to, so a `data:` frame stands in for one.
+ */
+const OPAQUE_BLANK_CHILD = `<iframe src="data:text/html,${encodeURIComponent(BLANK_CHILD)}"></iframe>`;
+/** A blank frame in a blank frame: the inner one has the origin of the outer one, its maker's. */
+const NESTED_BLANK_CHILD = `<iframe id="b"></iframe><script>const b = document.getElementById('b').contentDocument; b.body.innerHTML = '<iframe id="c"></iframe>'; b.getElementById('c').contentDocument.body.innerHTML = ${JSON.stringify(`<img src="data:," onerror="${INLINE_PROBE}">`)};</script>`;
+
 /** Page changes meant to hide an audio graph (review finding extension-docs-r4-1). */
 const AUDIO_LIES = `Number.isFinite = () => false; Object.defineProperty(OscillatorNode.prototype, Symbol.toStringTag, { configurable: true, value: 'MediaElementAudioSourceNode' });`;
 
 /** Pages with their own body: script loaders that reopen documents, and markup loads. */
 export const HTML_PAGES: Record<string, string> = {
+  // Code started outside the document: two dedicated workers, a shared one, service workers for
+  // two scopes and a worklet. The same shared worker started again, the service worker registered
+  // again for the same scope (given, or by default the script's folder) and a second module in the
+  // worklet start nothing new.
+  workers: `<script>new Worker('/w.js'); new Worker(URL.createObjectURL(new Blob(['1']))); new SharedWorker(new URL('/w.js#s', location.href), { type: 'module' }); new SharedWorker('/w.js'); const sw = navigator.serviceWorker; for (const scope of ['/', '/', '/elsewhere/']) sw?.register('/w.js', { scope }).catch(() => {}); sw?.register('/w.js').catch(() => {}); const worklet = new OfflineAudioContext(1, 128, 44100).audioWorklet; worklet.addModule('/w.js').catch(() => {}); worklet.addModule('/w2.js').catch(() => {});</script>`,
+  // Shared workers named 1 and 2 (two workers), one whose options a proxy guards (counted), and
+  // the same shared worker and service worker started again from a same-origin frame (nothing new).
+  'workers-names': `<script>new SharedWorker('/w.js'); new SharedWorker('/w.js', 1); new SharedWorker('/w.js', 2); new SharedWorker('/w.js', new Proxy({}, { getOwnPropertyDescriptor() { throw new Error('page'); } })); navigator.serviceWorker?.register('/w.js').catch(() => {}); const frame = document.createElement('iframe'); document.body.append(frame); new frame.contentWindow.SharedWorker('/w.js'); frame.contentWindow.navigator.serviceWorker?.register('/w.js', { scope: '/' }).catch(() => {});</script>`,
+  // Two shared workers whose names are alike in their first 200 characters, started after the
+  // page broke String.prototype.slice: both are recorded, cut with the original slice.
+  'workers-long-name': `<script>String.prototype.slice = () => { throw new Error('page'); }; const start = 'n'.repeat(200); new SharedWorker('/w.js', start + '1'); new SharedWorker('/w.js', start + '2');</script>`,
+  // A page that replaced URL and broke the original's protocol getter before it starts a worker.
+  'workers-url': `<script>const RealUrl = URL; window.URL = class { get protocol() { return 'blob:'; } get href() { return ''; } }; Object.defineProperty(RealUrl.prototype, 'protocol', { configurable: true, get() { throw new Error('page'); } }); new Worker('/w.js?secret=1');</script>`,
   // document.open() and document.write() after load replace the document in the same window.
   'open-after-load': `<script>addEventListener('load', () => { document.open(); document.write('<script src="${PROBE}"><\\/script>'); document.close(); });</script>`,
   // A "friendly iframe": a loader written into an about:blank frame.
@@ -148,6 +184,15 @@ const d = document.getElementById('f').contentDocument; plant(d); d.${REOPEN}</s
   'audio-recorder-idle': `<script src="${SITE}/audio-recorder-idle.js"></script>`,
   // Review finding radar-r5-3: Prototype.js 1.6 defines this, and Playwright's binding fails.
   'array-tojson': `<script>Array.prototype.toJSON = function () { return '[]'; };</script><script src="${PROBE}"></script>`,
+  // Issue #64: frames without a URL of their own that the page fills, and ones a widget fills.
+  'own-blank': BLANK_CHILD,
+  'own-srcdoc': SRCDOC_CHILD,
+  'widget-blank': `<iframe src="${TRACKER}/widget-blank.html"></iframe>`,
+  'widget-srcdoc': `<iframe src="${TRACKER}/widget-srcdoc.html"></iframe>`,
+  'own-sandboxed-srcdoc': SANDBOXED_SRCDOC_CHILD,
+  'own-opaque-blank': OPAQUE_BLANK_CHILD,
+  'widget-sandboxed-srcdoc': `<iframe src="${TRACKER}/widget-sandboxed-srcdoc.html"></iframe>`,
+  'widget-nested-blank': `<iframe src="${TRACKER}/widget-nested-blank.html"></iframe>`,
   'local-markup': `<img src="http://192.168.0.1/favicon.ico"><img id="later" alt=""><div id="holder"></div><script src="${SITE}/local-markup.js"></script>`,
 };
 
@@ -160,6 +205,10 @@ export const TRACKER_PAGES: Record<string, string> = {
   'fp-then-leave': `<script src="${PROBE}"></script><script>setTimeout(() => { location.href = '${SITE}/clean.html'; }, 0);</script>`,
   'fp-open-leave': `<script src="${PROBE}"></script><script>setTimeout(() => { document.open(); document.close(); location.href = '${SITE}/clean.html'; }, 0);</script>`,
   landing: '<p>landing</p>',
+  'widget-blank': BLANK_CHILD,
+  'widget-srcdoc': SRCDOC_CHILD,
+  'widget-sandboxed-srcdoc': SANDBOXED_SRCDOC_CHILD,
+  'widget-nested-blank': NESTED_BLANK_CHILD,
 };
 
 /** A local development server the user opens from a public page. */
@@ -229,6 +278,10 @@ export async function routeFixtureSite(context: BrowserContext): Promise<RouteLo
         contentType: 'text/html',
         body: '<!doctype html><html><head><title>dev server</title></head><body>local</body></html>',
       });
+      return;
+    }
+    if (url === `${SITE}/w.js` || url === `${SITE}/w2.js` || url === `${SITE}/w.js?secret=1`) {
+      await route.fulfill({ contentType: 'text/javascript', body: '' });
       return;
     }
     if (url === `${SITE}/slow.js`) {

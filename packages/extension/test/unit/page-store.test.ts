@@ -8,7 +8,10 @@ import {
   batchSource,
   budgetStoredPrevious,
   countLost,
+  documentOrigin,
+  documentOwner,
   MAX_PAGE_CHARS,
+  MAX_PAGE_DOCUMENTS,
   MAX_PAGE_EVENTS,
   MAX_PAGE_FRAMES,
   MAX_PREVIOUS_PAGES,
@@ -41,6 +44,141 @@ const batch = (events: ObserverBatch['events'], doc = DOC): ObserverBatch => ({
 const top = { relayDocId: 'relay-1', top: true };
 
 describe('page store', () => {
+  it('counts the workers a page started, also those beyond the observer limits', () => {
+    const state = newPage(7, PAGE, 'relay-1', 1000);
+    const start = (api: string) =>
+      event('worker.start', { type: 'dedicated', scheme: 'blob' }, { api });
+    addBatch(
+      state,
+      {
+        ...batch([start('Worker'), start('SharedWorker')]),
+        suppressed: { 'worker.start Worker': 4 },
+      },
+      top,
+    );
+    expect(toView(state).workers).toBe(6);
+    expect(toView(newPage(8, PAGE, 'relay-2', 1000)).workers).toBe(0);
+  });
+
+  // Issue #64.
+  it('puts the origin from the browser or the relay on a document, never the one of the batch', () => {
+    const state = newPage(7, PAGE, 'relay-1', 1000);
+    state.frames.push('relay-2');
+    const canvas = {
+      canvas: 1,
+      method: 'toDataURL',
+      context: '2d',
+      width: 220,
+      height: 30,
+      text: true,
+      connected: false,
+      offscreen: false,
+    };
+    const blank = { id: '0123456789abcdef', url: 'about:blank', top: false };
+    const claimed = { ...blank, origin: 'https://shop.example' } as typeof blank;
+    const frame = { relayDocId: 'relay-2', top: false };
+    addBatch(state, batch([event('canvas.readback', canvas, { script: 'about:blank' })], claimed), {
+      ...frame,
+      origin: 'https://widget.example',
+    });
+    expect(state.events[0]?.doc).toEqual({ ...blank, origin: 'https://widget.example' });
+    expect(state.findings[0]?.scripts).toEqual([
+      expect.objectContaining({ url: 'about:blank', origin: 'https://widget.example' }),
+    ]);
+    // A document keeps the origin of its first batch, so that it is stored once.
+    addBatch(state, batch([event('canvas.readback', canvas, { script: 'about:blank' })], claimed), {
+      ...frame,
+      origin: 'https://other.example',
+    });
+    expect(state.events[1]?.doc).toEqual({ ...blank, origin: 'https://widget.example' });
+    // Without a known origin the document has none, whatever the batch said.
+    const other = { ...claimed, id: 'fedcba9876543210' };
+    addBatch(
+      state,
+      batch([event('canvas.readback', canvas, { script: 'about:blank' })], other),
+      frame,
+    );
+    expect(state.events[2]?.doc).toEqual({ ...blank, id: 'fedcba9876543210' });
+    // Kept through storage, each document once.
+    const stored = toStored(state);
+    expect(stored.docs).toHaveLength(2);
+    const restored = restorePage(JSON.parse(JSON.stringify(stored)));
+    expect(restored?.events.map((e) => e.doc.origin)).toEqual([
+      'https://widget.example',
+      'https://widget.example',
+      undefined,
+    ]);
+    // The pinned origin outlives the events that carried it, and storage.
+    if (!restored) throw new Error('not restored');
+    restored.events = [];
+    delete restored.chars;
+    addBatch(
+      restored,
+      batch([event('canvas.readback', canvas, { script: 'about:blank' })], claimed),
+      { ...frame, origin: 'https://other.example' },
+    );
+    expect(restored.events[0]?.doc.origin).toBe('https://widget.example');
+    // The page makes document ids, so the same id through another relay keeps its own origin.
+    state.frames.push('relay-3');
+    addBatch(state, batch([event('canvas.readback', canvas, { script: 'about:blank' })], claimed), {
+      relayDocId: 'relay-3',
+      top: false,
+      origin: 'https://other.example',
+    });
+    expect(state.events[3]?.doc).toEqual({ ...blank, origin: 'https://other.example' });
+    expect(state.owners?.[blank.id]).toEqual({
+      relay: 'relay-2',
+      origin: 'https://widget.example',
+    });
+    const again = restorePage(JSON.parse(JSON.stringify(toStored(state))));
+    expect(toStored(state).docs).toHaveLength(3);
+    expect(again?.events.map((e) => e.doc.origin)).toEqual([
+      'https://widget.example',
+      'https://widget.example',
+      undefined,
+      'https://other.example',
+    ]);
+  });
+
+  it('gives a sandboxed srcdoc document to the frame that holds it', () => {
+    expect(documentOwner('null', 'https://widget.example')).toEqual({
+      origin: 'https://widget.example',
+      sandboxed: true,
+    });
+    // Only an opaque document takes the origin of the frame that holds it.
+    expect(documentOwner('https://shop.example', 'https://widget.example')).toEqual({
+      origin: 'https://shop.example',
+    });
+    expect(documentOwner('null', 'null')).toEqual({ origin: 'null' });
+    expect(documentOwner('null', 'https://widget.example/x')).toEqual({ origin: 'null' });
+    expect(documentOwner('null', undefined)).toEqual({ origin: 'null' });
+    expect(documentOwner(undefined, 'https://widget.example')).toEqual({});
+    const state = newPage(7, PAGE, 'relay-1', 1000);
+    state.frames.push('relay-2');
+    const srcdoc = { id: '0123456789abcdef', url: 'about:srcdoc', top: false };
+    addBatch(state, batch(hiddenAudio(), srcdoc), {
+      relayDocId: 'relay-2',
+      top: false,
+      ...documentOwner('null', 'https://shop.example'),
+    });
+    expect(state.events[0]?.doc).toEqual({
+      ...srcdoc,
+      origin: 'https://shop.example',
+      sandboxed: true,
+    });
+    const restored = restorePage(JSON.parse(JSON.stringify(toStored(state))));
+    expect(restored?.events[0]?.doc.sandboxed).toBe(true);
+  });
+
+  it('takes the origin of the browser first, then of the relay, and only a serialized one', () => {
+    expect(documentOrigin('https://a.example', 'https://b.example')).toBe('https://a.example');
+    expect(documentOrigin(undefined, 'https://b.example')).toBe('https://b.example');
+    expect(documentOrigin('null', 'https://b.example')).toBe('null');
+    expect(documentOrigin('about:blank', 'https://b.example:8443')).toBe('https://b.example:8443');
+    expect(documentOrigin(42, 'https://b.example/x')).toBeUndefined();
+    expect(documentOrigin(`https://${'a'.repeat(3000)}.example`, undefined)).toBeUndefined();
+  });
+
   it('derives findings, badge and view from batches', () => {
     const state = newPage(7, PAGE, 'relay-1', 1000);
     expect(addBatch(state, batch(hiddenAudio()), top)).toBe(true);
@@ -100,6 +238,34 @@ describe('page store', () => {
     expect(state.documentIds).toContain('top-document');
     expect(state.documentIds).toContain(`frame-document-${2 * MAX_PAGE_FRAMES - 1}`);
     expect(state.documentIds).not.toContain('frame-document-0');
+  });
+
+  // Review finding: the page makes document ids, so it could grow the list of documents without end.
+  it('forgets the least recently used documents and their owners', () => {
+    const state = newPage(7, PAGE, 'relay-1', 1000);
+    const doc = (i: number) => ({ id: i.toString(16).padStart(16, '0'), url: PAGE, top: true });
+    const source = { ...top, origin: 'https://example.test' };
+    for (let i = 0; i < MAX_PAGE_DOCUMENTS; i++) addBatch(state, batch([], doc(i)), source);
+    // The first document still reports, so the second is now the least recently used.
+    addBatch(state, batch([], doc(0)), source);
+    addBatch(state, batch([], doc(MAX_PAGE_DOCUMENTS)), source);
+    expect(state.documents).toHaveLength(MAX_PAGE_DOCUMENTS);
+    expect(Object.keys(state.owners ?? {})).toHaveLength(MAX_PAGE_DOCUMENTS);
+    expect(state.documents).toContain(doc(0).id);
+    expect(state.documents).not.toContain(doc(1).id);
+    expect(state.owners?.[doc(1).id]).toBeUndefined();
+    expect(state.owners?.[doc(MAX_PAGE_DOCUMENTS).id]).toEqual({
+      relay: 'relay-1',
+      origin: 'https://example.test',
+    });
+    // A page stored with more documents, or owners of forgotten ones, is trimmed when restored.
+    const stored = JSON.parse(JSON.stringify(toStored(state)));
+    stored.documents.unshift('ffffffffffffffff');
+    stored.owners.ffffffffffffffff = { relay: 'relay-1' };
+    stored.owners[doc(1).id] = { relay: 'relay-1' };
+    const restored = restorePage(stored);
+    expect(restored?.documents).toEqual(state.documents);
+    expect(Object.keys(restored?.owners ?? {}).sort()).toEqual([...state.documents].sort());
   });
 
   it('counts the events of a batch the page has no place for', () => {

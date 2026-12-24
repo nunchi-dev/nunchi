@@ -57,6 +57,7 @@ export const EVENT_KINDS = [
   'rtc.media',
   'rtc.read',
   'net.request',
+  'worker.start',
 ] as const;
 
 export type EventKind = (typeof EVENT_KINDS)[number];
@@ -88,6 +89,17 @@ export interface DocRef {
   id: string;
   url: string;
   top: boolean;
+  /**
+   * The document's origin (`https://widget.example`, or `null` when it is opaque), as the browser
+   * or the extension's isolated world tells it, never as the page does: the observer's batches do
+   * not carry it and `validateBatch` drops it. Only the extension's background sets it. It tells
+   * whose code runs in a document without a URL of its own (`about:blank`, `about:srcdoc`).
+   * For a sandboxed `srcdoc` document, whose own origin is opaque, it is the origin of the frame
+   * that holds it: only that frame can write a `srcdoc`, so the code is that frame's.
+   */
+  origin?: string;
+  /** The document's own origin is opaque (a sandboxed frame); `origin` names its owner. */
+  sandboxed?: true;
 }
 
 export interface ObserverBatch {
@@ -125,6 +137,29 @@ export interface CanvasReadbackData {
   /** The canvas element was attached to the document at readback time. */
   connected: boolean;
   offscreen: boolean;
+}
+
+/** A worker, service worker or worklet the page started (`worker.start`). */
+export interface WorkerStartData {
+  type: 'dedicated' | 'shared' | 'service' | 'worklet';
+  /** Where its script comes from; `other` when the observer could not tell. */
+  scheme: 'http' | 'https' | 'blob' | 'data' | 'other';
+  /** The script's URL, without the fragment, for http and https only. */
+  url?: string;
+  /** Started as a module (`{ type: 'module' }`). */
+  module?: boolean;
+  /**
+   * A shared worker's name as the browser turns it into text (`''` when none was given), cut to
+   * 200 characters; absent when it could not be read without running page code.
+   */
+  name?: string;
+  /** The name was longer than 200 characters and `name` holds its start. */
+  nameCut?: true;
+  /**
+   * The scope a service worker was registered for, for http and https scripts; absent when it
+   * was not read.
+   */
+  scope?: string;
 }
 
 export interface AudioNodeInfo {

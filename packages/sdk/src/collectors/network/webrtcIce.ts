@@ -9,10 +9,11 @@ import { PeerTracker, peerConnectionOf } from '../media/peer.js';
 
 export interface IceCollectorOptions {
   /**
-   * STUN/TURN servers for server-reflexive and relay candidates. Nunchi's own STUN service and its
-   * address scheme belong to track W4 (`server/internal/stun`); until that is fixed, integrators
-   * pass `RTCIceServer` objects here. Without servers only host candidates are gathered and nothing
-   * is sent to a server (browsers may still register mDNS host names on the local link).
+   * STUN/TURN servers for server-reflexive and relay candidates. A page normally leaves this to
+   * the collection plan: when the plan carries `iceServers` (the deployment's STUN and TURN
+   * service, `server/internal/stun`), `collect()` builds the collector with them
+   * (`withIceServers`). Without servers only host candidates are gathered and nothing is sent to a
+   * server (browsers may still register mDNS host names on the local link).
    */
   readonly iceServers?: readonly RTCIceServer[];
   /**
@@ -105,13 +106,14 @@ function readCandidateError(event: unknown): IceCandidateErrorRaw {
 }
 
 /**
- * Headroom of the runner's timeout over the gather deadline. The deadline is anchored when
- * collect() starts, but the runner's timer starts earlier, when it schedules the run, and the
- * synchronous work of every collector started before this one delays collect() by that much:
- * up to the 3–8 s of main-thread work of the T1 set in a cold Firefox under CPU load, the wait
- * every collector that waits on the event loop allows for (EVENT_LOOP_TIMEOUT_MS). 1 s was
- * outrun there, and the runner then dropped the gathered candidates (review sdk-media-5). Only
- * a deadline that the runner passes in the collect context would make this headroom unneeded.
+ * Headroom of the runner's timeout over the gather deadline. When it was set, the runner's timer
+ * started before collect() did, so the synchronous work of the collectors started ahead of this one
+ * (3–8 s of main-thread work for the T1 set in a cold Firefox under CPU load) could outrun 1 s
+ * of headroom, and the runner then dropped the gathered candidates (review sdk-media-5). The
+ * runner now starts the limit as collect() is called and passes it as `CollectContext.deadline`
+ * (#59), so both deadlines count from the same moment and the gather deadline always comes first.
+ * The headroom stays, as the registry's `timeoutMs`: it covers a main thread that is blocked when
+ * gathering ends, before the collector can return.
  */
 export const ICE_TIMEOUT_HEADROOM_MS = EVENT_LOOP_TIMEOUT_MS;
 
