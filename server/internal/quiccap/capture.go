@@ -186,10 +186,13 @@ type Config struct {
 	// proven, before the handshake. A connection that it refuses is refused; done is called when
 	// one that it admits has ended. It must not block: every client waits for it.
 	Admit func(remote string) (done func(), ok bool)
-	// OnOpen and OnClose are called with each connection, once when it is registered with the
-	// store and once when it has ended. A request may outlive its connection.
-	OnOpen  func(ctx context.Context, connID, remote string)
-	OnClose func(connID string)
+	// OnAccept is called with each connection that is served, recorded or not, and OnClose with
+	// each once it has ended: the two pair up. OnOpen is called in between with the connections
+	// that are registered with the store, which an unrecorded server name, a full or failing store
+	// leaves out. A request may outlive its connection.
+	OnAccept func(connID string)
+	OnOpen   func(ctx context.Context, connID, remote string)
+	OnClose  func(connID string)
 	// AdmitCapture, when set, is called before a capture of n bytes of a connection is stored, and
 	// reports whether it is. The connection goes on either way.
 	AdmitCapture func(ctx context.Context, connID, remote string, n int) bool
@@ -469,6 +472,9 @@ func (s *Server) record(conn *quic.Conn) (id string) {
 	s.unpin(key, f)
 
 	id = store.NewID("c")
+	if s.cfg.OnAccept != nil {
+		s.cfg.OnAccept(id)
+	}
 	if s.cfg.Unrecorded != nil && s.cfg.Unrecorded(conn.ConnectionState().TLS.ServerName) {
 		return id
 	}

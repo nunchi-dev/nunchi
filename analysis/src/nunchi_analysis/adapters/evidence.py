@@ -33,6 +33,7 @@ from nunchi_analysis.evidence import (
     Skip,
     _by_source,
     _check_value,
+    _envelope,
     _registered,
     load_bundle,
     read_bundle_file,
@@ -244,6 +245,9 @@ class BlobFiles(Mapping[str, bytes]):
     does not match its name raises :class:`BundleFormatError`.
     """
 
+    checks_digests: Final = True
+    """Every blob read is checked against its SHA-256 (``derive``'s ``sha256-v1`` relies on it)."""
+
     def __init__(self, root: Path, directory: Path) -> None:
         self._root = root
         paths = sorted(directory.iterdir()) if directory.is_dir() else []
@@ -405,7 +409,7 @@ class RawEvidence:
             session_id=next(iter(sids), ""),
             signals=accepted,
             skips=tuple(skips),
-            envelopes=tuple(payloads),
+            envelopes=tuple(map(_envelope, payloads)),  # the fields load_bundle keeps
             set_aside=refused,
             unknown=tuple(unknown),
         )

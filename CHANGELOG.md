@@ -9,16 +9,46 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Suite `derive-v6`, the latest: `derive-v5` with rule set `rules-v2`, which keeps the rules of
+  `rules-v1` and adds 25 consistency rules (R26 to R50: UA-CH brands, mobile flag and versions,
+  `Sec-CH-UA` and `User-Agent` headers against JavaScript, `vendor`, `productSub`, `oscpu` and
+  Chromium-only APIs against the engine, touch and pointer against phone user agents, pixel ratio,
+  colour depth and orientation against CSS, HTTP/2 window, GREASE, missing fetch metadata and client
+  hints, PDF viewer, `window.chrome`, frozen user-agent tokens, TCP timestamps) and four indicators:
+  Firefox resistFingerprinting (`standardized-values`, label `firefox-rfp`), software hints from
+  fonts, virtual machines, remote desktops and emulators from the WebGL renderer, and
+  contradictions in several layers that anti-detect browsers rewrite. Reference data
+  `reference-v2` and verdicts `verdicts-v2` (labels `virtual-machine`, `firefox-rfp`) come with it;
+  remote desktops, emulators and software hints feed no verdict. The suite also computes the
+  registry derivation `sha256-v1`: the SHA-256 of the audio and canvas blobs a record names, checked
+  against the bytes the bundle holds (`null` for a missing or damaged blob). The demo explains every
+  new finding in English and Korean.
+
+- Extension observer: the workers and worklets a page starts (`worker.start`: kind, scheme, the
+  http(s) script URL, module or not, and the script that started it). Their code is not observed,
+  so the popup says how many the page started, and Radar's report gives `startedWorkers` per site
+  and `sitesWithWorkers` in its summary (service workers, which Radar blocks, are left out there).
 - CSS probes that the SDK cut off (issue #83): when its 5 second limit removes the probes before
   their loads are over, the SDK requests the catalog version's `cutoff` URL, the capture server
   records it as a `cutoff` load, and both decoders (`decode(…, { cutOff: true })`, Go
   `DecodeCutOff`) give values only for the probes that loaded instead of reading the rest as false.
-  Suite `derive-v4`, the latest, is `derive-v3` with the normalizer `norm-css.nojs-probes-v2`,
+  Suite `derive-v4` is `derive-v3` with the normalizer `norm-css.nojs-probes-v2`,
   which hashes a cut-off set as its catalog, version and `cutOff`.
+- CSS measurements that load two intervals (issue #50; Firefox lays `serif-ch` and
+  `monospace-ch` out once before its fonts are ready): decoding algorithm `css-probe-bits-v2`,
+  now the default in TypeScript (`decode`) and Go (`Decode`, `DecodeCutOff`), reads such a
+  measurement as the interval whose last load came last and lists it in `settled`;
+  `css-probe-bits-v1` stays computable (`{ algo: DECODE_ALGO_V1 }`, Go `DecodeVersion`). Suite
+  `derive-v5` is `derive-v4` with `norm-css.nojs-probes-v3`, which hashes only that
+  interval.
 - `cssBits` in `derived/network.json`: the capture server decodes the session's CSS probe loads
-  with the catalog it serves (`css-probe-bits-v1`, Go `DecodeCutOff`) when it seals the bundle.
+  with the catalog it serves (`css-probe-bits-v2`, Go `DecodeCutOff`) when it seals the bundle.
   Before, only `nunchi-probes lab` decoded them, so rule R25 skipped every bundle that
   `nunchi-server` sealed. The visitor report reads the adapters' text values beside it.
+- `natMapping` in `derived/network.json`: a capture server that runs its STUN/TURN probe classifies
+  the session's STUN requests and accepted TURN authentications (`nat-mapping-v1`, Go
+  `stun.ClassifyMapping`) when it seals the bundle, one RFC 4787 verdict per transport and address
+  family, as the W4 contract and the registry's `media.ice` `derived` entry describe.
 - Collect payload and SDK contract: the `sharedworker` execution context (payload `ctx` and
   registry `contexts`), `skipped[].ctx` for skips outside the window, the tagged form of JavaScript
   values JSON cannot carry (`$js`, schema `$defs/jsTagged`, including strings with unpaired
@@ -32,6 +62,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   Chrome/Edge and Firefox archives, the source archive that addons.mozilla.org asks for, and the
   store icons; every build carries the project's LICENSE and NOTICE and the licences of the
   libraries bundled into it. Draft privacy policy and store text in `packages/extension/store/`.
+
+- Release automation, prepared and not in use (`docs/releasing.md`): a tag-driven release workflow
+  that builds the npm packages, the `nunchi-server` binaries, the Python package and the extension
+  archives reproducibly, writes a CycloneDX 1.6 SBOM for each artifact, signs every file with
+  Sigstore and attests its SLSA build provenance. Publishing to GitHub Releases (as a draft), npm
+  and PyPI stays off until a repository variable turns it on; only a tag pushed on a commit of
+  `main` releases, and every other run is a dry run. An OpenSSF Scorecard workflow (pushes to
+  `main`, weekly and on branch protection changes) reports to code scanning. The Python package
+  carries the classifier `Private :: Do Not Upload` until its first release.
 
 ### Changed
 
@@ -95,6 +134,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - The Firefox build of the browser extension needs Firefox 140 (was 128), the first desktop
   version that reads its `data_collection_permissions` declaration. This is a choice, which clears
   a `web-ext lint` warning; 128 also accepts the declaration.
+- The Firefox build of the browser extension asks for `match_origin_as_fallback` as the Chromium
+  build does, so it also observes frames with an opaque origin (a sandboxed `srcdoc`, a blank
+  frame made by a `data:` frame); Firefox put no content script there before. A browser test
+  installs the Firefox build as a temporary add-on and checks these frames.
 
 ### Added
 

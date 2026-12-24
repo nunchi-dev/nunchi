@@ -243,14 +243,30 @@ Every file under `derived/` has exactly one writer:
   (Shown indented for reading; the stored file is canonical.) The analysis pipeline documents the
   structure of its files with the `nunchi_analysis` package.
 
-  A capture server that serves CSS probes also writes `cssBits` (`css-probe-bits-v1`): the
-  session's `network/css-probes.jsonl` loads, decoded with the catalog it serves as Go's
-  `cssprobe.DecodeCutOff` gives them (`bits`, `values`, `preload`, `cutOff` and the rest of the
-  decode result, an object where the other values are text). It decodes the catalog and version
+  A capture server that serves CSS probes also writes `cssBits` (`css-probe-bits-v2`): the
+  session's `network/css-probes.jsonl` loads, in the order of their lines, decoded with the
+  catalog it serves as Go's `cssprobe.DecodeCutOff` gives them (`bits`, `values`, `preload`,
+  `cutOff`, `unstable`, `settled` and the rest of the decode result, an object where the other
+  values are text). Version 2 reads a measurement that loaded more than one interval as the
+  interval whose last load came last (issue #50); bundles sealed before it hold
+  `css-probe-bits-v1`, which reads every loaded interval true, and `cssprobe.DecodeVersion`
+  recomputes either. It decodes the catalog and version
   of the session's first load, with the hits of every page nonce, and marks the set cut off when
   any page requested its `cutoff` URL. A session without loads, or whose loads name a catalog
   version the server does not serve, gets the algorithm and no value. A session with loads and no
   connection lists `cssBits` alone. Rule R25 reads it.
+
+  A capture server that runs its STUN/TURN probe also writes `natMapping` (`nat-mapping-v1`): the
+  session's `network/stun.jsonl` requests, classified as Go's
+  `stun.ClassifyMapping(stun.MappingsFromRecords(…))` gives them. STUN messages and TURN
+  authentications whose verdict is true count, from every page nonce of the session. The value is a
+  list with one verdict per transport and address family (`algo`, `transport`, `family`, `behavior`,
+  `serverIps`, `servers`, `mappedAddresses`), where `behavior` is RFC 4787's `endpoint-independent`,
+  `address-dependent`, `address-and-port-dependent` or `endpoint-dependent`, or `unknown` when the
+  probe addresses reached are too few to tell. A session without such requests gets the algorithm
+  and no value: its page may have run no ICE gathering (`media.ice` is not in the SDK's default
+  collection list), or run it and reached no probe, which the bundle does not tell apart. A session
+  with requests and no connection lists the probe values alone. No rule reads it yet.
 
 - **JA4H.** `ja4h` holds JA4H's sections a to c, `a_b_c`, as `ja4h-abc-v1`. They come from the
   method, the version, the header names and their order, whether there are cookies and a referer,
