@@ -35,6 +35,17 @@ export interface RunOptions {
    * the signal of their context, cleaned up and not waited for.
    */
   readonly stop?: AbortSignal;
+  /**
+   * The run is `collectAfterConsent`'s, called from the visitor's consent click. Collectors that
+   * require `consentCall` are skipped with reason `user-activation` in every other run, and in this
+   * one when `transientActivation` is false.
+   */
+  readonly consentCall?: boolean;
+  /**
+   * `navigator.userActivation.isActive` when the run was called: whether the call came from a
+   * click or key press that the browser still counts. Absent where the API is missing.
+   */
+  readonly transientActivation?: boolean;
 }
 
 /** Splits collectors into the eligible ones and the skipped ones with their reason. */
@@ -88,6 +99,11 @@ export function skipReason(collector: Collector, options: RunOptions): SkipReaso
   if (requires?.secureContext && !options.env.isSecureContext) return 'secure-context';
   if (requires?.crossOriginIsolated && !options.env.crossOriginIsolated) {
     return 'cross-origin-isolation';
+  }
+  // It runs only from collectAfterConsent, called in the consent click itself: a call outside it,
+  // or one made when the click no longer counts as an activation, is not that click.
+  if (requires?.consentCall && (!options.consentCall || options.transientActivation === false)) {
+    return 'user-activation';
   }
   if (requires?.userActivation && !options.env.userActivation) return 'user-activation';
   const granted = options.grantedPermissions ?? [];

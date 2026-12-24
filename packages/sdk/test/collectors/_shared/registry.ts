@@ -3,9 +3,9 @@ import type { Collector } from '../../../src/core/types.js';
 import { SIGNALS } from '../../../src/generated/signals.js';
 
 /**
- * Checks track W2 collectors against registry/signals.yaml. Collectors in the default set must be
- * `implemented`; those listed in `research` or `planned` (exported, but not registered) keep that
- * status.
+ * Checks track W2 collectors against registry/signals.yaml. Collectors must be `implemented`;
+ * those listed in `research` (T4: registered, but run only in research mode) or `planned`
+ * (exported, but not registered) keep that status.
  */
 export function registryMetadataSuite(
   collectors: readonly Collector[],

@@ -97,6 +97,12 @@ for (const s of signals) {
   if (s.sideEffects?.includes('may_prompt') && !gatedTier) {
     fail(`${s.id}: may_prompt is only allowed for tier T3 or T4`);
   }
+  if (s.sideEffects?.includes('plays_sound') && !(s.tier === 'T4' && permissions.length > 0)) {
+    fail(`${s.id}: plays_sound is only allowed for tier T4 behind requires.permission`);
+  }
+  if (s.requires?.consentCall && permissions.length === 0) {
+    fail(`${s.id}: requires.consentCall needs requires.permission (the grant of that click)`);
+  }
   if (s.category === 'network' && s.tier === 'T0' && !s.contexts?.includes('server')) {
     fail(`${s.id}: T0 network signals must include the server context`);
   }
