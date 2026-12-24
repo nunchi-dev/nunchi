@@ -167,10 +167,12 @@ gap of every field they read.
   nothing. `recompute`, `verify`, `RawEvidence.from_bundle` and `load_blobs` take the same
   `memory_budget`. They count what they read with it: `recompute` the bundle and each blob an
   adapter reads (twice its size, one at a time); `verify` also the recorded suite, the recomputed
-  documents and, for each stored file that differs, parsing it and the recomputed one again;
-  `from_bundle` also `derived/network.json`, read whole a second time. A `MemoryBudget` given to
-  several of them counts what they hold together. The budget bounds reading the files, not the
-  derivations that follow. It reads
+  documents and, for each stored file that differs, parsing it and the recomputed one again, and
+  the stored values each mismatch keeps (comparing writes no long value out again); `from_bundle`
+  also `derived/network.json`, read whole a second time. A `MemoryBudget` given to several of them
+  counts what they hold together, and keeps counting what a call held after its result is dropped:
+  give one only to calls whose results are alive at once, and make a new one for each bundle. The
+  budget bounds reading the files, not the derivations that follow. It reads
   `manifest.json` and `client/signals.jsonl` when present and,
   `client/payloads/<payloadId>.json` (envelopes, in manifest segment order, else by `startedAt`;
   an envelope without a manifest segment or whose `payloadId` differs from its file name is an

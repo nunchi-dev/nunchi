@@ -372,8 +372,10 @@ class MemoryBudget:
 
     ``load_bundle``, ``recompute``, ``verify`` and ``RawEvidence.from_bundle`` take one as
     ``memory_budget``, or its limit as an int; give one ``MemoryBudget`` to several of them to
-    count what they hold together. ``None`` as the limit checks nothing (the default: readers
-    accept every file within the limits of the contract)."""
+    count what they hold together. It never forgets what a call held, even once its result is
+    dropped, so give one only to calls whose results are alive at once, and make a new one for
+    each bundle. ``None`` as the limit checks nothing (the default: readers accept every file
+    within the limits of the contract)."""
 
     def __init__(self, limit: int | None) -> None:
         if limit is not None and (type(limit) is not int or limit <= 0):

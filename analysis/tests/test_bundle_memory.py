@@ -619,6 +619,44 @@ def test_verify_counts_what_comparing_the_stored_files_takes(tmp_path: Path) -> 
     assert verify(root, memory_budget=held + 2 * compare) != []
 
 
+def _stored_extra(root: Path, extra: bytes) -> None:
+    """Replace the stored ``derived/fingerprints.json`` with the recomputed one plus a member
+    ``"x"`` that the recomputed one lacks, written as ``extra`` (review #120 M1)."""
+    stored = root / FINGERPRINTS_FILE
+    text = stored.read_bytes().rstrip()
+    stored.write_bytes(text[:-1] + b',"x":' + extra + b"}\n")
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        pytest.param(b'"' + b"a" * (8 * MiB) + b'"', id="long-string"),
+        pytest.param(b'"' + b'a\\"b\\\\' * (MiB // 2) + b'"', id="escaped-string"),
+        pytest.param(b"[" + b",".join([b"1"] * (2 * MiB)) + b"]", id="long-list"),
+    ],
+)
+def test_the_least_budget_verify_passes_with_covers_what_comparing_takes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, extra: bytes
+) -> None:
+    root = _stored_bundle(tmp_path / "b")
+    _stored_extra(root, extra)
+    most = [0]
+    check = evidence_module.MemoryBudget._check
+
+    def recorded(budget: Any, path: Path, total: int) -> None:
+        most[0] = max(most[0], total)
+        check(budget, path, total)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(evidence_module.MemoryBudget, "_check", recorded)
+        found = verify(root, memory_budget=1 << 62)
+    assert [(m.file, m.pointer) for m in found] == [(FINGERPRINTS_FILE, "/x")]
+    least = most[0]
+    assert verify(root, memory_budget=least) == found
+    peak = _peak(lambda: verify(root, memory_budget=least))
+    assert peak <= least
+
+
 def test_one_budget_counts_several_calls(tmp_path: Path) -> None:
     root = _stored_bundle(tmp_path / "b")
     budget = MemoryBudget(1 << 30)
@@ -637,6 +675,8 @@ def test_a_budget_is_not_for_an_evidence_read_already(tmp_path: Path) -> None:
     evidence = load_bundle(_stored_bundle(tmp_path / "b"))
     with pytest.raises(ValueError, match="memory_budget"):
         recompute(evidence, memory_budget=1 << 30)
+    # A budget without a limit counts nothing, so it is fine (review #120 T2).
+    assert recompute(evidence, memory_budget=MemoryBudget(None)).files()
 
 
 def test_a_blob_past_the_budget_is_refused_before_it_is_read(
