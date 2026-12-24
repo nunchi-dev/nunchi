@@ -5,6 +5,9 @@ description = "Nunchi analysis: normalization, hash layers, uniqueness metrics, 
 readme = "README.md"
 license = "Apache-2.0"
 requires-python = ">=3.11"
+# PyPI refuses any upload with a "Private ::" classifier: remove it for the first release
+# (docs/releasing.md). The release workflow stops on it before trying.
+classifiers = ["Private :: Do Not Upload"]
 dependencies = []
 
 [project.scripts]

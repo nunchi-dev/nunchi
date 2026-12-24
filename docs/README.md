@@ -16,6 +16,11 @@
 - [Demo API](specs/demo-api.md): the demo's endpoints, the operators' statistics and anomaly
   endpoints, errors, CORS, CSRF and CSP.
 
+## Operations
+
+- [Releasing](releasing.md): release tags, the dry run, SBOMs, signatures and provenance, how to
+  verify a release, and turning publishing on.
+
 ## Architecture decision records
 
 | ADR                                      | Title                                           | Status   |
