@@ -191,8 +191,11 @@ type Config struct {
 	// listener, without credentials beyond its bearer token. Empty (the default) keeps the admin
 	// listener closed to every page of another origin; no other admin route opens to them.
 	StatsOrigins []string
-	Limits       Limits
-	Rates        Rates
+	// StatsToken, when set, is a bearer token that reads GET /v1/stats on the admin listener and no
+	// other admin route: the one for a dashboard's page to hold. Empty (the default): none.
+	StatsToken string
+	Limits     Limits
+	Rates      Rates
 	// PlanTTL sets expiresAt of plans (default 5 minutes); LockTTL their lockTtlMs (15 s).
 	PlanTTL time.Duration
 	LockTTL time.Duration

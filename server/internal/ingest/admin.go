@@ -62,31 +62,45 @@ var (
 // host (localhost, 127.0.0.0/8 or ::1) in Host and, when it carries Origin, come from a loopback
 // origin. A web page that rebinds its own name to 127.0.0.1 sends its own name in Host, so DNS
 // rebinding cannot reach the listener. Pages of Config.StatsOrigins may also read GET /v1/stats
-// (statsCORS), and nothing else.
+// (statsCORS), and nothing else. Config.StatsToken, when it is set, is a second bearer token that
+// reads GET /v1/stats and nothing else (adminGuard).
 func (s *Service) AdminHandler(token string, loopback bool) http.Handler {
 	mux := http.NewServeMux()
 	s.RegisterAdmin(mux)
-	return adminGuard(mux, token, loopback, s.cfg.StatsOrigins)
+	return adminGuard(mux, token, s.cfg.StatsToken, loopback, s.cfg.StatsOrigins)
 }
 
 // AdminStarting returns what the admin listener answers while there is no Service yet, to whom
 // AdminHandler would answer: 503 "starting", and to come again in a second. The server waits for
 // its store then. The analysis worker must find it at its address all the same: a worker that can
 // connect to nobody there for long takes its network for gone, and ends.
-func AdminStarting(token string, loopback bool, statsOrigins []string) http.Handler {
+func AdminStarting(token, statsToken string, loopback bool, statsOrigins []string) http.Handler {
 	return adminGuard(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Retry-After", "1")
 		writeProblem(w, http.StatusServiceUnavailable, "starting", "the server is starting: come again")
-	}), token, loopback, statsOrigins)
+	}), token, statsToken, loopback, statsOrigins)
 }
 
 // adminGuard lets the requests through to h that the admin listener answers (AdminHandler).
-func adminGuard(h http.Handler, token string, loopback bool, statsOrigins []string) http.Handler {
-	if token != "" {
-		want := []byte("Bearer " + token)
+//
+// token is the admin token, which every request needs when it is set. statsToken, when it is set,
+// reads the statistics (GET or HEAD /v1/stats) and nothing else, so that a dashboard's page holds no
+// token that exports bundles or writes. A listener without an admin token, which only a loopback
+// one may be, still takes no read from a page of the stats origins without the stats token.
+func adminGuard(h http.Handler, token, statsToken string, loopback bool, statsOrigins []string) http.Handler {
+	if token != "" || statsToken != "" {
+		want, wantStats := []byte("Bearer "+token), []byte("Bearer "+statsToken)
 		next := h
 		h = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), want) != 1 {
+			auth := []byte(r.Header.Get("Authorization"))
+			ok := token != "" && subtle.ConstantTimeCompare(auth, want) == 1
+			if !ok && statsToken != "" && statsRead(r) && r.Method != http.MethodOptions {
+				ok = subtle.ConstantTimeCompare(auth, wantStats) == 1
+			}
+			if !ok && token == "" {
+				ok = !slices.Contains(statsOrigins, r.Header.Get("Origin"))
+			}
+			if !ok {
 				w.Header().Set("WWW-Authenticate", `Bearer realm="nunchi-admin"`)
 				writeProblem(w, http.StatusUnauthorized, "unauthorized", "a valid bearer token is required")
 				return
@@ -134,8 +148,9 @@ func statsRead(r *http.Request) bool {
 	return false
 }
 
-// statsCORS lets pages of origins (exact match) read GET /v1/stats. They send no cookies: the
-// bearer token, when the listener has one, goes in Authorization, which a preflight allows. The
+// statsCORS lets pages of origins (exact match) read GET /v1/stats. They send no cookies, and no
+// client certificate: a bearer token, the stats token or the admin token, goes in Authorization,
+// which a preflight allows. The
 // preflight itself carries no token, and is answered here with the CORS headers alone. A page on a
 // public address that reads a loopback listener also gets Access-Control-Allow-Private-Network
 // when it asks for it (Private Network Access).
