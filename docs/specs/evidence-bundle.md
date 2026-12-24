@@ -21,6 +21,7 @@ value can be recomputed, replayed or audited later. Manifest schema:
   network/h2-preface.bin        HTTP/2 client preface and initial frames
   network/h1-request.bin        raw HTTP/1.1 request head
   network/quic-initial.bin      ClientHello of a QUIC connection, from its Initial packets
+  network/h3-settings.bin       start of a QUIC connection's HTTP/3 control stream: its SETTINGS
   network/tls.jsonl             TLS handshake outcomes
   network/ip-intel.jsonl        IP intelligence lookups, one per accepted connection
   network/dns.jsonl             resolver probe observations
@@ -88,6 +89,11 @@ from lowercase identifiers (`<sha256>`, `<payloadId>`).
       for proof of its address first ([server API](server-api.md#http3)), and the flight is the one
       that brings it: the packets carry a token, and after a Retry their numbers need not begin at
       0. It holds the same ClientHello, which is the content of the capture;
+    - for `h3-settings`, `quiccap.H3Settings`: the client's HTTP/3 control stream, as the
+      registry entry `net.http3.quic` lists it. The content is the stream's type and its first
+      frame as they came, which is the SETTINGS frame of a client that keeps to RFC 9114. The
+      server reads them from the client's 1-RTT packets with the connection's keys, which it does
+      not keep, so the capture cannot be recomputed from the datagrams as the first flight can;
     - a packet's `{linkType, at}`.
   - `dropped` counts the captures and observations of the connection that its budgets refused
     (_Bounds_ below). It is absent when there are none.

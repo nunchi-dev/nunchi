@@ -219,3 +219,33 @@ func FuzzParseClientHello(f *testing.F) {
 		}
 	})
 }
+
+// The 1-RTT side of HTTP/3 SETTINGS capture: the frames of an opened packet, and the start of a
+// stream read as the control stream, stay within their bounds whatever comes (review round 1 of
+// #128).
+func FuzzStreamFrames(f *testing.F) {
+	f.Add([]byte{0x01, 0x0a, 0x02, 0x06, 0x00, 0x04, 0x03, 0x06, 0x40, 0x64})
+	f.Add([]byte{0x02, 0x05, 0x00, 0x01, 0x00, 0x00, 0x01, 0x0e, 0x02, 0x03, 0x02, 0x00, 0x04})
+	f.Add(append(make([]byte, 300), 0x08, 0x02, 0x00, 0x04, 0x03, 0x06, 0x40, 0x64))
+	f.Add([]byte{0x0f, 0xc0, 0, 0, 0, 0, 0, 0, 2, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x01, 0x00})
+	f.Fuzz(func(t *testing.T, p []byte) {
+		frames, bytes := 0, 0
+		_ = eachStreamFrame(p, func(f streamFrame) {
+			frames++
+			bytes += len(f.data)
+		})
+		if frames > maxFrames || bytes > len(p) {
+			t.Fatalf("%d frames, %d bytes of data, in %d bytes", frames, bytes, len(p))
+		}
+		u := &uniStream{b: make([]byte, maxControlPrefix), came: make([]byte, maxControlPrefix/8)}
+		u.add(0, p)
+		if c, _ := u.control("i", 2); c != nil {
+			if len(c.content) > maxControlPrefix || c.meta.Settings == nil || len(c.meta.Settings) > maxSettings {
+				t.Fatalf("a capture of %d bytes with %d settings", len(c.content), len(c.meta.Settings))
+			}
+			if n := settingsMetaSize(c.meta); n > 8<<10 {
+				t.Fatalf("a meta of %d bytes", n)
+			}
+		}
+	})
+}

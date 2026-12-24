@@ -136,15 +136,15 @@ func TestAnotherClientHelloThanTheHandshakes(t *testing.T) {
 			}
 			resp.Body.Close()
 			conns := rec.Conns()
-			if len(conns) != 1 || len(conns[0].Captures) != 1 {
+			if len(conns) != 1 || len(initials(conns[0])) != 1 {
 				t.Fatalf("recorded %+v", conns)
 			}
 			var m Initial
-			if err := json.Unmarshal(conns[0].Captures[0].Meta, &m); err != nil {
+			if err := json.Unmarshal(initials(conns[0])[0].Meta, &m); err != nil {
 				t.Fatal(err)
 			}
 			want := name == "as it is" || name == "a frame that comes twice" || name == "a packet that comes twice"
-			content := conns[0].Captures[0].Content
+			content := initials(conns[0])[0].Content
 			if m.Complete != want || (len(m.TLSExtensions) > 0) != want || (m.SNI == "localhost") != want || len(m.Datagrams) == 0 {
 				t.Errorf("the flight: %+v", m)
 			}
@@ -218,7 +218,7 @@ func TestAnotherFlightFromTheSameAddress(t *testing.T) {
 				found := false
 				for _, c := range rec.Conns() {
 					found = found || c.Conn.ID == string(id)
-					for _, capture := range c.Captures {
+					for _, capture := range initials(c) {
 						var m Initial
 						if err := json.Unmarshal(capture.Meta, &m); err != nil {
 							t.Fatal(err)
@@ -374,11 +374,11 @@ func TestClientThatComesBack(t *testing.T) {
 				})
 				conns := r.rec.Conns()
 				i := slices.IndexFunc(conns, func(c probe.MemoryConn) bool { return c.Conn.Remote == udp.LocalAddr().String() })
-				if i < 0 || len(conns[i].Captures) != 1 {
+				if i < 0 || len(initials(conns[i])) != 1 {
 					t.Fatalf("recorded %+v", conns)
 				}
 				var m Initial
-				if err := json.Unmarshal(conns[i].Captures[0].Meta, &m); err != nil {
+				if err := json.Unmarshal(initials(conns[i])[0].Meta, &m); err != nil {
 					t.Fatal(err)
 				}
 				if !m.Complete || m.SNI != "localhost" || len(m.TLSExtensions) == 0 || len(m.TransportParameters) == 0 {
@@ -435,7 +435,7 @@ func TestRecordedFlightsAreForgotten(t *testing.T) {
 		runtime.GC()
 		return flightOf(ctx) == nil
 	})
-	if conns := r.rec.Conns(); len(conns) != 1 || len(conns[0].Captures) != 1 {
+	if conns := r.rec.Conns(); len(conns) != 1 || len(initials(conns[0])) != 1 {
 		t.Errorf("recorded %+v", conns)
 	}
 }

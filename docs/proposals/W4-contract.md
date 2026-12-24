@@ -371,7 +371,7 @@ Status stays `planned` until W3 wires the modules into `nunchi-server`, then `im
         algo: ja4-v1,
         description: JA4 with protocol "q" over the ClientHello of the quic-initial capture,
       }
-  notes: ClientHello bytes in the quic-initial capture. HTTP/3 SETTINGS are not captured yet.
+  notes: ClientHello bytes in the quic-initial capture. HTTP/3 SETTINGS in the h3-settings capture (version 2).
 
 - id: net.dns.resolver # N8
   params: { probeLabel: r, answerTtlSeconds: 60, fetchPath: /r.gif }
@@ -450,8 +450,9 @@ keeps it out of review diffs.
   in a zone where the operator can publish it (deploy/README.md).
 - DNSSEC validation probe: a signed zone with a deliberately broken name; validating resolvers
   return SERVFAIL for it.
-- HTTP/3 SETTINGS: quic-go keeps only a map (order and `MAX_FIELD_SECTION_SIZE` are lost); needs an
-  upstream hook or a qlog-based capture.
+- ~~HTTP/3 SETTINGS: quic-go keeps only a map (order and `MAX_FIELD_SECTION_SIZE` are lost).~~ Done:
+  quiccap reads them from the client's 1-RTT packets with the key log (`h3-settings` capture,
+  `net.http3.quic` version 2).
 - IPv6 in the lab; CGNAT-style port reuse tests for the attribution window.
 - Catalog v2: interval bounds from lab data (`repro/envs`), and a probe for fractional layout units
   (Chromium and WebKit snap to 1/64 px, Gecko to 1/60 px). In the lab, Chromium loaded _both_

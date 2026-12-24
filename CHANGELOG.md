@@ -15,6 +15,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   recorded no `tcpInfo`. macOS gives whole milliseconds, so an RTT under 1 ms reads 0 there. CI runs
   the package's tests on macOS and Windows, where they read real values, and vets the package for
   both on Linux.
+- HTTP/3 SETTINGS in wire order (`net.http3.quic` version 2): quiccap opens the client's first
+  1-RTT packets with the key that crypto/tls writes to its key log, on a copy, and records the
+  start of its control stream as an `h3-settings` capture (`network/h3-settings.bin`, meta
+  `quiccap.H3Settings`), with what quic-go's map loses: the order, `MAX_FIELD_SECTION_SIZE` and
+  GREASE settings. Nothing else of those packets is kept, and the keys are forgotten with the
+  frame, at most 10 s after the connection came. The capture can come once a session bound the
+  connection: the store then keeps the connection's records as long as the session's, and a session
+  that contributes counts it among what its network keeps. No settings are hashed yet.
 - TURN over TCP and TLS for networks that block UDP: with `-turn-tcp-listen` and
   `-turn-tls-listen` (`-turn-tls-public` names the host that the TLS certificate covers) the STUN/TURN
   probe also takes STUN messages over TCP connections, and plans add an `iceServers` entry with
