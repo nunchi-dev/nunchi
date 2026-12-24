@@ -98,6 +98,9 @@ type Config struct {
 	MaxPerNetwork int
 	// Streams are listeners for TURN over TCP and TLS (stream.go), served with the sockets.
 	Streams []Stream
+	// StreamCounts, when set, counts the connections of Streams that open, close and are refused,
+	// by transport (TransportTCP, TransportTLS).
+	StreamCounts StreamCounter
 	// Logger receives operational errors; slog.Default() when nil.
 	Logger *slog.Logger
 	// Now returns the current time; time.Now when nil. For tests.

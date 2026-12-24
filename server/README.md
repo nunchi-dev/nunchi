@@ -131,6 +131,9 @@ What is exported:
   refused, each with `network.transport`: `tcp` for HTTP/1.1 and HTTP/2, `udp` for HTTP/3. Every
   connection served counts, also one that is not recorded (the probe host's, or any while the
   store is full or down).
+- **TURN over TCP and TLS**: `nunchi.turn.connections.active`, `.opened` and `.refused`, the
+  connections of the STUN/TURN probe's stream listeners and those that the limits of a network or
+  of the probe refused, each with `nunchi.turn.transport`: `tcp` or `tls`.
 - **The Go runtime**: `go.goroutine.count`, `go.memory.used`, `go.memory.gc.goal`.
 
 Nothing of a visitor goes into it: no address, port, User-Agent, URL path or query, header, session

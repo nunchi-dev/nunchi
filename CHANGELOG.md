@@ -14,8 +14,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   probe also takes STUN messages over TCP connections, and plans add an `iceServers` entry with
   `turn:…?transport=tcp` and `turns:…?transport=tcp` URLs and the same credentials. Their
   `network/stun.jsonl` records carry `transport` `tcp` or `tls`; allocations are refused as over
-  UDP, and `natMapping` counts UDP alone. Each network may hold 16 connections at once, closed at the
-  first bytes that are no STUN message.
+  UDP, and `natMapping` counts UDP alone. Each network may hold 64 connections at once; one ends 2 s
+  after its allocation is refused, and at the first byte that cannot start a STUN message.
+  `nunchi.turn.connections.active`, `.opened` and `.refused` count them by `nunchi.turn.transport`.
 - CSS probes that the SDK cut off (issue #83): when its 5 second limit removes the probes before
   their loads are over, the SDK requests the catalog version's `cutoff` URL, the capture server
   records it as a `cutoff` load, and both decoders (`decode(…, { cutOff: true })`, Go

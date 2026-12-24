@@ -341,8 +341,9 @@ type probes struct {
 
 // openProbes binds the sockets of the probes that the settings turn on and constructs them over
 // rec. tlsPort is the port of the TLS listener. On an error it closes what it bound.
-// tlsConf is the TLS listener's, whose certificate TURN over TLS presents too.
-func openProbes(s *probeSettings, rec store.Recorder, tlsPort int, tlsConf *tls.Config, log *slog.Logger) (p *probes, err error) {
+// tlsConf is the TLS listener's, whose certificate TURN over TLS presents too. turnCounts counts
+// the connections of TURN over TCP and TLS.
+func openProbes(s *probeSettings, rec store.Recorder, tlsPort int, tlsConf *tls.Config, turnCounts stun.StreamCounter, log *slog.Logger) (p *probes, err error) {
 	p = &probes{log: log}
 	defer func() {
 		if err != nil {
@@ -350,7 +351,7 @@ func openProbes(s *probeSettings, rec store.Recorder, tlsPort int, tlsConf *tls.
 			p = nil
 		}
 	}()
-	if err := p.openSTUN(s, rec, tlsConf); err != nil {
+	if err := p.openSTUN(s, rec, tlsConf, turnCounts); err != nil {
 		return p, err
 	}
 	if err := p.openDNS(s, rec, tlsPort); err != nil {
@@ -387,7 +388,7 @@ const (
 	maxProbeSessions = 1 << 15
 )
 
-func (p *probes) openSTUN(s *probeSettings, rec store.Recorder, tlsConf *tls.Config) error {
+func (p *probes) openSTUN(s *probeSettings, rec store.Recorder, tlsConf *tls.Config, turnCounts stun.StreamCounter) error {
 	public := slices.Clone(s.stunPublic)
 	for _, addr := range splitList(s.flags.stunListen) {
 		pc, err := net.ListenPacket("udp", addr)
@@ -410,7 +411,7 @@ func (p *probes) openSTUN(s *probeSettings, rec store.Recorder, tlsConf *tls.Con
 	if err != nil {
 		return err
 	}
-	if p.stun, err = stun.New(stun.Config{Instance: instanceName, Secret: s.secret, Public: public, Streams: p.stunStreams,
+	if p.stun, err = stun.New(stun.Config{Instance: instanceName, Secret: s.secret, Public: public, Streams: p.stunStreams, StreamCounts: turnCounts,
 		MaxNonces: maxProbeNonces, MaxSessions: maxProbeSessions, Logger: p.log}, rec); err != nil {
 		return err
 	}

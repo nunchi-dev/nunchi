@@ -1,6 +1,7 @@
 package stun
 
 import (
+	"bufio"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -8,14 +9,19 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"io"
 	"math/big"
 	"net"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/pion/logging"
+	pionstun "github.com/pion/stun/v3"
 	"github.com/pion/turn/v4"
 
 	"github.com/nunchi-dev/nunchi/server/internal/probe"
@@ -53,10 +59,14 @@ func listenTCP(t *testing.T) net.Listener {
 }
 
 // serveStreams runs a module on a UDP socket and the given streams until the test ends.
-func serveStreams(t *testing.T, rec store.Recorder, streams []Stream) (*Server, net.PacketConn, func()) {
+func serveStreams(t *testing.T, rec store.Recorder, streams []Stream, opts ...func(*Config)) (*Server, net.PacketConn, func()) {
 	t.Helper()
 	pc := listen(t)
-	srv, err := New(Config{Instance: "a", Secret: testSecret, HoldWindow: 200 * time.Millisecond, Streams: streams}, rec)
+	cfg := Config{Instance: "a", Secret: testSecret, HoldWindow: 200 * time.Millisecond, Streams: streams}
+	for _, o := range opts {
+		o(&cfg)
+	}
+	srv, err := New(cfg, rec)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -115,14 +125,14 @@ func TestTURNOverTCPAndTLS(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := streamClient(t, tcpConn, user, cred).Allocate(); err == nil {
+	if _, err := streamClient(t, tcpConn, user, cred).Allocate(); err == nil || !strings.Contains(err.Error(), "486") {
 		t.Fatal("an allocation over TCP was granted")
 	}
 	tlsConn, err := tls.Dial("tcp4", tlsL.Addr().String(), &tls.Config{RootCAs: pool, ServerName: "turn.lab.example"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := streamClient(t, tlsConn, user, cred).Allocate(); err == nil {
+	if _, err := streamClient(t, tlsConn, user, cred).Allocate(); err == nil || !strings.Contains(err.Error(), "486") {
 		t.Fatal("an allocation over TLS was granted")
 	}
 
@@ -234,4 +244,134 @@ func waitFor(t *testing.T, what string, cond func() bool) {
 			t.Fatalf("%s: not within 5 s", what)
 		}
 	}
+}
+
+// counts is a StreamCounter for the tests.
+type counts struct {
+	mu sync.Mutex
+	n  map[string]int
+}
+
+func (c *counts) add(what, transport string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.n == nil {
+		c.n = map[string]int{}
+	}
+	c.n[what+" "+transport]++
+}
+
+func (c *counts) Opened(transport string)  { c.add("opened", transport) }
+func (c *counts) Closed(transport string)  { c.add("closed", transport) }
+func (c *counts) Refused(transport string) { c.add("refused", transport) }
+
+func (c *counts) get(key string) int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.n[key]
+}
+
+// A connection whose allocation was refused ends: the client reads the answer, 486, and then the
+// end of the stream, within streamLinger, and its slot is free again (review round 1 of #130: a
+// browser keeps it open, and its network's slots were held 10 s each). The counts say so.
+func TestRefusedStreamEnds(t *testing.T) {
+	rec := probe.NewMemoryRecorder()
+	rec.AddNonce(testNonce, "sid-stun")
+	conf, pool := selfSignedTLS(t)
+	tcpL, tlsL := listenTCP(t), listenTCP(t)
+	var c counts
+	srv, _, _ := serveStreams(t, rec, []Stream{{Listener: tcpL}, {Listener: tlsL, TLS: conf}},
+		func(cfg *Config) { cfg.StreamCounts = &c })
+	user, cred, err := Credentials(testSecret, testNonce, time.Now().Add(time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	dials := map[string]func() (net.Conn, error){
+		TransportTCP: func() (net.Conn, error) { return net.Dial("tcp4", tcpL.Addr().String()) },
+		TransportTLS: func() (net.Conn, error) {
+			return tls.Dial("tcp4", tlsL.Addr().String(), &tls.Config{RootCAs: pool, ServerName: "turn.lab.example"})
+		},
+	}
+	for transport, dial := range dials {
+		conn, err := dial()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+		// The client's own reads, so that it sees the end of the stream: pion's client reads
+		// through the STUN connection and gives up on an error.
+		m := pionstun.MustBuild(pionstun.TransactionID, pionstun.NewType(pionstun.MethodAllocate, pionstun.ClassRequest),
+			requestUDP)
+		if _, err := conn.Write(m.Raw); err != nil {
+			t.Fatal(err)
+		}
+		r := bufio.NewReader(conn)
+		nonce, realm := readAnswer(t, r, 401)
+		auth := pionstun.MustBuild(pionstun.TransactionID, pionstun.NewType(pionstun.MethodAllocate, pionstun.ClassRequest),
+			requestUDP, pionstun.NewUsername(user), realm, nonce,
+			pionstun.NewLongTermIntegrity(user, DefaultRealm, cred), pionstun.Fingerprint)
+		start := time.Now()
+		if _, err := conn.Write(auth.Raw); err != nil {
+			t.Fatal(err)
+		}
+		readAnswer(t, r, 486)
+		_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+		if _, err := r.ReadByte(); !errors.Is(err, io.EOF) {
+			t.Errorf("%s: after the 486, %v, want the end of the stream", transport, err)
+		}
+		if took := time.Since(start); took > streamLinger+time.Second {
+			t.Errorf("%s: the stream ended after %v", transport, took)
+		}
+		conn.Close() // as a browser does once it reads the end
+		waitFor(t, transport+" slot freed", func() bool {
+			srv.streams.mu.Lock()
+			defer srv.streams.mu.Unlock()
+			return srv.streams.total == 0
+		})
+		if c.get("opened "+transport) != 1 || c.get("closed "+transport) != 1 {
+			t.Errorf("%s: counts %v", transport, c.n)
+		}
+	}
+	// A first byte that cannot start a STUN message closes the stream at once.
+	conn, err := net.Dial("tcp4", tcpL.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	start := time.Now()
+	conn.Write([]byte{0x40}) // the start of ChannelData
+	_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+	if _, err := conn.Read(make([]byte, 1)); err == nil || time.Since(start) > time.Second {
+		t.Errorf("one byte of ChannelData: %v after %v", err, time.Since(start))
+	}
+}
+
+// requestUDP is REQUESTED-TRANSPORT UDP, as browsers ask for it.
+var requestUDP = pionstun.RawAttribute{Type: pionstun.AttrRequestedTransport, Value: []byte{17, 0, 0, 0}}
+
+// readAnswer reads one STUN message of the stream and checks that it is an error response with
+// code; it returns the NONCE and REALM of a 401.
+func readAnswer(t *testing.T, r *bufio.Reader, code pionstun.ErrorCode) (pionstun.Nonce, pionstun.Realm) {
+	t.Helper()
+	hdr := make([]byte, stunHeader)
+	if _, err := io.ReadFull(r, hdr); err != nil {
+		t.Fatalf("the answer %d: %v", code, err)
+	}
+	b := append(hdr, make([]byte, binary.BigEndian.Uint16(hdr[2:4]))...)
+	if _, err := io.ReadFull(r, b[stunHeader:]); err != nil {
+		t.Fatal(err)
+	}
+	m := &pionstun.Message{Raw: b}
+	if err := m.Decode(); err != nil {
+		t.Fatal(err)
+	}
+	var ec pionstun.ErrorCodeAttribute
+	if err := ec.GetFrom(m); err != nil || ec.Code != code {
+		t.Fatalf("answer %v, %v, want %d", m, ec, code)
+	}
+	var nonce pionstun.Nonce
+	var realm pionstun.Realm
+	_ = nonce.GetFrom(m)
+	_ = realm.GetFrom(m)
+	return nonce, realm
 }

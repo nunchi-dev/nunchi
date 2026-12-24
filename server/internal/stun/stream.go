@@ -35,17 +35,30 @@ type Stream struct {
 	Public netip.AddrPort
 }
 
+// StreamCounter counts the connections of the stream listeners (Config.StreamCounts).
+type StreamCounter interface {
+	Opened(transport string)
+	Closed(transport string)
+	Refused(transport string)
+}
+
 // Limits of the stream listeners. A page opens one connection to each TURN URL over TCP or TLS.
 const (
 	// maxStreams bounds the connections open at once on all stream listeners of an instance.
 	maxStreams = 1024
-	// maxStreamsPerNetwork bounds those of one client network (an IPv4 /24 or IPv6 /48).
-	maxStreamsPerNetwork = 16
+	// maxStreamsPerNetwork bounds those of one client network (an IPv4 /24 or IPv6 /48). A page
+	// opens two (TCP and TLS) for a few seconds, and an office or a school behind one address may
+	// have tens of pages at once.
+	maxStreamsPerNetwork = 64
 	// streamIdle is how long a connection may take to send its next message, the TLS handshake
 	// included.
 	streamIdle = 10 * time.Second
 	// streamLifetime is how long a connection stays open at most: ICE gathering takes seconds.
 	streamLifetime = time.Minute
+	// streamLinger is how long a connection stays once its allocation was refused, for the client
+	// to read the answer and close it: nothing else is to come of it, and a browser keeps it open
+	// (review round 1 of #130: 16 connections of a network, two for each page, were held 10 s each).
+	streamLinger = 2 * time.Second
 )
 
 // Transports of a record (Transaction.Transport, Auth.Transport): how the request reached the
@@ -103,10 +116,13 @@ func (s *streamSlots) hold(c *recordingStream) bool {
 	return true
 }
 
-func (s *streamSlots) drop(c *recordingStream) {
+// drop takes a connection out of those held, and reports whether it was held.
+func (s *streamSlots) drop(c *recordingStream) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	_, ok := s.open[c]
 	delete(s.open, c)
+	return ok
 }
 
 // end closes the connections still open, and every one accepted after.
@@ -155,6 +171,9 @@ func (l *streamListener) Accept() (net.Conn, error) {
 		group := probe.SourcePrefix(c.RemoteAddr())
 		if !l.srv.streams.take(group) {
 			_ = c.Close()
+			if counts := l.srv.cfg.StreamCounts; counts != nil {
+				counts.Refused(l.transport)
+			}
 			continue
 		}
 		if l.tls != nil {
@@ -164,6 +183,9 @@ func (l *streamListener) Accept() (net.Conn, error) {
 		if !l.srv.streams.hold(rs) {
 			_ = rs.Close()
 			continue
+		}
+		if counts := l.srv.cfg.StreamCounts; counts != nil {
+			counts.Opened(l.transport)
 		}
 		return rs, nil
 	}
@@ -181,6 +203,9 @@ type recordingStream struct {
 	ends      time.Time // of its lifetime
 	pending   []byte    // what pion has not read yet of the last message
 	closed    sync.Once
+
+	mu      sync.Mutex
+	lingers time.Time // once the allocation was refused: when the connection ends
 }
 
 var (
@@ -209,7 +234,12 @@ const stunHeader = 20
 func (c *recordingStream) deadline() time.Time {
 	d := time.Now().Add(streamIdle)
 	if c.ends.Before(d) {
-		return c.ends
+		d = c.ends
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.lingers.IsZero() && c.lingers.Before(d) {
+		d = c.lingers
 	}
 	return d
 }
@@ -234,11 +264,19 @@ func (c *recordingStream) next() ([]byte, error) {
 			return nil, err
 		}
 		var hdr [stunHeader]byte
-		if _, err := io.ReadFull(c.Conn, hdr[:]); err != nil {
+		// The first byte tells most that is no STUN message, such as ChannelData, a TLS record or
+		// a plain HTTP request, without waiting for 19 more.
+		if _, err := io.ReadFull(c.Conn, hdr[:1]); err != nil {
+			return nil, err
+		}
+		if hdr[0]&0xc0 != 0 {
+			return nil, errNotSTUN
+		}
+		if _, err := io.ReadFull(c.Conn, hdr[1:]); err != nil {
 			return nil, err
 		}
 		length := int(binary.BigEndian.Uint16(hdr[2:4]))
-		if hdr[0]&0xc0 != 0 || length%4 != 0 || len(hdr)+length >= maxMessage {
+		if length%4 != 0 || len(hdr)+length >= maxMessage {
 			return nil, errNotSTUN
 		}
 		b := make([]byte, len(hdr)+length)
@@ -268,21 +306,58 @@ func (c *recordingStream) next() ([]byte, error) {
 // Write takes one message of pion's, as its STUNConn writes them.
 func (c *recordingStream) Write(b []byte) (int, error) {
 	_ = c.Conn.SetWriteDeadline(c.deadline())
+	out := b
 	if c.srv.nonces != nil {
-		if out, ok := c.srv.nonces.outbound(b, c.label, c.Conn.RemoteAddr().String()); ok {
-			if _, err := c.Conn.Write(out); err != nil {
-				return 0, err
-			}
-			return len(b), nil
+		if o, ok := c.srv.nonces.outbound(b, c.label, c.Conn.RemoteAddr().String()); ok {
+			out = o
 		}
 	}
-	return c.Conn.Write(b)
+	if _, err := c.Conn.Write(out); err != nil {
+		return 0, err
+	}
+	if refusesAllocation(b) {
+		c.linger()
+	}
+	return len(b), nil
+}
+
+// refusesAllocation reports whether b answers an Allocate with 486 (Allocation Quota Reached), as
+// the probe answers every authenticated one.
+func refusesAllocation(b []byte) bool {
+	m := &pionstun.Message{Raw: b}
+	if m.Decode() != nil || m.Type != pionstun.NewType(pionstun.MethodAllocate, pionstun.ClassErrorResponse) {
+		return false
+	}
+	var code pionstun.ErrorCodeAttribute
+	return code.GetFrom(m) == nil && code.Code == pionstun.CodeAllocQuotaReached
+}
+
+// linger ends the connection once its allocation was refused: the probe sends nothing more (its
+// half of TCP, or TLS close_notify), and the client has streamLinger to read the answer and close
+// its half, after which pion's read ends and closes it. The connection is not closed at once, for
+// a close with bytes of the client's unread would reset it, and could take the answer with it.
+func (c *recordingStream) linger() {
+	c.mu.Lock()
+	if !c.lingers.IsZero() {
+		c.mu.Unlock()
+		return
+	}
+	c.lingers = time.Now().Add(streamLinger)
+	c.mu.Unlock()
+	if cw, ok := c.Conn.(interface{ CloseWrite() error }); ok {
+		_ = cw.CloseWrite()
+	}
+	_ = c.Conn.SetReadDeadline(c.deadline())
 }
 
 func (c *recordingStream) Close() error {
 	err := c.Conn.Close()
 	c.closed.Do(func() {
-		c.srv.streams.drop(c)
+		if c.srv.streams.drop(c) {
+			if counts := c.srv.cfg.StreamCounts; counts != nil {
+				counts.Closed(c.transport)
+			}
+		}
 		c.srv.streams.release(c.group)
 	})
 	return err

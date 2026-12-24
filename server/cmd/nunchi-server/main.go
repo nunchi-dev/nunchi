@@ -244,6 +244,9 @@ func run(ctx context.Context, f *serveFlags, log *slog.Logger, ready func(*insta
 	if f.tlsCert == "" && f.probes.probeHostPattern() != "" {
 		log.Warn("browsers do not load the resolver probe from a certificate that the server made itself: give it one in -tls-cert")
 	}
+	if f.tlsCert == "" && f.probes.turnTLSListen != "" {
+		log.Warn("browsers refuse TURN over TLS with a certificate that the server made itself: give it one in -tls-cert")
+	}
 
 	var ipIntel *ipintel.Resolver
 	if !f.ip.Empty() {
@@ -289,7 +292,7 @@ func run(ctx context.Context, f *serveFlags, log *slog.Logger, ready func(*insta
 	if err := listeners.bind(f); err != nil {
 		return err
 	}
-	prb, err := openProbes(probeSet, st, listeners.tls.Addr().(*net.TCPAddr).Port, tlsCfg, log)
+	prb, err := openProbes(probeSet, st, listeners.tls.Addr().(*net.TCPAddr).Port, tlsCfg, tel.TURN(), log)
 	if err != nil {
 		return err
 	}
