@@ -61,8 +61,13 @@ function fakeServiceWorkers(options: { activated?: boolean } = {}) {
   };
 }
 
-/** Registration and activation count as the load: here both limits are `timeoutMs`. */
-function serviceWorkerRunner(container: object, timeoutMs: number, stop?: AbortSignal) {
+/** Registration and activation count as the load: unless given, both limits are `timeoutMs`. */
+function serviceWorkerRunner(
+  container: object,
+  timeoutMs: number,
+  stop?: AbortSignal,
+  loadTimeoutMs = timeoutMs,
+) {
   const [runner] = createContextRunners(
     { navigator: { serviceWorker: container } },
     {
@@ -75,7 +80,7 @@ function serviceWorkerRunner(container: object, timeoutMs: number, stop?: AbortS
       serviceWorker: true,
       serviceWorkerUrl: 'https://lab.example/sdk/workers/sw.js',
       timeoutMs,
-      loadTimeoutMs: timeoutMs,
+      loadTimeoutMs,
       ...(stop ? { stop } : {}),
     },
   );
@@ -294,6 +299,37 @@ describe('sandboxed iframe', () => {
     expect(removed).toBe(1);
   });
 
+  it('ends soon after load when the probe never says it is ready', async () => {
+    const listeners = new Set<unknown>();
+    const children = new Set<object>();
+    const iframe = Object.assign(new EventTarget(), {
+      setAttribute() {},
+      style: {},
+      contentWindow: null,
+      remove: () => children.delete(iframe),
+    });
+    const scope = {
+      document: {
+        createElement: () => iframe,
+        body: { appendChild: (child: object) => children.add(child) },
+      },
+      addEventListener: (_: string, listener: unknown) => listeners.add(listener),
+      removeEventListener: (_: string, listener: unknown) => listeners.delete(listener),
+    };
+    const request = { type: 'nunchi:run', id: 'r' } as RunRequest;
+    const started = Date.now();
+    const report = runInSandboxedIframe(scope, 'https://lab.example/probe.js', request, {
+      loadMs: 10_000,
+      ms: 3000,
+      stop: undefined,
+    });
+    // The page's CSP blocked the probe: the frame loads, and nothing says it is ready.
+    iframe.dispatchEvent(new Event('load'));
+    await expect(report).rejects.toMatchObject({ name: 'NetworkError' });
+    expect(Date.now() - started).toBeLessThan(3000);
+    expect([children.size, listeners.size]).toEqual([0, 0]);
+  });
+
   it('is removed as soon as the run is stopped', async () => {
     const listeners = new Set<unknown>();
     const children = new Set<object>();
@@ -359,6 +395,16 @@ describe('probe service worker', () => {
     await vi.waitFor(() => expect(sw.unregisterCalls()).toBe(1));
     await settle();
     expect(sw.posted).toEqual([]);
+  });
+
+  it('counts registration and activation as the load, not as collection time', async () => {
+    const sw = fakeServiceWorkers({ activated: false });
+    sw.register();
+    const report = serviceWorkerRunner(sw.container, 60, undefined, 5000)();
+    // Activation takes longer than the collection limit; the probe then answers at once.
+    setTimeout(() => sw.activate(), 120);
+    expect(await report).toEqual(EMPTY_REPORT);
+    expect(sw.posted).toHaveLength(1);
   });
 
   it('unregisters once after the probe answered in time', async () => {

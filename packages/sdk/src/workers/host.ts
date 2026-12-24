@@ -43,7 +43,7 @@ export interface ContextOptions {
   readonly timeoutMs?: number;
   /**
    * Time a context may take to load: to fetch and start its script (and, for the service worker,
-   * to register and activate) until it starts on the request (default 10000 ms). Over a slow
+   * to register and activate) until it starts on the request (default 5000 ms). Over a slow
    * connection the script's download alone can take seconds, and that time no longer counts
    * against `timeoutMs`. A context takes at most `loadTimeoutMs` + `timeoutMs` in all.
    */
@@ -60,7 +60,7 @@ export interface HostRunOptions extends ContextOptions {
 }
 
 const DEFAULT_TIMEOUT_MS = 3000;
-const DEFAULT_LOAD_TIMEOUT_MS = 10_000;
+const DEFAULT_LOAD_TIMEOUT_MS = 5000;
 
 function defaultWorkerUrl(): string {
   return new URL('./worker.js', import.meta.url).href;

@@ -8,6 +8,14 @@ export function defaultIframeScriptUrl(): string {
   return new URL('./probe.js', import.meta.url).href;
 }
 
+/**
+ * How long after the iframe's `load` the probe may take to say it is ready. Its module script is
+ * deferred, so it has run by `load`; a probe that is still silent then did not load (blocked by
+ * the page's Content Security Policy or by CORS), and the run ends at once instead of waiting
+ * for the load limit.
+ */
+const READY_AFTER_LOAD_MS = 1000;
+
 const escapeAttribute = (value: string) =>
   value.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
@@ -39,16 +47,31 @@ export function runInSandboxedIframe(
     `<script type="module" src="${escapeAttribute(scriptUrl)}"></script></head><body></body></html>`;
 
   let onMessage: (event: MessageEvent) => void = () => undefined;
+  let onLoad: () => void = () => undefined;
+  let silent: ReturnType<typeof setTimeout> | undefined;
+  let isReady = false;
   let ready: () => void = () => undefined;
   // The probe says it is ready once its module (and every import) has loaded and run.
   const loaded = new Promise<void>((resolve) => {
     ready = resolve;
   });
   const answered = new Promise<RunReport>((resolve, reject) => {
+    onLoad = () => {
+      if (isReady) return;
+      silent = setTimeout(() => {
+        if (isReady) return;
+        reject(
+          Object.assign(new Error('iframe probe did not start: its script did not load'), {
+            name: 'NetworkError',
+          }),
+        );
+      }, READY_AFTER_LOAD_MS);
+    };
     onMessage = (event: MessageEvent) => {
       if (event.source !== iframe.contentWindow) return;
       const data = event.data as { type?: string } | RunResponse | null;
       if (data?.type === 'nunchi:ready') {
+        isReady = true;
         ready();
         iframe.contentWindow?.postMessage(request, '*');
         return;
@@ -60,11 +83,14 @@ export function runInSandboxedIframe(
     };
   });
   const finish = () => {
+    clearTimeout(silent);
     (scope as Window).removeEventListener('message', onMessage);
+    iframe.removeEventListener?.('load', onLoad);
     iframe.remove();
   };
   try {
     (scope as Window).addEventListener('message', onMessage);
+    iframe.addEventListener?.('load', onLoad);
     parent.appendChild(iframe);
   } catch (error) {
     // The page keeps neither the listener nor the iframe.

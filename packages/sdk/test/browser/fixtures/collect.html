@@ -7,7 +7,7 @@
     <script type="module">
       // Runs collect() on load with options from the query string:
       // sid, nonce, tier (consent tier), contexts=off, interaction=<window ms>|off,
-      // planTimeout=<ms>, contextTimeout=<ms>, autorun=0.
+      // planTimeout=<ms>, contextTimeout=<ms>, contextLoadTimeout=<ms>, autorun=0.
       import * as sdk from '/sdk/index.js';
 
       const params = new URLSearchParams(location.search);
@@ -24,6 +24,9 @@
                 serviceWorker: true,
                 ...(params.has('contextTimeout')
                   ? { timeoutMs: Number(params.get('contextTimeout')) }
+                  : {}),
+                ...(params.has('contextLoadTimeout')
+                  ? { loadTimeoutMs: Number(params.get('contextLoadTimeout')) }
                   : {}),
               },
         interaction:
