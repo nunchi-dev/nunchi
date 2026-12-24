@@ -90,7 +90,8 @@ async function fetchTimes(count = 5) {
   const times = [];
   for (let i = 0; i < count; i++) {
     const started = performance.now();
-    await (await fetch('/index.html', { cache: 'no-store' })).arrayBuffer();
+    // The query marks these requests for the server's TCP records (driver.TIMED_FETCH).
+    await (await fetch('/index.html?nunchi-rtt', { cache: 'no-store' })).arrayBuffer();
     times.push(performance.now() - started);
   }
   return times.sort((a, b) => a - b);

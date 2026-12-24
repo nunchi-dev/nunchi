@@ -222,9 +222,10 @@ def describe_network(measured: dict[str, Any]) -> str:
         parts.append(f"fetch median {measured['fetchMedianMs']:.1f} ms{spread}")
     tcp = measured.get("serverTcp") or {}
     if tcp:
+        rtt = tcp.get("rttMedianMs")
         parts.append(
             f"server TCP {tcp.get('connections')} connections, RTT median "
-            f"{tcp.get('rttMedianMs')} ms, MSS {tcp.get('mss')}, "
+            f"{rtt if rtt is None else round(rtt, 3)} ms, MSS {tcp.get('mss')}, "
             f"{tcp.get('totalRetrans')} retransmissions"
         )
     if "proxyConnections" in measured:
@@ -317,7 +318,9 @@ def cmd_golden(args: argparse.Namespace) -> int:
     fixtures = (args.fixtures or ctx.repo / "repro" / "fixtures" / "golden") / ctx.env.name
     result = ctx.run([SDK_PROBE], args.runs)
     outputs = [run["probes"]["sdk"]["output"]["outputs"] for run in result["runs"]]
-    sets = [golden_set(output, engine=ctx.env.engine) for output in outputs]
+    # Runs on one host are compared in full: a member that HOST_DEPENDENT_RAW leaves out of the
+    # fixtures, because it differs between hosts, must still be the same on this one.
+    sets = [golden_set(output, engine=ctx.env.engine, host_dependent=True) for output in outputs]
     first = sets[0]
     unstable = False
     for index, observed in enumerate(sets[1:], start=2):
@@ -335,15 +338,17 @@ def cmd_golden(args: argparse.Namespace) -> int:
         f"{'NOT identical' if unstable else 'identical'} across runs; "
         f"{len(first.pending)} golden signals pending (no collector yet)"
     )
-    for key, record in sorted(first.records.items()):
-        print(f"  {key[0]} [{key[1]}] sha256 {record.digest}")
     if unstable:
         return EXIT_MISMATCH
+    # What the fixtures hold: without the members that depend on the host CPU.
+    golden = golden_set(outputs[0], engine=ctx.env.engine)
+    for key, record in sorted(golden.records.items()):
+        print(f"  {key[0]} [{key[1]}] sha256 {record.digest}")
     if args.update:
-        written = write_fixtures(fixtures, first, ctx.provenance(result["runtime"]))
+        written = write_fixtures(fixtures, golden, ctx.provenance(result["runtime"]))
         print(f"updated {len(written)} fixture(s) in {fixtures}")
         return EXIT_OK
-    comparison = compare(load_fixtures(fixtures), first)
+    comparison = compare(load_fixtures(fixtures), golden)
     print(comparison.render())
     return EXIT_OK if comparison.ok else EXIT_MISMATCH
 

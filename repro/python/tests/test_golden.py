@@ -139,6 +139,26 @@ def test_scenes_an_engine_draws_by_the_host_cpu_are_not_golden_for_it() -> None:
         assert set(signals) <= set(golden_signal_ids())
 
 
+def test_runs_on_one_host_compare_the_host_dependent_members_too() -> None:
+    # repro-core-r11-2: leaving them out of run-to-run comparisons would hide a scene that differs
+    # from one session to the next on the same host.
+    intel, amd = canvas_result("12" * 32), canvas_result("34" * 32)
+    full = [
+        golden_record(*run, engine="firefox", host_dependent=True).record for run in (intel, amd)
+    ]
+    assert full[0] != full[1]
+    assert full[0]["raw"]["variants"][1]["pngSha256"] == "12" * 32
+    assert len(full[0]["blobs"]) == 3
+    outputs = [
+        {"ctx": "window", "signals": [run[0]], "blobs": list(run[1].values())}
+        for run in (intel, amd)
+    ]
+    sets = [golden_set([output], engine="firefox", host_dependent=True) for output in outputs]
+    assert sets[0].digests() != sets[1].digests()
+    fixtures = [golden_set([output], engine="firefox") for output in outputs]
+    assert fixtures[0].digests() == fixtures[1].digests()
+
+
 def test_a_blob_other_raw_values_still_name_stays() -> None:
     same = "aa" * 32
     result, blobs = canvas_result(same)

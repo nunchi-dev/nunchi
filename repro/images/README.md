@@ -76,7 +76,10 @@ values. Its pixels are therefore not golden for Firefox: the records keep the sc
 leave out its `pngSha256`, `rgbaSha256` and the blobs with those bytes (`HOST_DEPENDENT_RAW` in
 `nunchi_repro.golden`). Regenerating the fixtures on a CI runner would not fix it, because GitHub's
 runners are not all the same CPU, and a local run would then fail. Chromium (SwiftShader) and
-WebKit draw the same scene alike on both hosts, so their records keep it.
+WebKit draw the same scene alike on both hosts, so their records keep it. Runs on one host are still
+compared with these values in, so a scene that changes from one session to the next is caught. These
+are two kinds of host: one without AVX (an emulated CPU, say) may draw other scenes differently too,
+as Mesa does for WebGL without SSE.
 
 ## `webkit/` (env `webkit-linux`)
 

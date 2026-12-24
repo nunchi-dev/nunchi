@@ -157,21 +157,29 @@ def golden_record(
     result: Mapping[str, Any],
     blobs: Mapping[str, Mapping[str, Any]] | None = None,
     engine: str | None = None,
+    host_dependent: bool = False,
 ) -> GoldenRecord:
-    """Projects a collector result (``SignalResult``) onto its deterministic part."""
+    """Projects a collector result (``SignalResult``) onto its deterministic part.
+
+    ``host_dependent`` keeps the members of :data:`HOST_DEPENDENT_RAW`, for comparing runs on one
+    host; fixtures leave them out.
+    """
     record = {key: value for key, value in result.items() if key not in {"id", "ctx", "ms"}}
     for path in UNPINNED_RAW.get(result["id"], ()):
         record["raw"] = _without(record["raw"], path)
     for path in UNORDERED_RAW.get(engine or "", {}).get(result["id"], ()):
         record["raw"] = _sorted_at(record["raw"], path)
-    host_dependent: list[Any] = []
-    for path in HOST_DEPENDENT_RAW.get(engine or "", {}).get(result["id"], ()):
-        record["raw"] = _without(record["raw"], path, host_dependent)
+    left_out: list[Any] = []
+    dependent = (
+        () if host_dependent else HOST_DEPENDENT_RAW.get(engine or "", {}).get(result["id"], ())
+    )
+    for path in dependent:
+        record["raw"] = _without(record["raw"], path, left_out)
     # A blob holds the bytes whose digest the raw value names, so it goes with that value, unless
     # a raw value that stays names the same bytes.
     kept = json.dumps(record["raw"])
     dropped_digests = {
-        digest for digest in host_dependent if isinstance(digest, str) and f'"{digest}"' not in kept
+        digest for digest in left_out if isinstance(digest, str) and f'"{digest}"' not in kept
     }
     refs = record.pop("blobRefs", None)
     if refs:
@@ -204,13 +212,14 @@ def golden_set(
     runs: Sequence[Mapping[str, Any]],
     scope: Iterable[str] | None = None,
     engine: str | None = None,
+    host_dependent: bool = False,
 ) -> GoldenSet:
     """Golden records of one browser run: a sequence of SDK outputs, one per context.
 
     Each output holds ``signals``, ``skipped`` and optionally ``blobs`` as the collect payload
     does. ``scope`` defaults to :func:`golden_signal_ids`; ``engine`` (the Playwright engine of
     the run) selects the lists of :data:`UNORDERED_RAW` that are sorted and the members of
-    :data:`HOST_DEPENDENT_RAW` that are left out.
+    :data:`HOST_DEPENDENT_RAW` that are left out, unless ``host_dependent`` keeps them.
     """
     wanted = tuple(scope) if scope is not None else golden_signal_ids()
     wanted_set = set(wanted)
@@ -222,7 +231,7 @@ def golden_set(
         for signal in output.get("signals", ()):
             if signal["id"] not in wanted_set:
                 continue
-            record = golden_record(signal, blobs, engine)
+            record = golden_record(signal, blobs, engine, host_dependent)
             key = (record.signal, record.ctx)
             if key in result.records:
                 raise GoldenError(f"{key[0]} reported twice in context {key[1]}")

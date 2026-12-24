@@ -92,7 +92,8 @@ class LoopbackServer:
                 super().finish()
                 info = settled_tcp_info(self.connection)
                 if info is not None:
-                    records.append(info)
+                    # The request path tells the harness's timed fetches from the page's loads.
+                    records.append(info | {"path": getattr(self, "path", "")})
 
             def do_GET(self) -> None:
                 target = resolve(server_roots, self.path)
@@ -158,6 +159,27 @@ def settled_tcp_info(
         info = tcp_info(connection)
         if info is None or info["unacked"] == 0 or time.monotonic() >= deadline:
             return info
+        time.sleep(step)
+
+
+# The query the harness's fetchTimes adds to its requests, so that their connections can be told
+# from the page's own loads.
+TIMED_FETCH = "?nunchi-rtt"
+
+
+def timed_records(
+    records: list[dict[str, Any]], count: int, timeout: float = 5.0, step: float = 0.02
+) -> list[dict[str, Any]]:
+    """The records of the ``count`` timed fetches, once their connections have all finished.
+
+    A connection's record lands after its response is acknowledged, which can be after the page
+    already has the response; waiting for all of them keeps the last one in the summary.
+    """
+    deadline = time.monotonic() + timeout
+    while True:
+        timed = [record for record in list(records) if record["path"].endswith(TIMED_FETCH)]
+        if len(timed) >= count or time.monotonic() >= deadline:
+            return timed
         time.sleep(step)
 
 
@@ -481,7 +503,7 @@ def run(job: Mapping[str, Any]) -> dict[str, Any]:
                     "fetchMedianMs": statistics.median(times),
                     "fetchTimesMs": times,
                 }
-                tcp = tcp_summary(list(server.tcp))
+                tcp = tcp_summary(timed_records(server.tcp, len(times)))
                 if tcp is not None:
                     measured["serverTcp"] = tcp
                 if network:

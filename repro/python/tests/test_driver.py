@@ -12,6 +12,7 @@ import pytest
 
 from nunchi_repro.runner.driver import (
     PAGE_PORT,
+    TIMED_FETCH,
     LoopbackServer,
     RelayProxy,
     netem_args,
@@ -21,6 +22,7 @@ from nunchi_repro.runner.driver import (
     resolve,
     settled_tcp_info,
     tcp_summary,
+    timed_records,
     virtual_display,
     xauth_entry,
 )
@@ -191,7 +193,10 @@ def test_the_display_cookie_is_one_wildcard_entry() -> None:
 
 
 def x11_setup(display: str, cookie: bytes | None) -> int:
-    """First byte of the X server's answer to a connection setup: 1 accepts, 0 refuses."""
+    """First byte of the X server's answer to a connection setup: 1 accepts, 0 refuses.
+
+    A refusing server may also close the connection before its answer is read, which counts as 0.
+    """
     name, data = (b"MIT-MAGIC-COOKIE-1", cookie) if cookie else (b"", b"")
 
     def padded(value: bytes) -> bytes:
@@ -201,8 +206,12 @@ def x11_setup(display: str, cookie: bytes | None) -> int:
     with socket.socket(socket.AF_UNIX) as client:
         client.settimeout(10)
         client.connect(f"/tmp/.X11-unix/X{display.lstrip(':')}")
-        client.sendall(request + padded(name) + padded(data))
-        return client.recv(1)[0]
+        try:
+            client.sendall(request + padded(name) + padded(data))
+            answer = client.recv(1)
+        except (ConnectionResetError, BrokenPipeError):
+            return 0
+        return answer[0] if answer else 0
 
 
 @pytest.mark.skipif(shutil.which("Xvfb") is None, reason="needs Xvfb")
@@ -239,3 +248,25 @@ def test_retransmissions_are_read_once_the_response_is_acknowledged() -> None:
     if info is not None:  # Linux
         assert set(info) == {"rttMs", "sndMss", "advMss", "unacked", "totalRetrans"}
         assert info["unacked"] == 0  # everything sent was acknowledged before the read
+
+
+def test_the_summary_waits_for_the_last_timed_connection() -> None:
+    # repro-core-r11-3: a record lands once its response is acknowledged, which can be after the
+    # page has its fetch result; a page load from before the timing does not count.
+    record = {"rttMs": 1.0, "sndMss": 1248, "advMss": 1260, "unacked": 0, "totalRetrans": 0}
+    records = [record | {"path": "/index.html"}]
+    records += [record | {"path": f"/index.html{TIMED_FETCH}"} for _ in range(8)]
+    late = threading.Timer(
+        0.2, lambda: records.append(record | {"path": f"/index.html{TIMED_FETCH}"})
+    )
+    late.start()
+    timed = timed_records(records, 9, timeout=5.0)
+    late.join()
+    assert len(timed) == 9
+    assert all(item["path"].endswith(TIMED_FETCH) for item in timed)
+    assert len(timed_records(records[:3], 9, timeout=0.05)) == 2  # gives up after the timeout
+
+
+def test_the_harness_marks_its_timed_fetches() -> None:
+    harness = (Path(__file__).resolve().parents[2] / "harness" / "harness.js").read_text()
+    assert f"fetch('/index.html{TIMED_FETCH}'" in harness
