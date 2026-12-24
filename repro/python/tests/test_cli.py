@@ -338,7 +338,7 @@ def test_run_refuses_an_archive_for_several_bundles_before_starting(
 
 
 def test_a_run_prints_its_network_measurements() -> None:
-    from nunchi_repro.cli import describe_network
+    from nunchi_repro.cli import describe_network, network_warning
 
     line = describe_network(
         {
@@ -355,3 +355,12 @@ def test_a_run_prints_its_network_measurements() -> None:
         "qdisc 'qdisc netem 8001: root delay 50ms 20ms loss 2%'"
     )
     assert describe_network({}) == "nothing measured"
+    short = {"serverTcp": {"connections": 8, "expected": 9, "rttMedianMs": 1.23456, "mss": 1248}}
+    assert describe_network(short).startswith("server TCP 8 of 9 connections, RTT median 1.235 ms")
+    full = {"serverTcp": {"connections": 9, "expected": 9, "rttMedianMs": 0.01, "mss": 1248}}
+    assert describe_network(full).startswith("server TCP 9 connections")
+    assert network_warning(short) == (
+        "the server recorded 8 of 9 timed connections; the others did not finish within 5 s"
+    )
+    assert network_warning(full) is None
+    assert network_warning({}) is None

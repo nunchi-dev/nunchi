@@ -505,7 +505,8 @@ def run(job: Mapping[str, Any]) -> dict[str, Any]:
                 }
                 tcp = tcp_summary(timed_records(server.tcp, len(times)))
                 if tcp is not None:
-                    measured["serverTcp"] = tcp
+                    # Fewer records than fetches: some connections never finished in time.
+                    measured["serverTcp"] = tcp | {"expected": len(times)}
                 if network:
                     measured["qdisc"] = network["qdisc"]
                 if proxy is not None:

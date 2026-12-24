@@ -194,6 +194,9 @@ class _Context:
             drift = check_observed(self.env, run["envCheck"])
             if run.get("network"):
                 print(f"run {run['index']} network: {describe_network(run['network'])}")
+                warning = network_warning(run["network"])
+                if warning:
+                    print(f"warning: run {run['index']}: {warning}", file=sys.stderr)
             drift += check_network(self.env, run.get("network", {}))
             if drift:
                 raise EnvSpecError(
@@ -213,6 +216,18 @@ class _Context:
         }
 
 
+def network_warning(measured: dict[str, Any]) -> str | None:
+    """Why a run's TCP summary covers fewer connections than it timed, or None."""
+    tcp = measured.get("serverTcp") or {}
+    expected, count = tcp.get("expected"), tcp.get("connections")
+    if expected is None or count is None or count >= expected:
+        return None
+    return (
+        f"the server recorded {count} of {expected} timed connections; "
+        "the others did not finish within 5 s"
+    )
+
+
 def describe_network(measured: dict[str, Any]) -> str:
     """One line of what a run measured of its network, for logs that show the margins."""
     parts = []
@@ -223,8 +238,11 @@ def describe_network(measured: dict[str, Any]) -> str:
     tcp = measured.get("serverTcp") or {}
     if tcp:
         rtt = tcp.get("rttMedianMs")
+        count = tcp.get("connections")
+        expected = tcp.get("expected")
+        missing = expected is not None and count is not None and count < expected
         parts.append(
-            f"server TCP {tcp.get('connections')} connections, RTT median "
+            f"server TCP {f'{count} of {expected}' if missing else count} connections, RTT median "
             f"{rtt if rtt is None else round(rtt, 3)} ms, MSS {tcp.get('mss')}, "
             f"{tcp.get('totalRetrans')} retransmissions"
         )
