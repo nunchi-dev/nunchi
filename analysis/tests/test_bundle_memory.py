@@ -316,6 +316,31 @@ def _wide_skips(tmp_path: Path) -> Path:
     )
 
 
+ESCAPED = "y" * (8 * MiB) + '"\\'
+"""8 MiB of text with one quote and one backslash: removing their escapes copied it whole."""
+
+
+def _escaped_envelope(tmp_path: Path) -> Path:
+    """Review #105 N1: checking an envelope copied its text up to twice, unchecked."""
+    skipped = [{"id": "render.webgpu", "reason": ESCAPED}]
+    return write_bundle(
+        tmp_path / "escaped-envelope",
+        [signal("env.intl", {})],
+        envelopes=_payloads(1, skipped=skipped),
+    )
+
+
+def _escaped_record(tmp_path: Path) -> Path:
+    """Review #105 N1: checking a line copied it, then copied its text up to twice."""
+    return write_bundle(tmp_path / "escaped-record", [signal("env.navigator", {"x": ESCAPED})])
+
+
+def _newline_record(tmp_path: Path) -> Path:
+    """A string with any escape is decoded into a growing buffer, a quarter over its size."""
+    value = "y" * (8 * MiB) + "\n"
+    return write_bundle(tmp_path / "newline-record", [signal("env.navigator", {"x": value})])
+
+
 @pytest.mark.parametrize(
     "make",
     [
@@ -326,6 +351,9 @@ def _wide_skips(tmp_path: Path) -> Path:
         _css_probes,
         _network_values,
         _wide_skips,
+        _escaped_envelope,
+        _escaped_record,
+        _newline_record,
     ],
 )
 def test_the_budget_expects_at_least_what_loading_takes(
@@ -360,6 +388,29 @@ def test_a_memory_budget_refuses_a_file_before_reading_it(tmp_path: Path) -> Non
     with pytest.raises(BundleTooLargeError, match=r"signals\.jsonl"):
         load_bundle(root, memory_budget=4 * MiB)
     assert _peak(lambda: _refused(root, 4 * MiB)) < MiB
+
+
+@pytest.mark.parametrize("lead", [b"", b" "])
+def test_a_long_line_is_refused_before_it_is_copied(tmp_path: Path, lead: bytes) -> None:
+    """Review #105 N1: a line was copied before its cost was checked, and copied again when it
+    had blanks around it, so a file of one long line took twice to three times its size before
+    the refusal."""
+    root = write_bundle(tmp_path / "b", [signal("env.navigator", {"x": "y" * (8 * MiB)})])
+    path = root / "client" / "signals.jsonl"
+    path.write_bytes(lead + path.read_bytes())
+    budget = 2 * path.stat().st_size
+    with pytest.raises(BundleTooLargeError, match=r"signals\.jsonl"):
+        load_bundle(root, memory_budget=budget)
+    assert _peak(lambda: _refused(root, budget)) < budget
+
+
+def test_parse_cost_copies_only_slices(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Review #105 N1: ``parse_cost`` copied the whole text up to twice."""
+    data = json.dumps({"x": ESCAPED}).encode()
+    assert _peak(lambda: parse_cost(data)) < 5 * MiB
+    expected = parse_cost(data)
+    monkeypatch.setattr(evidence_module, "_COST_SLICE", 7)  # slices end inside escape runs
+    assert parse_cost(data) == expected
 
 
 def _refused(root: Path, budget: int) -> None:

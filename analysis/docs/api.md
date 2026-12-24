@@ -153,16 +153,16 @@ gap of every field they read.
   per line a line at a time, and holds the parsed records, `derived/network.json` values and
   manifest. For a bundle that did not come from your own capture server, pass `memory_budget`
   (bytes): each file's size is checked before it is read, and each parse before it starts
-  (`parse_cost` of the file, or of the line), against what the files before it left held. The
-  estimate is an upper bound: for the bundles in the tests the least budget that loads one is
-  1.0 to 2.7 times what reading it allocates (about 1.0 when strings make up the bundle, more
-  for tiny values), and up to about 8 times for text of empty objects or one-character strings.
-  It counts what Python allocates to read the bundle; the interpreter itself and the
-  allocator's unused memory come on top. A bundle that would take more than the budget raises
-  `BundleTooLargeError` (a
-  `BundleFormatError`) before the step that would go past it. The default, `None`, checks nothing. `recompute`
-  and `verify` take no budget: run them under a memory limit (a container's, a job object's or
-  `ulimit -v`) on such a bundle. It reads
+  (`parse_cost` of the file, or of the line, checked before the line is copied; the check itself
+  copies 1 MiB at a time), against what the files before it left held. The estimate is an upper
+  bound: for the bundles in the tests the least budget that loads one is 1.0 to 2.7 times what
+  reading it allocates (about 1.0 when strings make up the bundle, more for tiny values), and up
+  to about 8 times for text of empty objects or one-character strings. It counts what Python
+  allocates to read the bundle; the interpreter itself and the allocator's unused memory come on
+  top. A bundle that would take more than the budget raises `BundleTooLargeError` (a
+  `BundleFormatError`) before the step that would go past it. The default, `None`, checks nothing.
+  `recompute` and `verify` take no budget: run them under a memory limit (a container's, a job
+  object's or `ulimit -v`) on such a bundle. It reads
   `manifest.json` and `client/signals.jsonl` when present and,
   `client/payloads/<payloadId>.json` (envelopes, in manifest segment order, else by `startedAt`;
   an envelope without a manifest segment or whose `payloadId` differs from its file name is an

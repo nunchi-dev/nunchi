@@ -269,14 +269,19 @@ _PARSE_OVERHEAD: Final = 16 * 1024
 _COST_SLICE: Final = 1024 * 1024
 _WIDE: Final = re.compile(rb"[\xf0-\xff]|\\u[dD][89abAB]")
 """A character beyond U+FFFF: its UTF-8 lead byte, or the escape of a high surrogate."""
+_NON_ASCII: Final = re.compile(rb"[\x80-\xff]")
+_BLANK: Final = re.compile(rb"[ \t\n\r\x0b\x0c]*")
+"""What ``bytes.strip`` takes away: a line of nothing else is blank."""
 
 
-def _char_width(data: bytes) -> int:
-    """Bytes per character of the widest str parsing ``data`` can make: 1 for ASCII text without
-    ``\\u`` escapes, 4 when a character is beyond U+FFFF, else 2."""
-    if _WIDE.search(data):
+def _char_width(data: bytes, start: int = 0, end: int | None = None) -> int:
+    """Bytes per character of the widest str parsing ``data[start:end]`` can make: 1 for ASCII
+    text without ``\\u`` escapes, 4 when a character is beyond U+FFFF, else 2. It copies
+    nothing."""
+    end = len(data) if end is None else end
+    if _WIDE.search(data, start, end):
         return 4
-    if data.isascii() and b"\\u" not in data:
+    if not _NON_ASCII.search(data, start, end) and data.find(b"\\u", start, end) < 0:
         return 1
     return 2
 
@@ -297,17 +302,32 @@ def parse_cost(data: bytes) -> int:
     return text + value + _PARSE_OVERHEAD
 
 
-def _costs(data: bytes) -> tuple[int, int]:
-    """The two parts of ``parse_cost`` but its fixed overhead: the text (the bytes, and the str
-    ``json.loads`` decodes them to) and the value parsed from it, which is what stays held."""
-    # Without escaped backslashes and quotes, every quote left opens or closes a string.
-    text = data.replace(b"\\\\", b"").replace(b'\\"', b"")
-    escapes = len(data) - len(text)
-    width = _char_width(data)
+def _costs(data: bytes, start: int = 0, end: int | None = None) -> tuple[int, int]:
+    """The two parts of ``parse_cost`` of ``data[start:end]`` but its fixed overhead: the text
+    (the bytes, and the str ``json.loads`` decodes them to) and the value parsed from it, which
+    is what stays held. It copies at most a slice of ``_COST_SLICE`` bytes at a time (review
+    #105 N1: the whole text was copied twice before the check)."""
+    end = len(data) if end is None else end
+    width = _char_width(data, start, end)
     inside = False
-    objects = members = arrays = commas = quotes = string_bytes = 0
-    for start in range(0, len(text), _COST_SLICE):
-        piece = text[start : start + _COST_SLICE]
+    objects = members = arrays = commas = quotes = string_bytes = escapes = 0
+    escaped = False
+    at = start
+    while at < end:
+        stop = min(at + _COST_SLICE, end)
+        # A slice never ends inside an escape: a backslash it ends on goes with the next byte.
+        run = 0
+        while stop - run > at and data[stop - run - 1] == 0x5C:
+            run += 1
+        if run % 2 and stop < end:
+            stop += 1
+        raw = data[at:stop]
+        at = stop
+        escaped = escaped or b"\\" in raw
+        # Without escaped backslashes and quotes, every quote left opens or closes a string.
+        piece = raw.replace(b"\\\\", b"").replace(b'\\"', b"")
+        escapes += len(raw) - len(piece)
+        del raw
         parts = piece.split(b'"')
         outside = b"".join(parts[1 if inside else 0 :: 2])
         objects += outside.count(b"{")
@@ -318,13 +338,17 @@ def _costs(data: bytes) -> tuple[int, int]:
         string_bytes += len(piece) - len(outside) - (len(parts) - 1)
         if len(parts) % 2 == 0:
             inside = not inside
-    return (1 + width) * len(data), (
+    strings = width * (string_bytes + escapes)
+    # A string with an escape is decoded into a buffer CPython grows by a quarter at a time, so
+    # parsing it holds up to a quarter more for a moment (review #105 N1).
+    decoding = strings // 4 if escaped else 0
+    return (1 + width) * (end - start) + decoding, (
         _OBJECT_COST * objects
         + _MEMBER_COST * members
         + _ARRAY_COST * arrays
         + _VALUE_COST * (commas + objects + arrays + 1)
         + _STRING_COST * ((quotes + 1) // 2)
-        + width * (string_bytes + escapes)
+        + strings
     )
 
 
@@ -893,16 +917,17 @@ _STORED_COST: Final = 120
 """Bytes a ``StoredRecord`` holds besides its line: the object, the bytes' header, a list slot."""
 
 
-def _lines(data: bytes) -> Iterator[tuple[int, bytes]]:
-    """The lines of ``data`` and their numbers, as ``data.split(b"\\n")`` gives them, one at a
-    time: a list of every line would hold a second copy of the file."""
+def _lines(data: bytes) -> Iterator[tuple[int, int, int]]:
+    """The number, start and end of each line of ``data``, as ``data.split(b"\\n")`` gives them,
+    one at a time and without copying: a list of every line would hold a second copy of the
+    file, and a reader checks a line's cost before it copies the line (review #105 N1)."""
     start = 0
     for number in itertools.count(1):
         end = data.find(b"\n", start)
         if end < 0:
-            yield number, data[start:]
+            yield number, start, len(data)
             return
-        yield number, data[start:end]
+        yield number, start, end
         start = end + 1
 
 
@@ -918,13 +943,14 @@ def _read_jsonl(
     records: list[SignalResult] = []
     unknown: list[Mapping[str, Any]] = []
     checks = budget if budget is not None and budget.active else None
-    for number, line in _lines(data):
-        if not line.strip():
+    for number, start, end in _lines(data):
+        if _BLANK.fullmatch(data, start, end):
             continue
         value_cost = 0
-        if checks is not None:
-            text_cost, value_cost = _costs(line)
+        if checks is not None:  # the line's copy is the bytes part of the text's cost
+            text_cost, value_cost = _costs(data, start, end)
             checks.take(path, text_cost + value_cost + _PARSE_OVERHEAD)
+        line = data[start:end]
         try:
             value = read_json(line.decode("utf-8"))
             if not isinstance(value, dict):
@@ -1029,13 +1055,14 @@ def _css_hits(
     none. With a ``budget``, each line is checked before it is parsed, and the hits are held."""
     hits: dict[str, set[tuple[str, int, int]]] = {}
     checks = budget if budget is not None and budget.active else None
-    for number, line in _lines(data):
-        if not line.strip():
+    for number, start, end in _lines(data):
+        if _BLANK.fullmatch(data, start, end):
             continue
-        if checks is not None:
-            checks.take(path, parse_cost(line))
+        if checks is not None:  # the line's copy is the bytes part of the text's cost
+            text_cost, value_cost = _costs(data, start, end)
+            checks.take(path, text_cost + value_cost + _PARSE_OVERHEAD)
         try:
-            item = read_json(line.decode("utf-8"))
+            item = read_json(data[start:end].decode("utf-8"))
         except ValueError as error:
             raise BundleFormatError(f"{path}:{number}: {_describe(error)}") from error
         load = item.get("data") if isinstance(item, dict) else None
