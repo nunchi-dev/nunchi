@@ -13,8 +13,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   (`TCP_CONNECTION_INFO`, whole milliseconds) and Windows 10 1703 and later (`SIO_TCP_INFO`), with
   `source` naming which and `unavailable` the members it lacks. Before, a capture server off Linux
   recorded no `tcpInfo`. macOS gives whole milliseconds, so an RTT under 1 ms reads 0 there. CI runs
-  the package's tests on Windows, where they read real values; the macOS path is checked only by
-  compiling it so far, since no macOS runner took its job yet.
+  the package's tests on macOS and Windows, where they read real values, and vets the package for
+  both on Linux.
 - TURN over TCP and TLS for networks that block UDP: with `-turn-tcp-listen` and
   `-turn-tls-listen` (`-turn-tls-public` names the host that the TLS certificate covers) the STUN/TURN
   probe also takes STUN messages over TCP connections, and plans add an `iceServers` entry with
