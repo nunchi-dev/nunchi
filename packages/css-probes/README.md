@@ -49,11 +49,19 @@ after it (213 in all):
   left it out.
 - `measure.page-zoom`, whether the page zooms the probes (CSS `zoom` on an ancestor). A zoom rounds
   the boxes in the zoomed layout and moves their sum across the bounds (Chromium reads 64px at
-  zooms 0.75, 1.5 and 3, Gecko 62px at 0.67 and 65px at 1.33), so the layout unit counts only where
-  this reads `99.5-120.5`. A fixed box as wide as the viewport in the zoomed CSS pixels holds a
-  container of `100vw - 100% + 100px`: 100px and any scrollbar without a zoom, 5% of the viewport
-  more or less at a zoom of 1.05 or 0.95. A transformed or contained ancestor of the probes also
-  reads another interval.
+  zooms 0.75, 1.5 and 3, Gecko 62px at 0.67 and 65px at 1.33). A fixed box as wide as the viewport
+  in the zoomed CSS pixels holds a container of `100vw - 100% + 100px`: 100px and any scrollbar
+  without a zoom, 5% of the viewport more or less at a zoom of 1.05 or 0.95. A transformed or
+  contained ancestor of the probes also reads another interval.
+
+The layout unit counts only where `measure.page-zoom` loaded `99.5-120.5` and no other interval,
+and `measure.layout-unit` loaded one interval. Chromium loads two intervals of the page zoom near
+a zoom of 1 (0.99, 1.01, and 1.05 on a 400px viewport), and `css-probe-bits-v2` settles such a
+measurement on one of them, so a page zoom listed as unstable drops the layout unit even when it
+settles on `99.5-120.5`. What the page zoom cannot see: a zoom within a scrollbar's width of 1
+(about 0.99 to 1.015 on a 1280px viewport, less on a wider one) reads as none, and Firefox at 1.01
+then reads 63px, Chromium's value. Such zooms are rare; the reading is a likely value there, not a
+sure one.
 
 The other bounds stay version 1's: the lab data so far, Linux containers and the reports in this
 README, contradicts none of them. The capture server serves version 2 when `-css-catalog` names its

@@ -15,8 +15,13 @@ import type { ProbeCatalog } from './types.js';
  * viewport in the zoomed CSS pixels (viewport / zoom) holds a container of
  * `100vw - 100% + 100px`, and `100vw` is the viewport whatever the zoom. Without a zoom it is 100px
  * and a scrollbar more (up to 20px); a zoom of 0.95 or 1.05 moves it by 5% of the viewport. Read
- * the layout unit only where the page zoom reads `99.5-120.5`. Where an ancestor of the probes is
- * transformed or contained, the fixed box is not the viewport's and it reads another interval too.
+ * the layout unit only where the page zoom loaded `99.5-120.5` and no other interval, and the
+ * layout unit itself one interval: Chromium loads two intervals of the page zoom near a zoom of 1
+ * (0.99, 1.01), and `css-probe-bits-v2` would settle them on one, so an unstable page zoom drops
+ * the layout unit too. A zoom within a scrollbar's width of 1 (about 0.99 to 1.015 on a 1280px
+ * viewport, less on a wider one) still reads as none: Gecko at 1.01 then reads 63px, Blink's
+ * value. Where an ancestor of the probes is transformed or contained, the fixed box is not the
+ * viewport's and it reads another interval too.
  *
  * The other bounds stay those of version 1: the lab data so far is Linux containers and the
  * reports in README.md, which none of them contradicts.
