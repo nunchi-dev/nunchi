@@ -2,9 +2,9 @@
   "fixtureVersion": 1,
   "signal": "render.canvas2d",
   "ctx": "window",
-  "sha256": "4d34a5aea358bb204ba5269814277355fee1b08e6561b554b5bebb98ff054a76",
+  "sha256": "e2d127ee4bbeb310314349a3cdae70cf3e84e669d33117ae016b1b353900bf9b",
   "record": {
-    "v": 2,
+    "v": 3,
     "ok": true,
     "err": null,
     "raw": {
@@ -98,7 +98,73 @@
           "error": null
         }
       ],
-      "knownAnswerDeviation": 0
+      "knownAnswerDeviation": 0,
+      "pngCore": [
+        {
+          "name": "fpjs-text",
+          "sha256": "84f71503a2b61d0098c8649319bf98451a993cff9bd0dd3245b18e1b39a46650",
+          "extraChunks": [
+            "sRGB",
+            "sBIT"
+          ]
+        },
+        {
+          "name": "fpjs-geometry",
+          "sha256": "3e58c0fafa4394af3aee34e1c2eb7935dc2c12ee17f9ffccd1b75e4a4599a3fe",
+          "extraChunks": [
+            "sRGB",
+            "sBIT"
+          ]
+        },
+        {
+          "name": "clientjs",
+          "sha256": "9ce82426146e0c82015c14cf03030daa1f3cdc62792f841c7ddf6d54e7546d09",
+          "extraChunks": [
+            "sRGB",
+            "sBIT"
+          ]
+        },
+        {
+          "name": "emoji",
+          "sha256": "21c89db3f7259b0cb45e6f08dd0f882708bd6d2f870c34bff3fe50e696db5ec7",
+          "extraChunks": [
+            "sRGB",
+            "sBIT"
+          ]
+        },
+        {
+          "name": "hangul-cjk",
+          "sha256": "06c5d7997a47a981bce3295eb1db027e358449e6f860a2bf3c9fb140c01180f0",
+          "extraChunks": [
+            "sRGB",
+            "sBIT"
+          ]
+        },
+        {
+          "name": "complex-scripts",
+          "sha256": "e4903b6b4b27c75c0949cc1019c9faad63ad600a6e4441098ea50e36969fe447",
+          "extraChunks": [
+            "sRGB",
+            "sBIT"
+          ]
+        },
+        {
+          "name": "gradients-blend",
+          "sha256": "6ef397a61d04e19c9af7a9c045ad15b4f0bc057f9532f3f21be9ffd3c7704dbb",
+          "extraChunks": [
+            "sRGB",
+            "sBIT"
+          ]
+        },
+        {
+          "name": "known-answer",
+          "sha256": "4d26d4e6b77ff826810288b7f54840f8470f55712b46700d45712bb00fbf1d50",
+          "extraChunks": [
+            "sRGB",
+            "sBIT"
+          ]
+        }
+      ]
     },
     "runs": 2,
     "stableAcrossRuns": true,

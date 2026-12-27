@@ -34,6 +34,7 @@ from nunchi_analysis.adapters.base import (
     Requirement,
     Target,
     checked,
+    earlier_versions,
 )
 from nunchi_analysis.adapters.evidence import (
     MALFORMED_ERRORS,
@@ -217,15 +218,21 @@ def _webgl(read: Callable[[Reader], Any]) -> Callable[[Reader], Any]:
     return lambda r: UNDEFINED if webgl_params_context(r) is None else read(r)
 
 
-def observe(evidence: RawEvidence) -> tuple[Observation, tuple[Missing, ...]]:
-    """Extract the model's view of one visit, and what was missing for it."""
+def observe(
+    evidence: RawEvidence, earlier: Mapping[str, frozenset[int]] | None = None
+) -> tuple[Observation, tuple[Missing, ...]]:
+    """Extract the model's view of one visit, and what was missing for it. ``earlier`` holds the
+    earlier raw versions its fields read the same (:func:`earlier_versions`), those of
+    :class:`FingerprintProMatching`'s requirements by default."""
     missing: list[Missing] = []
     cache: dict[str, Any] = {}
+    if earlier is None:
+        earlier = earlier_versions(FingerprintProMatching.requires)
 
     def take(name: str, read: Any, *, attribute: bool = True) -> Any:
         """``read``'s value. A fingerprint attribute the browser lacks is observed as
         ``undefined``; every other gap is recorded as missing."""
-        reader = Reader(evidence, component=name, cache=cache)
+        reader = Reader(evidence, component=name, cache=cache, earlier=earlier)
         try:
             return checked(read(reader))
         except MissingInput as gap:

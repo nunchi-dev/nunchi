@@ -56,7 +56,7 @@ test('render.canvas2d: two runs agree and the known-answer scene is exact', asyn
   const raw = result?.raw as CanvasRaw;
   expect(raw.knownAnswerDeviation).toBe(0);
   // No in-page cross-site test (review sdk-render-6): the record holds the canvas evidence only.
-  expect(Object.keys(raw)).toEqual(['variants', 'knownAnswerDeviation']);
+  expect(Object.keys(raw)).toEqual(['variants', 'knownAnswerDeviation', 'pngCore']);
   // FingerprintJS's winding test and its double encoding of the text image.
   expect(raw.variants.find((v) => v.name === 'fpjs-text')).toMatchObject({
     winding: true,

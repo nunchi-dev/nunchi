@@ -138,11 +138,11 @@ RAW_VERSIONS: Final[Mapping[str, int]] = MappingProxyType(
         "media.video-codecs": 1,
         "net.http.headers": 1,
         "net.ip.intel": 1,
-        "render.canvas2d": 2,
+        "render.canvas2d": 3,
         "render.domrect-svg": 1,
         "render.fonts": 2,
         "render.mathml": 1,
-        "render.webgl-image": 1,
+        "render.webgl-image": 2,
         "render.webgl-params": 1,
         "render.webgpu": 1,
         "storage.persistence-audit": 1,
@@ -160,6 +160,24 @@ SAME_IN_EARLIER_VERSIONS: Final[Mapping[tuple[str, str], frozenset[int]]] = Mapp
         # A2 2 (W2, nunchi-dev/nunchi#60) replaced panner-hrtf with panner-equalpower; the
         # thumbmark variant is the same code in both versions.
         ("audio.offline.variants", "variants[thumbmark]"): frozenset({1}),
+        # R1 3 and R7 2 (Firefox canvas randomization) only add the top-level ``pngCore``; the
+        # variants are the same as in R1 2 and R7 1.
+        **{
+            ("render.canvas2d", field): frozenset({2})
+            for field in (
+                "variants",
+                "variants[clientjs]",
+                "variants[fpjs-geometry]",
+                "variants[fpjs-geometry].pngSha256",
+                "variants[fpjs-text]",
+                "variants[fpjs-text].pngSha256",
+                "variants[thumbmark]",
+            )
+        },
+        **{
+            ("render.webgl-image", field): frozenset({1})
+            for field in ("contextType", "variants", "variants[thumbmark]")
+        },
     }
 )
 """Earlier raw versions in which a field is what it is in the :data:`RAW_VERSIONS` version.

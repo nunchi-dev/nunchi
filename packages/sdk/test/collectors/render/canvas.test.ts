@@ -53,7 +53,7 @@ describe('render.canvas2d (R1)', () => {
       'clientjs',
       ...CANVAS_SCENES.map((scene) => scene.name),
     ]);
-    expect(canvas2dCollector.version).toBe(2);
+    expect(canvas2dCollector.version).toBe(3);
     expect(canvas2dCollector.params).toBe(CANVAS_PARAMS);
   });
 
@@ -110,7 +110,13 @@ describe('render.canvas2d (R1)', () => {
     expect(raw.knownAnswerDeviation).toBe(0);
     // No cross-site frame (review sdk-render-6): an iframe shares the top-level site's noise seed,
     // so the record keeps the canvas evidence only, and the fake document would throw on an iframe.
-    expect(Object.keys(raw)).toEqual(['variants', 'knownAnswerDeviation']);
+    expect(Object.keys(raw)).toEqual(['variants', 'knownAnswerDeviation', 'pngCore']);
+    // One core per variant that names a PNG, in the variants' order; the fake canvas's bytes are
+    // not a PNG, so its chunks are not read.
+    const pngs = raw.variants.filter((variant) => 'pngSha256' in variant && variant.pngSha256);
+    expect(raw.pngCore).toEqual(
+      pngs.map((variant) => ({ name: variant.name, sha256: null, extraChunks: null })),
+    );
     // fpjs-text, fpjs-geometry and clientjs as PNG; three ThumbmarkJS runs as RGBA; PNG and RGBA
     // per W2 scene: at most 16 distinct blobs per run.
     expect(ctx.sunk).toHaveLength(3 + 3 + CANVAS_SCENES.length * 2);

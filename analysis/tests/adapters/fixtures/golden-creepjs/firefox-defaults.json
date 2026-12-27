@@ -1,0 +1,60 @@
+{
+ "generator": "analysis/tests/adapters/golden/creepjs/generate.py --firefox-defaults",
+ "browserPrefs": {},
+ "runs": [
+  {
+   "fpId": "8a28d24f46aa58b02738f493ad5bb244699d210ab9fbc5ebd579d53af7d7e224",
+   "lowerEntropy": {
+    "AUDIO": false,
+    "CANVAS": false,
+    "FONTS": false,
+    "SCREEN": true,
+    "TIME_ZONE": false,
+    "WEBGL": false,
+    "IFRAME_SCREEN": true
+   },
+   "sections": {
+    "canvas2d": {
+     "lied": false,
+     "liedTextMetrics": null
+    },
+    "canvasWebgl": null,
+    "offlineAudioContext": {
+     "lied": false,
+     "noise": 0
+    },
+    "fonts": {
+     "lied": false
+    }
+   }
+  },
+  {
+   "fpId": "482b36ab99f77a43acfe0fbfb450b59b268a822884a07c3e2003c3afd1d5d835",
+   "lowerEntropy": {
+    "AUDIO": false,
+    "CANVAS": false,
+    "FONTS": false,
+    "SCREEN": true,
+    "TIME_ZONE": false,
+    "WEBGL": false,
+    "IFRAME_SCREEN": true
+   },
+   "sections": {
+    "canvas2d": {
+     "lied": false,
+     "liedTextMetrics": null
+    },
+    "canvasWebgl": null,
+    "offlineAudioContext": {
+     "lied": false,
+     "noise": 0
+    },
+    "fonts": {
+     "lied": false
+    }
+   }
+  }
+ ],
+ "sameFpId": false,
+ "origin": "lab"
+}

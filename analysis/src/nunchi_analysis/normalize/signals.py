@@ -214,6 +214,101 @@ def _canvas2d(raw: Mapping[str, Any]) -> dict[str, Any]:
     return out
 
 
+def _png_cores(raw: Mapping[str, Any]) -> dict[str, Mapping[str, Any]]:
+    """The ``pngCore`` entries of a record (R1 3, R7 2) by variant name: those with a string
+    ``name``, a SHA-256 string ``sha256`` and a string list ``extraChunks``. A name listed twice
+    gives none."""
+    entries = raw.get("pngCore")
+    if not isinstance(entries, list):
+        return {}
+    found: dict[str, Mapping[str, Any]] = {}
+    repeated: set[str] = set()
+    for entry in entries:
+        if not (
+            isinstance(entry, Mapping)
+            and isinstance(entry.get("name"), str)
+            and isinstance(entry.get("sha256"), str)
+            and _string_list(entry.get("extraChunks"))
+        ):
+            continue
+        name = entry["name"]
+        if name in found:
+            repeated.add(name)
+        found[name] = entry
+    return {name: entry for name, entry in found.items() if name not in repeated}
+
+
+def _core_variant(
+    item: Mapping[str, Any], cores: Mapping[str, Mapping[str, Any]], replaced: dict[str, Any]
+) -> dict[str, Any]:
+    """``item`` with its ``pngSha256`` replaced by the core of its PNG, when the record has one:
+    ``pngCoreSha256`` and ``pngExtraChunks`` are hashed, the replaced ``pngSha256`` goes to
+    ``replaced`` under the variant's name."""
+    out = dict(item)
+    core = cores.get(item.get("name")) if isinstance(item.get("name"), str) else None
+    if core is not None and isinstance(item.get("pngSha256"), str):
+        replaced[item["name"]] = out.pop("pngSha256")
+        out["pngCoreSha256"] = core["sha256"]
+        out["pngExtraChunks"] = list(core["extraChunks"])
+    return out
+
+
+@register(
+    "render.canvas2d",
+    2,
+    raw_versions=(1, 2, 3),
+    aux=(
+        "variantsOrder",
+        "knownAnswerDeviation",
+        "crossSiteDiffers",
+        "crossSiteVariants",
+        "pngCore",
+        "pngSha256",
+    ),
+)
+def _canvas2d_v2(raw: Mapping[str, Any]) -> dict[str, Any]:
+    """:func:`_canvas2d` (``norm-render.canvas2d-v1``), except that a variant whose PNG has a core
+    in ``pngCore`` (R1 3) hashes the core in place of ``pngSha256``: the SHA-256 of its critical
+    chunks and the names of the ancillary chunks left out. Firefox's canvas randomization adds a
+    ``deBG`` chunk whose value changes with the session and the site while the pixels stay the
+    same; the chunk's name is hashed, its value is not. The replaced ``pngSha256`` values are kept
+    aside in ``pngSha256`` by variant name. A record without cores (R1 1 and 2) normalizes as in
+    v1."""
+    cores = _png_cores(raw)
+    if not cores:
+        return _canvas2d(raw)
+    replaced: dict[str, Any] = {}
+    variants = raw.get("variants")
+    source = dict(raw)
+    if isinstance(variants, list):
+        source["variants"] = [
+            _core_variant(item, cores, replaced) if isinstance(item, Mapping) else item
+            for item in variants
+        ]
+    out = _canvas2d(source)
+    out["pngSha256"] = replaced
+    return out
+
+
+@register("render.webgl-image", 1, raw_versions=(1, 2), aux=("pngCore", "pngSha256"))
+def _webgl_image(raw: Mapping[str, Any]) -> dict[str, Any]:
+    """As ``norm-render.canvas2d-v2`` for the WebGL scene: a variant whose PNG has a core in
+    ``pngCore`` (R7 2) hashes the core in place of ``pngSha256``, which is kept aside by variant
+    name. The variants keep their order, which the collector fixes. A record without cores (R7 1)
+    is hashed as it is, as ``norm-generic-v1`` does."""
+    out = dict(raw)
+    cores = _png_cores(raw)
+    variants = raw.get("variants")
+    if cores and isinstance(variants, list):
+        replaced: dict[str, Any] = {}
+        out["variants"] = [
+            _core_variant(item, cores, replaced) if isinstance(item, Mapping) else item
+            for item in variants
+        ]
+        out["pngSha256"] = replaced
+    return out
+
+
 @register("render.webgl-params", 1, aux=("extensionsOrder", "webgl2ExtensionsOrder"))
 def _webgl_params(raw: Mapping[str, Any]) -> dict[str, Any]:
     """The extension lists of the WebGL 1 context and of the separate ``webgl2`` context are sets

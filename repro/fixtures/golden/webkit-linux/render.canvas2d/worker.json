@@ -2,9 +2,9 @@
   "fixtureVersion": 1,
   "signal": "render.canvas2d",
   "ctx": "worker",
-  "sha256": "f3d3f554d152add6494d80ecd5422ff0d03e01c9f4033ce1bcf13a52960c7ce1",
+  "sha256": "c9cda2f4a4da64ee2d1f3217ed37a4cc9c324c7c49e59217a8f881054e4a7766",
   "record": {
-    "v": 2,
+    "v": 3,
     "ok": true,
     "err": null,
     "raw": {
@@ -122,7 +122,8 @@
           }
         }
       ],
-      "knownAnswerDeviation": null
+      "knownAnswerDeviation": null,
+      "pngCore": []
     },
     "runs": 2,
     "stableAcrossRuns": true,
