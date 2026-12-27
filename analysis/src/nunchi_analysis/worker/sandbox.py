@@ -21,7 +21,7 @@ import sys
 import threading
 import time
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from multiprocessing.connection import Connection
 from pathlib import Path
 from typing import Any, Final
@@ -77,11 +77,13 @@ class Stopped(Exception):
 
 @dataclass(frozen=True, slots=True)
 class Outcome:
-    """A bundle's analysis: its parts, as files by the parts' names, and its record."""
+    """A bundle's analysis: its parts, as files by the parts' names, its record, and the values
+    behind the record's signal digests (``result.Analysis.values``)."""
 
     suite: str
     parts: Mapping[str, Path]
     record: Record
+    values: Mapping[str, str] = field(default_factory=dict)
 
     def read(self) -> dict[str, bytes]:
         return {name: path.read_bytes() for name, path in self.parts.items()}
@@ -149,6 +151,7 @@ class Sandbox:
             suite=answer["suite"],
             parts={name: Path(path) for name, path in answer["parts"].items()},
             record=Record.from_dict(answer["record"]),
+            values=answer.get("values", {}),
         )
 
     def terms(
@@ -287,4 +290,9 @@ def _run(job: Mapping[str, Any], bundletar: Any, result: Any) -> dict[str, Any]:
         path = folder / f"part-{number}.json"
         path.write_bytes(data)
         parts[name] = str(path)
-    return {"parts": parts, "record": analysis.record.as_dict(), "suite": analysis.suite}
+    return {
+        "parts": parts,
+        "record": analysis.record.as_dict(),
+        "suite": analysis.suite,
+        "values": dict(analysis.values),
+    }

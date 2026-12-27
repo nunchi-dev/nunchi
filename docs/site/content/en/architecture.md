@@ -1,8 +1,8 @@
 # Architecture
 
-This page describes the planned data flow. Most of it runs today, but ClickHouse and PostgreSQL are
-not used yet: the server keeps its evidence in files and its sessions in Redis or in memory. The
-[status table](/README.md#status) lists each feature with its stage.
+This page describes the data flow. The server keeps its evidence in files and its sessions in Redis or
+in memory; ClickHouse and PostgreSQL, where an operator names them, hold copies of the analysis
+worker's dataset index. The [status table](/README.md#status) lists each feature with its stage.
 
 ```text
 browser                     capture server (Go)               storage and analysis

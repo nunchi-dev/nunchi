@@ -1,0 +1,519 @@
+"""Copies of the dataset index in ClickHouse and PostgreSQL (docs/adr/0009-analytical-storage.md).
+
+Each is optional, and each holds the contributed sessions that the index holds, no more: what the
+index forgets, because the session was withdrawn or deleted, its retention ended or the feed's
+cursor expired, the databases are told to forget, too, before anything else they are told.
+
+- ClickHouse has a row per session (``nunchi_sessions``: when, which system, its fingerprints and
+  rule statuses) and a row per session and recorded signal (``nunchi_signals``: its L1 digest and
+  ``value``, the normalized fields that the digest covers, as canonical JSON). It is written over
+  its HTTP interface, so that nothing need be installed for it.
+- PostgreSQL has the sessions (``nunchi_session``), their visitors by the index's keyed digest of
+  their first-party ids (``nunchi_visitor``) and their anomaly items (``nunchi_anomaly``), and no
+  signal value. It needs ``psycopg`` (the ``postgres`` extra).
+
+A deletion is made to last at once: in ClickHouse as a mutation that rewrites the parts
+(``mutations_sync = 2``), in PostgreSQL with a ``VACUUM`` after it. What the WAL, a replica or a
+backup of either holds is the operator's to bound.
+
+Every database has an ``outbox`` in the index (``Dataset.outbox``); ``Mirror`` sends it there and,
+while nothing waits, takes out what the database holds of sessions that the index does not (after
+a restart with another state directory, say).
+"""
+
+from __future__ import annotations
+
+import base64
+import ipaddress
+import json
+import logging
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from datetime import UTC, datetime, timedelta
+from typing import Any, Final, Protocol
+
+from nunchi_analysis.worker.client import ConfigError
+from nunchi_analysis.worker.dataset import Dataset, Message
+from nunchi_analysis.worker.result import parse_time
+
+__all__ = ["ClickHouse", "Mirror", "Postgres", "Store", "open_store"]
+
+log = logging.getLogger(__name__)
+
+_BATCH: Final = 200
+_PAUSE: Final = 1.0
+"""Seconds between two looks at an empty outbox."""
+_BACKOFF_MAX: Final = 60.0
+_RECONCILE: Final = 3600.0
+"""Seconds between two comparisons of what a database holds with what the index holds."""
+_TIMEOUT: Final = 60.0
+_FOREVER: Final = datetime(2106, 1, 1, tzinfo=UTC)
+"""ClickHouse's last ``DateTime``: when a session that has no retention is to go."""
+_GRACE: Final = timedelta(days=1)
+"""How long after its retention ended ClickHouse removes a session by itself, should the index
+not have told it."""
+
+
+class Store(Protocol):
+    """A database that holds a copy of the index."""
+
+    name: str
+
+    def prepare(self) -> None:
+        """Creates the tables that are missing."""
+
+    def put(self, sessions: Mapping[str, Mapping[str, Any]]) -> None:
+        """Puts these sessions in, in place of all that it holds of them."""
+
+    def drop(self, sids: Sequence[str]) -> None:
+        """Forgets these sessions, for good."""
+
+    def retain(self, until: Mapping[str, str | None]) -> None:
+        """These sessions are kept until another time."""
+
+    def clear(self) -> None:
+        """Forgets everything."""
+
+    def sids(self) -> set[str]:
+        """The sessions that it holds."""
+
+    def close(self) -> None: ...
+
+
+def _loopback(host: str) -> bool:
+    if host == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host.strip("[]")).is_loopback
+    except ValueError:
+        return False
+
+
+def _day(text: str) -> str:
+    return parse_time(text).date().isoformat()
+
+
+def _clickhouse_time(text: str) -> str:
+    return parse_time(text).strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
+
+
+def _expires(retain_until: str | None) -> str:
+    at = _FOREVER if retain_until is None else min(parse_time(retain_until) + _GRACE, _FOREVER)
+    return at.strftime("%Y-%m-%d %H:%M:%S")
+
+
+def _array(values: Iterable[str]) -> str:
+    """A ClickHouse query parameter of type ``Array(String)``."""
+    quoted = (v.replace("\\", "\\\\").replace("'", "\\'") for v in values)
+    return "[" + ",".join(f"'{v}'" for v in quoted) + "]"
+
+
+class ClickHouse:
+    """ClickHouse over HTTP(S): ``http(s)://user:password@host:8123/database``."""
+
+    name = "clickhouse"
+    _TABLES: Final = ("nunchi_sessions", "nunchi_signals")
+
+    def __init__(self, url: str) -> None:
+        parts = urllib.parse.urlsplit(url)
+        if parts.scheme not in ("http", "https") or not parts.hostname:
+            raise ConfigError("the ClickHouse URL must be http(s)://[user:password@]host:port/db")
+        if parts.scheme == "http" and not _loopback(parts.hostname):
+            log.warning(
+                "ClickHouse is reached over plain HTTP: the values of the dataset go unencrypted"
+            )
+        database = parts.path.strip("/") or "default"
+        if "/" in database or not database.replace("_", "").isalnum():
+            raise ConfigError("the ClickHouse database name must be letters, digits and _")
+        netloc = parts.hostname if ":" not in parts.hostname else f"[{parts.hostname}]"
+        if parts.port is not None:
+            netloc += f":{parts.port}"
+        self._base = urllib.parse.urlunsplit((parts.scheme, netloc, "/", "", ""))
+        self._headers = {"X-ClickHouse-Database": database}
+        if parts.username is not None:
+            user = urllib.parse.unquote(parts.username)
+            password = urllib.parse.unquote(parts.password or "")
+            token = base64.b64encode(f"{user}:{password}".encode()).decode()
+            self._headers["Authorization"] = f"Basic {token}"
+
+    def _query(self, query: str, body: bytes | None = None, **params: str | int) -> str:
+        arguments = {"query": query, **{k: str(v) for k, v in params.items()}}
+        request = urllib.request.Request(
+            self._base + "?" + urllib.parse.urlencode(arguments),
+            data=body if body is not None else b"",
+            headers=self._headers,
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=_TIMEOUT) as answer:
+                return answer.read().decode("utf-8")
+        except urllib.error.HTTPError as error:
+            text = error.read(500).decode("utf-8", "replace").strip()
+            raise OSError(f"ClickHouse answered {error.code}: {text}") from None
+
+    def prepare(self) -> None:
+        self._query(
+            "CREATE TABLE IF NOT EXISTS nunchi_sessions ("
+            "sid String, observed DateTime64(3, 'UTC'), day Date, os LowCardinality(String), "
+            "full Bool, automation Bool, fingerprints Map(LowCardinality(String), String), "
+            "rules Map(LowCardinality(String), LowCardinality(String)), "
+            "expires DateTime('UTC')"
+            ") ENGINE = MergeTree ORDER BY sid TTL expires DELETE"
+        )
+        self._query(
+            "CREATE TABLE IF NOT EXISTS nunchi_signals ("
+            "sid String, observed DateTime64(3, 'UTC'), day Date, os LowCardinality(String), "
+            "signal LowCardinality(String), hash Nullable(FixedString(32)), "
+            "value Nullable(String), expires DateTime('UTC')"
+            ") ENGINE = MergeTree ORDER BY (signal, sid) TTL expires DELETE"
+        )
+
+    def _delete(self, sids: Sequence[str], *, lasting: bool) -> None:
+        """Takes the sessions' rows out. Lasting: the parts that held them are rewritten before
+        this returns; else they are marked deleted, as rows that are put in again at once."""
+        for table in self._TABLES:
+            if lasting:
+                self._query(
+                    f"ALTER TABLE {table} DELETE WHERE has({{sids:Array(String)}}, sid) "
+                    "SETTINGS mutations_sync = 2",
+                    param_sids=_array(sids),
+                )
+            else:
+                self._query(
+                    f"DELETE FROM {table} WHERE has({{sids:Array(String)}}, sid)",
+                    param_sids=_array(sids),
+                )
+
+    def put(self, sessions: Mapping[str, Mapping[str, Any]]) -> None:
+        if not sessions:
+            return
+        self._delete(list(sessions), lasting=False)
+        rows: list[str] = []
+        signals: list[str] = []
+        for sid, session in sessions.items():
+            when = {
+                "sid": sid,
+                "observed": _clickhouse_time(session["observedAt"]),
+                "day": _day(session["observedAt"]),
+                "os": session["os"],
+                "expires": _expires(session.get("retainUntil")),
+            }
+            fingerprints = {k: v for k, v in session["fingerprints"].items() if v is not None}
+            rows.append(
+                json.dumps(
+                    {
+                        **when,
+                        "full": session["full"],
+                        "automation": session["automation"],
+                        "fingerprints": fingerprints,
+                        "rules": session["rules"],
+                    }
+                )
+            )
+            values = session.get("values", {})
+            for signal, hashed in sorted(session["signals"].items()):
+                row = {**when, "signal": signal, "hash": hashed, "value": values.get(signal)}
+                signals.append(json.dumps(row))
+        self._query("INSERT INTO nunchi_sessions FORMAT JSONEachRow", "\n".join(rows).encode())
+        if signals:
+            body = "\n".join(signals).encode()
+            self._query("INSERT INTO nunchi_signals FORMAT JSONEachRow", body)
+
+    def drop(self, sids: Sequence[str]) -> None:
+        if sids:
+            self._delete(sids, lasting=True)
+
+    def retain(self, until: Mapping[str, str | None]) -> None:
+        for sid, retain_until in until.items():
+            for table in self._TABLES:
+                self._query(
+                    f"ALTER TABLE {table} UPDATE expires = {{at:DateTime('UTC')}} "
+                    "WHERE sid = {sid:String} SETTINGS mutations_sync = 2",
+                    param_at=_expires(retain_until),
+                    param_sid=sid,
+                )
+
+    def clear(self) -> None:
+        for table in self._TABLES:
+            self._query(f"TRUNCATE TABLE IF EXISTS {table}")
+
+    def sids(self) -> set[str]:
+        text = self._query(
+            "SELECT DISTINCT sid FROM (SELECT sid FROM nunchi_sessions "
+            "UNION ALL SELECT sid FROM nunchi_signals) FORMAT TabSeparatedRaw"
+        )
+        return {line for line in text.splitlines() if line}
+
+    def close(self) -> None:
+        pass
+
+
+class Postgres:
+    """PostgreSQL by a libpq URL: ``postgresql://user:password@host:5432/database?sslmode=...``."""
+
+    name = "postgres"
+    _TABLES: Final = ("nunchi_anomaly", "nunchi_visitor", "nunchi_session")
+
+    def __init__(self, url: str) -> None:
+        try:
+            import psycopg  # an optional dependency: only when PostgreSQL is named
+        except ImportError:
+            raise ConfigError(
+                "PostgreSQL needs psycopg: install nunchi-analysis[postgres]"
+            ) from None
+        parts = urllib.parse.urlsplit(url)
+        if parts.scheme not in ("postgres", "postgresql"):
+            raise ConfigError("the PostgreSQL URL must be postgresql://...")
+        query = urllib.parse.parse_qs(parts.query)
+        host = parts.hostname or ""
+        if not _loopback(host) and not host.startswith("/") and "sslmode" not in query:
+            log.warning("PostgreSQL is reached without sslmode in its URL: libpq may not encrypt")
+        self._psycopg = psycopg
+        self._url = url
+        self._db: Any = None
+
+    def _connection(self) -> Any:
+        if self._db is None or self._db.closed:
+            self._db = self._psycopg.connect(self._url, autocommit=True, connect_timeout=10)
+        return self._db
+
+    def _run(self, work: Callable[[Any], Any]) -> Any:
+        db = self._connection()
+        try:
+            return work(db)
+        except self._psycopg.OperationalError:
+            db.close()
+            raise
+
+    def prepare(self) -> None:
+        def create(db: Any) -> None:
+            with db.transaction():
+                db.execute(
+                    "CREATE TABLE IF NOT EXISTS nunchi_session ("
+                    "sid text PRIMARY KEY, manifest text NOT NULL, observed timestamptz NOT NULL, "
+                    "os text NOT NULL, full_browser boolean NOT NULL, automation boolean NOT NULL, "
+                    "fingerprints jsonb NOT NULL, rules jsonb NOT NULL, retain_until timestamptz)"
+                )
+                db.execute(
+                    "CREATE TABLE IF NOT EXISTS nunchi_visitor ("
+                    "visitor text NOT NULL, "
+                    "sid text NOT NULL REFERENCES nunchi_session ON DELETE CASCADE, "
+                    "PRIMARY KEY (visitor, sid))"
+                )
+                db.execute("CREATE INDEX IF NOT EXISTS nunchi_visitor_sid ON nunchi_visitor (sid)")
+                db.execute(
+                    "CREATE TABLE IF NOT EXISTS nunchi_anomaly ("
+                    "sid text NOT NULL REFERENCES nunchi_session ON DELETE CASCADE, "
+                    "kind text NOT NULL, rule_id text NOT NULL, severity text NOT NULL, "
+                    "finding text NOT NULL, summary text NOT NULL, observed timestamptz NOT NULL, "
+                    "os text NOT NULL, browser text NOT NULL, params jsonb NOT NULL, "
+                    "signals jsonb NOT NULL)"
+                )
+                db.execute("CREATE INDEX IF NOT EXISTS nunchi_anomaly_sid ON nunchi_anomaly (sid)")
+
+        self._run(create)
+
+    def put(self, sessions: Mapping[str, Mapping[str, Any]]) -> None:
+        if not sessions:
+            return
+        jsonb = self._psycopg.types.json.Jsonb
+
+        def write(db: Any) -> None:
+            with db.transaction(), db.cursor() as cursor:
+                cursor.execute("DELETE FROM nunchi_session WHERE sid = ANY(%s)", (list(sessions),))
+                cursor.executemany(
+                    "INSERT INTO nunchi_session VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)",
+                    [
+                        (
+                            sid,
+                            s["manifest"],
+                            parse_time(s["observedAt"]),
+                            s["os"],
+                            s["full"],
+                            s["automation"],
+                            jsonb(s["fingerprints"]),
+                            jsonb(s["rules"]),
+                            parse_time(s["retainUntil"]) if s.get("retainUntil") else None,
+                        )
+                        for sid, s in sessions.items()
+                    ],
+                )
+                visitors = [
+                    (visitor, sid)
+                    for sid, s in sessions.items()
+                    for visitor in dict.fromkeys(s["visitors"])
+                ]
+                if visitors:
+                    cursor.executemany("INSERT INTO nunchi_visitor VALUES (%s, %s)", visitors)
+                anomalies = [
+                    (
+                        sid,
+                        item["kind"],
+                        item["ruleId"],
+                        item["severity"],
+                        item["finding"],
+                        item["summary"],
+                        parse_time(item["observedAt"]),
+                        item["os"],
+                        item["browser"],
+                        jsonb(item["params"]),
+                        jsonb(item["signals"]),
+                    )
+                    for sid, s in sessions.items()
+                    for item in s.get("anomalies", ())
+                ]
+                if anomalies:
+                    cursor.executemany(
+                        "INSERT INTO nunchi_anomaly "
+                        "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+                        anomalies,
+                    )
+
+        self._run(write)
+
+    def drop(self, sids: Sequence[str]) -> None:
+        if not sids:
+            return
+
+        def delete(db: Any) -> None:
+            with db.transaction():
+                db.execute("DELETE FROM nunchi_session WHERE sid = ANY(%s)", (list(sids),))
+            for table in self._TABLES:  # what was deleted is gone from the table files, too
+                db.execute(f"VACUUM {table}")
+
+        self._run(delete)
+
+    def retain(self, until: Mapping[str, str | None]) -> None:
+        def update(db: Any) -> None:
+            with db.transaction(), db.cursor() as cursor:
+                cursor.executemany(
+                    "UPDATE nunchi_session SET retain_until = %s WHERE sid = %s",
+                    [(parse_time(at) if at else None, sid) for sid, at in until.items()],
+                )
+
+        self._run(update)
+
+    def clear(self) -> None:
+        def truncate(db: Any) -> None:
+            names = ", ".join(self._TABLES)
+            db.execute(f"TRUNCATE {names}")
+
+        self._run(truncate)
+
+    def sids(self) -> set[str]:
+        return self._run(
+            lambda db: {row[0] for row in db.execute("SELECT sid FROM nunchi_session")}
+        )
+
+    def close(self) -> None:
+        if self._db is not None:
+            self._db.close()
+
+
+def open_store(name: str, url: str) -> Store:
+    """The database ``name`` (``clickhouse`` or ``postgres``) at ``url``."""
+    if name == "clickhouse":
+        return ClickHouse(url)
+    if name == "postgres":
+        return Postgres(url)
+    raise ConfigError(f"no database {name!r}")
+
+
+class Mirror:
+    """Sends one database its outbox, and takes out of it what the index does not hold."""
+
+    def __init__(self, dataset: Dataset, store: Store, stop: threading.Event) -> None:
+        self._dataset = dataset
+        self._store = store
+        self._stop = stop
+        self._prepared = False
+        self._failures = 0
+        self._failed_at = float("-inf")
+        self._reconciled: tuple[int, float] | None = None  # of which generation, and when
+
+    def run(self) -> None:
+        """Works until ``stop`` is set."""
+        while not self._stop.is_set():
+            try:
+                busy = self.step()
+            except Exception as error:  # the database is away, or refuses: later again
+                self._failed(error)
+                continue
+            if self._failures:
+                log.info("%s takes the dataset again", self._store.name)
+                self._failures = 0
+            if not busy:
+                self._stop.wait(_PAUSE)
+
+    def _failed(self, error: Exception) -> None:
+        self._failures += 1
+        now = time.monotonic()
+        if now - self._failed_at >= 300 or self._failures == 1:
+            self._failed_at = now
+            log.error("%s cannot be written: %s", self._store.name, error)
+        self._stop.wait(min(2.0**self._failures, _BACKOFF_MAX))
+
+    def step(self) -> bool:
+        """Sends what waits, or compares the database with the index. Returns whether there was
+        something to send."""
+        if not self._prepared:
+            self._store.prepare()
+            self._prepared = True
+        messages = self._dataset.outbox(self._store.name, _BATCH)
+        if messages:
+            for run in _runs(messages):
+                self._send(run)
+                self._dataset.told(self._store.name, run)
+            return True
+        self._reconcile()
+        return False
+
+    def _send(self, run: Sequence[Message]) -> None:
+        op = run[0].op
+        if op == "clear":
+            self._store.clear()
+            self._reconciled = None
+        elif op == "drop":
+            self._store.drop([m.sid for m in run])
+        elif op == "put":
+            self._store.put({m.sid: m.payload or {} for m in run})
+        elif op == "retain":
+            self._store.retain({m.sid: (m.payload or {}).get("retainUntil") for m in run})
+        else:
+            raise ValueError(f"an outbox message of the kind {op!r}")
+
+    def _reconcile(self) -> None:
+        """Takes out what the database holds of sessions that the index does not, once the index
+        holds all that the feed said, and then now and then."""
+        if not self._dataset.ready.is_set():
+            return
+        now, generation = time.monotonic(), self._dataset.generation
+        kept = self._reconciled
+        if kept is not None and kept[0] == generation and now - kept[1] < _RECONCILE:
+            return
+        held = self._store.sids()  # before the index: a session put in since is not among them
+        if self._dataset.outbox(self._store.name, 1):
+            return  # it is told something first
+        extra = sorted(held - self._dataset.mirrored())
+        if extra:
+            log.info(
+                "%s held %d sessions that the index does not: dropped", self._store.name, len(extra)
+            )
+            for start in range(0, len(extra), _BATCH):
+                self._store.drop(extra[start : start + _BATCH])
+        self._reconciled = (generation, now)
+
+
+def _runs(messages: Sequence[Message]) -> list[list[Message]]:
+    """The messages in runs of one kind, in order; a ``clear`` is a run of its own."""
+    runs: list[list[Message]] = []
+    for message in messages:
+        if runs and runs[-1][0].op == message.op and message.op != "clear":
+            runs[-1].append(message)
+        else:
+            runs.append([message])
+    return runs

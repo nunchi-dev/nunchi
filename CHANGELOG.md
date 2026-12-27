@@ -9,6 +9,16 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Copies of the dataset in ClickHouse and PostgreSQL ([ADR 0009](docs/adr/0009-analytical-storage.md)):
+  with `--clickhouse-url-file` or `--postgres-url-file` (or `NUNCHI_CLICKHOUSE_URL`,
+  `NUNCHI_POSTGRES_URL`) the analysis worker copies its index of contributed sessions there.
+  ClickHouse gets a row per session and per session and signal, with the signal's L1 hash and its
+  `value`, the normalized fields that the hash covers (a value over 64 KiB as its digest), of the
+  signals that the index records only. PostgreSQL gets the sessions, their visitors by the index's
+  keyed digest and their anomaly items, and no value; it needs `nunchi-analysis[postgres]`, or the
+  image built with `--build-arg POSTGRES=1`. What the index forgets, the databases are told first:
+  ClickHouse rewrites the parts that held the session, PostgreSQL vacuums. What they are to be told
+  waits in the index file, so a database that is away loses nothing.
 - Round-trip times off Linux: `net.rtt` version 2 reads the kernel's TCP statistics on macOS
   (`TCP_CONNECTION_INFO`, whole milliseconds) and Windows 10 1703 and later (`SIO_TCP_INFO`), with
   `source` naming which and `unavailable` the members it lacks. Before, a capture server off Linux

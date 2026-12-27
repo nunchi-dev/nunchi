@@ -10,11 +10,16 @@ requires-python = ">=3.11"
 classifiers = ["Private :: Do Not Upload"]
 dependencies = []
 
+[project.optional-dependencies]
+# For a copy of the dataset in PostgreSQL (docs/adr/0009-analytical-storage.md).
+postgres = ["psycopg[binary]>=3.2"]
+
 [project.scripts]
 nunchi-analysis-worker = "nunchi_analysis.worker.cli:main"
 
 [dependency-groups]
 dev = [
+    "psycopg[binary]>=3.2",
     "pytest>=8.4",
     "ruff>=0.14",
 ]

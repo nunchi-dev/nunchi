@@ -1,7 +1,7 @@
-# ADR 0008: ClickHouse and PostgreSQL as optional mirrors of the dataset index
+# ADR 0009: ClickHouse and PostgreSQL as optional mirrors of the dataset index
 
-- Status: Proposed
-- Date: 2026-12-17
+- Status: Accepted (option 2)
+- Date: 2026-12-17, decided 2026-12-27
 
 ## Context
 
@@ -27,7 +27,7 @@ derived data that can always be rebuilt from the feed.
 
 ## Options
 
-1. **Mirror the dataset index, digests only (proposed).** The worker writes what its index already
+1. **Mirror the dataset index, digests only.** The worker writes what its index already
    holds to ClickHouse (one row per session and signal: sid, day, system, signal id, value digest,
    rule statuses) and to PostgreSQL (visitors by keyed first-party digest, anomaly items of
    contributed sessions, contribution state). It follows the feed as the index does: contributed
@@ -45,16 +45,32 @@ derived data that can always be rebuilt from the feed.
 
 ## Decision
 
-Pending. Option 1 fills the plan's storage row without keeping more of anyone than today. Option 2
-needs its own decision on what raw values may be kept and for how long.
+Option 2. The project's owner chose it over option 1, which this ADR had proposed, so that analyses
+of values can run in SQL. What it keeps, and for how long:
 
-## Consequences (option 1)
+- **Which values.** For each signal that the index records (none that the registry calls volatile,
+  none of storage, none of those in `PER_VISIT`: no address, round trip, behaviour or stored id), the
+  normalized fields that its L1 hash covers, as canonical JSON: the value whose digest the index
+  already holds. Not the raw record, whose other fields (timings, sample buffers, nonces) say more of
+  the visit than of the browser. A value of more than 64 KiB is kept as its digest form.
+- **Where.** In ClickHouse only (`nunchi_signals.value`). PostgreSQL gets what option 1 gives it.
+- **For how long.** As long as the index keeps the session: until it is withdrawn or deleted, or its
+  retention ends (30 days for a visitor). ClickHouse also drops a row by itself a day after its
+  retention ended (`TTL`).
+
+## Consequences
 
 - Two optional services for operators who want SQL over the dataset; neither is needed to run
   Nunchi, and the statistics stay computed by the worker.
-- Deletion: a withdrawal reaches the databases when the worker reads its feed item, normally within
-  seconds; a database that is down holds the rows until the worker reaches it again, and the worker
-  retries the deletion before anything else. The docs name the WAL and backup caveat as they name
-  Redis's append-only file.
-- Tests: unit tests with fakes, and integration tests against real ClickHouse and PostgreSQL
-  containers that run when their URLs are set.
+- A second place holds visitors' values for up to 30 days. Operators who name ClickHouse take on its
+  deletion: a withdrawal reaches it when the worker reads its feed item, normally within seconds, as
+  a mutation that rewrites the parts (`mutations_sync = 2`); PostgreSQL vacuums after each deletion.
+  What the WAL, replicas and backups hold is the operator's to bound, as with Redis's append-only
+  file.
+- What a database is to be told waits in the index file, written with the change of the index
+  itself: a database that is down is told later, deletions first, and a restart loses nothing. While
+  nothing waits, the worker takes out what a database holds of sessions that the index does not.
+- ClickHouse is written over its HTTP interface, with no new dependency; PostgreSQL needs `psycopg`,
+  an optional extra, and the worker image installs it only with `--build-arg POSTGRES=1`.
+- Tests: unit tests with a fake database, and tests against real ClickHouse and PostgreSQL that run
+  where `NUNCHI_TEST_CLICKHOUSE_URL` and `NUNCHI_TEST_POSTGRES_URL` name them, as CI does.

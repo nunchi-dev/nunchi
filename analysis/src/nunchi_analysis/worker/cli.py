@@ -20,6 +20,9 @@ __all__ = ["main"]
 
 TOKEN_ENV: Final = "NUNCHI_ADMIN_TOKEN"
 URL_ENV: Final = "NUNCHI_ADMIN_URL"
+DATABASE_ENVS: Final = {"clickhouse": "NUNCHI_CLICKHOUSE_URL", "postgres": "NUNCHI_POSTGRES_URL"}
+"""Where the URLs of the databases come from (``--clickhouse-url-file``, ``--postgres-url-file``
+otherwise): they hold a password."""
 MIN_GIVE_UP: Final = 60.0
 """The least that ``--give-up-after`` may be: a server that is there again is asked up to ten
 seconds later, and may take half a minute for its answer."""
@@ -114,6 +117,25 @@ def _parser() -> argparse.ArgumentParser:
         default="opt-in",
         help="opt-in for a server with -origin visitor, else its origin (default: %(default)s)",
     )
+    databases = parser.add_argument_group(
+        "copies of the dataset (docs/adr/0009-analytical-storage.md)",
+        "A URL holds a password: give it in a file or in the environment variable named.",
+    )
+    databases.add_argument(
+        "--clickhouse-url-file",
+        type=Path,
+        metavar="FILE",
+        help="holds http(s)://user:password@host:8123/database: sessions, signal digests and "
+        f"values go there (or {DATABASE_ENVS['clickhouse']})",
+    )
+    databases.add_argument(
+        "--postgres-url-file",
+        type=Path,
+        metavar="FILE",
+        help="holds postgresql://user:password@host/database?sslmode=verify-full: sessions, "
+        "visitors and anomalies go there; needs nunchi-analysis[postgres] "
+        f"(or {DATABASE_ENVS['postgres']})",
+    )
     parser.add_argument(
         "--log-level", choices=["debug", "info", "warning", "error"], default="info"
     )
@@ -136,8 +158,30 @@ def _token(file: Path | None) -> str | None:
     return token
 
 
+def _secret(file: Path | None, env: str, what: str) -> str | None:
+    """A value from a file or, taken out of it, the environment: the child processes have no use
+    for it."""
+    from_env = os.environ.pop(env, "").strip()
+    if file is None:
+        return from_env or None
+    if from_env:
+        raise ConfigError(f"give the {what} in a file or {env}, not both")
+    try:
+        value = file.read_text(encoding="utf-8").strip()
+    except (OSError, UnicodeError) as error:
+        raise ConfigError(f"the {what} file cannot be read: {type(error).__name__}") from None
+    if not value:
+        raise ConfigError(f"the {what} file is empty")
+    return value
+
+
 def _settings(arguments: argparse.Namespace) -> Settings:
     token = _token(arguments.token_file)
+    databases = {
+        name: url
+        for name, env in DATABASE_ENVS.items()
+        if (url := _secret(getattr(arguments, f"{name}_url_file"), env, f"{name} URL"))
+    }
     if not arguments.admin_url:
         raise ConfigError(f"give the admin listener in --admin-url or {URL_ENV}")
     for name in ("jobs", "max_bundle_mib", "timeout"):
@@ -167,6 +211,7 @@ def _settings(arguments: argparse.Namespace) -> Settings:
         label=arguments.dataset_label,
         origin=arguments.dataset_origin,
         give_up=give_up,
+        databases=databases,
     )
 
 
