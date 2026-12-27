@@ -13,10 +13,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   whose value changes with the session and the site while the pixels stay the same, so
   `pngSha256` changed at every session of one Firefox. `render.canvas2d` version 3 and
   `render.webgl-image` version 2 add `pngCore`: for each variant that emitted a PNG, the SHA-256
-  of its critical chunks and the names of the ancillary chunks left out (the chunk's value is not
-  sent). Suite `derive-v7`, the latest, hashes those images by their cores
-  (`norm-render.canvas2d-v2`, `norm-render.webgl-image-v1`); earlier suites and the adapters read
-  the new versions as before, their variants being unchanged.
+  of its critical chunks and the names of the ancillary chunks left out (the record holds only the
+  chunks' names; the PNG blob that travels with it still holds the bytes). Suite `derive-v7`, the
+  latest, hashes those images by their cores (`norm-render.canvas2d-v2`,
+  `norm-render.webgl-image-v1`); the adapters read the new versions as before, their variants
+  being unchanged. Upgrading the SDK changes the canvas and WebGL image signal hashes of the same
+  browser once, in every suite: `derive-v7` hashes the cores, and earlier suites, whose
+  normalizers stay as they are, hash records of the new versions with `norm-generic-v1`. Stored
+  visits from an older SDK therefore differ from new ones in those two signals once.
 
 - Round-trip times off Linux: `net.rtt` version 2 reads the kernel's TCP statistics on macOS
   (`TCP_CONNECTION_INFO`, whole milliseconds) and Windows 10 1703 and later (`SIO_TCP_INFO`), with

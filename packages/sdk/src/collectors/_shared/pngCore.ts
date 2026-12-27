@@ -17,7 +17,10 @@ const SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
  * {@link PngCore} of `png`, or `null` when the bytes are not a PNG whose chunks all fit (then
  * nothing is said about them). A chunk is ancillary when bit 5 of its type's first byte is set
  * (a lowercase first letter, PNG §5.4). Firefox's canvas randomization adds a `deBG` chunk whose
- * value changes with the session and the site while the pixels stay the same.
+ * value changes with the session and the site while the pixels stay the same. Every ancillary
+ * chunk is left out, also those that change how the pixels are read (tRNS, gAMA, iCCP): a change
+ * of their values keeps the core. Browsers write those chunks with fixed values, and their names
+ * are listed in `extraChunks`.
  */
 export async function pngCore(png: Uint8Array): Promise<PngCore | null> {
   if (png.byteLength < SIGNATURE.length || SIGNATURE.some((byte, i) => png[i] !== byte)) {

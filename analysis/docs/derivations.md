@@ -197,8 +197,8 @@ and `render.webgl-image` version 2. Each record lists, in `pngCore`, one entry p
 PNG it emitted: the SHA-256 of the PNG with only its critical chunks (IHDR, PLTE, IDAT, IEND) and
 the names of the ancillary chunks left out. Firefox's canvas randomization adds a `deBG` chunk
 whose value changes with the session and the site while the pixels stay the same, so `pngSha256`
-changed at every session of one Firefox and the core does not. The SDK sends the chunk's name, not
-its value.
+changed at every session of one Firefox and the core does not. The record holds the chunk's name;
+the PNG blob that travels with it still holds its bytes.
 
 | Id                           | Hashed                                                                                                                                                                                                   | Aux (not hashed)                                                                                                    |
 | ---------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
@@ -210,7 +210,9 @@ A core entry counts when its `name` is a string listed once, its `sha256` a stri
 before `derive-v7` do not read the new versions with these normalizers: `norm-render.canvas2d-v1`
 lists versions 1 and 2, so a version 3 record falls back to `norm-generic-v1` there, and the
 adapters read the variants, which are the same in `render.canvas2d` 2 and 3 and in
-`render.webgl-image` 1 and 2. Derivations, rules and verdicts are those of `derive-v6`.
+`render.webgl-image` 1 and 2. So an SDK upgrade changes the canvas and WebGL image signal hashes of
+the same browser once, in every suite, and stored visits from an older SDK differ there once.
+Derivations, rules and verdicts are those of `derive-v6`.
 `tests/golden/derive-v7/png-core` pins the suite.
 
 ## L1 signal hash (`signal-hash-v1`)

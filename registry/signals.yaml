@@ -1804,7 +1804,7 @@ signals:
       - {
           name: pngCore,
           type: "object[]",
-          description: "Version 3. One entry per variant whose pngSha256 is not null, in variants order: name, sha256 (lowercase hex SHA-256 of the PNG with only its critical chunks IHDR, PLTE, IDAT and IEND, each byte for byte with its CRC; null when the PNG's chunks cannot be read), extraChunks (the types of the ancillary chunks left out, in file order; null with sha256). Firefox's canvas randomization adds a deBG chunk whose value changes with the session and the site while the pixels stay the same: pngSha256 changes, sha256 does not, and extraChunks names deBG. The chunk's value is not sent",
+          description: "Version 3. One entry per variant whose pngSha256 is not null, in variants order: name, sha256 (lowercase hex SHA-256 of the PNG with only its critical chunks IHDR, PLTE, IDAT and IEND, each byte for byte with its CRC; null when the PNG's chunks cannot be read), extraChunks (the types of the ancillary chunks left out, in file order; null with sha256). Firefox's canvas randomization adds a deBG chunk whose value changes with the session and the site while the pixels stay the same: pngSha256 changes, sha256 does not, and extraChunks names deBG. This field holds only the chunks' names; the PNG blob still holds their bytes",
         }
     blobs:
       - {

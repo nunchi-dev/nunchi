@@ -87,20 +87,18 @@ def test_thumbmarkjs_reads_audio_variants_version_1_signifyd_does_not(chromium: 
     assert all(earlier[i] == current[i] for i in others)
 
 
+# A variant name of each signal, for its pngCore entry.
+_PNG_CORE_VARIANT = {"render.canvas2d": "fpjs-text", "render.webgl-image": "blend-triangles"}
+
+
 def _png_core_versions(
     chromium: Chromium, signal: str, versions: tuple[int, int]
 ) -> tuple[RawEvidence, RawEvidence]:
     evidence = complete(chromium[0])
     record = evidence.signals[signal]
     earlier = dataclasses.replace(record, v=versions[0])
-    current = dataclasses.replace(
-        record,
-        v=versions[1],
-        raw={
-            **record.raw,
-            "pngCore": [{"name": "blend-triangles", "sha256": "0" * 64, "extraChunks": ["deBG"]}],
-        },
-    )
+    entry = {"name": _PNG_CORE_VARIANT[signal], "sha256": "0" * 64, "extraChunks": ["deBG"]}
+    current = dataclasses.replace(record, v=versions[1], raw={**record.raw, "pngCore": [entry]})
     return _with_record(evidence, earlier), _with_record(evidence, current)
 
 

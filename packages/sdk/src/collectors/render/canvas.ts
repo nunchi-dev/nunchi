@@ -53,7 +53,8 @@ export interface Canvas2dRaw {
    * Version 3: one entry per variant that emitted a PNG, in the variants' order, with the SHA-256
    * of its critical chunks and the ancillary chunks left out. Firefox's canvas randomization adds
    * a `deBG` chunk that changes with the session and the site, so `pngSha256` does while the
-   * pixels and the encoder's output do not. The chunk's value is not sent.
+   * pixels and the encoder's output do not. This field holds only the chunks' names; the PNG blob
+   * still holds their bytes.
    */
   readonly pngCore: readonly PngCoreEntry[];
 }
