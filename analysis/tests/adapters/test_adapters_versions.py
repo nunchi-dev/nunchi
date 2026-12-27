@@ -42,6 +42,7 @@ def test_every_signal_the_adapters_read_has_a_raw_version() -> None:
         "env.screen",
         "render.canvas2d",
         "render.fonts",
+        "render.webgl-image",
         "audio.offline.compressor",
         "audio.offline.variants",
     }
@@ -84,6 +85,39 @@ def test_thumbmarkjs_reads_audio_variants_version_1_signifyd_does_not(chromium: 
     }
     others = set(current) - {"thumbmarkjs-v1", "signifyd-model-v1"}
     assert all(earlier[i] == current[i] for i in others)
+
+
+def _png_core_versions(
+    chromium: Chromium, signal: str, versions: tuple[int, int]
+) -> tuple[RawEvidence, RawEvidence]:
+    evidence = complete(chromium[0])
+    record = evidence.signals[signal]
+    earlier = dataclasses.replace(record, v=versions[0])
+    current = dataclasses.replace(
+        record,
+        v=versions[1],
+        raw={
+            **record.raw,
+            "pngCore": [{"name": "blend-triangles", "sha256": "0" * 64, "extraChunks": ["deBG"]}],
+        },
+    )
+    return _with_record(evidence, earlier), _with_record(evidence, current)
+
+
+@pytest.mark.parametrize(("signal", "versions"), [("render.canvas2d", (2, 3)),
+                                                  ("render.webgl-image", (1, 2))])  # fmt: skip
+def test_the_png_cores_change_no_adapter(
+    chromium: Chromium, signal: str, versions: tuple[int, int]
+) -> None:
+    # R1 3 and R7 2 add only the top-level pngCore; every adapter reads the variants, which are the
+    # same in R1 2 and R7 1, so both versions give every adapter the same result.
+    earlier, current = _png_core_versions(chromium, signal, versions)
+    assert adapters_report(earlier) == adapters_report(current)
+    readers = {a.id for a in ADAPTERS if signal in {r.signal for r in a.requires}}
+    assert readers
+    for entry in adapters_report(current):
+        if entry["id"] in readers:
+            assert "raw-version" not in json.dumps(entry["missing"])
 
 
 def test_an_audio_variants_version_no_adapter_reads_is_a_version_gap(chromium: Chromium) -> None:

@@ -6,8 +6,9 @@ Every value below is a pure function of the raw records of one session. Ids are 
 the same derivations plus the consistency rules ([rules.md](rules.md)). Suite `derive-v3` adds the
 normalizers of [suite `derive-v3`](#suite-derive-v3) (issue #84), suite `derive-v4` the one of
 [suite `derive-v4`](#suite-derive-v4) (issue #83), suite `derive-v5` the one of
-[suite `derive-v5`](#suite-derive-v5) (issue #50), and suite `derive-v6` the blob hashes of
-[suite `derive-v6`](#suite-derive-v6) with rule set `rules-v2`.
+[suite `derive-v5`](#suite-derive-v5) (issue #50), suite `derive-v6` the blob hashes of
+[suite `derive-v6`](#suite-derive-v6) with rule set `rules-v2`, and suite `derive-v7` the PNG
+cores of [suite `derive-v7`](#suite-derive-v7).
 
 ## Canonical JSON (`canonical-json-v1`)
 
@@ -188,6 +189,29 @@ hit, every verdict `not-detected`) and `tests/golden/derive-v6/contradictions` (
 GPU, a headless brand and an Apple vendor string under a Chrome user agent) pin the suite, both with
 the canvas and audio blobs that `sha256-v1` hashes; one canvas PNG is left out, so one hash is
 `null`.
+
+### Suite `derive-v7`
+
+`derive-v7` is `derive-v6` with two normalizers for the PNG cores of `render.canvas2d` version 3
+and `render.webgl-image` version 2. Each record lists, in `pngCore`, one entry per variant whose
+PNG it emitted: the SHA-256 of the PNG with only its critical chunks (IHDR, PLTE, IDAT, IEND) and
+the names of the ancillary chunks left out. Firefox's canvas randomization adds a `deBG` chunk
+whose value changes with the session and the site while the pixels stay the same, so `pngSha256`
+changed at every session of one Firefox and the core does not. The SDK sends the chunk's name, not
+its value.
+
+| Id                           | Hashed                                                                                                                                                                                                   | Aux (not hashed)                                                                                                    |
+| ---------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| `norm-render.canvas2d-v2`    | as `norm-render.canvas2d-v1`, except that a variant with a core in `pngCore` hashes `pngCoreSha256` and `pngExtraChunks` in place of `pngSha256`; a record without cores (versions 1 and 2) as in v1 | as v1, plus `pngCore` and `pngSha256` (the replaced values, by variant name)                                        |
+| `norm-render.webgl-image-v1` | everything, with the same replacement for a variant with a core (versions 1 and 2; version 1 has none and hashes as `norm-generic-v1`)                                                                 | `pngCore`, `pngSha256`                                                                                              |
+
+A core entry counts when its `name` is a string listed once, its `sha256` a string and its
+`extraChunks` a list of strings; a variant without one keeps its `pngSha256` hashed. The suites
+before `derive-v7` do not read the new versions with these normalizers: `norm-render.canvas2d-v1`
+lists versions 1 and 2, so a version 3 record falls back to `norm-generic-v1` there, and the
+adapters read the variants, which are the same in `render.canvas2d` 2 and 3 and in
+`render.webgl-image` 1 and 2. Derivations, rules and verdicts are those of `derive-v6`.
+`tests/golden/derive-v7/png-core` pins the suite.
 
 ## L1 signal hash (`signal-hash-v1`)
 

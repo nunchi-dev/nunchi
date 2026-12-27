@@ -9,6 +9,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- PNG cores for Firefox's canvas randomization. Firefox adds a `deBG` chunk to every canvas PNG
+  whose value changes with the session and the site while the pixels stay the same, so
+  `pngSha256` changed at every session of one Firefox. `render.canvas2d` version 3 and
+  `render.webgl-image` version 2 add `pngCore`: for each variant that emitted a PNG, the SHA-256
+  of its critical chunks and the names of the ancillary chunks left out (the chunk's value is not
+  sent). Suite `derive-v7`, the latest, hashes those images by their cores
+  (`norm-render.canvas2d-v2`, `norm-render.webgl-image-v1`); earlier suites and the adapters read
+  the new versions as before, their variants being unchanged.
+
 - Round-trip times off Linux: `net.rtt` version 2 reads the kernel's TCP statistics on macOS
   (`TCP_CONNECTION_INFO`, whole milliseconds) and Windows 10 1703 and later (`SIO_TCP_INFO`), with
   `source` naming which and `unavailable` the members it lacks. Before, a capture server off Linux
@@ -45,7 +54,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   stay closed to every page of another origin. `-stats-token-file` (or `NUNCHI_STATS_TOKEN`) gives
   the listener a second token that reads `/v1/stats` alone, for the page to hold. The server does
   not start with `-stats-origins` and neither token, or with `-admin-client-ca`.
-- Suite `derive-v6`, the latest: `derive-v5` with rule set `rules-v2`, which keeps the rules of
+- Suite `derive-v6`: `derive-v5` with rule set `rules-v2`, which keeps the rules of
   `rules-v1` and adds 25 consistency rules (R26 to R50: UA-CH brands, mobile flag and versions,
   `Sec-CH-UA` and `User-Agent` headers against JavaScript, `vendor`, `productSub`, `oscpu` and
   Chromium-only APIs against the engine, touch and pointer against phone user agents, pixel ratio,

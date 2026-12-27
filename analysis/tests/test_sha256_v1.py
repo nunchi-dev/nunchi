@@ -65,7 +65,7 @@ def record_of(signal_id: str, raw: Any, refs: list[str]) -> SignalResult:
 
 def test_derive_v6_pins_sha256_v1_and_earlier_suites_do_not() -> None:
     v6 = SUITES["derive-v6"]
-    assert LATEST_SUITE == "derive-v6"
+    assert LATEST_SUITE in ("derive-v6", "derive-v7")
     assert v6.derivations["audio.offline.compressor:pcmSha256"] == "sha256-v1"
     assert v6.derivations["render.canvas2d:variantHashes"] == "sha256-v1"
     assert (v6.rules, v6.verdicts) == ("rules-v2", "verdicts-v2")

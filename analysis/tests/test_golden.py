@@ -33,6 +33,7 @@ from synthetic import (
     write_bundle,
 )
 
+from nunchi_analysis.canonical import sha256_hex
 from nunchi_analysis.recompute import recompute, verify
 
 GOLDEN = Path(__file__).resolve().parent / "golden"
@@ -225,6 +226,29 @@ def build_v6_contradictions(root: Path) -> None:
     write_one_page(root, client, server, "s_golden_v6_contradictions", blobs)
 
 
+def build_v7_png_core(root: Path) -> None:
+    """The derive-v6 consistent profile with render.canvas2d version 3: each PNG has a core
+    (``pngCore``) and Firefox's ``deBG`` chunk, which derive-v7 hashes in place of ``pngSha256``."""
+    client, server = consistent_session(server=CHROME_REQUEST_HEADERS)
+    for record in client:
+        if record["id"] == "render.canvas2d":
+            record["v"] = 3
+            record["raw"] = {
+                **record["raw"],
+                "pngCore": [
+                    {
+                        "name": variant["name"],
+                        "sha256": sha256_hex(f"synthetic-png-core:{variant['name']}".encode()),
+                        "extraChunks": ["deBG"],
+                    }
+                    for variant in record["raw"]["variants"]
+                    if "pngSha256" in variant
+                ],
+            }
+    client, blobs = _blob_session(client)
+    write_one_page(root, client, server, "s_golden_v7_png_core", blobs)
+
+
 BUNDLES = {
     "derive-v1/chrome-windows": ("derive-v1", build_chrome_windows),
     "derive-v1/digest-record": ("derive-v1", build_digest_record),
@@ -235,6 +259,7 @@ BUNDLES = {
     "derive-v5/settled": ("derive-v5", build_settled),
     "derive-v6/consistent": ("derive-v6", build_v6_consistent),
     "derive-v6/contradictions": ("derive-v6", build_v6_contradictions),
+    "derive-v7/png-core": ("derive-v7", build_v7_png_core),
 }
 
 
