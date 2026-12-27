@@ -1759,7 +1759,7 @@ signals:
   - id: render.canvas2d
     catalogRef: R1
     title: Canvas 2D rendering variants
-    version: 2
+    version: 3
     status: implemented
     tier: T1
     category: render
@@ -1800,6 +1800,11 @@ signals:
           type: integer,
           nullable: true,
           description: Pixels of the known-answer scene that differ from the exact expected pattern,
+        }
+      - {
+          name: pngCore,
+          type: "object[]",
+          description: "Version 3. One entry per variant whose pngSha256 is not null, in variants order: name, sha256 (lowercase hex SHA-256 of the PNG with only its critical chunks IHDR, PLTE, IDAT and IEND, each byte for byte with its CRC; null when the PNG's chunks cannot be read), extraChunks (the types of the ancillary chunks left out, in file order; null with sha256). Firefox's canvas randomization adds a deBG chunk whose value changes with the session and the site while the pixels stay the same: pngSha256 changes, sha256 does not, and extraChunks names deBG. The chunk's value is not sent",
         }
     blobs:
       - {
@@ -2976,7 +2981,7 @@ signals:
   - id: render.webgl-image
     catalogRef: R7
     title: WebGL rendered scene
-    version: 1
+    version: 2
     status: implemented
     tier: T1
     category: render
@@ -3044,6 +3049,11 @@ signals:
           name: variants,
           type: "object[]",
           description: "blend-triangles (params.scene): name, width, height, pngSha256, rgbaSha256, rowOrder, antialias, error. thumbmark (ThumbmarkJS 1.13.0 getWebGL, params.thumbmark.runs entries from one context): name, run, width, height, rgbaSha256, rowOrder, error. Under contextType null every variant has the error 'WebGL is not available' and null hashes",
+        }
+      - {
+          name: pngCore,
+          type: "object[]",
+          description: "Version 2. As render.canvas2d pngCore: one entry per variant whose pngSha256 is not null (blend-triangles), with name, sha256 (SHA-256 of the PNG's critical chunks) and extraChunks (the ancillary chunk types left out, such as Firefox's deBG); empty under contextType null",
         }
     blobs:
       - {

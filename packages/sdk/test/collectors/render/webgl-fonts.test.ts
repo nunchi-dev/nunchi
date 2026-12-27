@@ -300,6 +300,7 @@ describe('render.webgl-image (R7) in a browser without WebGL', () => {
           error,
         })),
       ],
+      pngCore: [],
     });
   });
 

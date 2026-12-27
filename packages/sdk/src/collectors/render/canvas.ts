@@ -1,5 +1,6 @@
 import type { CollectContext, SignalError } from '../../core/types.js';
 import { emitBlob, MEDIA_TYPE } from '../_shared/blob.js';
+import { type PngCoreEntry, PngCores } from '../_shared/pngCore.js';
 import {
   EVENT_LOOP_TIMEOUT_MS,
   errorOf,
@@ -42,12 +43,19 @@ export type CanvasVariant =
   | ClientjsCanvasVariant
   | CanvasSceneVariant;
 
-/** Raw value of render.canvas2d (catalog R1), version 2. */
+/** Raw value of render.canvas2d (catalog R1), version 3. */
 export interface Canvas2dRaw {
   /** Library procedures first (FingerprintJS, ThumbmarkJS × 3, ClientJS), then W2's scenes. */
   readonly variants: readonly CanvasVariant[];
   /** Pixels of the known-answer scene that differ from the exact expected pattern. */
   readonly knownAnswerDeviation: number | null;
+  /**
+   * Version 3: one entry per variant that emitted a PNG, in the variants' order, with the SHA-256
+   * of its critical chunks and the ancillary chunks left out. Firefox's canvas randomization adds
+   * a `deBG` chunk that changes with the session and the site, so `pngSha256` does while the
+   * pixels and the encoder's output do not. The chunk's value is not sent.
+   */
+  readonly pngCore: readonly PngCoreEntry[];
 }
 
 /**
@@ -76,6 +84,7 @@ export const CANVAS_PARAMS = Object.freeze({
 async function renderScene(
   ctx: CollectContext,
   scene: CanvasScene,
+  cores: PngCores,
 ): Promise<{ variant: CanvasSceneVariant; rgba: Uint8Array | null }> {
   const base = { name: scene.name, width: scene.width, height: scene.height };
   try {
@@ -83,7 +92,9 @@ async function renderScene(
     const context = canvas ? context2d(canvas) : null;
     if (!canvas || !context) throw new Error('2d context is not available');
     scene.draw(context);
-    const png = await emitBlob(ctx, MEDIA_TYPE.png, await pngBytes(canvas));
+    const bytes = await pngBytes(canvas);
+    const png = await emitBlob(ctx, MEDIA_TYPE.png, bytes);
+    await cores.add(png.sha256, bytes);
     const pixels = rgbaBytes(context, scene.width, scene.height);
     const rgba = await emitBlob(ctx, MEDIA_TYPE.rgba8, pixels);
     return {
@@ -109,7 +120,7 @@ async function renderScene(
  */
 export const canvas2dCollector: ParamCollector<Canvas2dRaw> = {
   id: 'render.canvas2d',
-  version: 2,
+  version: 3,
   tier: 'T1',
   stability: 'S',
   cost: 'medium',
@@ -122,21 +133,22 @@ export const canvas2dCollector: ParamCollector<Canvas2dRaw> = {
     // Drawing starts in a task of its own, not in the run's first one, where every collector
     // starts and the audio graphs begin rendering.
     await yieldOrAbort(ctx.signal);
-    const variants: CanvasVariant[] = [...(await fpjsCanvas(ctx))];
+    const cores = new PngCores();
+    const variants: CanvasVariant[] = [...(await fpjsCanvas(ctx, cores))];
     // Every image waits for its PNG and hashes; once the run is aborted, no further image.
     for (let run = 0; run < THUMBMARK_CANVAS_RUNS; run++) {
       stopIfAborted(ctx.signal);
       variants.push(await thumbmarkCanvas(ctx, run));
     }
     stopIfAborted(ctx.signal);
-    variants.push(await clientjsCanvas(ctx));
+    variants.push(await clientjsCanvas(ctx, cores));
     let deviation: number | null = null;
     for (const scene of CANVAS_SCENES) {
       stopIfAborted(ctx.signal);
-      const { variant, rgba } = await renderScene(ctx, scene);
+      const { variant, rgba } = await renderScene(ctx, scene, cores);
       variants.push(variant);
       if (scene.name === 'known-answer' && rgba) deviation = knownAnswerDeviation(rgba);
     }
-    return { variants, knownAnswerDeviation: deviation };
+    return { variants, knownAnswerDeviation: deviation, pngCore: cores.entries(variants) };
   },
 };

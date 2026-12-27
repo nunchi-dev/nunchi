@@ -1,5 +1,6 @@
 import type { CollectContext, SignalError } from '../../core/types.js';
 import { emitBlob, MEDIA_TYPE } from '../_shared/blob.js';
+import { type PngCoreEntry, PngCores } from '../_shared/pngCore.js';
 import {
   EVENT_LOOP_TIMEOUT_MS,
   errorOf,
@@ -112,6 +113,11 @@ export interface WebglImageRaw {
    */
   readonly contextType: typeof CONTEXT_TYPE | null;
   readonly variants: readonly (SceneImageVariant | ThumbmarkImageVariant)[];
+  /**
+   * Version 2: the core of each PNG the variants name, as render.canvas2d's `pngCore`: the
+   * SHA-256 of its critical chunks and the ancillary chunks left out (Firefox's `deBG`).
+   */
+  readonly pngCore: readonly PngCoreEntry[];
 }
 
 function compile(gl: GL, type: number, source: string): WebGLShader {
@@ -208,7 +214,10 @@ function unavailableVariants(): (SceneImageVariant | ThumbmarkImageVariant)[] {
 }
 
 /** The scene's variant, or `null` when no context could be created. */
-async function sceneVariant(ctx: CollectContext): Promise<SceneImageVariant | null> {
+async function sceneVariant(
+  ctx: CollectContext,
+  cores: PngCores,
+): Promise<SceneImageVariant | null> {
   const { width, height } = WEBGL_SCENE;
   const base = { name: 'blend-triangles', width, height, rowOrder: 'bottom-up' } as const;
   const created = contexts.create(
@@ -222,7 +231,9 @@ async function sceneVariant(ctx: CollectContext): Promise<SceneImageVariant | nu
   try {
     drawScene(created.gl);
     const rgba = await emitBlob(ctx, MEDIA_TYPE.rgba8, readPixels(created.gl, width, height));
-    const png = await emitBlob(ctx, MEDIA_TYPE.png, await pngBytes(created.canvas));
+    const bytes = await pngBytes(created.canvas);
+    const png = await emitBlob(ctx, MEDIA_TYPE.png, bytes);
+    await cores.add(png.sha256, bytes);
     return {
       ...base,
       pngSha256: png.sha256,
@@ -307,7 +318,7 @@ async function thumbmarkVariants(ctx: CollectContext): Promise<ThumbmarkImageVar
 
 export const webglImageCollector: ParamCollector<WebglImageRaw> = {
   id: 'render.webgl-image',
-  version: 1,
+  version: 2,
   tier: 'T1',
   stability: 'S',
   cost: 'medium',
@@ -321,14 +332,16 @@ export const webglImageCollector: ParamCollector<WebglImageRaw> = {
   async collect(ctx) {
     // Each context in its own task, never in the run's first one (see render.webgl-params).
     await yieldOrAbort(ctx.signal);
-    if (unavailable) return { contextType: null, variants: unavailableVariants() };
-    const scene = await sceneVariant(ctx);
+    if (unavailable) return { contextType: null, variants: unavailableVariants(), pngCore: [] };
+    const cores = new PngCores();
+    const scene = await sceneVariant(ctx, cores);
     if (!scene) {
       unavailable = true;
-      return { contextType: null, variants: unavailableVariants() };
+      return { contextType: null, variants: unavailableVariants(), pngCore: [] };
     }
     await yieldOrAbort(ctx.signal);
-    return { contextType: CONTEXT_TYPE, variants: [scene, ...(await thumbmarkVariants(ctx))] };
+    const variants = [scene, ...(await thumbmarkVariants(ctx))];
+    return { contextType: CONTEXT_TYPE, variants, pngCore: cores.entries(variants) };
   },
   async cleanup() {
     unavailable = false;

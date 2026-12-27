@@ -1,5 +1,6 @@
 import type { CollectContext, SignalError } from '../../core/types.js';
 import { emitBlob, MEDIA_TYPE } from '../_shared/blob.js';
+import type { PngCores } from '../_shared/pngCore.js';
 import { errorOf } from '../_shared/util.js';
 import { type Canvas2D, context2d, createCanvas, pngBytes, rgbaBytes } from './canvasSurface.js';
 
@@ -107,6 +108,7 @@ function drawFpjsGeometry(context: Canvas2D): void {
  */
 export async function fpjsCanvas(
   ctx: CollectContext,
+  cores?: PngCores,
 ): Promise<[FpjsTextVariant, FpjsGeometryVariant]> {
   let winding: boolean | null = null;
   let text: FpjsTextVariant = {
@@ -142,6 +144,7 @@ export async function fpjsCanvas(
     const first = await pngBytes(canvas);
     const second = await pngBytes(canvas);
     const png = await emitBlob(ctx, MEDIA_TYPE.png, first);
+    await cores?.add(png.sha256, first);
     text = { ...text, pngSha256: png.sha256, winding, reencodeStable: equalBytes(first, second) };
   } catch (error) {
     const failed = errorOf(error);
@@ -151,7 +154,9 @@ export async function fpjsCanvas(
     canvas.width = 122;
     canvas.height = 110;
     drawFpjsGeometry(context);
-    const png = await emitBlob(ctx, MEDIA_TYPE.png, await pngBytes(canvas));
+    const bytes = await pngBytes(canvas);
+    const png = await emitBlob(ctx, MEDIA_TYPE.png, bytes);
+    await cores?.add(png.sha256, bytes);
     return [text, geometry(png.sha256, null)];
   } catch (error) {
     return [text, geometry(null, errorOf(error))];
@@ -204,7 +209,10 @@ export async function thumbmarkCanvas(
 }
 
 /** ClientJS `getCanvasPrint` on a canvas of the default size (300×150). */
-export async function clientjsCanvas(ctx: CollectContext): Promise<ClientjsCanvasVariant> {
+export async function clientjsCanvas(
+  ctx: CollectContext,
+  cores?: PngCores,
+): Promise<ClientjsCanvasVariant> {
   const { width, height } = DEFAULT_CANVAS;
   try {
     const canvas = createCanvas(ctx.env.global, width, height);
@@ -220,7 +228,9 @@ export async function clientjsCanvas(ctx: CollectContext): Promise<ClientjsCanva
     context.fillText(txt, 2, 15);
     context.fillStyle = 'rgba(102, 204, 0, 0.7)';
     context.fillText(txt, 4, 17);
-    const png = await emitBlob(ctx, MEDIA_TYPE.png, await pngBytes(canvas));
+    const bytes = await pngBytes(canvas);
+    const png = await emitBlob(ctx, MEDIA_TYPE.png, bytes);
+    await cores?.add(png.sha256, bytes);
     return { name: 'clientjs', width, height, pngSha256: png.sha256, error: null };
   } catch (error) {
     return { name: 'clientjs', width, height, pngSha256: null, error: errorOf(error) };
