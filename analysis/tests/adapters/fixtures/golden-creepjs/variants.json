@@ -1,0 +1,3655 @@
+{
+ "creepjs": {
+  "commit": "10aa6724cd33a1015db1574211890518cd04f0cc",
+  "file": "docs/creep.js",
+  "sha256": "80f43f364bd973bc03cb5b82de033ce28b2bbb145cb04237632a46ef040a92be"
+ },
+ "pieces": [
+  "const caniuse = (fn",
+  "const hashify = (x",
+  "const getBraveUnprotectedParameters = (parameters)",
+  "const hardenEntropy = (workerScope, prop)"
+ ],
+ "node": "v22.23.5",
+ "variants": [
+  {
+   "engine": "chromium",
+   "name": "plain",
+   "changes": [],
+   "lowerEntropy": {
+    "AUDIO": false,
+    "CANVAS": true,
+    "FONTS": false,
+    "SCREEN": true,
+    "TIME_ZONE": false,
+    "WEBGL": true,
+    "IFRAME_SCREEN": true
+   },
+   "braveFingerprintingBlocking": false,
+   "members": [
+    "navigator",
+    "workerScope",
+    "media",
+    "canvas2d",
+    "cssMedia",
+    "css",
+    "timezone",
+    "offlineAudioContext",
+    "fonts",
+    "forceRenew"
+   ],
+   "fpId": "1f7701966f6bf5f5c0eaa8aebaec1915255fd3266daa614289269972a4ffa863"
+  },
+  {
+   "engine": "chromium",
+   "name": "navigator lied",
+   "changes": [
+    [
+     "set",
+     [
+      "navigator",
+      "lied"
+     ],
+     true
+    ]
+   ],
+   "lowerEntropy": {
+    "AUDIO": false,
+    "CANVAS": true,
+    "FONTS": false,
+    "SCREEN": true,
+    "TIME_ZONE": false,
+    "WEBGL": true,
+    "IFRAME_SCREEN": true
+   },
+   "braveFingerprintingBlocking": false,
+   "members": [
+    "workerScope",
+    "media",
+    "canvas2d",
+    "cssMedia",
+    "css",
+    "timezone",
+    "offlineAudioContext",
+    "fonts",
+    "forceRenew"
+   ],
+   "fpId": "5b6d622de8eeab2dea3fb0c0f64d1f6d8964201152d70780729c5b7ec76f730e"
+  },
+  {
+   "engine": "chromium",
+   "name": "no userAgentData",
+   "changes": [
+    [
+     "delete",
+     [
+      "navigator",
+      "userAgentData"
+     ]
+    ]
+   ],
+   "lowerEntropy": {
+    "AUDIO": false,
+    "CANVAS": true,
+    "FONTS": false,
+    "SCREEN": true,
+    "TIME_ZONE": false,
+    "WEBGL": true,
+    "IFRAME_SCREEN": true
+   },
+   "braveFingerprintingBlocking": false,
+   "members": [
+    "navigator",
+    "workerScope",
+    "media",
+    "canvas2d",
+    "cssMedia",
+    "css",
+    "timezone",
+    "offlineAudioContext",
+    "fonts",
+    "forceRenew"
+   ],
+   "fpId": "a399bf75b632d00322443f87a6751d0849551324d11b95124a1ebd330402612c"
+  },
+  {
+   "engine": "chromium",
+   "name": "no navigator",
+   "changes": [
+    [
+     "delete",
+     [
+      "navigator"
+     ]
+    ]
+   ],
+   "lowerEntropy": {
+    "AUDIO": false,
+    "CANVAS": true,
+    "FONTS": false,
+    "SCREEN": true,
+    "TIME_ZONE": false,
+    "WEBGL": true,
+    "IFRAME_SCREEN": true
+   },
+   "braveFingerprintingBlocking": false,
+   "members": [
+    "workerScope",
+    "media",
+    "canvas2d",
+    "cssMedia",
+    "css",
+    "timezone",
+    "offlineAudioContext",
+    "fonts",
+    "forceRenew"
+   ],
+   "fpId": "5b6d622de8eeab2dea3fb0c0f64d1f6d8964201152d70780729c5b7ec76f730e"
+  },
+  {
+   "engine": "chromium",
+   "name": "screen lied",
+   "changes": [
+    [
+     "set",
+     [
+      "screen",
+      "lied"
+     ],
+     true
+    ]
+   ],
+   "lowerEntropy": {
+    "AUDIO": false,
+    "CANVAS": true,
+    "FONTS": false,
+    "SCREEN": true,
+    "TIME_ZONE": false,
+    "WEBGL": true,
+    "IFRAME_SCREEN": true
+   },
+   "braveFingerprintingBlocking": false,
+   "members": [
+    "navigator",
+    "workerScope",
+    "media",
+    "canvas2d",
+    "cssMedia",
+    "css",
+    "timezone",
+    "offlineAudioContext",
+    "fonts",
+    "forceRenew"
+   ],
+   "fpId": "1f7701966f6bf5f5c0eaa8aebaec1915255fd3266daa614289269972a4ffa863"
+  },
+  {
+   "engine": "chromium",
+   "name": "resistance firefox",
+   "changes": [
+    [
+     "set",
+     [
+      "resistance",
+      "privacy"
+     ],
+     "Firefox"
+    ]
+   ],
+   "lowerEntropy": {
+    "AUDIO": false,
+    "CANVAS": true,
+    "FONTS": false,
+    "SCREEN": true,
+    "TIME_ZONE": false,
+    "WEBGL": true,
+    "IFRAME_SCREEN": true
+   },
+   "braveFingerprintingBlocking": false,
+   "members": [
+    "navigator",
+    "workerScope",
+    "media",
+    "canvas2d",
+    "cssMedia",
+    "css",
+    "timezone",
+    "offlineAudioContext",
+    "fonts",
+    "forceRenew"
+   ],
+   "fpId": "1f7701966f6bf5f5c0eaa8aebaec1915255fd3266daa614289269972a4ffa863"
+  },
+  {
+   "engine": "chromium",
+   "name": "resistance tor browser",
+   "changes": [
+    [
+     "set",
+     [
+      "resistance",
+      "privacy"
+     ],
+     "Tor Browser"
+    ]
+   ],
+   "lowerEntropy": {
+    "AUDIO": false,
+    "CANVAS": true,
+    "FONTS": false,
+    "SCREEN": true,
+    "TIME_ZONE": false,
+    "WEBGL": true,
+    "IFRAME_SCREEN": true
+   },
+   "braveFingerprintingBlocking": false,
+   "members": [
+    "navigator",
+    "workerScope",
+    "media",
+    "canvas2d",
+    "cssMedia",
+    "css",
+    "timezone",
+    "offlineAudioContext",
+    "fonts",
+    "forceRenew"
+   ],
+   "fpId": "1f7701966f6bf5f5c0eaa8aebaec1915255fd3266daa614289269972a4ffa863"
+  },
+  {
+   "engine": "chromium",
+   "name": "resistance brave",
+   "changes": [
+    [
+     "set",
+     [
+      "resistance",
+      "privacy"
+     ],
+     "Brave"
+    ]
+   ],
+   "lowerEntropy": {
+    "AUDIO": false,
+    "CANVAS": true,
+    "FONTS": false,
+    "SCREEN": true,
+    "TIME_ZONE": false,
+    "WEBGL": true,
+    "IFRAME_SCREEN": true
+   },
+   "braveFingerprintingBlocking": false,
+   "members": [
+    "navigator",
+    "workerScope",
+    "media",
+    "canvas2d",
+    "cssMedia",
+    "css",
+    "timezone",
+    "offlineAudioContext",
+    "fonts",
+    "forceRenew"
+   ],
+   "fpId": "1f7701966f6bf5f5c0eaa8aebaec1915255fd3266daa614289269972a4ffa863"
+  },
+  {
+   "engine": "chromium",
+   "name": "locale distrusted",
+   "changes": [
+    [
+     "set",
+     [
+      "workerScope",
+      "localeEntropyIsTrusty"
+     ],
+     false
+    ]
+   ],
+   "lowerEntropy": {
+    "AUDIO": false,
+    "CANVAS": true,
+    "FONTS": false,
+    "SCREEN": true,
+    "TIME_ZONE": false,
+    "WEBGL": true,
+    "IFRAME_SCREEN": true
+   },
+   "braveFingerprintingBlocking": false,
+   "members": [
+    "navigator",
+    "workerScope",
+    "media",
+    "canvas2d",
+    "cssMedia",
+    "css",
+    "timezone",
+    "offlineAudioContext",
+    "fonts",
+    "forceRenew"
+   ],
+   "fpId": "e821b56f591663a53b6fb8e2e898e87abd66bcbd8cee0239e04f0a39dd08102f"
+  },
+  {
+   "engine": "chromium",
+   "name": "intl locale distrusted",
+   "changes": [
+    [
+     "set",
+     [
+      "workerScope",
+      "localeIntlEntropyIsTrusty"
+     ],
+     false
+    ]
+   ],
+   "lowerEntropy": {
+    "AUDIO": false,
+    "CANVAS": true,
+    "FONTS": false,
+    "SCREEN": true,
+    "TIME_ZONE": false,
+    "WEBGL": true,
+    "IFRAME_SCREEN": true
+   },
+   "braveFingerprintingBlocking": false,
+   "members": [
+    "navigator",
+    "workerScope",
+    "media",
+    "canvas2d",
+    "cssMedia",
+    "css",
+    "timezone",
+    "offlineAudioContext",
+    "fonts",
+    "forceRenew"
+   ],
+   "fpId": "e821b56f591663a53b6fb8e2e898e87abd66bcbd8cee0239e04f0a39dd08102f"
+  },
+  {
+   "engine": "chromium",
+   "name": "no worker scope",
+   "changes": [
+    [
+     "delete",
+     [
+      "workerScope"
+     ]
+    ]
+   ],
+   "lowerEntropy": {
+    "AUDIO": false,
+    "CANVAS": true,
+    "FONTS": false,
+    "SCREEN": true,
+    "TIME_ZONE": false,
+    "WEBGL": true,
+    "IFRAME_SCREEN": true
+   },
+   "braveFingerprintingBlocking": false,
+   "members": [
+    "navigator",
+    "media",
+    "canvas2d",
+    "cssMedia",
+    "css",
+    "timezone",
+    "offlineAudioContext",
+    "fonts",
+    "forceRenew"
+   ],
+   "fpId": "dbd85574ba08f687462ace728c9a4c512c9b8296d59dde8e47b58ff2b605b263"
+  },
+  {
+   "engine": "chromium",
+   "name": "worker scope lied",
+   "changes": [
+    [
+     "set",
+     [
+      "workerScope",
+      "lied"
+     ],
+     true
+    ]
+   ],
+   "lowerEntropy": {
+    "AUDIO": false,
+    "CANVAS": true,
+    "FONTS": false,
+    "SCREEN": true,
+    "TIME_ZONE": false,
+    "WEBGL": true,
+    "IFRAME_SCREEN": true
+   },
+   "braveFingerprintingBlocking": false,
+   "members": [
+    "navigator",
+    "media",
+    "canvas2d",
+    "cssMedia",
+    "css",
+    "timezone",
+    "offlineAudioContext",
+    "fonts",
+    "forceRenew"
+   ],
+   "fpId": "dbd85574ba08f687462ace728c9a4c512c9b8296d59dde8e47b58ff2b605b263"
+  },
+  {
+   "engine": "chromium",
+   "name": "worker gpu low",
+   "changes": [
+    [
+     "set",
+     [
+      "workerScope",
+      "gpu",
+      "confidence"
+     ],
+     "low"
+    ]
+   ],
+   "lowerEntropy": {
+    "AUDIO": false,
+    "CANVAS": true,
+    "FONTS": false,
+    "SCREEN": true,
+    "TIME_ZONE": false,
+    "WEBGL": true,
+    "IFRAME_SCREEN": true
+   },
+   "braveFingerprintingBlocking": false,
+   "members": [
+    "navigator",
+    "workerScope",
+    "media",
+    "canvas2d",
+    "cssMedia",
+    "css",
+    "timezone",
+    "offlineAudioContext",
+    "fonts",
+    "forceRenew"
+   ],
+   "fpId": "69f6e4f37d74dd9b58acfd0a1552b7c3a00f26c06d15d1efed53acfb3cdc3c22"
+  },
+  {
+   "engine": "chromium",
+   "name": "webgl gpu low",
+   "changes": [
+    [
+     "set",
+     [
+      "canvasWebgl",
+      "gpu",
+      "confidence"
+     ],
+     "low"
+    ]
+   ],
+   "lowerEntropy": {
+    "AUDIO": false,
+    "CANVAS": true,
+    "FONTS": false,
+    "SCREEN": true,
+    "TIME_ZONE": false,
+    "WEBGL": true,
+    "IFRAME_SCREEN": true
+   },
+   "braveFingerprintingBlocking": false,
+   "members": [
+    "navigator",
+    "workerScope",
+    "media",
+    "canvas2d",
+    "cssMedia",
+    "css",
+    "timezone",
+    "offlineAudioContext",
+    "fonts",
+    "forceRenew"
+   ],
+   "fpId": "1f7701966f6bf5f5c0eaa8aebaec1915255fd3266daa614289269972a4ffa863"
+  },
+  {
+   "engine": "chromium",
+   "name": "webgl lied",
+   "changes": [
+    [
+     "set",
+     [
+      "canvasWebgl",
+      "lied"
+     ],
+     true
+    ]
+   ],
+   "lowerEntropy": {
+    "AUDIO": false,
+    "CANVAS": true,
+    "FONTS": false,
+    "SCREEN": true,
+    "TIME_ZONE": false,
+    "WEBGL": true,
+    "IFRAME_SCREEN": true
+   },
+   "braveFingerprintingBlocking": false,
+   "members": [
+    "navigator",
+    "workerScope",
+    "media",
+    "canvas2d",
+    "cssMedia",
+    "css",
+    "timezone",
+    "offlineAudioContext",
+    "fonts",
+    "forceRenew"
+   ],
+   "fpId": "1f7701966f6bf5f5c0eaa8aebaec1915255fd3266daa614289269972a4ffa863"
+  },
+  {
+   "engine": "chromium",
+   "name": "canvas lied",
+   "changes": [
+    [
+     "set",
+     [
+      "canvas2d",
+      "lied"
+     ],
+     true
+    ]
+   ],
+   "lowerEntropy": {
+    "AUDIO": false,
+    "CANVAS": true,
+    "FONTS": false,
+    "SCREEN": true,
+    "TIME_ZONE": false,
+    "WEBGL": true,
+    "IFRAME_SCREEN": true
+   },
+   "braveFingerprintingBlocking": false,
+   "members": [
+    "navigator",
+    "workerScope",
+    "media",
+    "canvas2d",
+    "cssMedia",
+    "css",
+    "timezone",
+    "offlineAudioContext",
+    "fonts",
+    "forceRenew"
+   ],
+   "fpId": "c0403d45dc86c6f9a57c65ad3dcc9c0c01322c2bdb02c314178ba06d4e597782"
+  },
+  {
+   "engine": "chromium",
+   "name": "text metrics lied",
+   "changes": [
+    [
+     "set",
+     [
+      "canvas2d",
+      "liedTextMetrics"
+     ],
+     true
+    ]
+   ],
+   "lowerEntropy": {
+    "AUDIO": false,
+    "CANVAS": true,
+    "FONTS": false,
+    "SCREEN": true,
+    "TIME_ZONE": false,
+    "WEBGL": true,
+    "IFRAME_SCREEN": true
+   },
+   "braveFingerprintingBlocking": false,
+   "members": [
+    "navigator",
+    "workerScope",
+    "media",
+    "canvas2d",
+    "cssMedia",
+    "css",
+    "timezone",
+    "offlineAudioContext",
+    "fonts",
+    "forceRenew"
+   ],
+   "fpId": "bc28d728729ade8f76c7af177d10a1eba1c8ec9d2d81594edbb16da73ebd98c2"
+  },
+  {
+   "engine": "chromium",
+   "name": "canvas and text metrics lied",
+   "changes": [
+    [
+     "set",
+     [
+      "canvas2d",
+      "lied"
+     ],
+     true
+    ],
+    [
+     "set",
+     [
+      "canvas2d",
+      "liedTextMetrics"
+     ],
+     true
+    ]
+   ],
+   "lowerEntropy": {
+    "AUDIO": false,
+    "CANVAS": true,
+    "FONTS": false,
+    "SCREEN": true,
+    "TIME_ZONE": false,
+    "WEBGL": true,
+    "IFRAME_SCREEN": true
+   },
+   "braveFingerprintingBlocking": false,
+   "members": [
+    "navigator",
+    "workerScope",
+    "media",
+    "cssMedia",
+    "css",
+    "timezone",
+    "offlineAudioContext",
+    "fonts",
+    "forceRenew"
+   ],
+   "fpId": "56898929eb78e35443b4271e6a5a98cea7ca93a8bdff9ddb29d303db9e631748"
+  },
+  {
+   "engine": "chromium",
+   "name": "no canvas",
+   "changes": [
+    [
+     "delete",
+     [
+      "canvas2d"
+     ]
+    ]
+   ],
+   "lowerEntropy": {
+    "AUDIO": false,
+    "CANVAS": true,
+    "FONTS": false,
+    "SCREEN": true,
+    "TIME_ZONE": false,
+    "WEBGL": true,
+    "IFRAME_SCREEN": true
+   },
+   "braveFingerprintingBlocking": false,
+   "members": [
+    "navigator",
+    "workerScope",
+    "media",
+    "cssMedia",
+    "css",
+    "timezone",
+    "offlineAudioContext",
+    "fonts",
+    "forceRenew"
+   ],
+   "fpId": "56898929eb78e35443b4271e6a5a98cea7ca93a8bdff9ddb29d303db9e631748"
+  },
+  {
+   "engine": "chromium",
+   "name": "no media queries",
+   "changes": [
+    [
+     "delete",
+     [
+      "cssMedia",
+      "mediaCSS"
+     ]
+    ]
+   ],
+   "lowerEntropy": {
+    "AUDIO": false,
+    "CANVAS": true,
+    "FONTS": false,
+    "SCREEN": true,
+    "TIME_ZONE": false,
+    "WEBGL": true,
+    "IFRAME_SCREEN": true
+   },
+   "braveFingerprintingBlocking": false,
+   "members": [
+    "navigator",
+    "workerScope",
+    "media",
+    "canvas2d",
+    "cssMedia",
+    "css",
+    "timezone",
+    "offlineAudioContext",
+    "fonts",
+    "forceRenew"
+   ],
+   "fpId": "0c0031b0996732ad2571d96ea764d0c68186bbdbb19ec1fbeb12f3fa370a6d37"
+  },
+  {
+   "engine": "chromium",
+   "name": "no css media",
+   "changes": [
+    [
+     "delete",
+     [
+      "cssMedia"
+     ]
+    ]
+   ],
+   "lowerEntropy": {
+    "AUDIO": false,
+    "CANVAS": true,
+    "FONTS": false,
+    "SCREEN": true,
+    "TIME_ZONE": false,
+    "WEBGL": true,
+    "IFRAME_SCREEN": true
+   },
+   "braveFingerprintingBlocking": false,
+   "members": [
+    "navigator",
+    "workerScope",
+    "media",
+    "canvas2d",
+    "css",
+    "timezone",
+    "offlineAudioContext",
+    "fonts",
+    "forceRenew"
+   ],
+   "fpId": "14d56328d0e9bd92ad0b7773d2beb22fc619befbfd749144aaeb8845daaafcd8"
+  },
+  {
+   "engine": "chromium",
+   "name": "no css",
+   "changes": [
+    [
+     "delete",
+     [
+      "css"
+     ]
+    ]
+   ],
+   "lowerEntropy": {
+    "AUDIO": false,
+    "CANVAS": true,
+    "FONTS": false,
+    "SCREEN": true,
+    "TIME_ZONE": false,
+    "WEBGL": true,
+    "IFRAME_SCREEN": true
+   },
+   "braveFingerprintingBlocking": false,
+   "members": [
+    "navigator",
+    "workerScope",
+    "media",
+    "canvas2d",
+    "cssMedia",
+    "timezone",
+    "offlineAudioContext",
+    "fonts",
+    "forceRenew"
+   ],
+   "fpId": "ae02edaf6636aab739116cd2fc90fb0f8f185c6367d87fa5702b65cda7a5a990"
+  },
+  {
+   "engine": "chromium",
+   "name": "timezone lied",
+   "changes": [
+    [
+     "set",
+     [
+      "timezone",
+      "lied"
+     ],
+     true
+    ]
+   ],
+   "lowerEntropy": {
+    "AUDIO": false,
+    "CANVAS": true,
+    "FONTS": false,
+    "SCREEN": true,
+    "TIME_ZONE": false,
+    "WEBGL": true,
+    "IFRAME_SCREEN": true
+   },
+   "braveFingerprintingBlocking": false,
+   "members": [
+    "navigator",
+    "workerScope",
+    "media",
+    "canvas2d",
+    "cssMedia",
+    "css",
+    "offlineAudioContext",
+    "fonts",
+    "forceRenew"
+   ],
+   "fpId": "2658776dc249886f21ded48de40f34fa975c93e18c4285e8540bde6263c16145"
+  },
+  {
+   "engine": "chromium",
+   "name": "audio lied",
+   "changes": [
+    [
+     "set",
+     [
+      "offlineAudioContext",
+      "lied"
+     ],
+     true
+    ]
+   ],
+   "lowerEntropy": {
+    "AUDIO": false,
+    "CANVAS": true,
+    "FONTS": false,
+    "SCREEN": true,
+    "TIME_ZONE": false,
+    "WEBGL": true,
+    "IFRAME_SCREEN": true
+   },
+   "braveFingerprintingBlocking": false,
+   "members": [
+    "navigator",
+    "workerScope",
+    "media",
+    "canvas2d",
+    "cssMedia",
+    "css",
+    "timezone",
+    "fonts",
+    "forceRenew"
+   ],
+   "fpId": "c7ebea21e900a6f86f936f2ffdca01aa09b2023abaccda1207931d14b62ead9c"
+  },
+  {
+   "engine": "chromium",
+   "name": "fonts lied",
+   "changes": [
+    [
+     "set",
+     [
+      "fonts",
+      "lied"
+     ],
+     true
+    ]
+   ],
+   "lowerEntropy": {
+    "AUDIO": false,
+    "CANVAS": true,
+    "FONTS": false,
+    "SCREEN": true,
+    "TIME_ZONE": false,
+    "WEBGL": true,
+    "IFRAME_SCREEN": true
+   },
+   "braveFingerprintingBlocking": false,
+   "members": [
+    "navigator",
+    "workerScope",
+    "media",
+    "canvas2d",
+    "cssMedia",
+    "css",
+    "timezone",
+    "offlineAudioContext",
+    "forceRenew"
+   ],
+   "fpId": "ce88eeaabfca7ef5192af0a27d174a7ebc8f8a47f9a6df77d7f93857a70444c9"
+  },
+  {
+   "engine": "chromium",
+   "name": "no fonts",
+   "changes": [
+    [
+     "delete",
+     [
+      "fonts"
+     ]
+    ]
+   ],
+   "lowerEntropy": {
+    "AUDIO": false,
+    "CANVAS": true,
+    "FONTS": false,
+    "SCREEN": true,
+    "TIME_ZONE": false,
+    "WEBGL": true,
+    "IFRAME_SCREEN": true
+   },
+   "braveFingerprintingBlocking": false,
+   "members": [
+    "navigator",
+    "workerScope",
+    "media",
+    "canvas2d",
+    "cssMedia",
+    "css",
+    "timezone",
+    "offlineAudioContext",
+    "forceRenew"
+   ],
+   "fpId": "ce88eeaabfca7ef5192af0a27d174a7ebc8f8a47f9a6df77d7f93857a70444c9"
+  },
+  {
+   "engine": "chromium",
+   "name": "no resistance",
+   "changes": [
+    [
+     "delete",
+     [
+      "resistance"
+     ]
+    ]
+   ],
+   "lowerEntropy": {
+    "AUDIO": false,
+    "CANVAS": true,
+    "FONTS": false,
+    "SCREEN": true,
+    "TIME_ZONE": false,
+    "WEBGL": true,
+    "IFRAME_SCREEN": true
+   },
+   "braveFingerprintingBlocking": false,
+   "members": [
+    "navigator",
+    "workerScope",
+    "media",
+    "canvas2d",
+    "cssMedia",
+    "css",
+    "timezone",
+    "offlineAudioContext",
+    "fonts",
+    "forceRenew"
+   ],
+   "fpId": "1f7701966f6bf5f5c0eaa8aebaec1915255fd3266daa614289269972a4ffa863"
+  },
+  {
+   "engine": "chromium",
+   "name": "brave",
+   "changes": [],
+   "lowerEntropy": {
+    "AUDIO": false,
+    "CANVAS": true,
+    "FONTS": false,
+    "SCREEN": true,
+    "TIME_ZONE": false,
+    "WEBGL": true,
+    "IFRAME_SCREEN": true
+   },
+   "braveFingerprintingBlocking": true,
+   "members": [
+    "navigator",
+    "workerScope",
+    "media",
+    "canvas2d",
+    "cssMedia",
+    "css",
+    "timezone",
+    "offlineAudioContext",
+    "fonts",
+    "forceRenew"
+   ],
+   "fpId": "0cc07983b0e6d22ea2db5f723567a8c1313a481a1634c899ffb8b430fe19b3e0"
+  },
+  {
+   "engine": "chromium",
+   "name": "brave webgl gpu low",
+   "changes": [
+    [
+     "set",
+     [
+      "canvasWebgl",
+      "gpu",
+      "confidence"
+     ],
+     "low"
+    ]
+   ],
+   "lowerEntropy": {
+    "AUDIO": false,
+    "CANVAS": true,
+    "FONTS": false,
+    "SCREEN": true,
+    "TIME_ZONE": false,
+    "WEBGL": true,
+    "IFRAME_SCREEN": true
+   },
+   "braveFingerprintingBlocking": true,
+   "members": [
+    "navigator",
+    "workerScope",
+    "media",
+    "canvas2d",
+    "cssMedia",
+    "css",
+    "timezone",
+    "offlineAudioContext",
+    "fonts",
+    "forceRenew"
+   ],
+   "fpId": "0cc07983b0e6d22ea2db5f723567a8c1313a481a1634c899ffb8b430fe19b3e0"
+  },
+  {
+   "engine": "chromium",
+   "name": "lowered AUDIO",
+   "changes": [],
+   "lowerEntropy": {
+    "AUDIO": true,
+    "CANVAS": true,
+    "FONTS": false,
+    "SCREEN": true,
+    "TIME_ZONE": false,
+    "WEBGL": true,
+    "IFRAME_SCREEN": true
+   },
+   "braveFingerprintingBlocking": false,
+   "members": [
+    "navigator",
+    "workerScope",
+    "media",
+    "canvas2d",
+    "cssMedia",
+    "css",
+    "timezone",
+    "fonts",
+    "forceRenew"
+   ],
+   "fpId": "c7ebea21e900a6f86f936f2ffdca01aa09b2023abaccda1207931d14b62ead9c"
+  },
+  {
+   "engine": "chromium",
+   "name": "lowered CANVAS",
+   "changes": [],
+   "lowerEntropy": {
+    "AUDIO": false,
+    "CANVAS": true,
+    "FONTS": false,
+    "SCREEN": true,
+    "TIME_ZONE": false,
+    "WEBGL": true,
+    "IFRAME_SCREEN": true
+   },
+   "braveFingerprintingBlocking": false,
+   "members": [
+    "navigator",
+    "workerScope",
+    "media",
+    "canvas2d",
+    "cssMedia",
+    "css",
+    "timezone",
+    "offlineAudioContext",
+    "fonts",
+    "forceRenew"
+   ],
+   "fpId": "1f7701966f6bf5f5c0eaa8aebaec1915255fd3266daa614289269972a4ffa863"
+  },
+  {
+   "engine": "chromium",
+   "name": "lowered FONTS",
+   "changes": [],
+   "lowerEntropy": {
+    "AUDIO": false,
+    "CANVAS": true,
+    "FONTS": true,
+    "SCREEN": true,
+    "TIME_ZONE": false,
+    "WEBGL": true,
+    "IFRAME_SCREEN": true
+   },
+   "braveFingerprintingBlocking": false,
+   "members": [
+    "navigator",
+    "workerScope",
+    "media",
+    "canvas2d",
+    "cssMedia",
+    "css",
+    "timezone",
+    "offlineAudioContext",
+    "forceRenew"
+   ],
+   "fpId": "ce88eeaabfca7ef5192af0a27d174a7ebc8f8a47f9a6df77d7f93857a70444c9"
+  },
+  {
+   "engine": "chromium",
+   "name": "lowered SCREEN",
+   "changes": [],
+   "lowerEntropy": {
+    "AUDIO": false,
+    "CANVAS": true,
+    "FONTS": false,
+    "SCREEN": true,
+    "TIME_ZONE": false,
+    "WEBGL": true,
+    "IFRAME_SCREEN": true
+   },
+   "braveFingerprintingBlocking": false,
+   "members": [
+    "navigator",
+    "workerScope",
+    "media",
+    "canvas2d",
+    "cssMedia",
+    "css",
+    "timezone",
+    "offlineAudioContext",
+    "fonts",
+    "forceRenew"
+   ],
+   "fpId": "1f7701966f6bf5f5c0eaa8aebaec1915255fd3266daa614289269972a4ffa863"
+  },
+  {
+   "engine": "chromium",
+   "name": "lowered TIME_ZONE",
+   "changes": [],
+   "lowerEntropy": {
+    "AUDIO": false,
+    "CANVAS": true,
+    "FONTS": false,
+    "SCREEN": true,
+    "TIME_ZONE": true,
+    "WEBGL": true,
+    "IFRAME_SCREEN": true
+   },
+   "braveFingerprintingBlocking": false,
+   "members": [
+    "navigator",
+    "workerScope",
+    "media",
+    "canvas2d",
+    "cssMedia",
+    "css",
+    "offlineAudioContext",
+    "fonts",
+    "forceRenew"
+   ],
+   "fpId": "24530bfef04c2f98a33c406340ed8a76554afedf306817bd70184875386bb45c"
+  },
+  {
+   "engine": "chromium",
+   "name": "lowered WEBGL",
+   "changes": [],
+   "lowerEntropy": {
+    "AUDIO": false,
+    "CANVAS": true,
+    "FONTS": false,
+    "SCREEN": true,
+    "TIME_ZONE": false,
+    "WEBGL": true,
+    "IFRAME_SCREEN": true
+   },
+   "braveFingerprintingBlocking": false,
+   "members": [
+    "navigator",
+    "workerScope",
+    "media",
+    "canvas2d",
+    "cssMedia",
+    "css",
+    "timezone",
+    "offlineAudioContext",
+    "fonts",
+    "forceRenew"
+   ],
+   "fpId": "1f7701966f6bf5f5c0eaa8aebaec1915255fd3266daa614289269972a4ffa863"
+  },
+  {
+   "engine": "chromium",
+   "name": "lowered IFRAME_SCREEN",
+   "changes": [],
+   "lowerEntropy": {
+    "AUDIO": false,
+    "CANVAS": true,
+    "FONTS": false,
+    "SCREEN": true,
+    "TIME_ZONE": false,
+    "WEBGL": true,
+    "IFRAME_SCREEN": true
+   },
+   "braveFingerprintingBlocking": false,
+   "members": [
+    "navigator",
+    "workerScope",
+    "media",
+    "canvas2d",
+    "cssMedia",
+    "css",
+    "timezone",
+    "offlineAudioContext",
+    "fonts",
+    "forceRenew"
+   ],
+   "fpId": "1f7701966f6bf5f5c0eaa8aebaec1915255fd3266daa614289269972a4ffa863"
+  },
+  {
+   "engine": "chromium",
+   "name": "nothing lowered",
+   "changes": [],
+   "lowerEntropy": {
+    "AUDIO": false,
+    "CANVAS": false,
+    "FONTS": false,
+    "SCREEN": false,
+    "TIME_ZONE": false,
+    "WEBGL": false,
+    "IFRAME_SCREEN": false
+   },
+   "braveFingerprintingBlocking": false,
+   "members": [
+    "navigator",
+    "screen",
+    "workerScope",
+    "media",
+    "canvas2d",
+    "canvasWebgl",
+    "cssMedia",
+    "css",
+    "timezone",
+    "offlineAudioContext",
+    "fonts",
+    "forceRenew"
+   ],
+   "fpId": "958084c51ed4f6cf5c3f7d0743adfb34cad97703562b621ed1a59f9093ac34fe"
+  },
+  {
+   "engine": "chromium",
+   "name": "all lowered",
+   "changes": [],
+   "lowerEntropy": {
+    "AUDIO": true,
+    "CANVAS": true,
+    "FONTS": true,
+    "SCREEN": true,
+    "TIME_ZONE": true,
+    "WEBGL": true,
+    "IFRAME_SCREEN": true
+   },
+   "braveFingerprintingBlocking": false,
+   "members": [
+    "navigator",
+    "workerScope",
+    "media",
+    "canvas2d",
+    "cssMedia",
+    "css",
+    "forceRenew"
+   ],
+   "fpId": "d4a1bc4d185b60492443510de6da503d3d8dfabb3ea4ceebab24f76c66a9636f"
+  },
+  {
+   "engine": "firefox",
+   "name": "plain",
+   "changes": [],
+   "lowerEntropy": {
+    "AUDIO": false,
+    "CANVAS": false,
+    "FONTS": false,
+    "SCREEN": true,
+    "TIME_ZONE": false,
+    "WEBGL": false,
+    "IFRAME_SCREEN": true
+   },
+   "braveFingerprintingBlocking": false,
+   "members": [
+    "navigator",
+    "workerScope",
+    "media",
+    "canvas2d",
+    "cssMedia",
+    "css",
+    "timezone",
+    "offlineAudioContext",
+    "fonts",
+    "forceRenew"
+   ],
+   "fpId": "287218c28de5025d725e41447d68154b07fb2f540009dd3f868439cd05f32e70"
+  },
+  {
+   "engine": "firefox",
+   "name": "navigator lied",
+   "changes": [
+    [
+     "set",
+     [
+      "navigator",
+      "lied"
+     ],
+     true
+    ]
+   ],
+   "lowerEntropy": {
+    "AUDIO": false,
+    "CANVAS": false,
+    "FONTS": false,
+    "SCREEN": true,
+    "TIME_ZONE": false,
+    "WEBGL": false,
+    "IFRAME_SCREEN": true
+   },
+   "braveFingerprintingBlocking": false,
+   "members": [
+    "workerScope",
+    "media",
+    "canvas2d",
+    "cssMedia",
+    "css",
+    "timezone",
+    "offlineAudioContext",
+    "fonts",
+    "forceRenew"
+   ],
+   "fpId": "4b2f7c232fc48145841001eefe96b42f689cf45f2fc0cce23b414b5236925e38"
+  },
+  {
+   "engine": "firefox",
+   "name": "no userAgentData",
+   "changes": [
+    [
+     "delete",
+     [
+      "navigator",
+      "userAgentData"
+     ]
+    ]
+   ],
+   "lowerEntropy": {
+    "AUDIO": false,
+    "CANVAS": false,
+    "FONTS": false,
+    "SCREEN": true,
+    "TIME_ZONE": false,
+    "WEBGL": false,
+    "IFRAME_SCREEN": true
+   },
+   "braveFingerprintingBlocking": false,
+   "members": [
+    "navigator",
+    "workerScope",
+    "media",
+    "canvas2d",
+    "cssMedia",
+    "css",
+    "timezone",
+    "offlineAudioContext",
+    "fonts",
+    "forceRenew"
+   ],
+   "fpId": "287218c28de5025d725e41447d68154b07fb2f540009dd3f868439cd05f32e70"
+  },
+  {
+   "engine": "firefox",
+   "name": "no navigator",
+   "changes": [
+    [
+     "delete",
+     [
+      "navigator"
+     ]
+    ]
+   ],
+   "lowerEntropy": {
+    "AUDIO": false,
+    "CANVAS": false,
+    "FONTS": false,
+    "SCREEN": true,
+    "TIME_ZONE": false,
+    "WEBGL": false,
+    "IFRAME_SCREEN": true
+   },
+   "braveFingerprintingBlocking": false,
+   "members": [
+    "workerScope",
+    "media",
+    "canvas2d",
+    "cssMedia",
+    "css",
+    "timezone",
+    "offlineAudioContext",
+    "fonts",
+    "forceRenew"
+   ],
+   "fpId": "4b2f7c232fc48145841001eefe96b42f689cf45f2fc0cce23b414b5236925e38"
+  },
+  {
+   "engine": "firefox",
+   "name": "screen lied",
+   "changes": [
+    [
+     "set",
+     [
+      "screen",
+      "lied"
+     ],
+     true
+    ]
+   ],
+   "lowerEntropy": {
+    "AUDIO": false,
+    "CANVAS": false,
+    "FONTS": false,
+    "SCREEN": true,
+    "TIME_ZONE": false,
+    "WEBGL": false,
+    "IFRAME_SCREEN": true
+   },
+   "braveFingerprintingBlocking": false,
+   "members": [
+    "navigator",
+    "workerScope",
+    "media",
+    "canvas2d",
+    "cssMedia",
+    "css",
+    "timezone",
+    "offlineAudioContext",
+    "fonts",
+    "forceRenew"
+   ],
+   "fpId": "287218c28de5025d725e41447d68154b07fb2f540009dd3f868439cd05f32e70"
+  },
+  {
+   "engine": "firefox",
+   "name": "resistance firefox",
+   "changes": [
+    [
+     "set",
+     [
+      "resistance",
+      "privacy"
+     ],
+     "Firefox"
+    ]
+   ],
+   "lowerEntropy": {
+    "AUDIO": false,
+    "CANVAS": false,
+    "FONTS": false,
+    "SCREEN": true,
+    "TIME_ZONE": false,
+    "WEBGL": false,
+    "IFRAME_SCREEN": true
+   },
+   "braveFingerprintingBlocking": false,
+   "members": [
+    "navigator",
+    "workerScope",
+    "media",
+    "canvas2d",
+    "cssMedia",
+    "css",
+    "timezone",
+    "offlineAudioContext",
+    "fonts",
+    "forceRenew"
+   ],
+   "fpId": "287218c28de5025d725e41447d68154b07fb2f540009dd3f868439cd05f32e70"
+  },
+  {
+   "engine": "firefox",
+   "name": "resistance tor browser",
+   "changes": [
+    [
+     "set",
+     [
+      "resistance",
+      "privacy"
+     ],
+     "Tor Browser"
+    ]
+   ],
+   "lowerEntropy": {
+    "AUDIO": false,
+    "CANVAS": false,
+    "FONTS": false,
+    "SCREEN": true,
+    "TIME_ZONE": false,
+    "WEBGL": false,
+    "IFRAME_SCREEN": true
+   },
+   "braveFingerprintingBlocking": false,
+   "members": [
+    "navigator",
+    "workerScope",
+    "media",
+    "canvas2d",
+    "cssMedia",
+    "css",
+    "timezone",
+    "offlineAudioContext",
+    "fonts",
+    "forceRenew"
+   ],
+   "fpId": "287218c28de5025d725e41447d68154b07fb2f540009dd3f868439cd05f32e70"
+  },
+  {
+   "engine": "firefox",
+   "name": "resistance brave",
+   "changes": [
+    [
+     "set",
+     [
+      "resistance",
+      "privacy"
+     ],
+     "Brave"
+    ]
+   ],
+   "lowerEntropy": {
+    "AUDIO": false,
+    "CANVAS": false,
+    "FONTS": false,
+    "SCREEN": true,
+    "TIME_ZONE": false,
+    "WEBGL": false,
+    "IFRAME_SCREEN": true
+   },
+   "braveFingerprintingBlocking": false,
+   "members": [
+    "navigator",
+    "workerScope",
+    "media",
+    "canvas2d",
+    "cssMedia",
+    "css",
+    "timezone",
+    "offlineAudioContext",
+    "fonts",
+    "forceRenew"
+   ],
+   "fpId": "287218c28de5025d725e41447d68154b07fb2f540009dd3f868439cd05f32e70"
+  },
+  {
+   "engine": "firefox",
+   "name": "locale distrusted",
+   "changes": [
+    [
+     "set",
+     [
+      "workerScope",
+      "localeEntropyIsTrusty"
+     ],
+     false
+    ]
+   ],
+   "lowerEntropy": {
+    "AUDIO": false,
+    "CANVAS": false,
+    "FONTS": false,
+    "SCREEN": true,
+    "TIME_ZONE": false,
+    "WEBGL": false,
+    "IFRAME_SCREEN": true
+   },
+   "braveFingerprintingBlocking": false,
+   "members": [
+    "navigator",
+    "workerScope",
+    "media",
+    "canvas2d",
+    "cssMedia",
+    "css",
+    "timezone",
+    "offlineAudioContext",
+    "fonts",
+    "forceRenew"
+   ],
+   "fpId": "13d684d49907db44a1c9e534035e0c844bd177ca9ad6b1585d695401ac002f66"
+  },
+  {
+   "engine": "firefox",
+   "name": "intl locale distrusted",
+   "changes": [
+    [
+     "set",
+     [
+      "workerScope",
+      "localeIntlEntropyIsTrusty"
+     ],
+     false
+    ]
+   ],
+   "lowerEntropy": {
+    "AUDIO": false,
+    "CANVAS": false,
+    "FONTS": false,
+    "SCREEN": true,
+    "TIME_ZONE": false,
+    "WEBGL": false,
+    "IFRAME_SCREEN": true
+   },
+   "braveFingerprintingBlocking": false,
+   "members": [
+    "navigator",
+    "workerScope",
+    "media",
+    "canvas2d",
+    "cssMedia",
+    "css",
+    "timezone",
+    "offlineAudioContext",
+    "fonts",
+    "forceRenew"
+   ],
+   "fpId": "13d684d49907db44a1c9e534035e0c844bd177ca9ad6b1585d695401ac002f66"
+  },
+  {
+   "engine": "firefox",
+   "name": "no worker scope",
+   "changes": [
+    [
+     "delete",
+     [
+      "workerScope"
+     ]
+    ]
+   ],
+   "lowerEntropy": {
+    "AUDIO": false,
+    "CANVAS": false,
+    "FONTS": false,
+    "SCREEN": true,
+    "TIME_ZONE": false,
+    "WEBGL": false,
+    "IFRAME_SCREEN": true
+   },
+   "braveFingerprintingBlocking": false,
+   "members": [
+    "navigator",
+    "media",
+    "canvas2d",
+    "cssMedia",
+    "css",
+    "timezone",
+    "offlineAudioContext",
+    "fonts",
+    "forceRenew"
+   ],
+   "fpId": "880d06eb9fdf72b231716612627de27a2956de596ed376e3cab03e420a81d73f"
+  },
+  {
+   "engine": "firefox",
+   "name": "worker scope lied",
+   "changes": [
+    [
+     "set",
+     [
+      "workerScope",
+      "lied"
+     ],
+     true
+    ]
+   ],
+   "lowerEntropy": {
+    "AUDIO": false,
+    "CANVAS": false,
+    "FONTS": false,
+    "SCREEN": true,
+    "TIME_ZONE": false,
+    "WEBGL": false,
+    "IFRAME_SCREEN": true
+   },
+   "braveFingerprintingBlocking": false,
+   "members": [
+    "navigator",
+    "media",
+    "canvas2d",
+    "cssMedia",
+    "css",
+    "timezone",
+    "offlineAudioContext",
+    "fonts",
+    "forceRenew"
+   ],
+   "fpId": "880d06eb9fdf72b231716612627de27a2956de596ed376e3cab03e420a81d73f"
+  },
+  {
+   "engine": "firefox",
+   "name": "worker gpu low",
+   "changes": [
+    [
+     "set",
+     [
+      "workerScope",
+      "gpu",
+      "confidence"
+     ],
+     "low"
+    ]
+   ],
+   "lowerEntropy": {
+    "AUDIO": false,
+    "CANVAS": false,
+    "FONTS": false,
+    "SCREEN": true,
+    "TIME_ZONE": false,
+    "WEBGL": false,
+    "IFRAME_SCREEN": true
+   },
+   "braveFingerprintingBlocking": false,
+   "members": [
+    "navigator",
+    "workerScope",
+    "media",
+    "canvas2d",
+    "cssMedia",
+    "css",
+    "timezone",
+    "offlineAudioContext",
+    "fonts",
+    "forceRenew"
+   ],
+   "fpId": "287218c28de5025d725e41447d68154b07fb2f540009dd3f868439cd05f32e70"
+  },
+  {
+   "engine": "firefox",
+   "name": "canvas lied",
+   "changes": [
+    [
+     "set",
+     [
+      "canvas2d",
+      "lied"
+     ],
+     true
+    ]
+   ],
+   "lowerEntropy": {
+    "AUDIO": false,
+    "CANVAS": false,
+    "FONTS": false,
+    "SCREEN": true,
+    "TIME_ZONE": false,
+    "WEBGL": false,
+    "IFRAME_SCREEN": true
+   },
+   "braveFingerprintingBlocking": false,
+   "members": [
+    "navigator",
+    "workerScope",
+    "media",
+    "canvas2d",
+    "cssMedia",
+    "css",
+    "timezone",
+    "offlineAudioContext",
+    "fonts",
+    "forceRenew"
+   ],
+   "fpId": "38af75df7ecaeb5608a5baacab2ff937a1dfd6e18268eab4793469b655ea01be"
+  },
+  {
+   "engine": "firefox",
+   "name": "text metrics lied",
+   "changes": [
+    [
+     "set",
+     [
+      "canvas2d",
+      "liedTextMetrics"
+     ],
+     true
+    ]
+   ],
+   "lowerEntropy": {
+    "AUDIO": false,
+    "CANVAS": false,
+    "FONTS": false,
+    "SCREEN": true,
+    "TIME_ZONE": false,
+    "WEBGL": false,
+    "IFRAME_SCREEN": true
+   },
+   "braveFingerprintingBlocking": false,
+   "members": [
+    "navigator",
+    "workerScope",
+    "media",
+    "canvas2d",
+    "cssMedia",
+    "css",
+    "timezone",
+    "offlineAudioContext",
+    "fonts",
+    "forceRenew"
+   ],
+   "fpId": "34bf445bb9f23776fd9bdbd4860d39bfaeccf254e2519c9503c32dd267a21db5"
+  },
+  {
+   "engine": "firefox",
+   "name": "canvas and text metrics lied",
+   "changes": [
+    [
+     "set",
+     [
+      "canvas2d",
+      "lied"
+     ],
+     true
+    ],
+    [
+     "set",
+     [
+      "canvas2d",
+      "liedTextMetrics"
+     ],
+     true
+    ]
+   ],
+   "lowerEntropy": {
+    "AUDIO": false,
+    "CANVAS": false,
+    "FONTS": false,
+    "SCREEN": true,
+    "TIME_ZONE": false,
+    "WEBGL": false,
+    "IFRAME_SCREEN": true
+   },
+   "braveFingerprintingBlocking": false,
+   "members": [
+    "navigator",
+    "workerScope",
+    "media",
+    "cssMedia",
+    "css",
+    "timezone",
+    "offlineAudioContext",
+    "fonts",
+    "forceRenew"
+   ],
+   "fpId": "63429247f9a0ecebfe764534e9a77f2255484a6420987187e7b1e470794611a9"
+  },
+  {
+   "engine": "firefox",
+   "name": "no canvas",
+   "changes": [
+    [
+     "delete",
+     [
+      "canvas2d"
+     ]
+    ]
+   ],
+   "lowerEntropy": {
+    "AUDIO": false,
+    "CANVAS": false,
+    "FONTS": false,
+    "SCREEN": true,
+    "TIME_ZONE": false,
+    "WEBGL": false,
+    "IFRAME_SCREEN": true
+   },
+   "braveFingerprintingBlocking": false,
+   "members": [
+    "navigator",
+    "workerScope",
+    "media",
+    "cssMedia",
+    "css",
+    "timezone",
+    "offlineAudioContext",
+    "fonts",
+    "forceRenew"
+   ],
+   "fpId": "63429247f9a0ecebfe764534e9a77f2255484a6420987187e7b1e470794611a9"
+  },
+  {
+   "engine": "firefox",
+   "name": "no media queries",
+   "changes": [
+    [
+     "delete",
+     [
+      "cssMedia",
+      "mediaCSS"
+     ]
+    ]
+   ],
+   "lowerEntropy": {
+    "AUDIO": false,
+    "CANVAS": false,
+    "FONTS": false,
+    "SCREEN": true,
+    "TIME_ZONE": false,
+    "WEBGL": false,
+    "IFRAME_SCREEN": true
+   },
+   "braveFingerprintingBlocking": false,
+   "members": [
+    "navigator",
+    "workerScope",
+    "media",
+    "canvas2d",
+    "cssMedia",
+    "css",
+    "timezone",
+    "offlineAudioContext",
+    "fonts",
+    "forceRenew"
+   ],
+   "fpId": "bde31746e72555e91c1563273d82802217551bed9bc1db2800b079d1d694b0f4"
+  },
+  {
+   "engine": "firefox",
+   "name": "no css media",
+   "changes": [
+    [
+     "delete",
+     [
+      "cssMedia"
+     ]
+    ]
+   ],
+   "lowerEntropy": {
+    "AUDIO": false,
+    "CANVAS": false,
+    "FONTS": false,
+    "SCREEN": true,
+    "TIME_ZONE": false,
+    "WEBGL": false,
+    "IFRAME_SCREEN": true
+   },
+   "braveFingerprintingBlocking": false,
+   "members": [
+    "navigator",
+    "workerScope",
+    "media",
+    "canvas2d",
+    "css",
+    "timezone",
+    "offlineAudioContext",
+    "fonts",
+    "forceRenew"
+   ],
+   "fpId": "3d96fea195cc05ecaee11f420f2364607ce4eff91fab378c00ee314f57df6941"
+  },
+  {
+   "engine": "firefox",
+   "name": "no css",
+   "changes": [
+    [
+     "delete",
+     [
+      "css"
+     ]
+    ]
+   ],
+   "lowerEntropy": {
+    "AUDIO": false,
+    "CANVAS": false,
+    "FONTS": false,
+    "SCREEN": true,
+    "TIME_ZONE": false,
+    "WEBGL": false,
+    "IFRAME_SCREEN": true
+   },
+   "braveFingerprintingBlocking": false,
+   "members": [
+    "navigator",
+    "workerScope",
+    "media",
+    "canvas2d",
+    "cssMedia",
+    "timezone",
+    "offlineAudioContext",
+    "fonts",
+    "forceRenew"
+   ],
+   "fpId": "d29f1c57b5507877ca0d81415d4edd7aac128e23e9a29fb11c5e8d54982a0013"
+  },
+  {
+   "engine": "firefox",
+   "name": "timezone lied",
+   "changes": [
+    [
+     "set",
+     [
+      "timezone",
+      "lied"
+     ],
+     true
+    ]
+   ],
+   "lowerEntropy": {
+    "AUDIO": false,
+    "CANVAS": false,
+    "FONTS": false,
+    "SCREEN": true,
+    "TIME_ZONE": false,
+    "WEBGL": false,
+    "IFRAME_SCREEN": true
+   },
+   "braveFingerprintingBlocking": false,
+   "members": [
+    "navigator",
+    "workerScope",
+    "media",
+    "canvas2d",
+    "cssMedia",
+    "css",
+    "offlineAudioContext",
+    "fonts",
+    "forceRenew"
+   ],
+   "fpId": "12781ff49a64d4c3df7e1e78df541a983b8bac9562b043941cc355dbe18e7100"
+  },
+  {
+   "engine": "firefox",
+   "name": "audio lied",
+   "changes": [
+    [
+     "set",
+     [
+      "offlineAudioContext",
+      "lied"
+     ],
+     true
+    ]
+   ],
+   "lowerEntropy": {
+    "AUDIO": false,
+    "CANVAS": false,
+    "FONTS": false,
+    "SCREEN": true,
+    "TIME_ZONE": false,
+    "WEBGL": false,
+    "IFRAME_SCREEN": true
+   },
+   "braveFingerprintingBlocking": false,
+   "members": [
+    "navigator",
+    "workerScope",
+    "media",
+    "canvas2d",
+    "cssMedia",
+    "css",
+    "timezone",
+    "fonts",
+    "forceRenew"
+   ],
+   "fpId": "e6ffdaf315a084de601cc1a94c0f9c401b3926c747ba4fa2f03d58f466f718fd"
+  },
+  {
+   "engine": "firefox",
+   "name": "fonts lied",
+   "changes": [
+    [
+     "set",
+     [
+      "fonts",
+      "lied"
+     ],
+     true
+    ]
+   ],
+   "lowerEntropy": {
+    "AUDIO": false,
+    "CANVAS": false,
+    "FONTS": false,
+    "SCREEN": true,
+    "TIME_ZONE": false,
+    "WEBGL": false,
+    "IFRAME_SCREEN": true
+   },
+   "braveFingerprintingBlocking": false,
+   "members": [
+    "navigator",
+    "workerScope",
+    "media",
+    "canvas2d",
+    "cssMedia",
+    "css",
+    "timezone",
+    "offlineAudioContext",
+    "forceRenew"
+   ],
+   "fpId": "36d5b727211e788e6cdabbc8d26f4f6d0b17f558fd0e430f3d366546d0809358"
+  },
+  {
+   "engine": "firefox",
+   "name": "no fonts",
+   "changes": [
+    [
+     "delete",
+     [
+      "fonts"
+     ]
+    ]
+   ],
+   "lowerEntropy": {
+    "AUDIO": false,
+    "CANVAS": false,
+    "FONTS": false,
+    "SCREEN": true,
+    "TIME_ZONE": false,
+    "WEBGL": false,
+    "IFRAME_SCREEN": true
+   },
+   "braveFingerprintingBlocking": false,
+   "members": [
+    "navigator",
+    "workerScope",
+    "media",
+    "canvas2d",
+    "cssMedia",
+    "css",
+    "timezone",
+    "offlineAudioContext",
+    "forceRenew"
+   ],
+   "fpId": "36d5b727211e788e6cdabbc8d26f4f6d0b17f558fd0e430f3d366546d0809358"
+  },
+  {
+   "engine": "firefox",
+   "name": "no resistance",
+   "changes": [
+    [
+     "delete",
+     [
+      "resistance"
+     ]
+    ]
+   ],
+   "lowerEntropy": {
+    "AUDIO": false,
+    "CANVAS": false,
+    "FONTS": false,
+    "SCREEN": true,
+    "TIME_ZONE": false,
+    "WEBGL": false,
+    "IFRAME_SCREEN": true
+   },
+   "braveFingerprintingBlocking": false,
+   "members": [
+    "navigator",
+    "workerScope",
+    "media",
+    "canvas2d",
+    "cssMedia",
+    "css",
+    "timezone",
+    "offlineAudioContext",
+    "fonts",
+    "forceRenew"
+   ],
+   "fpId": "287218c28de5025d725e41447d68154b07fb2f540009dd3f868439cd05f32e70"
+  },
+  {
+   "engine": "firefox",
+   "name": "brave",
+   "changes": [],
+   "lowerEntropy": {
+    "AUDIO": false,
+    "CANVAS": false,
+    "FONTS": false,
+    "SCREEN": true,
+    "TIME_ZONE": false,
+    "WEBGL": false,
+    "IFRAME_SCREEN": true
+   },
+   "braveFingerprintingBlocking": true,
+   "members": [
+    "navigator",
+    "workerScope",
+    "media",
+    "canvas2d",
+    "cssMedia",
+    "css",
+    "timezone",
+    "offlineAudioContext",
+    "fonts",
+    "forceRenew"
+   ],
+   "fpId": "897d8bc2903152094815cc964b05e9ea4f8187b6876ddff6f99bdb71b870a274"
+  },
+  {
+   "engine": "firefox",
+   "name": "lowered AUDIO",
+   "changes": [],
+   "lowerEntropy": {
+    "AUDIO": true,
+    "CANVAS": false,
+    "FONTS": false,
+    "SCREEN": true,
+    "TIME_ZONE": false,
+    "WEBGL": false,
+    "IFRAME_SCREEN": true
+   },
+   "braveFingerprintingBlocking": false,
+   "members": [
+    "navigator",
+    "workerScope",
+    "media",
+    "canvas2d",
+    "cssMedia",
+    "css",
+    "timezone",
+    "fonts",
+    "forceRenew"
+   ],
+   "fpId": "e6ffdaf315a084de601cc1a94c0f9c401b3926c747ba4fa2f03d58f466f718fd"
+  },
+  {
+   "engine": "firefox",
+   "name": "lowered CANVAS",
+   "changes": [],
+   "lowerEntropy": {
+    "AUDIO": false,
+    "CANVAS": true,
+    "FONTS": false,
+    "SCREEN": true,
+    "TIME_ZONE": false,
+    "WEBGL": false,
+    "IFRAME_SCREEN": true
+   },
+   "braveFingerprintingBlocking": false,
+   "members": [
+    "navigator",
+    "workerScope",
+    "media",
+    "canvas2d",
+    "cssMedia",
+    "css",
+    "timezone",
+    "offlineAudioContext",
+    "fonts",
+    "forceRenew"
+   ],
+   "fpId": "287218c28de5025d725e41447d68154b07fb2f540009dd3f868439cd05f32e70"
+  },
+  {
+   "engine": "firefox",
+   "name": "lowered FONTS",
+   "changes": [],
+   "lowerEntropy": {
+    "AUDIO": false,
+    "CANVAS": false,
+    "FONTS": true,
+    "SCREEN": true,
+    "TIME_ZONE": false,
+    "WEBGL": false,
+    "IFRAME_SCREEN": true
+   },
+   "braveFingerprintingBlocking": false,
+   "members": [
+    "navigator",
+    "workerScope",
+    "media",
+    "canvas2d",
+    "cssMedia",
+    "css",
+    "timezone",
+    "offlineAudioContext",
+    "forceRenew"
+   ],
+   "fpId": "36d5b727211e788e6cdabbc8d26f4f6d0b17f558fd0e430f3d366546d0809358"
+  },
+  {
+   "engine": "firefox",
+   "name": "lowered SCREEN",
+   "changes": [],
+   "lowerEntropy": {
+    "AUDIO": false,
+    "CANVAS": false,
+    "FONTS": false,
+    "SCREEN": true,
+    "TIME_ZONE": false,
+    "WEBGL": false,
+    "IFRAME_SCREEN": true
+   },
+   "braveFingerprintingBlocking": false,
+   "members": [
+    "navigator",
+    "workerScope",
+    "media",
+    "canvas2d",
+    "cssMedia",
+    "css",
+    "timezone",
+    "offlineAudioContext",
+    "fonts",
+    "forceRenew"
+   ],
+   "fpId": "287218c28de5025d725e41447d68154b07fb2f540009dd3f868439cd05f32e70"
+  },
+  {
+   "engine": "firefox",
+   "name": "lowered TIME_ZONE",
+   "changes": [],
+   "lowerEntropy": {
+    "AUDIO": false,
+    "CANVAS": false,
+    "FONTS": false,
+    "SCREEN": true,
+    "TIME_ZONE": true,
+    "WEBGL": false,
+    "IFRAME_SCREEN": true
+   },
+   "braveFingerprintingBlocking": false,
+   "members": [
+    "navigator",
+    "workerScope",
+    "media",
+    "canvas2d",
+    "cssMedia",
+    "css",
+    "offlineAudioContext",
+    "fonts",
+    "forceRenew"
+   ],
+   "fpId": "4ddf7009642ec36c3a558448c64f40b6e405236a739a7f50ea818b03ee40b4a9"
+  },
+  {
+   "engine": "firefox",
+   "name": "lowered WEBGL",
+   "changes": [],
+   "lowerEntropy": {
+    "AUDIO": false,
+    "CANVAS": false,
+    "FONTS": false,
+    "SCREEN": true,
+    "TIME_ZONE": false,
+    "WEBGL": true,
+    "IFRAME_SCREEN": true
+   },
+   "braveFingerprintingBlocking": false,
+   "members": [
+    "navigator",
+    "workerScope",
+    "media",
+    "canvas2d",
+    "cssMedia",
+    "css",
+    "timezone",
+    "offlineAudioContext",
+    "fonts",
+    "forceRenew"
+   ],
+   "fpId": "287218c28de5025d725e41447d68154b07fb2f540009dd3f868439cd05f32e70"
+  },
+  {
+   "engine": "firefox",
+   "name": "lowered IFRAME_SCREEN",
+   "changes": [],
+   "lowerEntropy": {
+    "AUDIO": false,
+    "CANVAS": false,
+    "FONTS": false,
+    "SCREEN": true,
+    "TIME_ZONE": false,
+    "WEBGL": false,
+    "IFRAME_SCREEN": true
+   },
+   "braveFingerprintingBlocking": false,
+   "members": [
+    "navigator",
+    "workerScope",
+    "media",
+    "canvas2d",
+    "cssMedia",
+    "css",
+    "timezone",
+    "offlineAudioContext",
+    "fonts",
+    "forceRenew"
+   ],
+   "fpId": "287218c28de5025d725e41447d68154b07fb2f540009dd3f868439cd05f32e70"
+  },
+  {
+   "engine": "firefox",
+   "name": "nothing lowered",
+   "changes": [],
+   "lowerEntropy": {
+    "AUDIO": false,
+    "CANVAS": false,
+    "FONTS": false,
+    "SCREEN": false,
+    "TIME_ZONE": false,
+    "WEBGL": false,
+    "IFRAME_SCREEN": false
+   },
+   "braveFingerprintingBlocking": false,
+   "members": [
+    "navigator",
+    "screen",
+    "workerScope",
+    "media",
+    "canvas2d",
+    "cssMedia",
+    "css",
+    "timezone",
+    "offlineAudioContext",
+    "fonts",
+    "forceRenew"
+   ],
+   "fpId": "e8d3606527e4c99cae8d70218c86c90989a80c9a6dea8f4eef4314df0977754b"
+  },
+  {
+   "engine": "firefox",
+   "name": "all lowered",
+   "changes": [],
+   "lowerEntropy": {
+    "AUDIO": true,
+    "CANVAS": true,
+    "FONTS": true,
+    "SCREEN": true,
+    "TIME_ZONE": true,
+    "WEBGL": true,
+    "IFRAME_SCREEN": true
+   },
+   "braveFingerprintingBlocking": false,
+   "members": [
+    "navigator",
+    "workerScope",
+    "media",
+    "canvas2d",
+    "cssMedia",
+    "css",
+    "forceRenew"
+   ],
+   "fpId": "2b49970848ecaa2b093ce24954f8537efc5e74ee1c23f6d103e15a7a3a7a79d4"
+  },
+  {
+   "engine": "webkit",
+   "name": "plain",
+   "changes": [],
+   "lowerEntropy": {
+    "AUDIO": false,
+    "CANVAS": true,
+    "FONTS": true,
+    "SCREEN": true,
+    "TIME_ZONE": false,
+    "WEBGL": true,
+    "IFRAME_SCREEN": true
+   },
+   "braveFingerprintingBlocking": false,
+   "members": [
+    "media",
+    "canvas2d",
+    "cssMedia",
+    "css",
+    "timezone",
+    "offlineAudioContext",
+    "forceRenew"
+   ],
+   "fpId": "c09657da48e38fdd330b0ea7db1363e5a3acb7464ef2285a79b21acacf5b65d7"
+  },
+  {
+   "engine": "webkit",
+   "name": "navigator lied",
+   "changes": [
+    [
+     "set",
+     [
+      "navigator",
+      "lied"
+     ],
+     true
+    ]
+   ],
+   "lowerEntropy": {
+    "AUDIO": false,
+    "CANVAS": true,
+    "FONTS": true,
+    "SCREEN": true,
+    "TIME_ZONE": false,
+    "WEBGL": true,
+    "IFRAME_SCREEN": true
+   },
+   "braveFingerprintingBlocking": false,
+   "members": [
+    "media",
+    "canvas2d",
+    "cssMedia",
+    "css",
+    "timezone",
+    "offlineAudioContext",
+    "forceRenew"
+   ],
+   "fpId": "c09657da48e38fdd330b0ea7db1363e5a3acb7464ef2285a79b21acacf5b65d7"
+  },
+  {
+   "engine": "webkit",
+   "name": "no userAgentData",
+   "changes": [
+    [
+     "delete",
+     [
+      "navigator",
+      "userAgentData"
+     ]
+    ]
+   ],
+   "lowerEntropy": {
+    "AUDIO": false,
+    "CANVAS": true,
+    "FONTS": true,
+    "SCREEN": true,
+    "TIME_ZONE": false,
+    "WEBGL": true,
+    "IFRAME_SCREEN": true
+   },
+   "braveFingerprintingBlocking": false,
+   "members": [
+    "media",
+    "canvas2d",
+    "cssMedia",
+    "css",
+    "timezone",
+    "offlineAudioContext",
+    "forceRenew"
+   ],
+   "fpId": "c09657da48e38fdd330b0ea7db1363e5a3acb7464ef2285a79b21acacf5b65d7"
+  },
+  {
+   "engine": "webkit",
+   "name": "no navigator",
+   "changes": [
+    [
+     "delete",
+     [
+      "navigator"
+     ]
+    ]
+   ],
+   "lowerEntropy": {
+    "AUDIO": false,
+    "CANVAS": true,
+    "FONTS": true,
+    "SCREEN": true,
+    "TIME_ZONE": false,
+    "WEBGL": true,
+    "IFRAME_SCREEN": true
+   },
+   "braveFingerprintingBlocking": false,
+   "members": [
+    "media",
+    "canvas2d",
+    "cssMedia",
+    "css",
+    "timezone",
+    "offlineAudioContext",
+    "forceRenew"
+   ],
+   "fpId": "c09657da48e38fdd330b0ea7db1363e5a3acb7464ef2285a79b21acacf5b65d7"
+  },
+  {
+   "engine": "webkit",
+   "name": "screen lied",
+   "changes": [
+    [
+     "set",
+     [
+      "screen",
+      "lied"
+     ],
+     true
+    ]
+   ],
+   "lowerEntropy": {
+    "AUDIO": false,
+    "CANVAS": true,
+    "FONTS": true,
+    "SCREEN": true,
+    "TIME_ZONE": false,
+    "WEBGL": true,
+    "IFRAME_SCREEN": true
+   },
+   "braveFingerprintingBlocking": false,
+   "members": [
+    "media",
+    "canvas2d",
+    "cssMedia",
+    "css",
+    "timezone",
+    "offlineAudioContext",
+    "forceRenew"
+   ],
+   "fpId": "c09657da48e38fdd330b0ea7db1363e5a3acb7464ef2285a79b21acacf5b65d7"
+  },
+  {
+   "engine": "webkit",
+   "name": "resistance firefox",
+   "changes": [
+    [
+     "set",
+     [
+      "resistance",
+      "privacy"
+     ],
+     "Firefox"
+    ]
+   ],
+   "lowerEntropy": {
+    "AUDIO": false,
+    "CANVAS": true,
+    "FONTS": true,
+    "SCREEN": true,
+    "TIME_ZONE": false,
+    "WEBGL": true,
+    "IFRAME_SCREEN": true
+   },
+   "braveFingerprintingBlocking": false,
+   "members": [
+    "media",
+    "canvas2d",
+    "cssMedia",
+    "css",
+    "timezone",
+    "offlineAudioContext",
+    "forceRenew"
+   ],
+   "fpId": "c09657da48e38fdd330b0ea7db1363e5a3acb7464ef2285a79b21acacf5b65d7"
+  },
+  {
+   "engine": "webkit",
+   "name": "resistance tor browser",
+   "changes": [
+    [
+     "set",
+     [
+      "resistance",
+      "privacy"
+     ],
+     "Tor Browser"
+    ]
+   ],
+   "lowerEntropy": {
+    "AUDIO": false,
+    "CANVAS": true,
+    "FONTS": true,
+    "SCREEN": true,
+    "TIME_ZONE": false,
+    "WEBGL": true,
+    "IFRAME_SCREEN": true
+   },
+   "braveFingerprintingBlocking": false,
+   "members": [
+    "media",
+    "canvas2d",
+    "cssMedia",
+    "css",
+    "timezone",
+    "offlineAudioContext",
+    "forceRenew"
+   ],
+   "fpId": "c09657da48e38fdd330b0ea7db1363e5a3acb7464ef2285a79b21acacf5b65d7"
+  },
+  {
+   "engine": "webkit",
+   "name": "resistance brave",
+   "changes": [
+    [
+     "set",
+     [
+      "resistance",
+      "privacy"
+     ],
+     "Brave"
+    ]
+   ],
+   "lowerEntropy": {
+    "AUDIO": false,
+    "CANVAS": true,
+    "FONTS": true,
+    "SCREEN": true,
+    "TIME_ZONE": false,
+    "WEBGL": true,
+    "IFRAME_SCREEN": true
+   },
+   "braveFingerprintingBlocking": false,
+   "members": [
+    "media",
+    "canvas2d",
+    "cssMedia",
+    "css",
+    "timezone",
+    "offlineAudioContext",
+    "forceRenew"
+   ],
+   "fpId": "c09657da48e38fdd330b0ea7db1363e5a3acb7464ef2285a79b21acacf5b65d7"
+  },
+  {
+   "engine": "webkit",
+   "name": "locale distrusted",
+   "changes": [
+    [
+     "set",
+     [
+      "workerScope",
+      "localeEntropyIsTrusty"
+     ],
+     false
+    ]
+   ],
+   "lowerEntropy": {
+    "AUDIO": false,
+    "CANVAS": true,
+    "FONTS": true,
+    "SCREEN": true,
+    "TIME_ZONE": false,
+    "WEBGL": true,
+    "IFRAME_SCREEN": true
+   },
+   "braveFingerprintingBlocking": false,
+   "members": [
+    "media",
+    "canvas2d",
+    "cssMedia",
+    "css",
+    "timezone",
+    "offlineAudioContext",
+    "forceRenew"
+   ],
+   "fpId": "10470cb7357a2a4c3c0436a95ab9943c9cd9f946a58f0ae3d97e9a2de2a63f88"
+  },
+  {
+   "engine": "webkit",
+   "name": "intl locale distrusted",
+   "changes": [
+    [
+     "set",
+     [
+      "workerScope",
+      "localeIntlEntropyIsTrusty"
+     ],
+     false
+    ]
+   ],
+   "lowerEntropy": {
+    "AUDIO": false,
+    "CANVAS": true,
+    "FONTS": true,
+    "SCREEN": true,
+    "TIME_ZONE": false,
+    "WEBGL": true,
+    "IFRAME_SCREEN": true
+   },
+   "braveFingerprintingBlocking": false,
+   "members": [
+    "media",
+    "canvas2d",
+    "cssMedia",
+    "css",
+    "timezone",
+    "offlineAudioContext",
+    "forceRenew"
+   ],
+   "fpId": "10470cb7357a2a4c3c0436a95ab9943c9cd9f946a58f0ae3d97e9a2de2a63f88"
+  },
+  {
+   "engine": "webkit",
+   "name": "no worker scope",
+   "changes": [
+    [
+     "delete",
+     [
+      "workerScope"
+     ]
+    ]
+   ],
+   "lowerEntropy": {
+    "AUDIO": false,
+    "CANVAS": true,
+    "FONTS": true,
+    "SCREEN": true,
+    "TIME_ZONE": false,
+    "WEBGL": true,
+    "IFRAME_SCREEN": true
+   },
+   "braveFingerprintingBlocking": false,
+   "members": [
+    "media",
+    "canvas2d",
+    "cssMedia",
+    "css",
+    "timezone",
+    "offlineAudioContext",
+    "forceRenew"
+   ],
+   "fpId": "c09657da48e38fdd330b0ea7db1363e5a3acb7464ef2285a79b21acacf5b65d7"
+  },
+  {
+   "engine": "webkit",
+   "name": "worker scope lied",
+   "changes": [
+    [
+     "set",
+     [
+      "workerScope",
+      "lied"
+     ],
+     true
+    ]
+   ],
+   "lowerEntropy": {
+    "AUDIO": false,
+    "CANVAS": true,
+    "FONTS": true,
+    "SCREEN": true,
+    "TIME_ZONE": false,
+    "WEBGL": true,
+    "IFRAME_SCREEN": true
+   },
+   "braveFingerprintingBlocking": false,
+   "members": [
+    "media",
+    "canvas2d",
+    "cssMedia",
+    "css",
+    "timezone",
+    "offlineAudioContext",
+    "forceRenew"
+   ],
+   "fpId": "c09657da48e38fdd330b0ea7db1363e5a3acb7464ef2285a79b21acacf5b65d7"
+  },
+  {
+   "engine": "webkit",
+   "name": "worker gpu low",
+   "changes": [
+    [
+     "set",
+     [
+      "workerScope",
+      "gpu",
+      "confidence"
+     ],
+     "low"
+    ]
+   ],
+   "lowerEntropy": {
+    "AUDIO": false,
+    "CANVAS": true,
+    "FONTS": true,
+    "SCREEN": true,
+    "TIME_ZONE": false,
+    "WEBGL": true,
+    "IFRAME_SCREEN": true
+   },
+   "braveFingerprintingBlocking": false,
+   "members": [
+    "media",
+    "canvas2d",
+    "cssMedia",
+    "css",
+    "timezone",
+    "offlineAudioContext",
+    "forceRenew"
+   ],
+   "fpId": "c09657da48e38fdd330b0ea7db1363e5a3acb7464ef2285a79b21acacf5b65d7"
+  },
+  {
+   "engine": "webkit",
+   "name": "webgl gpu low",
+   "changes": [
+    [
+     "set",
+     [
+      "canvasWebgl",
+      "gpu",
+      "confidence"
+     ],
+     "low"
+    ]
+   ],
+   "lowerEntropy": {
+    "AUDIO": false,
+    "CANVAS": true,
+    "FONTS": true,
+    "SCREEN": true,
+    "TIME_ZONE": false,
+    "WEBGL": true,
+    "IFRAME_SCREEN": true
+   },
+   "braveFingerprintingBlocking": false,
+   "members": [
+    "media",
+    "canvas2d",
+    "cssMedia",
+    "css",
+    "timezone",
+    "offlineAudioContext",
+    "forceRenew"
+   ],
+   "fpId": "c09657da48e38fdd330b0ea7db1363e5a3acb7464ef2285a79b21acacf5b65d7"
+  },
+  {
+   "engine": "webkit",
+   "name": "webgl lied",
+   "changes": [
+    [
+     "set",
+     [
+      "canvasWebgl",
+      "lied"
+     ],
+     true
+    ]
+   ],
+   "lowerEntropy": {
+    "AUDIO": false,
+    "CANVAS": true,
+    "FONTS": true,
+    "SCREEN": true,
+    "TIME_ZONE": false,
+    "WEBGL": true,
+    "IFRAME_SCREEN": true
+   },
+   "braveFingerprintingBlocking": false,
+   "members": [
+    "media",
+    "canvas2d",
+    "cssMedia",
+    "css",
+    "timezone",
+    "offlineAudioContext",
+    "forceRenew"
+   ],
+   "fpId": "c09657da48e38fdd330b0ea7db1363e5a3acb7464ef2285a79b21acacf5b65d7"
+  },
+  {
+   "engine": "webkit",
+   "name": "canvas lied",
+   "changes": [
+    [
+     "set",
+     [
+      "canvas2d",
+      "lied"
+     ],
+     true
+    ]
+   ],
+   "lowerEntropy": {
+    "AUDIO": false,
+    "CANVAS": true,
+    "FONTS": true,
+    "SCREEN": true,
+    "TIME_ZONE": false,
+    "WEBGL": true,
+    "IFRAME_SCREEN": true
+   },
+   "braveFingerprintingBlocking": false,
+   "members": [
+    "media",
+    "canvas2d",
+    "cssMedia",
+    "css",
+    "timezone",
+    "offlineAudioContext",
+    "forceRenew"
+   ],
+   "fpId": "9b5e26a72ba7023a06b4c3b33b6b722162e8ed20936a0c622e164aac0d89235e"
+  },
+  {
+   "engine": "webkit",
+   "name": "text metrics lied",
+   "changes": [
+    [
+     "set",
+     [
+      "canvas2d",
+      "liedTextMetrics"
+     ],
+     true
+    ]
+   ],
+   "lowerEntropy": {
+    "AUDIO": false,
+    "CANVAS": true,
+    "FONTS": true,
+    "SCREEN": true,
+    "TIME_ZONE": false,
+    "WEBGL": true,
+    "IFRAME_SCREEN": true
+   },
+   "braveFingerprintingBlocking": false,
+   "members": [
+    "media",
+    "canvas2d",
+    "cssMedia",
+    "css",
+    "timezone",
+    "offlineAudioContext",
+    "forceRenew"
+   ],
+   "fpId": "b201107333c456ebe2ba8b4ad901176b8802bfdf692275206b2d08c50034e52f"
+  },
+  {
+   "engine": "webkit",
+   "name": "canvas and text metrics lied",
+   "changes": [
+    [
+     "set",
+     [
+      "canvas2d",
+      "lied"
+     ],
+     true
+    ],
+    [
+     "set",
+     [
+      "canvas2d",
+      "liedTextMetrics"
+     ],
+     true
+    ]
+   ],
+   "lowerEntropy": {
+    "AUDIO": false,
+    "CANVAS": true,
+    "FONTS": true,
+    "SCREEN": true,
+    "TIME_ZONE": false,
+    "WEBGL": true,
+    "IFRAME_SCREEN": true
+   },
+   "braveFingerprintingBlocking": false,
+   "members": [
+    "media",
+    "cssMedia",
+    "css",
+    "timezone",
+    "offlineAudioContext",
+    "forceRenew"
+   ],
+   "fpId": "a47440d7da4b4569323acd2221e5daf42919d3bf1cad497a7ea0c44af9912dc0"
+  },
+  {
+   "engine": "webkit",
+   "name": "no canvas",
+   "changes": [
+    [
+     "delete",
+     [
+      "canvas2d"
+     ]
+    ]
+   ],
+   "lowerEntropy": {
+    "AUDIO": false,
+    "CANVAS": true,
+    "FONTS": true,
+    "SCREEN": true,
+    "TIME_ZONE": false,
+    "WEBGL": true,
+    "IFRAME_SCREEN": true
+   },
+   "braveFingerprintingBlocking": false,
+   "members": [
+    "media",
+    "cssMedia",
+    "css",
+    "timezone",
+    "offlineAudioContext",
+    "forceRenew"
+   ],
+   "fpId": "a47440d7da4b4569323acd2221e5daf42919d3bf1cad497a7ea0c44af9912dc0"
+  },
+  {
+   "engine": "webkit",
+   "name": "no media queries",
+   "changes": [
+    [
+     "delete",
+     [
+      "cssMedia",
+      "mediaCSS"
+     ]
+    ]
+   ],
+   "lowerEntropy": {
+    "AUDIO": false,
+    "CANVAS": true,
+    "FONTS": true,
+    "SCREEN": true,
+    "TIME_ZONE": false,
+    "WEBGL": true,
+    "IFRAME_SCREEN": true
+   },
+   "braveFingerprintingBlocking": false,
+   "members": [
+    "media",
+    "canvas2d",
+    "cssMedia",
+    "css",
+    "timezone",
+    "offlineAudioContext",
+    "forceRenew"
+   ],
+   "fpId": "142bfc1ae9c22b4b0ac3796c1a804e15f156959143cc0be9615d3a4aa34fa860"
+  },
+  {
+   "engine": "webkit",
+   "name": "no css media",
+   "changes": [
+    [
+     "delete",
+     [
+      "cssMedia"
+     ]
+    ]
+   ],
+   "lowerEntropy": {
+    "AUDIO": false,
+    "CANVAS": true,
+    "FONTS": true,
+    "SCREEN": true,
+    "TIME_ZONE": false,
+    "WEBGL": true,
+    "IFRAME_SCREEN": true
+   },
+   "braveFingerprintingBlocking": false,
+   "members": [
+    "media",
+    "canvas2d",
+    "css",
+    "timezone",
+    "offlineAudioContext",
+    "forceRenew"
+   ],
+   "fpId": "63ea54a179df1cc63b00e90c6be8c92af17572083f8185a87ce39463ed161f62"
+  },
+  {
+   "engine": "webkit",
+   "name": "no css",
+   "changes": [
+    [
+     "delete",
+     [
+      "css"
+     ]
+    ]
+   ],
+   "lowerEntropy": {
+    "AUDIO": false,
+    "CANVAS": true,
+    "FONTS": true,
+    "SCREEN": true,
+    "TIME_ZONE": false,
+    "WEBGL": true,
+    "IFRAME_SCREEN": true
+   },
+   "braveFingerprintingBlocking": false,
+   "members": [
+    "media",
+    "canvas2d",
+    "cssMedia",
+    "timezone",
+    "offlineAudioContext",
+    "forceRenew"
+   ],
+   "fpId": "3dd56c58113488d20b73b362547054e4398ef3014edf8b006057931e0afe0635"
+  },
+  {
+   "engine": "webkit",
+   "name": "timezone lied",
+   "changes": [
+    [
+     "set",
+     [
+      "timezone",
+      "lied"
+     ],
+     true
+    ]
+   ],
+   "lowerEntropy": {
+    "AUDIO": false,
+    "CANVAS": true,
+    "FONTS": true,
+    "SCREEN": true,
+    "TIME_ZONE": false,
+    "WEBGL": true,
+    "IFRAME_SCREEN": true
+   },
+   "braveFingerprintingBlocking": false,
+   "members": [
+    "media",
+    "canvas2d",
+    "cssMedia",
+    "css",
+    "offlineAudioContext",
+    "forceRenew"
+   ],
+   "fpId": "a5f46339e2b5b11fad80ca9479e7b36a9ae4fae58ba3dfb3f7751f5394ad35a0"
+  },
+  {
+   "engine": "webkit",
+   "name": "audio lied",
+   "changes": [
+    [
+     "set",
+     [
+      "offlineAudioContext",
+      "lied"
+     ],
+     true
+    ]
+   ],
+   "lowerEntropy": {
+    "AUDIO": false,
+    "CANVAS": true,
+    "FONTS": true,
+    "SCREEN": true,
+    "TIME_ZONE": false,
+    "WEBGL": true,
+    "IFRAME_SCREEN": true
+   },
+   "braveFingerprintingBlocking": false,
+   "members": [
+    "media",
+    "canvas2d",
+    "cssMedia",
+    "css",
+    "timezone",
+    "forceRenew"
+   ],
+   "fpId": "a49838d66125cd3c851a4ab20d5117fc200bc51cd926576d6cbe6ff91e7567a8"
+  },
+  {
+   "engine": "webkit",
+   "name": "fonts lied",
+   "changes": [
+    [
+     "set",
+     [
+      "fonts",
+      "lied"
+     ],
+     true
+    ]
+   ],
+   "lowerEntropy": {
+    "AUDIO": false,
+    "CANVAS": true,
+    "FONTS": true,
+    "SCREEN": true,
+    "TIME_ZONE": false,
+    "WEBGL": true,
+    "IFRAME_SCREEN": true
+   },
+   "braveFingerprintingBlocking": false,
+   "members": [
+    "media",
+    "canvas2d",
+    "cssMedia",
+    "css",
+    "timezone",
+    "offlineAudioContext",
+    "forceRenew"
+   ],
+   "fpId": "c09657da48e38fdd330b0ea7db1363e5a3acb7464ef2285a79b21acacf5b65d7"
+  },
+  {
+   "engine": "webkit",
+   "name": "no fonts",
+   "changes": [
+    [
+     "delete",
+     [
+      "fonts"
+     ]
+    ]
+   ],
+   "lowerEntropy": {
+    "AUDIO": false,
+    "CANVAS": true,
+    "FONTS": true,
+    "SCREEN": true,
+    "TIME_ZONE": false,
+    "WEBGL": true,
+    "IFRAME_SCREEN": true
+   },
+   "braveFingerprintingBlocking": false,
+   "members": [
+    "media",
+    "canvas2d",
+    "cssMedia",
+    "css",
+    "timezone",
+    "offlineAudioContext",
+    "forceRenew"
+   ],
+   "fpId": "c09657da48e38fdd330b0ea7db1363e5a3acb7464ef2285a79b21acacf5b65d7"
+  },
+  {
+   "engine": "webkit",
+   "name": "no resistance",
+   "changes": [
+    [
+     "delete",
+     [
+      "resistance"
+     ]
+    ]
+   ],
+   "lowerEntropy": {
+    "AUDIO": false,
+    "CANVAS": true,
+    "FONTS": true,
+    "SCREEN": true,
+    "TIME_ZONE": false,
+    "WEBGL": true,
+    "IFRAME_SCREEN": true
+   },
+   "braveFingerprintingBlocking": false,
+   "members": [
+    "media",
+    "canvas2d",
+    "cssMedia",
+    "css",
+    "timezone",
+    "offlineAudioContext",
+    "forceRenew"
+   ],
+   "fpId": "c09657da48e38fdd330b0ea7db1363e5a3acb7464ef2285a79b21acacf5b65d7"
+  },
+  {
+   "engine": "webkit",
+   "name": "brave",
+   "changes": [],
+   "lowerEntropy": {
+    "AUDIO": false,
+    "CANVAS": true,
+    "FONTS": true,
+    "SCREEN": true,
+    "TIME_ZONE": false,
+    "WEBGL": true,
+    "IFRAME_SCREEN": true
+   },
+   "braveFingerprintingBlocking": true,
+   "members": [
+    "media",
+    "canvas2d",
+    "cssMedia",
+    "css",
+    "timezone",
+    "offlineAudioContext",
+    "forceRenew"
+   ],
+   "fpId": "c3a0553e77e021ef975d1088f9be064aea4ebe65595ffd3caa8a3c8e0870802d"
+  },
+  {
+   "engine": "webkit",
+   "name": "brave webgl gpu low",
+   "changes": [
+    [
+     "set",
+     [
+      "canvasWebgl",
+      "gpu",
+      "confidence"
+     ],
+     "low"
+    ]
+   ],
+   "lowerEntropy": {
+    "AUDIO": false,
+    "CANVAS": true,
+    "FONTS": true,
+    "SCREEN": true,
+    "TIME_ZONE": false,
+    "WEBGL": true,
+    "IFRAME_SCREEN": true
+   },
+   "braveFingerprintingBlocking": true,
+   "members": [
+    "media",
+    "canvas2d",
+    "cssMedia",
+    "css",
+    "timezone",
+    "offlineAudioContext",
+    "forceRenew"
+   ],
+   "fpId": "c3a0553e77e021ef975d1088f9be064aea4ebe65595ffd3caa8a3c8e0870802d"
+  },
+  {
+   "engine": "webkit",
+   "name": "lowered AUDIO",
+   "changes": [],
+   "lowerEntropy": {
+    "AUDIO": true,
+    "CANVAS": true,
+    "FONTS": true,
+    "SCREEN": true,
+    "TIME_ZONE": false,
+    "WEBGL": true,
+    "IFRAME_SCREEN": true
+   },
+   "braveFingerprintingBlocking": false,
+   "members": [
+    "media",
+    "canvas2d",
+    "cssMedia",
+    "css",
+    "timezone",
+    "forceRenew"
+   ],
+   "fpId": "a49838d66125cd3c851a4ab20d5117fc200bc51cd926576d6cbe6ff91e7567a8"
+  },
+  {
+   "engine": "webkit",
+   "name": "lowered CANVAS",
+   "changes": [],
+   "lowerEntropy": {
+    "AUDIO": false,
+    "CANVAS": true,
+    "FONTS": true,
+    "SCREEN": true,
+    "TIME_ZONE": false,
+    "WEBGL": true,
+    "IFRAME_SCREEN": true
+   },
+   "braveFingerprintingBlocking": false,
+   "members": [
+    "media",
+    "canvas2d",
+    "cssMedia",
+    "css",
+    "timezone",
+    "offlineAudioContext",
+    "forceRenew"
+   ],
+   "fpId": "c09657da48e38fdd330b0ea7db1363e5a3acb7464ef2285a79b21acacf5b65d7"
+  },
+  {
+   "engine": "webkit",
+   "name": "lowered FONTS",
+   "changes": [],
+   "lowerEntropy": {
+    "AUDIO": false,
+    "CANVAS": true,
+    "FONTS": true,
+    "SCREEN": true,
+    "TIME_ZONE": false,
+    "WEBGL": true,
+    "IFRAME_SCREEN": true
+   },
+   "braveFingerprintingBlocking": false,
+   "members": [
+    "media",
+    "canvas2d",
+    "cssMedia",
+    "css",
+    "timezone",
+    "offlineAudioContext",
+    "forceRenew"
+   ],
+   "fpId": "c09657da48e38fdd330b0ea7db1363e5a3acb7464ef2285a79b21acacf5b65d7"
+  },
+  {
+   "engine": "webkit",
+   "name": "lowered SCREEN",
+   "changes": [],
+   "lowerEntropy": {
+    "AUDIO": false,
+    "CANVAS": true,
+    "FONTS": true,
+    "SCREEN": true,
+    "TIME_ZONE": false,
+    "WEBGL": true,
+    "IFRAME_SCREEN": true
+   },
+   "braveFingerprintingBlocking": false,
+   "members": [
+    "media",
+    "canvas2d",
+    "cssMedia",
+    "css",
+    "timezone",
+    "offlineAudioContext",
+    "forceRenew"
+   ],
+   "fpId": "c09657da48e38fdd330b0ea7db1363e5a3acb7464ef2285a79b21acacf5b65d7"
+  },
+  {
+   "engine": "webkit",
+   "name": "lowered TIME_ZONE",
+   "changes": [],
+   "lowerEntropy": {
+    "AUDIO": false,
+    "CANVAS": true,
+    "FONTS": true,
+    "SCREEN": true,
+    "TIME_ZONE": true,
+    "WEBGL": true,
+    "IFRAME_SCREEN": true
+   },
+   "braveFingerprintingBlocking": false,
+   "members": [
+    "media",
+    "canvas2d",
+    "cssMedia",
+    "css",
+    "offlineAudioContext",
+    "forceRenew"
+   ],
+   "fpId": "a5f46339e2b5b11fad80ca9479e7b36a9ae4fae58ba3dfb3f7751f5394ad35a0"
+  },
+  {
+   "engine": "webkit",
+   "name": "lowered WEBGL",
+   "changes": [],
+   "lowerEntropy": {
+    "AUDIO": false,
+    "CANVAS": true,
+    "FONTS": true,
+    "SCREEN": true,
+    "TIME_ZONE": false,
+    "WEBGL": true,
+    "IFRAME_SCREEN": true
+   },
+   "braveFingerprintingBlocking": false,
+   "members": [
+    "media",
+    "canvas2d",
+    "cssMedia",
+    "css",
+    "timezone",
+    "offlineAudioContext",
+    "forceRenew"
+   ],
+   "fpId": "c09657da48e38fdd330b0ea7db1363e5a3acb7464ef2285a79b21acacf5b65d7"
+  },
+  {
+   "engine": "webkit",
+   "name": "lowered IFRAME_SCREEN",
+   "changes": [],
+   "lowerEntropy": {
+    "AUDIO": false,
+    "CANVAS": true,
+    "FONTS": true,
+    "SCREEN": true,
+    "TIME_ZONE": false,
+    "WEBGL": true,
+    "IFRAME_SCREEN": true
+   },
+   "braveFingerprintingBlocking": false,
+   "members": [
+    "media",
+    "canvas2d",
+    "cssMedia",
+    "css",
+    "timezone",
+    "offlineAudioContext",
+    "forceRenew"
+   ],
+   "fpId": "c09657da48e38fdd330b0ea7db1363e5a3acb7464ef2285a79b21acacf5b65d7"
+  },
+  {
+   "engine": "webkit",
+   "name": "nothing lowered",
+   "changes": [],
+   "lowerEntropy": {
+    "AUDIO": false,
+    "CANVAS": false,
+    "FONTS": false,
+    "SCREEN": false,
+    "TIME_ZONE": false,
+    "WEBGL": false,
+    "IFRAME_SCREEN": false
+   },
+   "braveFingerprintingBlocking": false,
+   "members": [
+    "screen",
+    "media",
+    "canvas2d",
+    "canvasWebgl",
+    "cssMedia",
+    "css",
+    "timezone",
+    "offlineAudioContext",
+    "fonts",
+    "forceRenew"
+   ],
+   "fpId": "97119762a29ae6e043286c81c2f354d55ddb8ad06aeb3675bc50610ede2934fd"
+  },
+  {
+   "engine": "webkit",
+   "name": "all lowered",
+   "changes": [],
+   "lowerEntropy": {
+    "AUDIO": true,
+    "CANVAS": true,
+    "FONTS": true,
+    "SCREEN": true,
+    "TIME_ZONE": true,
+    "WEBGL": true,
+    "IFRAME_SCREEN": true
+   },
+   "braveFingerprintingBlocking": false,
+   "members": [
+    "media",
+    "canvas2d",
+    "cssMedia",
+    "css",
+    "forceRenew"
+   ],
+   "fpId": "a7a9b2653e949a791e0c23eb4abc4f311946a70fc0006f2095e015a8a325522b"
+  }
+ ]
+}
