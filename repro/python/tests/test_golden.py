@@ -118,7 +118,12 @@ def canvas_result(gradient: str) -> dict:
         ref: {"ref": ref, "sha256": digest, "mediaType": "image/png"}
         for ref, digest in (("b0", "aa" * 32), ("b1", gradient), ("b2", gradient[::-1]))
     }
-    result = {"id": "render.canvas2d", "ctx": "window", "ok": True, "raw": {"variants": variants}}
+    cores = [
+        {"name": "known-answer", "sha256": "aa" * 32, "extraChunks": []},
+        {"name": "gradients-blend", "sha256": gradient, "extraChunks": []},
+    ]
+    raw = {"variants": variants, "pngCore": cores}
+    result = {"id": "render.canvas2d", "ctx": "window", "ok": True, "raw": raw}
     return result | {"blobRefs": list(blobs)}, blobs
 
 
@@ -130,6 +135,9 @@ def test_scenes_an_engine_draws_by_the_host_cpu_are_not_golden_for_it() -> None:
     assert firefox[0] == firefox[1]
     assert firefox[0]["raw"]["variants"][1] == {"name": "gradients-blend"}
     assert firefox[0]["raw"]["variants"][0]["pngSha256"] == "aa" * 32
+    # The scene's PNG core is the same bytes as its PNG, so it goes too.
+    assert firefox[0]["raw"]["pngCore"][1] == {"name": "gradients-blend", "extraChunks": []}
+    assert firefox[0]["raw"]["pngCore"][0]["sha256"] == "aa" * 32
     assert firefox[0]["blobs"] == [{"sha256": "aa" * 32, "mediaType": "image/png"}]
     # Chromium and WebKit draw the same scene alike on both hosts, so their records keep it.
     chromium = [golden_record(*run, engine="chromium").record for run in (intel, amd)]
@@ -173,6 +181,10 @@ def test_the_firefox_fixtures_hold_no_host_dependent_pixels() -> None:
         variants = json.loads(path.read_text(encoding="utf-8"))["record"]["raw"]["variants"]
         scene = next(variant for variant in variants if variant["name"] == "gradients-blend")
         assert "pngSha256" not in scene and "rgbaSha256" not in scene, path
+        record = json.loads(path.read_text(encoding="utf-8"))["record"]
+        cores = record["raw"].get("pngCore", [])
+        core = next((entry for entry in cores if entry["name"] == "gradients-blend"), {})
+        assert "sha256" not in core, path
 
 
 def test_golden_set_tracks_contexts_skips_and_pending() -> None:

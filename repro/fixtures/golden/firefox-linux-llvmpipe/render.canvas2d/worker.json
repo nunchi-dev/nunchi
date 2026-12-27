@@ -2,7 +2,7 @@
   "fixtureVersion": 1,
   "signal": "render.canvas2d",
   "ctx": "worker",
-  "sha256": "fd6d5a4195484863f9c09b3590b277410ed0f1d07c5094380a612566eebcc0b6",
+  "sha256": "f1de18713d289fd59d821fa490dceb86dc561cb84971f07b60a04419bcef8497",
   "record": {
     "v": 3,
     "ok": true,
@@ -130,7 +130,6 @@
         },
         {
           "name": "gradients-blend",
-          "sha256": "4f5c8edb9db617cf49d135d42d680b843cdb059e493b7a84ac16c0860dd2685f",
           "extraChunks": []
         },
         {
@@ -150,10 +149,6 @@
       {
         "sha256": "48cf3fc263bdb7a19be1e981ae1aa669193e4c8fe62e0e6ff2ec4411125f7f89",
         "mediaType": "application/vnd.nunchi.rgba8"
-      },
-      {
-        "sha256": "4f5c8edb9db617cf49d135d42d680b843cdb059e493b7a84ac16c0860dd2685f",
-        "mediaType": "image/png"
       },
       {
         "sha256": "612d5c34b93f45d674c76c0740d6e4213d52675f9446746e652c0314a69f0394",
