@@ -265,13 +265,34 @@ _DERIVE_V6: Final = replace(
 the consistency rules of ``rules-v2`` (rules-v1 and 29 more, ``standardized-values`` among them)
 and the verdicts of ``verdicts-v2``, which add the ``firefox-rfp`` label."""
 
+_DERIVE_V7: Final = replace(
+    _DERIVE_V6,
+    name="derive-v7",
+    normalizers={
+        **_DERIVE_V6.normalizers,
+        "render.canvas2d": "norm-render.canvas2d-v2",
+        "render.webgl-image": "norm-render.webgl-image-v1",
+    },
+)
+"""derive-v6, with the canvas and WebGL images of R1 3 and R7 2 hashed by the core of each PNG
+(its critical chunks and the names of the ancillary ones), so that Firefox's per-session ``deBG``
+chunk no longer changes their hashes."""
+
 SUITES: Final[Mapping[str, Suite]] = MappingProxyType(
     {
         suite.name: suite
-        for suite in (_DERIVE_V1, _DERIVE_V2, _DERIVE_V3, _DERIVE_V4, _DERIVE_V5, _DERIVE_V6)
+        for suite in (
+            _DERIVE_V1,
+            _DERIVE_V2,
+            _DERIVE_V3,
+            _DERIVE_V4,
+            _DERIVE_V5,
+            _DERIVE_V6,
+            _DERIVE_V7,
+        )
     }
 )
-LATEST_SUITE: Final = "derive-v6"
+LATEST_SUITE: Final = "derive-v7"
 
 
 def get_suite(name: str | None = None) -> Suite:

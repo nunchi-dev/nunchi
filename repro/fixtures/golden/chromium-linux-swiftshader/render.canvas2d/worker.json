@@ -2,9 +2,9 @@
   "fixtureVersion": 1,
   "signal": "render.canvas2d",
   "ctx": "worker",
-  "sha256": "90590be7539c8431a608c234886fba0d1277e8d142134dca4c6a6975d6cb055b",
+  "sha256": "14e2e9fede2084bcc0bbd55b7350a68086db3868ed414a2613ec4e15d67ac735",
   "record": {
-    "v": 2,
+    "v": 3,
     "ok": true,
     "err": null,
     "raw": {
@@ -98,7 +98,49 @@
           "error": null
         }
       ],
-      "knownAnswerDeviation": 0
+      "knownAnswerDeviation": 0,
+      "pngCore": [
+        {
+          "name": "fpjs-text",
+          "sha256": "14d4e0a122f3bee21c02c615dd6f8dfbe00b33ecca3049ca4bb5abae37182ee2",
+          "extraChunks": []
+        },
+        {
+          "name": "fpjs-geometry",
+          "sha256": "4007f65b4235d4294fe16e4cf5c44daa6604df5737d5fb1c331cbd79cf8e19be",
+          "extraChunks": []
+        },
+        {
+          "name": "clientjs",
+          "sha256": "91c196e14cc9d279605389267e23f6e5e171a82fe53e0bfd990f00efffe23116",
+          "extraChunks": []
+        },
+        {
+          "name": "emoji",
+          "sha256": "3d2e8da2fcff095a32123502a5de42c8ae55ef764eb1b1cb9f30e1bc5818f6af",
+          "extraChunks": []
+        },
+        {
+          "name": "hangul-cjk",
+          "sha256": "db7122ff8f6794fe23006d535966de5718ed9a87afd44c6bdc10e52955442c64",
+          "extraChunks": []
+        },
+        {
+          "name": "complex-scripts",
+          "sha256": "5f76947a949537a07121bc8a61efa927156b2b2a6bd29f59d94d68d7fbdf4666",
+          "extraChunks": []
+        },
+        {
+          "name": "gradients-blend",
+          "sha256": "425c2d96230691927a0a5fea8e0a93dba3d6d0dc9e5dbc18ead8ff07d015152f",
+          "extraChunks": []
+        },
+        {
+          "name": "known-answer",
+          "sha256": "8c4f53d53fa425a5a963a60ae8bd3ac2ead028af5879a17771272c5014e7e967",
+          "extraChunks": []
+        }
+      ]
     },
     "runs": 2,
     "stableAcrossRuns": true,

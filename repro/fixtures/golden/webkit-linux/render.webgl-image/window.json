@@ -2,9 +2,9 @@
   "fixtureVersion": 1,
   "signal": "render.webgl-image",
   "ctx": "window",
-  "sha256": "5987faa0830e17d9d0fcf72556c285d40425a7e44e5a4816aac593bc5ae7dbd8",
+  "sha256": "b34b12447cc59e28fa04d8f3ce6dfbac663c5db63645924584d270ee2e482424",
   "record": {
-    "v": 1,
+    "v": 2,
     "ok": true,
     "err": null,
     "raw": {
@@ -46,6 +46,16 @@
           "rgbaSha256": "826cf3c544d978dc4f5a5ac089db6c317fdb5968328b527b4e3d9a89ca58cb2e",
           "rowOrder": "bottom-up",
           "error": null
+        }
+      ],
+      "pngCore": [
+        {
+          "name": "blend-triangles",
+          "sha256": "5c209686b800b3c59d3317eecef9812febe7bf38ca30fa1f8b6888cc0f97fb78",
+          "extraChunks": [
+            "sRGB",
+            "sBIT"
+          ]
         }
       ]
     },

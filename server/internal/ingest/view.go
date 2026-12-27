@@ -108,7 +108,7 @@ var shownClient = map[string]*shape{
 	"render.fonts":             member("probeSets", member("fpjs-52", member("baseline", every(each(leaf))).with("fonts", every(each(each(leaf)))))),
 	"render.webgl-params":      members("unmaskedVendor", "vendor", "unmaskedRenderer", "renderer"),
 	"render.webgpu":            member("adapters", each(member("info", members("vendor", "architecture")))),
-	"render.canvas2d":          member("variants", each(members("pngSha256"))).with("variantHashes", each(leaf)),
+	"render.canvas2d":          member("variants", each(members("name", "pngSha256"))).with("variantHashes", each(leaf)).with("pngCore", each(members("name", "sha256"))),
 	"audio.offline.compressor": members("sumAbs", "pcmSha256"),
 	"css.system-colors":        member("light", every(leaf)),
 	"media.ice":                member("candidates", each(members("address", "type"))),

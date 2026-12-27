@@ -81,13 +81,15 @@ UNORDERED_RAW = {
 # canvases with Skia's software raster, which picks its code for the host's vector instructions:
 # the gradients and blend modes of render.canvas2d's "gradients-blend" scene come out a few values
 # apart on an AVX-512 host and on CI's runners, while every other scene, and the same scene in
-# Chromium and WebKit, stays the same (repro/images/README.md). "key=value" stands for the items
+# Chromium and WebKit, stays the same (repro/images/README.md); the scene's PNG core goes with its
+# PNG. "key=value" stands for the items
 # of an array whose member ``key`` is ``value``.
 HOST_DEPENDENT_RAW = {
     "firefox": {
         "render.canvas2d": (
             "variants/name=gradients-blend/pngSha256",
             "variants/name=gradients-blend/rgbaSha256",
+            "pngCore/name=gradients-blend/sha256",
         ),
     },
 }
