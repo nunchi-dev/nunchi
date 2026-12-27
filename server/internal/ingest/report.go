@@ -818,12 +818,24 @@ func canvasValue(ev *evidenceView) object {
 	if !has || !rec.OK {
 		return ev.absence(signal)
 	}
-	var hash string
+	var hash, name string
 	variants := list(raw, "variants")
 	for _, v := range variants {
 		variant, _ := v.(map[string]any)
 		if h, ok := str(variant, "pngSha256"); ok && h != "" {
 			hash = h
+			name, _ = str(variant, "name")
+			break
+		}
+	}
+	// Version 3: the PNG's core (its critical chunks), which Firefox's per-session deBG chunk
+	// leaves alone, stands for the image when the record has one.
+	for _, c := range list(raw, "pngCore") {
+		core, _ := c.(map[string]any)
+		if n, _ := str(core, "name"); hash != "" && n == name {
+			if h, ok := str(core, "sha256"); ok && h != "" {
+				hash = h
+			}
 			break
 		}
 	}
