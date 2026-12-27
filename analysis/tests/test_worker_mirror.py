@@ -103,7 +103,6 @@ def test_a_measured_session_is_put_in_every_database(dataset: Dataset) -> None:
         assert (message.sid, message.op) == ("s_1", "put")
         payload = message.payload or {}
         assert payload.get("values") == ({SIGNAL: VALUE} if store == "clickhouse" else None)
-        assert payload["again"] is False  # the databases hold nothing of it
         assert payload["manifest"] == "m1" and payload["os"] == "windows"
         assert payload["signals"] == dict(record("s_1").signals)
         assert [a["sessionId"] for a in payload["anomalies"]] == ["s_1"]  # nobody else's
@@ -132,7 +131,7 @@ def test_a_put_again_takes_the_place_of_the_first(dataset: Dataset) -> None:
     dataset.measured("s_1", ["m2"], "i2", record("s_1", observed_at=NOW.isoformat()))
     assert told(dataset) == [("s_1", "put")]
     payload = dataset.outbox("clickhouse")[0].payload or {}
-    assert payload["manifest"] == "m2" and payload["again"] is True
+    assert payload["manifest"] == "m2"
 
 
 def test_a_deletion_is_told_after_a_put_that_is_being_sent(dataset: Dataset) -> None:
@@ -452,6 +451,62 @@ def test_clickhouse_holds_the_sessions_and_their_values(clickhouse: ClickHouse) 
     assert rows == [{"expires": "2027-02-02 00:00:00"}]
 
 
+def clickhouse_counts(sid: str) -> tuple[int, int]:
+    assert CLICKHOUSE is not None
+    counts = []
+    for table in ("nunchi_sessions", "nunchi_signals"):
+        (row,) = clickhouse_rows(
+            CLICKHOUSE,
+            f"SELECT count() AS n FROM {table} WHERE sid = '{sid}' SETTINGS apply_deleted_mask = 0",
+        )
+        counts.append(int(row["n"]))
+    return counts[0], counts[1]
+
+
+@pytest.mark.skipif(not CLICKHOUSE, reason="NUNCHI_TEST_CLICKHOUSE_URL names no ClickHouse")
+def test_a_put_that_is_sent_again_puts_in_one_session(
+    clickhouse: ClickHouse, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """After one that failed half way, the sessions in and the signals not."""
+    query = clickhouse._query
+
+    def broken(text: str, body: bytes | None = None, **params: str | int) -> str:
+        if text.startswith("INSERT INTO nunchi_signals"):
+            raise OSError("the connection broke off")
+        return query(text, body, **params)
+
+    monkeypatch.setattr(clickhouse, "_query", broken)
+    with pytest.raises(OSError):
+        clickhouse.put({"s_1": session("s_1")})
+    assert clickhouse_counts("s_1") == (1, 0)
+    monkeypatch.setattr(clickhouse, "_query", query)
+    clickhouse.put({"s_1": session("s_1")})
+    clickhouse.put({"s_1": session("s_1")})
+    assert clickhouse_counts("s_1") == (1, 2)
+
+
+@pytest.mark.skipif(not CLICKHOUSE, reason="NUNCHI_TEST_CLICKHOUSE_URL names no ClickHouse")
+def test_a_session_that_comes_back_before_its_drop_is_there_once(
+    clickhouse: ClickHouse,
+) -> None:
+    """Withdrawn, and contributed again before ClickHouse was told: the put takes the place of
+    the drop, while ClickHouse still holds the session."""
+    one = Dataset(mirrors=["clickhouse"])
+    one.caught_up()
+    mirror = Mirror(one, clickhouse, threading.Event())
+    measured(one, "s_1")
+    while mirror.step():
+        pass
+    assert clickhouse_counts("s_1") == (1, 3)
+    one.apply([item("s_1", contributes=False)], "c2")
+    measured(one, "s_1")  # before the drop went
+    assert told(one) == [("s_1", "put")]
+    while mirror.step():
+        pass
+    assert clickhouse_counts("s_1") == (1, 3)
+    one.close()
+
+
 @pytest.mark.skipif(not CLICKHOUSE, reason="NUNCHI_TEST_CLICKHOUSE_URL names no ClickHouse")
 def test_clickhouse_forgets_for_good(clickhouse: ClickHouse) -> None:
     assert CLICKHOUSE is not None
@@ -555,6 +610,28 @@ def test_postgres_holds_sessions_visitors_and_anomalies(postgres: Postgres) -> N
     postgres.settle()
     with psycopg.connect(POSTGRES) as db:
         assert db.execute(files).fetchone() != (after,)
+
+
+@pytest.mark.skipif(not POSTGRES, reason="NUNCHI_TEST_POSTGRES_URL names no PostgreSQL")
+def test_a_table_in_use_puts_the_compaction_off(
+    postgres: Postgres, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    import psycopg
+
+    assert POSTGRES is not None
+    monkeypatch.setattr(Postgres, "_LOCK_WAIT", "200ms")
+    postgres.put({"s_1": session("s_1")})
+    with psycopg.connect(POSTGRES) as other:
+        other.execute("SELECT count(*) FROM nunchi_session")  # holds it until the end
+        postgres.drop(["s_1"])  # deleted; written anew later
+        assert postgres.sids() == set()
+    assert postgres._pending and "in use" in caplog.text
+    assert not [r for r in caplog.records if r.levelname == "ERROR"]
+    postgres.settle()  # not before the retry is due
+    assert postgres._pending
+    postgres._retry_at = 0.0
+    postgres.settle()
+    assert not postgres._pending
 
 
 @pytest.mark.skipif(

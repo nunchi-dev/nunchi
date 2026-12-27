@@ -108,8 +108,8 @@ the database lacks it until it is measured again. What is to be taken out always
 class Message:
     """What a database is to be told (``Dataset.outbox``).
 
-    ``op`` is ``put`` (``payload`` is the session, ``Dataset.measured``; ``again`` says whether the
-    database may hold it already, and only those in ``KEEPS_VALUES`` get its ``values``), ``drop``,
+    ``op`` is ``put`` (``payload`` is the session, ``Dataset.measured``; only the databases in
+    ``KEEPS_VALUES`` get its ``values``), ``drop``,
     ``retain`` (``payload`` is ``{"retainUntil": ...}``) or ``clear`` (everything is gone, ``sid``
     is empty). A message is not changed once it waits: one that is being sent is taken out after
     it, whatever came meanwhile."""
@@ -657,7 +657,6 @@ class Dataset:
             if not newest and session.row is not None:
                 return
             put = self._payload(sid, record, values or {}, anomalies or ())
-            put["again"] = session.row is not None  # else the databases hold nothing of it
             values_of_row, rules = packed(record)
             observed = parse_time(record.observed_at)
             session.inputs = inputs

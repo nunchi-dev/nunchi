@@ -68,7 +68,8 @@ of values can run in SQL. What it keeps, and for how long:
   a mutation that writes the parts anew (`mutations_sync = 2`), and the replaced parts go ten
   seconds later. No session id is in the text of the worker's queries, so the query log, text log
   and mutation records name none. PostgreSQL's tables are written anew (`VACUUM FULL`, under a
-  second for 100 000 sessions) at most a minute after a deletion, since `VACUUM` overwrites nothing.
+  second for 100 000 sessions) at most a minute after a deletion, or when the worker starts again
+  should it stop before, since `VACUUM` overwrites nothing.
   What the file system, the WAL, replicas and backups hold is the operator's to bound, as with
   Redis's append-only file. PostgreSQL has no `TTL`: while the worker is stopped, it keeps what
   expired.

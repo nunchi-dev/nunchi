@@ -18,7 +18,7 @@ What a deletion leaves on the database's disk, and for how long:
   (``mutations_sync = 2``) and removes the parts they replace ten seconds later. No session id is in
   the text of a query, so none is in its query log, text log or record of mutations.
 - PostgreSQL writes the tables anew (``VACUUM FULL``) at once after a deletion, or within a minute
-  of it when it wrote them less than a minute before.
+  of it when it wrote them less than a minute before, or when the worker starts again.
 - What the file system does with the files that were removed, and what the WAL, a replica or a
   backup holds, is the operator's to bound.
 
@@ -209,12 +209,20 @@ class ClickHouse:
     def put(self, sessions: Mapping[str, Mapping[str, Any]]) -> None:
         if not sessions:
             return
-        again = [sid for sid, session in sessions.items() if session.get("again", True)]
-        if again:  # what it held of them before goes; a session put in the first time has none
-            # Not with a lightweight DELETE, whose rows a later mutation would leave on disk.
-            self._mark(again)
-            self._mutate(f"DELETE WHERE sid IN {self._database}.nunchi_marked")
-            self._query("TRUNCATE TABLE nunchi_marked")
+        # What it holds of them goes first, so that a put is the same however often it is sent:
+        # after one that failed half way, or one that took the place of a drop that waited. Most
+        # sessions are put in for the first time, and need no mutation; the others are written out
+        # by one, not by a lightweight DELETE, whose rows a later mutation would leave on disk.
+        self._mark(sessions)
+        db = self._database
+        held = self._query(
+            f"SELECT count() FROM (SELECT sid FROM nunchi_sessions WHERE sid IN {db}.nunchi_marked "
+            f"UNION ALL SELECT sid FROM nunchi_signals WHERE sid IN {db}.nunchi_marked) "
+            "FORMAT TabSeparatedRaw"
+        )
+        if held.strip() not in ("", "0"):
+            self._mutate(f"DELETE WHERE sid IN {db}.nunchi_marked")
+        self._query("TRUNCATE TABLE nunchi_marked")
         rows: list[str] = []
         signals: list[str] = []
         for sid, session in sessions.items():
@@ -296,13 +304,14 @@ class Postgres:
     does not overwrite them either. So the tables are written anew after deletions
     (``VACUUM FULL``), which locks them while it runs: some 0.7 seconds for 100 000 sessions. That
     happens at once after a deletion when the last one was ``_COMPACT`` seconds ago or more, else
-    when they have passed; a query of the operator's that holds a table longer than ``_LOCK_WAIT``
-    puts it off, and it is tried again."""
+    when they have passed, or when the worker starts again; a query of the operator's that holds a
+    table longer than ``_LOCK_WAIT`` puts it off by ``_RETRY`` seconds."""
 
     name = "postgres"
     _TABLES: Final = ("nunchi_anomaly", "nunchi_visitor", "nunchi_session")
     _COMPACT: Final = 60.0
     _LOCK_WAIT: Final = "5s"
+    _RETRY: Final = 30.0
 
     def __init__(self, url: str) -> None:
         try:
@@ -323,6 +332,7 @@ class Postgres:
         self._db: Any = None
         self._pending = True  # a deletion before a restart may not have been compacted
         self._compacted = float("-inf")
+        self._retry_at = float("-inf")
 
     def _connection(self) -> Any:
         if self._db is None or self._db.closed:
@@ -436,7 +446,8 @@ class Postgres:
         self.settle()
 
     def settle(self) -> None:
-        if not self._pending or time.monotonic() - self._compacted < self._COMPACT:
+        now = time.monotonic()
+        if not self._pending or now - self._compacted < self._COMPACT or now < self._retry_at:
             return
 
         def compact(db: Any) -> None:
@@ -447,7 +458,17 @@ class Postgres:
             finally:
                 db.execute("RESET lock_timeout")
 
-        self._run(compact)
+        try:
+            self._run(compact)
+        except self._psycopg.errors.LockNotAvailable:
+            # Somebody's query holds a table: the rows are deleted, their files are written anew
+            # a little later.
+            log.warning(
+                "PostgreSQL's tables are in use: they are written anew in %.0f seconds",
+                self._RETRY,
+            )
+            self._retry_at = time.monotonic() + self._RETRY
+            return
         self._pending, self._compacted = False, time.monotonic()
 
     def retain(self, until: Mapping[str, str | None]) -> None:
