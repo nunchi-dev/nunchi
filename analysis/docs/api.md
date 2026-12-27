@@ -55,9 +55,11 @@ class Evidence:
     network: Mapping[str, Any]             # network adapter outputs from the capture server
     manifest: BundleManifest | None
     skips: tuple[Skip, ...]                # every `skipped` entry of every segment, in order
-    envelopes: tuple[Mapping, ...]        # payload envelopes without `signals`, segment order
+    envelopes: tuple[Mapping, ...]        # payload envelopes' scalar fields, `sdk` and `page`,
+                                          # segment order
     set_aside: tuple[SignalResult, ...]    # records rule 3 refuses (kept for audit only)
-    unknown: tuple[Mapping, ...]           # records of ids the registry does not know (rule 4)
+    unknown: tuple[Mapping, ...]           # records of ids the registry does not know (rule 4);
+                                          # load_bundle keeps each as its line (StoredRecord)
     dropped: Mapping[str, int]             # probe observations the session's budgets refused,
                                            # by kind (`network/dropped.json`)
     record_nonces: Mapping[tuple[str, str], str]   # (signal id, ctx) -> page nonce of the payload
@@ -76,12 +78,14 @@ class Evidence:
 @dataclass(frozen=True)
 class Skip: signal_id: str; reason: str; payload_id: str | None; ctx: str = "window"
 
-def load_bundle(path) -> Evidence
+def load_bundle(path, *, memory_budget=None) -> Evidence   # BundleTooLargeError past the budget
+class MemoryBudget: limit: int | None; held: int   # one budget for several reads (below)
 def evidence_from_payloads(payloads, *, session_id=None, server_signals=(), network=None,
                            manifest=None) -> Evidence
 def merge_skip_reasons(skips, recorded=()) -> dict[str, str]   # rule 2 below, for other tools
 def skips_from_envelope(envelope) -> list[Skip]
 def read_bundle_file(root, path) -> bytes | None   # regular file inside root, size-capped
+def parse_cost(data) -> int   # upper estimate of the memory read_json(data) takes, in bytes
 def merged(evidence, algo) -> Evidence   # the session by the merge rules `algo`
 EVIDENCE_MERGE = "evidence-merge-v1"     # what Evidence itself follows; pinned by derive-v1
 EVIDENCE_MERGE_V2 = "evidence-merge-v2"  # pinned by derive-v2 and rules-v1
@@ -141,10 +145,35 @@ gap of every field they read.
   payloads of a session hold at most 16 MiB at that size
   ([collect-payload.md](../../docs/specs/collect-payload.md#limits)), so the client files ingest
   writes stay far below the limit. Parsed JSON made of tiny values takes 20 to 40 times the
-  memory of its text, so a hand-crafted bundle of many large files can take much more memory
-  than one ingest writes ([#61](https://github.com/nunchi-dev/nunchi/issues/61)): run
-  `load_bundle`, `recompute` and `verify` under a memory limit (a container's, a job object's or
-  `ulimit -v`) on a bundle that did not come from your own capture server. It reads
+  memory of its text, so a hand-crafted bundle can take much more memory than one ingest writes
+  ([#61](https://github.com/nunchi-dev/nunchi/issues/61)). `load_bundle` holds what it parses
+  only where analysis uses it: of an envelope, its scalar fields and the string members of `sdk`
+  and `page` (its `skipped` entries become `skips`); of a record of an unregistered id, its line
+  (`StoredRecord`, parsed again when read). It parses an envelope one member, and one record, at a
+  time, so an envelope is never held parsed whole: what it takes is its text and its largest
+  member or record. It reads the files of one record per line a line at a time, parses
+  `derived/network.json` and the manifest whole (up to about 2.5 GiB for 64 MiB of tiny values),
+  and holds the parsed records, `derived/network.json` values and manifest. For a bundle that did
+  not come from your own capture server, pass `memory_budget` (bytes): each file's size is checked
+  before it is read, and each parse before it starts (`parse_cost` of the file, or of the line,
+  checked before the line is copied; an envelope is estimated as if it were parsed whole; the
+  check itself copies 1 MiB at a time), against what the files before it left held. The estimate
+  is an upper bound: for the bundles in the tests the least budget that loads one is 1.0 to 2.7
+  times what reading it allocates (about 1.0 when strings make up the bundle, more for tiny
+  values), and up to about 8 times for text of empty objects or one-character strings. It counts
+  what Python allocates to read the bundle; the interpreter itself and the allocator's unused
+  memory come on top. A bundle that would take more than the budget raises `BundleTooLargeError`
+  (a `BundleFormatError`) before the step that would go past it. The default, `None`, checks
+  nothing. `recompute`, `verify`, `RawEvidence.from_bundle` and `load_blobs` take the same
+  `memory_budget`. They count what they read with it: `recompute` the bundle and each blob an
+  adapter or a derivation such as `sha256-v1` reads (twice its size, one at a time); `verify` also
+  the recorded suite, the recomputed documents and, for each stored file that differs, parsing it
+  and the recomputed one again, and the stored values each mismatch keeps (comparing writes no
+  long value out again); `from_bundle` also `derived/network.json`, read whole a second time. A
+  `MemoryBudget` given to several of them counts what they hold together, and keeps counting what
+  a call held after its result is dropped: give one only to calls whose results are alive at once,
+  and make a new one for each bundle. The budget bounds reading the files, not the derivations
+  that follow. It reads
   `manifest.json` and `client/signals.jsonl` when present and,
   `client/payloads/<payloadId>.json` (envelopes, in manifest segment order, else by `startedAt`;
   an envelope without a manifest segment or whose `payloadId` differs from its file name is an
@@ -221,7 +250,8 @@ GENERIC_NORMALIZER = "norm-generic-v1"
 
 ```python
 def recompute(source: Evidence | str | PathLike, *, suite: str | None = None,
-              blobs: Mapping[str, bytes] | None = None) -> Derived
+              blobs: Mapping[str, bytes] | None = None,
+              memory_budget: int | MemoryBudget | None = None) -> Derived
 
 @dataclass(frozen=True)
 class Derived:
@@ -233,7 +263,7 @@ class Derived:
     def files(self) -> dict[str, bytes]        # canonical JSON + "\n", byte-exact
     def algorithms(self) -> dict[str, str]     # for the manifest's `algorithms` map
 
-def verify(path, *, suite=None) -> list[Mismatch]   # recompute and compare stored derived/ files
+def verify(path, *, suite=None, memory_budget=None) -> list[Mismatch]   # recompute and compare
 def diff_documents(stored, recomputed, *, file=...) -> list[Mismatch]
 @dataclass(frozen=True)
 class Mismatch: file: str; pointer: str; stored: Any; recomputed: Any   # RFC 6901 pointer
@@ -272,7 +302,9 @@ from nunchi_analysis.versioning import SUITES, LATEST_SUITE, get_suite, Suite, A
 | `derive-v1` | normalizers, L1 hashes, registry derivations, L2–L4 layers ([derivations.md](derivations.md)) |
 | `derive-v2` | `derive-v1` with `device-fp-v2`, `norm-env.uach-v2` and `norm-audio.speech-voices-v2`, plus rule set `rules-v1` → `derived/anomalies.json` ([rules.md](rules.md)) and the service adapters → `derived/adapters.json` ([adapters](../../docs/adapters/README.md)) |
 | `derive-v3` | `derive-v2` with the lists of `env.api-surface` and `render.webgpu` as sets, and normalizers that hash only what the browser or the device decides of `engine.timers`, `media.sdp`, `env.storage`, `hw.device-list`, `hw.generic-sensors` and `hw.motion-sensors` ([derivations.md](derivations.md#suite-derive-v3), issue #84) |
-| `derive-v4` | `derive-v3` with `norm-css.nojs-probes-v2`, which hashes a set of CSS probes that the page cut off as its catalog, version and `cutOff` ([derivations.md](derivations.md#suite-derive-v4), issue #83); latest |
+| `derive-v4` | `derive-v3` with `norm-css.nojs-probes-v2`, which hashes a set of CSS probes that the page cut off as its catalog, version and `cutOff` ([derivations.md](derivations.md#suite-derive-v4), issue #83) |
+| `derive-v5` | `derive-v4` with `norm-css.nojs-probes-v3`, which hashes a CSS measurement that loaded two intervals as the one whose last load came last ([derivations.md](derivations.md#suite-derive-v5), issue #50) |
+| `derive-v6` | `derive-v5` with the blob hashes `sha256-v1` (`pcmSha256`, `variantHashes`), rule set `rules-v2` (R26–R50, I04–I07, `reference-v2`) and `verdicts-v2` ([derivations.md](derivations.md#suite-derive-v6), [rules.md](rules.md#rule-set-rules-v2)); latest |
 
 ### `derived/fingerprints.json` (`derivedVersion` 1)
 

@@ -1,0 +1,20 @@
+# Network scenario: the client reaches the site through an HTTP forward proxy that sits close to
+# the server and far from the client. The page sees a long round trip, while the server's TCP peer
+# (the proxy) answers fast: the mismatch that proxy-detection signals look for.
+specVersion: 1
+name: chromium-linux-proxy
+runner: docker-playwright
+os: { family: linux, version: ubuntu-24.04, arch: x86_64 }
+browser: { name: chromium, version: pinned-by-image, channel: stable }
+locale: en-US
+timezone: UTC
+fontsProfile: linux-base-noto
+gpuBackend: swiftshader
+screen: { width: 1920, height: 1080, devicePixelRatio: 1, colorDepth: 24 }
+theme: { colorScheme: light }
+hardware: { cpus: 4 }
+network: { latencyMs: 150, jitterMs: 10, proxy: http }
+notes: >-
+  Same image and settings as chromium-linux-swiftshader. The runner shapes only the browser-proxy
+  leg of the container's loopback and checks that the server's TCP round trip stays under half
+  of latencyMs while the page's round trip reaches it.

@@ -11,6 +11,14 @@ type ErrorWithCapture = ErrorConstructor & {
 
 const ErrorCtor = Error as ErrorWithCapture;
 
+/** An accessor's original getter, or undefined where the prototype does not have it. */
+function getter(proto: object | undefined, name: string): (() => unknown) | undefined {
+  const get = proto ? Reflect.getOwnPropertyDescriptor(proto, name)?.get : undefined;
+  return typeof get === 'function' ? (get as () => unknown) : undefined;
+}
+
+const UrlCtor = typeof URL === 'function' ? URL : undefined;
+
 export const P = {
   apply: Reflect.apply,
   construct: Reflect.construct,
@@ -24,6 +32,9 @@ export const P = {
   captureStackTrace:
     typeof ErrorCtor.captureStackTrace === 'function' ? ErrorCtor.captureStackTrace : undefined,
   Proxy,
+  URL: UrlCtor,
+  urlHref: getter(UrlCtor?.prototype, 'href'),
+  urlProtocol: getter(UrlCtor?.prototype, 'protocol'),
   WeakMap,
   WeakRef,
   Map,

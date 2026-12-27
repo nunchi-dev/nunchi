@@ -10,7 +10,7 @@ func readFD(fd uintptr) (TCPInfo, error) {
 		return TCPInfo{}, err
 	}
 	return TCPInfo{
-		Source:        "tcp_info",
+		Source:        SourceTCPInfo,
 		State:         ti.State,
 		RTTUs:         ti.Rtt,
 		RTTVarUs:      ti.Rttvar,

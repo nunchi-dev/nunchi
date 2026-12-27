@@ -70,7 +70,7 @@ test('Bluetooth multipoint regression and side-effect checklist (plan §2.5, §7
   expect(state.bodyChildren, 'no measuring host left behind').toBe(1);
 
   testInfo.annotations.push({ type: 'console', description: JSON.stringify(logs) });
-  expect(unexpectedConsole(logs)).toEqual([]);
+  expect(unexpectedConsole(logs, { research: true })).toEqual([]);
 });
 
 test('audio.live.fft (AliExpress replica): three runs, each read once and closed', async ({

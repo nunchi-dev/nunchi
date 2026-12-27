@@ -1,0 +1,136 @@
+{
+  "fixtureVersion": 1,
+  "signal": "render.canvas2d",
+  "ctx": "worker",
+  "sha256": "f3d3f554d152add6494d80ecd5422ff0d03e01c9f4033ce1bcf13a52960c7ce1",
+  "record": {
+    "v": 2,
+    "ok": true,
+    "err": null,
+    "raw": {
+      "variants": [
+        {
+          "name": "fpjs-text",
+          "width": 240,
+          "height": 60,
+          "pngSha256": null,
+          "winding": true,
+          "reencodeStable": null,
+          "error": {
+            "name": "NotReadableError",
+            "message": "The I/O read operation failed."
+          }
+        },
+        {
+          "name": "fpjs-geometry",
+          "width": 122,
+          "height": 110,
+          "pngSha256": null,
+          "winding": true,
+          "error": {
+            "name": "NotReadableError",
+            "message": "The I/O read operation failed."
+          }
+        },
+        {
+          "name": "thumbmark",
+          "run": 0,
+          "width": 280,
+          "height": 20,
+          "rgbaSha256": "c34ebe7eeebb76bc19749c76e1b51f985ddcadeee0d1432740d212acbb30b30c",
+          "error": null
+        },
+        {
+          "name": "thumbmark",
+          "run": 1,
+          "width": 280,
+          "height": 20,
+          "rgbaSha256": "c34ebe7eeebb76bc19749c76e1b51f985ddcadeee0d1432740d212acbb30b30c",
+          "error": null
+        },
+        {
+          "name": "thumbmark",
+          "run": 2,
+          "width": 280,
+          "height": 20,
+          "rgbaSha256": "c34ebe7eeebb76bc19749c76e1b51f985ddcadeee0d1432740d212acbb30b30c",
+          "error": null
+        },
+        {
+          "name": "clientjs",
+          "width": 300,
+          "height": 150,
+          "pngSha256": null,
+          "error": {
+            "name": "NotReadableError",
+            "message": "The I/O read operation failed."
+          }
+        },
+        {
+          "name": "emoji",
+          "width": 320,
+          "height": 44,
+          "pngSha256": null,
+          "rgbaSha256": null,
+          "error": {
+            "name": "NotReadableError",
+            "message": "The I/O read operation failed."
+          }
+        },
+        {
+          "name": "hangul-cjk",
+          "width": 300,
+          "height": 100,
+          "pngSha256": null,
+          "rgbaSha256": null,
+          "error": {
+            "name": "NotReadableError",
+            "message": "The I/O read operation failed."
+          }
+        },
+        {
+          "name": "complex-scripts",
+          "width": 360,
+          "height": 84,
+          "pngSha256": null,
+          "rgbaSha256": null,
+          "error": {
+            "name": "NotReadableError",
+            "message": "The I/O read operation failed."
+          }
+        },
+        {
+          "name": "gradients-blend",
+          "width": 200,
+          "height": 100,
+          "pngSha256": null,
+          "rgbaSha256": null,
+          "error": {
+            "name": "NotReadableError",
+            "message": "The I/O read operation failed."
+          }
+        },
+        {
+          "name": "known-answer",
+          "width": 40,
+          "height": 20,
+          "pngSha256": null,
+          "rgbaSha256": null,
+          "error": {
+            "name": "NotReadableError",
+            "message": "The I/O read operation failed."
+          }
+        }
+      ],
+      "knownAnswerDeviation": null
+    },
+    "runs": 2,
+    "stableAcrossRuns": true,
+    "blobs": [
+      {
+        "sha256": "c34ebe7eeebb76bc19749c76e1b51f985ddcadeee0d1432740d212acbb30b30c",
+        "mediaType": "application/vnd.nunchi.rgba8"
+      }
+    ]
+  }
+}

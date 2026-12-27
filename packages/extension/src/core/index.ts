@@ -71,3 +71,4 @@ export {
 } from './stack.ts';
 export { hostOf } from './url.ts';
 export { DETECTOR_VERSION } from './version.ts';
+export { startedWorkers } from './workers.ts';

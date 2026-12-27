@@ -95,18 +95,18 @@ adapter.compute(evidence) -> AdapterResult(value, components, missing, notes)
 
 ## Adapters
 
-| Id                            | Target                                  | Grade        | License of the target | Notes                                  |
-| ----------------------------- | --------------------------------------- | ------------ | --------------------- | -------------------------------------- |
-| `fingerprintjs-v1`            | FingerprintJS 5.3.0 `visitorId`         | A            | MIT                   | [details](fingerprintjs.md)            |
-| `thumbmarkjs-v1`              | ThumbmarkJS 1.13.0 `thumbmark`          | A            | MIT                   | [details](thumbmarkjs.md)              |
-| `clientjs-v1`                 | ClientJS 0.2.1 `getFingerprint()`       | A            | Apache-2.0            | [details](clientjs.md)                 |
-| `fingerprint-pro-model-v1`    | Fingerprint Pro measurement set (82)    | B            | —                     | [details](vendor-models.md)            |
-| `signifyd-model-v1`           | Signifyd measurement set (82)           | B            | —                     | [details](vendor-models.md)            |
-| `akamai-bot-manager-model-v1` | Akamai Bot Manager measurement set (16) | B            | —                     | [details](vendor-models.md)            |
-| `human-security-model-v1`     | HUMAN Security attributes (27)          | B            | —                     | [details](vendor-models.md)            |
-| `sift-science-model-v1`       | Sift Science attributes (31)            | B            | —                     | [details](vendor-models.md)            |
-| `fingerprint-pro-matching-v1` | Fingerprint Pro matching behaviour      | C            | —                     | [details](fingerprint-pro-matching.md) |
-| `creepjs-v1` (reserved)       | CreepJS                                 | A (deferred) | MIT                   | [gap analysis](creepjs.md)             |
+| Id                            | Target                                  | Grade      | License of the target | Notes                                  |
+| ----------------------------- | --------------------------------------- | ---------- | --------------------- | -------------------------------------- |
+| `fingerprintjs-v1`            | FingerprintJS 5.3.0 `visitorId`         | A          | MIT                   | [details](fingerprintjs.md)            |
+| `thumbmarkjs-v1`              | ThumbmarkJS 1.13.0 `thumbmark`          | A          | MIT                   | [details](thumbmarkjs.md)              |
+| `clientjs-v1`                 | ClientJS 0.2.1 `getFingerprint()`       | A          | Apache-2.0            | [details](clientjs.md)                 |
+| `fingerprint-pro-model-v1`    | Fingerprint Pro measurement set (82)    | B          | —                     | [details](vendor-models.md)            |
+| `signifyd-model-v1`           | Signifyd measurement set (82)           | B          | —                     | [details](vendor-models.md)            |
+| `akamai-bot-manager-model-v1` | Akamai Bot Manager measurement set (16) | B          | —                     | [details](vendor-models.md)            |
+| `human-security-model-v1`     | HUMAN Security attributes (27)          | B          | —                     | [details](vendor-models.md)            |
+| `sift-science-model-v1`       | Sift Science attributes (31)            | B          | —                     | [details](vendor-models.md)            |
+| `fingerprint-pro-matching-v1` | Fingerprint Pro matching behaviour      | C          | —                     | [details](fingerprint-pro-matching.md) |
+| `creepjs-v1` (reserved)       | CreepJS                                 | A (staged) | MIT                   | [port plan](creepjs.md)                |
 
 Network fingerprints (JA4, Akamai HTTP/2, JA3, JA3N, PeetPrint, p0f, and JA4T and JA4H when JA4+
 is enabled) are computed by the capture server (track W3), in Go, so that capture and

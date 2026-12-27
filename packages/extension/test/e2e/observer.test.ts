@@ -14,6 +14,7 @@ import {
   RADAR_BINDING_NAME,
 } from '../../src/core/events.ts';
 import type { Finding } from '../../src/core/findings.ts';
+import { startedWorkers } from '../../src/core/workers.ts';
 import {
   bundleObserver,
   CHROMIUM_ARGS,
@@ -449,6 +450,91 @@ describe.each(engines)('observer in %s', (engine, _type, launch) => {
     expect(byId(findings, 'webrtc.ice-probe')?.facts.stunServers).toEqual(
       expect.arrayContaining(['192.168.0.1:3478']),
     );
+  });
+
+  it('records the workers, service workers and worklets a page starts', async () => {
+    const { events } = await observe(browser, 'workers', { waitMs: 500 });
+    const started = events
+      .filter((e) => e.kind === 'worker.start')
+      .map((e) => ({ api: e.api, data: e.data, script: e.script?.url }));
+    const page = pageUrl('workers');
+    const w = new URL('/w.js', page).href;
+    expect(started).toEqual(
+      expect.arrayContaining([
+        { api: 'Worker', data: { type: 'dedicated', scheme: 'https', url: w }, script: page },
+        { api: 'Worker', data: { type: 'dedicated', scheme: 'blob' }, script: page },
+        {
+          api: 'SharedWorker',
+          data: { type: 'shared', scheme: 'https', url: w, module: true, name: '' },
+          script: page,
+        },
+        {
+          api: 'ServiceWorkerContainer.register',
+          data: { type: 'service', scheme: 'https', url: w, scope: new URL('/', page).href },
+          script: page,
+        },
+        {
+          api: 'ServiceWorkerContainer.register',
+          data: {
+            type: 'service',
+            scheme: 'https',
+            url: w,
+            scope: new URL('/elsewhere/', page).href,
+          },
+          script: page,
+        },
+        {
+          api: 'Worklet.addModule',
+          data: { type: 'worklet', scheme: 'https', url: w },
+          script: page,
+        },
+      ]),
+    );
+    expect(started).toHaveLength(6);
+  });
+
+  // Review findings: names the browser turns into strings are told apart, a start whose options
+  // cannot be read still counts, and a frame that repeats the page's starts adds nothing. That
+  // frame may run its own copy of the observer, which records the starts again; the count reads
+  // them once.
+  it('counts each shared worker and service worker once across the frames of a page', async () => {
+    const { events } = await observe(browser, 'workers-names', { waitMs: 500 });
+    const starts = events.filter((e) => e.kind === 'worker.start');
+    const shared = starts.filter((e) => e.api === 'SharedWorker');
+    expect(shared.filter((e) => e.doc?.top).map((e) => (e.data as { name?: string }).name)).toEqual(
+      ['', '1', '2', undefined],
+    );
+    expect(
+      startedWorkers(
+        starts.filter((e) => e.api === 'SharedWorker'),
+        undefined,
+      ),
+    ).toBe(4);
+    expect(startedWorkers(starts, undefined)).toBe(5);
+  });
+
+  // Review findings: a page cannot hide a start with a long name by breaking slice, and names
+  // alike in their first 200 characters still count apart.
+  it('records long shared worker names cut, and counts them apart', async () => {
+    const { events } = await observe(browser, 'workers-long-name', { waitMs: 500 });
+    const starts = events.filter((e) => e.kind === 'worker.start');
+    expect(starts.map((e) => e.data)).toEqual([
+      expect.objectContaining({ name: 'n'.repeat(200), nameCut: true }),
+      expect.objectContaining({ name: 'n'.repeat(200), nameCut: true }),
+    ]);
+    expect(startedWorkers(starts, undefined)).toBe(2);
+  });
+
+  // Review finding: a page that replaces URL must not hide a start or change where it came from.
+  it('records where a worker came from on a page that replaced URL', async () => {
+    const { events } = await observe(browser, 'workers-url', { waitMs: 500 });
+    expect(events.filter((e) => e.kind === 'worker.start').map((e) => e.data)).toEqual([
+      {
+        type: 'dedicated',
+        scheme: 'https',
+        url: new URL('/w.js?secret=1', pageUrl('workers-url')).href,
+      },
+    ]);
   });
 
   it('attributes code in blank and srcdoc frames to those frames', async () => {

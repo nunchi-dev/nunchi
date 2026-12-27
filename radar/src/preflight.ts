@@ -26,6 +26,8 @@ export interface PreflightOptions {
   roots?: readonly string[];
   /** Told each "CA Issuers" URL requested for the hops (see GetOptions.onIssuerRequest). */
   onIssuerRequest?: (url: string) => void;
+  /** Ends the chain at a hop that answers true, without checking or requesting it. */
+  stopAt?: (url: string) => boolean;
 }
 
 export async function preflight(url: string, options: PreflightOptions): Promise<PreflightResult> {
@@ -33,6 +35,10 @@ export async function preflight(url: string, options: PreflightOptions): Promise
   const maxHops = options.maxHops ?? 10;
   let current = url;
   for (let hop = 0; hop <= maxHops; hop++) {
+    if (hop > 0 && options.stopAt?.(current)) {
+      chain.push(current);
+      return { kind: 'ok', chain };
+    }
     if (options.robots) {
       const decision = await options.robots.check(current);
       if (!decision.allowed) return { kind: 'robots', decision, chain };

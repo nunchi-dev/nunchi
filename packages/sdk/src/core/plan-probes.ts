@@ -101,7 +101,8 @@ export interface ProbeReport {
   /**
    * The URLs that the CSS probes loaded, the stylesheet's first. Each tells the probe servers one
    * thing about the browser. They are those that the browser lists (Resource Timing), which
-   * may not be all: Firefox leaves out images of another origin, and WebKit at times a font. When
+   * may not be all: WebKit at times leaves out a font, and Firefox an image where the SDK could
+   * not copy the stylesheet's rules (`adoptedStyleSheets`). When
    * the limit cut their loads off, the last is the URL that tells the servers so (`…/cutoff`).
    */
   readonly cssProbeUrls: readonly string[];
@@ -145,16 +146,26 @@ export function withIceServers(
  * ended, at the latest after `PROBE_LIMIT_MS` or when the run is stopped; never rejects. A probe
  * that fails leaves its value out of the evidence, and the run goes on.
  */
-export async function runPlanProbes(
-  options: PlanProbeOptions,
-): Promise<Omit<ProbeReport, 'iceServers'>> {
+/** What the probes of a plan did: the page's report, and what the payload tells the server. */
+export interface PlanProbesResult extends Omit<ProbeReport, 'iceServers'> {
+  /**
+   * The catalog version of the CSS probes, when the limit cut their loads off. The payload says so
+   * (`probes.cssCutOff`), as the cut URL does: that request can be cancelled, or come after the
+   * payload, and the probe server then has no record of it.
+   */
+  readonly cssCutOff?: number;
+}
+
+export async function runPlanProbes(options: PlanProbeOptions): Promise<PlanProbesResult> {
   const { scope, probes, signal } = options;
   const requested = { resolverProbeUrl: null as string | null, cssProbeUrls: new Set<string>() };
-  const report = () => ({
+  let cssCutOff: number | undefined;
+  const report = (): PlanProbesResult => ({
     resolverProbeUrl: requested.resolverProbeUrl,
     cssProbeUrls: [...requested.cssProbeUrls].sort(
       (a, b) => Number(b.endsWith('/s.css')) - Number(a.endsWith('/s.css')),
     ),
+    ...(cssCutOff !== undefined ? { cssCutOff } : {}),
   });
   const document = readProp(scope, 'document') as Document | undefined;
   if (!probes || !document || signal?.aborted) return report();
@@ -175,8 +186,16 @@ export async function runPlanProbes(
       })
     : null;
   const cssProbes = stylesheet
-    ? loadCssProbes(scope, document, stylesheet, options, limit, (url) =>
-        requested.cssProbeUrls.add(url),
+    ? loadCssProbes(
+        scope,
+        document,
+        stylesheet,
+        options,
+        limit,
+        (url) => requested.cssProbeUrls.add(url),
+        () => {
+          cssCutOff = catalogVersionOf(stylesheet);
+        },
       )
     : null;
   await Promise.race([limit.over, Promise.all([quietly(resolverProbe), quietly(cssProbes)])]);
@@ -339,6 +358,7 @@ async function loadCssProbes(
   options: PlanProbeOptions,
   limit: Limit,
   requested: (url: string) => void,
+  cutOff: () => void,
 ): Promise<void> {
   const html = await limit.race(Promise.resolve(options.cssProbeMarkup?.(url)), null);
   const Parser = readProp(scope, 'DOMParser') as typeof DOMParser | undefined;
@@ -351,10 +371,16 @@ async function loadCssProbes(
   const link = document.createElement('link');
   link.rel = 'stylesheet';
   // Chromium and WebKit list what the stylesheet of another origin loads when it was asked for with
-  // CORS, which the probe paths answer for every page. Firefox lists its fonts, and no image.
-  if (new URL(url).origin !== readProp(readProp(scope, 'location'), 'origin')) {
-    link.crossOrigin = 'anonymous';
-    for (const frame of frames) askWithCors(Parser, frame);
+  // CORS, which the probe paths answer for every page. Firefox lists its fonts and no image, but
+  // lists those of a sheet that the page makes. So in Firefox such a stylesheet only loads, before
+  // the markup is on the page, and is turned off; the page and the probe frame adopt a copy of its
+  // rules (below), which makes every load (`copiesRules`).
+  const crossOrigin = new URL(url).origin !== readProp(readProp(scope, 'location'), 'origin');
+  const copying = crossOrigin && copiesRules(scope);
+  if (crossOrigin) link.crossOrigin = 'anonymous';
+  for (const frame of crossOrigin ? frames : []) {
+    if (copying) unlink(Parser, frame);
+    else askWithCors(Parser, frame);
   }
   link.href = url;
   const framed = Promise.all(frames.map(loaded));
@@ -389,20 +415,45 @@ async function loadCssProbes(
   let supported: TypeSupport | undefined;
   /** The limit took the probes off while their loads were not over. */
   let cut = false;
+  /** Copies of the stylesheet's rules that documents adopted, each with its way off again. */
+  const copies: (() => void)[] = [];
   let took = 0;
   try {
     const started = Date.now();
-    const start = () => {
-      (document.head ?? document.documentElement).append(link);
+    const markup = () => {
       // Beside the body: no rule or layout of the page's own content counts it.
       document.documentElement.append(host);
       pageFamilies = familiesOf(scope, host);
     };
+    const start = () => {
+      (document.head ?? document.documentElement).append(link);
+      if (!copying) markup();
+    };
     if (!(await request(document, url, link, limit, start, () => requested(url)))) return;
     took = Date.now() - started;
-    // The frame loads the stylesheet again, in some engines only after the page has it, and only
-    // its own Resource Timing lists its loads: it is a `srcdoc` document of the page's origin.
+    if (copying) {
+      const sheet = link.sheet;
+      if (sheet) sheet.disabled = true;
+      markup();
+      copies.push(...copyRules(scope, document, link));
+      // Where the rules cannot be copied, the stylesheet applies after all.
+      if (copies.length === 0 && sheet) sheet.disabled = false;
+    }
+    // The frame loads the stylesheet again (of the page's origin), in some engines only after the
+    // page has it, or takes a copy of its rules (of another origin), and only its own Resource
+    // Timing lists its loads: it is a `srcdoc` document of the page's origin. Its copy has no
+    // font rule: it measures no font, and Firefox would load the fonts again.
     await limit.race(framed, undefined);
+    if (copying) {
+      for (const frame of frames) {
+        const inner = readProp(frame, 'contentDocument') as Document | null | undefined;
+        if (!inner) continue;
+        const copy = copyRules(scope, inner, link, false);
+        // Where the rules cannot be copied, the frame links the stylesheet after all.
+        if (copy.length === 0) linkAgain(inner, url);
+        copies.push(...copy);
+      }
+    }
     const images = imagesOf(scope, host, below);
     const imageSets = imageSetsOf(scope, host, below);
     for (const name of familiesOf(scope, host)) families.add(name);
@@ -441,8 +492,8 @@ async function loadCssProbes(
     // When the time ran out, the loads count as cut off unless what the browser lists of them is
     // over: every image the probes ask for listed, a candidate of every image-set() that loads one
     // here (one by resolution, or one of a type that the browser decodes), and no font of theirs
-    // loading. That leaves out the images where it lists none of them: Firefox lists no image of
-    // another origin, whose page would otherwise always be cut, so a Firefox page whose images
+    // loading. That leaves out the images where it lists none of them, as Firefox does where the
+    // rules could not be copied: such a page would otherwise always be cut, so one whose images
     // were cut off is not marked, and their probes still read false. Where an engine that lists
     // images has none, the background control is missing too, and the decoder reads none of its
     // probes anyway. An image-set() of types that the browser lacks loads nothing, and is left
@@ -464,6 +515,7 @@ async function loadCssProbes(
     cut = limit.timedOut && !settled();
   } finally {
     for (const stop of watching) stop();
+    for (const remove of copies) remove();
     link.remove();
     host.remove();
     supported?.remove();
@@ -472,6 +524,7 @@ async function loadCssProbes(
   // connections they held. The payload waits for it: once the payload uses the nonce up, the
   // probe server takes no more of its loads.
   if (cut && !options.signal?.aborted) {
+    cutOff();
     const marker = below + CSS_CUT_OFF_PATH;
     const ms = Math.min(CSS_CUT_MAX_MS, Math.max(CSS_CUT_MIN_MS, took * CSS_QUIET_ROUNDS));
     const image = document.createElement('img');
@@ -491,11 +544,103 @@ async function loadCssProbes(
   }
 }
 
+/** The catalog version in a probe stylesheet's path (`…/<version>/s.css`), if it has one. */
+function catalogVersionOf(url: string): number | undefined {
+  const match = /\/(\d{1,5})\/s\.css$/.exec(new URL(url).pathname);
+  const version = match ? Number(match[1]) : 0;
+  return version >= 1 && version <= 65535 ? version : undefined;
+}
+
+/** `CSSRule.FONT_FACE_RULE`. */
+const FONT_FACE_RULE = 5;
+
+/**
+ * Adopts in `document` (the page's or a probe frame's) a sheet of its own with the rules of the
+ * probe stylesheet that the page links. A url() reads as absolute, since not every engine takes the
+ * sheet's `baseURL`. Gives what takes it off again, or nothing where the browser has no
+ * constructable sheet or does not let the rules be read.
+ */
+function copyRules(
+  scope: object,
+  document: Document,
+  linked: HTMLLinkElement,
+  fonts = true,
+): (() => void)[] {
+  try {
+    const url = linked.href;
+    const view = readProp(document, 'defaultView') ?? scope;
+    const Sheet = readProp(view, 'CSSStyleSheet') as typeof CSSStyleSheet | undefined;
+    if (typeof Sheet !== 'function') return [];
+    const rules = [...(linked.sheet?.cssRules ?? [])].filter(
+      (rule) => fonts || rule.type !== FONT_FACE_RULE,
+    );
+    if (rules.length === 0) return [];
+    const absolute = (text: string) =>
+      text.replace(
+        /url\(\s*(["']?)([^"')]+)\1\s*\)/g,
+        (_all, _quote: string, href: string) => `url("${new URL(href, url).href}")`,
+      );
+    const sheet = new Sheet();
+    sheet.replaceSync(rules.map((rule) => absolute(rule.cssText)).join('\n'));
+    const adopted = document.adoptedStyleSheets;
+    document.adoptedStyleSheets = [...adopted, sheet];
+    return [
+      () => {
+        document.adoptedStyleSheets = document.adoptedStyleSheets.filter((one) => one !== sheet);
+      },
+    ];
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Whether the probes of a stylesheet of another origin load from copies of its rules: in Gecko,
+ * which lists no image of such a stylesheet and lists those of a sheet that the page makes.
+ * Chromium and WebKit list them, and link it as it is: WebKit, on a device whose CPU is short,
+ * lost more of the loads to the limit with the copies, which come one step after the other (the
+ * stylesheet, then the markup and the page's copy, then the frame and its copy) where a linked
+ * stylesheet and its markup go on the page at once.
+ *
+ * Told by a property that only Gecko takes (`-moz-appearance`), not by the user agent string,
+ * which pages, extensions and privacy settings rewrite. The behaviour itself shows only once the
+ * loads have run: telling it then would ask for every image again. A browser that the test
+ * places wrongly gets the other way, which loads every probe as well; only the listing differs.
+ */
+function copiesRules(scope: object): boolean {
+  try {
+    const css = readProp(scope, 'CSS') as typeof CSS | undefined;
+    return css?.supports?.('-moz-appearance', 'none') === true;
+  } catch {
+    return false;
+  }
+}
+
 /** Has the stylesheet that the document of a probe frame links asked for with CORS. */
 function askWithCors(Parser: typeof DOMParser, frame: HTMLIFrameElement): void {
   const inner = new Parser().parseFromString(frame.srcdoc, 'text/html');
   for (const link of inner.querySelectorAll('link')) link.crossOrigin = 'anonymous';
   frame.srcdoc = `<!doctype html>${inner.documentElement.outerHTML}`;
+}
+
+/** Takes the stylesheet out of the document of a probe frame. */
+function unlink(Parser: typeof DOMParser, frame: HTMLIFrameElement): void {
+  const inner = new Parser().parseFromString(frame.srcdoc, 'text/html');
+  for (const link of inner.querySelectorAll('link')) link.remove();
+  frame.srcdoc = `<!doctype html>${inner.documentElement.outerHTML}`;
+}
+
+/** Links the probe stylesheet in the document of a probe frame, asked for with CORS. */
+function linkAgain(document: Document, url: string): void {
+  try {
+    const link = document.createElement('link');
+    link.rel = 'stylesheet';
+    link.crossOrigin = 'anonymous';
+    link.href = url;
+    (document.head ?? document.documentElement).append(link);
+  } catch {
+    // A document that takes no element: the frame's probes do not load.
+  }
 }
 
 /** The styles of the elements of a page or of a part of it. */

@@ -1,0 +1,217 @@
+{
+  "fixtureVersion": 1,
+  "signal": "media.video-codecs",
+  "ctx": "worker",
+  "sha256": "c247b4fd31abba5d487a0464c05b4be2f1ab07190386325bf463faff3e9d2dc9",
+  "record": {
+    "v": 1,
+    "ok": true,
+    "err": null,
+    "raw": {
+      "canPlayType": null,
+      "mediaSource": null,
+      "managedMediaSource": null,
+      "decodingInfo": [
+        {
+          "label": "h264-high-1080p30@file",
+          "supported": true,
+          "smooth": true,
+          "powerEfficient": false,
+          "error": null
+        },
+        {
+          "label": "h264-high-2160p60@file",
+          "supported": true,
+          "smooth": true,
+          "powerEfficient": false,
+          "error": null
+        },
+        {
+          "label": "hevc-main-1080p30@file",
+          "supported": true,
+          "smooth": true,
+          "powerEfficient": false,
+          "error": null
+        },
+        {
+          "label": "vp8-720p30@file",
+          "supported": true,
+          "smooth": true,
+          "powerEfficient": false,
+          "error": null
+        },
+        {
+          "label": "vp9-p0-2160p60@file",
+          "supported": true,
+          "smooth": true,
+          "powerEfficient": false,
+          "error": null
+        },
+        {
+          "label": "av1-main-1080p30@file",
+          "supported": true,
+          "smooth": true,
+          "powerEfficient": false,
+          "error": null
+        },
+        {
+          "label": "av1-main-2160p60@file",
+          "supported": true,
+          "smooth": true,
+          "powerEfficient": false,
+          "error": null
+        },
+        {
+          "label": "hevc-main10-2160p-pq@file",
+          "supported": false,
+          "smooth": false,
+          "powerEfficient": false,
+          "error": null
+        },
+        {
+          "label": "vp9-p2-2160p-pq@file",
+          "supported": false,
+          "smooth": false,
+          "powerEfficient": false,
+          "error": null
+        },
+        {
+          "label": "av1-main10-2160p-pq@file",
+          "supported": false,
+          "smooth": false,
+          "powerEfficient": false,
+          "error": null
+        },
+        {
+          "label": "h264-high-1080p30@media-source",
+          "supported": true,
+          "smooth": true,
+          "powerEfficient": false,
+          "error": null
+        },
+        {
+          "label": "h264-high-2160p60@media-source",
+          "supported": true,
+          "smooth": true,
+          "powerEfficient": false,
+          "error": null
+        },
+        {
+          "label": "hevc-main-1080p30@media-source",
+          "supported": true,
+          "smooth": true,
+          "powerEfficient": false,
+          "error": null
+        },
+        {
+          "label": "vp8-720p30@media-source",
+          "supported": true,
+          "smooth": true,
+          "powerEfficient": false,
+          "error": null
+        },
+        {
+          "label": "vp9-p0-2160p60@media-source",
+          "supported": true,
+          "smooth": true,
+          "powerEfficient": false,
+          "error": null
+        },
+        {
+          "label": "av1-main-1080p30@media-source",
+          "supported": true,
+          "smooth": true,
+          "powerEfficient": false,
+          "error": null
+        },
+        {
+          "label": "av1-main-2160p60@media-source",
+          "supported": true,
+          "smooth": true,
+          "powerEfficient": false,
+          "error": null
+        },
+        {
+          "label": "hevc-main10-2160p-pq@media-source",
+          "supported": false,
+          "smooth": false,
+          "powerEfficient": false,
+          "error": null
+        },
+        {
+          "label": "vp9-p2-2160p-pq@media-source",
+          "supported": false,
+          "smooth": false,
+          "powerEfficient": false,
+          "error": null
+        },
+        {
+          "label": "av1-main10-2160p-pq@media-source",
+          "supported": false,
+          "smooth": false,
+          "powerEfficient": false,
+          "error": null
+        }
+      ],
+      "encodingInfo": [
+        {
+          "label": "vp8@record",
+          "supported": true,
+          "smooth": true,
+          "powerEfficient": false,
+          "error": null
+        },
+        {
+          "label": "vp9@record",
+          "supported": true,
+          "smooth": true,
+          "powerEfficient": false,
+          "error": null
+        },
+        {
+          "label": "h264@record",
+          "supported": true,
+          "smooth": true,
+          "powerEfficient": false,
+          "error": null
+        },
+        {
+          "label": "av1@record",
+          "supported": true,
+          "smooth": true,
+          "powerEfficient": false,
+          "error": null
+        },
+        {
+          "label": "vp8@webrtc",
+          "supported": true,
+          "smooth": false,
+          "powerEfficient": false,
+          "error": null
+        },
+        {
+          "label": "vp9@webrtc",
+          "supported": true,
+          "smooth": false,
+          "powerEfficient": false,
+          "error": null
+        },
+        {
+          "label": "h264@webrtc",
+          "supported": true,
+          "smooth": true,
+          "powerEfficient": true,
+          "error": null
+        },
+        {
+          "label": "av1@webrtc",
+          "supported": false,
+          "smooth": false,
+          "powerEfficient": false,
+          "error": null
+        }
+      ]
+    },
+    "runs": 1
+  }
+}

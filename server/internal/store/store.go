@@ -846,7 +846,7 @@ func (s *Store) connDeadline(ctx context.Context, connID string) (time.Time, boo
 // AddCapture implements Recorder. A connection takes MaxConnCaptures captures whose records take
 // MaxConnCaptureBytes, each with at most MaxCaptureBytes of content; past that it answers
 // ErrConnFull and counts the capture (ConnRecord.Dropped).
-func (s *Store) AddCapture(ctx context.Context, connID, kind, mediaType string, content []byte, meta any) (Capture, error) {
+func (s *Store) AddCapture(ctx context.Context, connID, kind, mediaType string, content []byte, meta any) (_ Capture, err error) {
 	if !kindRE.MatchString(kind) {
 		return Capture{}, fmt.Errorf("store: invalid capture kind %q", kind)
 	}
@@ -862,6 +862,7 @@ func (s *Store) AddCapture(ctx context.Context, connID, kind, mediaType string, 
 	if err != nil {
 		return Capture{}, err
 	}
+	defer s.catchUp(ctx, connID, ttl, &err)
 	if len(content) > MaxCaptureBytes {
 		return Capture{}, s.dropConn(ctx, connID, "", ttl)
 	}
@@ -882,7 +883,7 @@ func (s *Store) AddCapture(ctx context.Context, connID, kind, mediaType string, 
 // DropCaptures takes away the captures of a connection that no session uses, and counts them among
 // those that it dropped (ConnRecord.Dropped). It reports false for one that a session does use:
 // what its bundle holds stays.
-func (s *Store) DropCaptures(ctx context.Context, connID string) (bool, error) {
+func (s *Store) DropCaptures(ctx context.Context, connID string) (_ bool, err error) {
 	if n, err := s.b.CountMembers(ctx, connKey(connID, ":refs")); err != nil || n > 0 {
 		return false, err
 	}
@@ -894,6 +895,7 @@ func (s *Store) DropCaptures(ctx context.Context, connID string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
+	defer s.catchUp(ctx, connID, ttl, &err)
 	if _, err := s.b.IncrBy(ctx, connKey(connID, ":dropped"), int64(len(captures)), ttl); err != nil {
 		return false, err
 	}
@@ -901,13 +903,30 @@ func (s *Store) DropCaptures(ctx context.Context, connID string) (bool, error) {
 }
 
 // RefuseCapture counts a capture of a connection that is not stored (ConnRecord.Dropped).
-func (s *Store) RefuseCapture(ctx context.Context, connID string) error {
+func (s *Store) RefuseCapture(ctx context.Context, connID string) (err error) {
 	ttl, err := s.connTTL(ctx, connID)
 	if err != nil {
 		return err
 	}
+	defer s.catchUp(ctx, connID, ttl, &err)
 	_, err = s.b.Incr(ctx, connKey(connID, ":dropped"), ttl)
 	return err
+}
+
+// catchUp extends a connection's keys again when BindConn kept them longer while a write set them
+// to ttl, which it read before (review round 1 of #128: a capture stored apart from the requests
+// of its connection, such as HTTP/3 SETTINGS, could otherwise cut a bound connection back to
+// ConnTTL). A write of a connection that was already bound read its deadline, and costs one read.
+// err is the write's: catchUp joins its own error to it, and leaves it alone when it has none (so
+// that ErrConnFull stays comparable).
+func (s *Store) catchUp(ctx context.Context, connID string, ttl time.Duration, err *error) {
+	deadline, bound, gerr := s.connDeadline(ctx, connID)
+	if gerr == nil && bound && deadline.Sub(s.now()) > ttl {
+		gerr = s.keepConn(ctx, connID, deadline, "")
+	}
+	if gerr != nil {
+		*err = errors.Join(*err, gerr)
+	}
 }
 
 // dropConn counts a capture (kind "") or an observation of a kind that a connection's budgets
@@ -955,8 +974,8 @@ func (s *Store) prepare(obs Observation) (Observation, error) {
 // ObserveConn implements Recorder. A connection takes MaxConnObservations observations of
 // MaxConnObservationBytes in all, each at most MaxObservationBytes; past that it answers
 // ErrConnFull and counts the observation (ConnRecord.Dropped).
-func (s *Store) ObserveConn(ctx context.Context, connID string, obs Observation) error {
-	obs, err := s.prepare(obs)
+func (s *Store) ObserveConn(ctx context.Context, connID string, obs Observation) (err error) {
+	obs, err = s.prepare(obs)
 	if err != nil {
 		return err
 	}
@@ -967,6 +986,7 @@ func (s *Store) ObserveConn(ctx context.Context, connID string, obs Observation)
 	if err != nil {
 		return err
 	}
+	defer s.catchUp(ctx, connID, ttl, &err)
 	if size > MaxObservationBytes {
 		return s.dropConn(ctx, connID, obs.Kind, ttl)
 	}

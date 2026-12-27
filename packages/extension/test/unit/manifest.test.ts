@@ -29,11 +29,16 @@ describe('buildManifest', () => {
           run_at: 'document_start',
           all_frames: true,
           match_about_blank: true,
+          // Frames with an opaque origin (sandboxed srcdoc, blank frames of data: frames), in
+          // Firefox as in Chromium.
+          match_origin_as_fallback: true,
         });
         expect(relay).toMatchObject({
           js: ['relay.js'],
           run_at: 'document_start',
           all_frames: true,
+          match_about_blank: true,
+          match_origin_as_fallback: true,
         });
         expect(relay).not.toHaveProperty('world');
       });

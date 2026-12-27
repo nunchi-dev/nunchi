@@ -19,7 +19,13 @@ afterAll(async () => {
 describe('Radar self-test', () => {
   it('crawls 100 local sites and matches the ground truth of every one', async () => {
     outDir = await mkdtemp(join(tmpdir(), 'radar-selftest-'));
-    const result = await runSelftest({ sites: 100, concurrency: 8, outDir });
+    const result = await runSelftest({
+      sites: 100,
+      concurrency: 8,
+      outDir,
+      // RADAR_NO_SANDBOX=1 where Chromium's sandbox cannot start (see the README).
+      sandbox: process.env.RADAR_NO_SANDBOX !== '1',
+    });
     expect(result.mismatches).toEqual([]);
     expect(result.report.summary).toMatchObject({
       sites: 100,

@@ -44,6 +44,22 @@ const batch = (events: ObserverBatch['events'], doc = DOC): ObserverBatch => ({
 const top = { relayDocId: 'relay-1', top: true };
 
 describe('page store', () => {
+  it('counts the workers a page started, also those beyond the observer limits', () => {
+    const state = newPage(7, PAGE, 'relay-1', 1000);
+    const start = (api: string) =>
+      event('worker.start', { type: 'dedicated', scheme: 'blob' }, { api });
+    addBatch(
+      state,
+      {
+        ...batch([start('Worker'), start('SharedWorker')]),
+        suppressed: { 'worker.start Worker': 4 },
+      },
+      top,
+    );
+    expect(toView(state).workers).toBe(6);
+    expect(toView(newPage(8, PAGE, 'relay-2', 1000)).workers).toBe(0);
+  });
+
   // Issue #64.
   it('puts the origin from the browser or the relay on a document, never the one of the batch', () => {
     const state = newPage(7, PAGE, 'relay-1', 1000);

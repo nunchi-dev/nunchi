@@ -1,0 +1,17 @@
+# Deterministic WebKit reference environment for golden fixtures.
+# Playwright's WebKit build for Linux: the engine of Safari, not Safari. It reports a macOS Safari
+# user agent and a fixed WebGL renderer ("Apple GPU") whatever renders, so gpuBackend is not set.
+specVersion: 1
+name: webkit-linux
+runner: docker-playwright
+os: { family: linux, version: ubuntu-24.04, arch: x86_64 }
+browser: { name: webkit, version: pinned-by-image, channel: playwright }
+locale: en-US
+timezone: UTC
+fontsProfile: linux-base-noto
+screen: { width: 1920, height: 1080, devicePixelRatio: 1, colorDepth: 24 }
+theme: { colorScheme: light }
+hardware: { cpus: 4 }
+notes: >-
+  repro/images/webkit pins the browser build (its tag is a content hash of the build inputs);
+  update both together.

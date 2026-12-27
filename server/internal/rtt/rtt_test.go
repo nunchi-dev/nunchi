@@ -1,6 +1,7 @@
 package rtt_test
 
 import (
+	"encoding/json"
 	"errors"
 	"net"
 	"runtime"
@@ -42,7 +43,15 @@ func TestReadLoopbackConnection(t *testing.T) {
 	}
 
 	info, err := rtt.Read(server)
-	if runtime.GOOS != "linux" {
+	want, ok := map[string]struct {
+		source      string
+		established uint8
+	}{
+		"linux":   {rtt.SourceTCPInfo, 1},
+		"darwin":  {rtt.SourceTCPConnectionInfo, 4},
+		"windows": {rtt.SourceSIOTCPInfo, 4},
+	}[runtime.GOOS]
+	if !ok {
 		if !errors.Is(err, rtt.ErrUnsupported) {
 			t.Fatalf("Read on %s = %v, want ErrUnsupported", runtime.GOOS, err)
 		}
@@ -51,9 +60,24 @@ func TestReadLoopbackConnection(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if info.Source != "tcp_info" || info.State != 1 /* TCP_ESTABLISHED */ || info.RcvMSS == 0 {
-		t.Errorf("tcp_info = %+v", info)
+	if info.Source != want.source || info.State != want.established || info.SndMSS == 0 {
+		t.Errorf("%s = %+v", want.source, info)
 	}
+	// What the source has is never listed as unavailable, and the rest is zero.
+	got, _ := json.Marshal(info)
+	var members map[string]any
+	if err := json.Unmarshal(got, &members); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range info.Unavailable {
+		if v, ok := members[name]; !ok || v != float64(0) {
+			t.Errorf("%s is unavailable but reads %v", name, v)
+		}
+	}
+	if runtime.GOOS == "linux" && len(info.Unavailable) > 0 {
+		t.Errorf("Linux lacks %v", info.Unavailable)
+	}
+	t.Logf("%s", got)
 }
 
 func TestReadRejectsWrappedConn(t *testing.T) {

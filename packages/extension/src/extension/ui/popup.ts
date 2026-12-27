@@ -123,6 +123,8 @@ function render(view: PageView): void {
   }
   if (view.dropped > 0)
     main.append(el('p', { className: 'muted', text: t('popup_dropped', [view.dropped]) }));
+  if (view.workers > 0)
+    main.append(el('p', { className: 'muted workers', text: t('popup_workers', [view.workers]) }));
 
   const copy = document.getElementById('copy') as HTMLButtonElement | null;
   if (copy) {

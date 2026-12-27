@@ -3,14 +3,24 @@ package cssprobe
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"slices"
 	"strings"
 
 	"github.com/nunchi-dev/nunchi/server/internal/probe"
 )
 
-// DecodeAlgo is the version of Decode.
-const DecodeAlgo = "css-probe-bits-v1"
+// The versions of the decoding algorithm. DecodeVersion computes either; Decode and DecodeCutOff
+// compute the latest, DecodeAlgo.
+const (
+	// DecodeAlgoV1 is the first version.
+	DecodeAlgoV1 = "css-probe-bits-v1"
+	// DecodeAlgoV2 is version 1 plus Settled (issue #50): a measurement that loaded more than one
+	// interval reads the interval that loaded last.
+	DecodeAlgoV2 = "css-probe-bits-v2"
+	// DecodeAlgo is the version of Decode and DecodeCutOff.
+	DecodeAlgo = DecodeAlgoV2
+)
 
 // Result is the bit set restored from the loads of one session. It is a derived value: recompute
 // it from network/css-probes.jsonl and the catalog.
@@ -41,34 +51,57 @@ type Result struct {
 	// empty when preloading was detected.
 	Values map[string]bool `json:"values,omitempty"`
 	// Unstable lists the measurements (groups of KindContainer probes, one-hot) that loaded more
-	// than one interval, in catalog order. Each loaded interval still reads true in Values, but
-	// the measurement has no single value: the measured size changed while the client laid out
-	// the page, as when Firefox settles a default font late. Absent when none did.
+	// than one interval, in catalog order: the measured size changed while the client laid out the
+	// page, as when Firefox settles a default font late (issue #50). In version 1 each loaded
+	// interval reads true in Values, and the measurement has no single value; version 2 reads the
+	// interval in Settled. Absent when none did.
 	Unstable []string `json:"unstable,omitempty"`
+	// Settled (version 2 only) maps each unstable measurement to the id of the interval that
+	// loaded last, in the order of the hits (the order the server recorded the loads). A client
+	// loads an interval for each layout pass that reaches it, so the last one is the interval of
+	// its final layout. That interval reads true in Values and the measurement's other intervals
+	// read false. Absent when no measurement is unstable.
+	Settled map[string]string `json:"settled,omitempty"`
 	// UnknownBits lists loads of bits the catalog does not define.
 	UnknownBits []int `json:"unknownBits,omitempty"`
 }
 
-// Decode restores the bit set of a session from the bits whose URLs loaded (in any order, with
-// repetitions). A bit that did not load reads as a condition that does not hold (for a font-local
-// probe, an installed font).
+// Decode restores the bit set of a session from the bits whose URLs loaded, in the order they
+// loaded (repetitions allowed), with the latest version of the algorithm. A bit that did not load
+// reads as a condition that does not hold (for a font-local probe, an installed font).
 func Decode(c *Catalog, hits []int) Result { return DecodeCutOff(c, hits, false) }
 
 // DecodeCutOff is Decode for a session whose page may have cut the loads off: when cutOff is true, a bit
 // that did not load has no known value and is left out of Values. CutOffFromRecords tells whether
 // the page did.
 func DecodeCutOff(c *Catalog, hits []int, cutOff bool) Result {
+	return decode(c, hits, cutOff, DecodeAlgo)
+}
+
+// DecodeVersion is DecodeCutOff with the named version of the algorithm, so that a recorded result
+// of an older version can be recomputed. Version 1 reads the hits in any order; version 2 reads
+// their order only to settle a measurement that loaded more than one interval.
+func DecodeVersion(algo string, c *Catalog, hits []int, cutOff bool) (Result, error) {
+	if algo != DecodeAlgoV1 && algo != DecodeAlgoV2 {
+		return Result{}, fmt.Errorf("cssprobe: unknown decoding algorithm %q", algo)
+	}
+	return decode(c, hits, cutOff, algo), nil
+}
+
+func decode(c *Catalog, hits []int, cutOff bool, algo string) Result {
 	loaded := make([]bool, len(c.Bits))
+	last := make([]int, len(c.Bits)) // the position of each bit's last load among the hits
 	unknown := map[int]bool{}
-	for _, h := range hits {
+	for pos, h := range hits {
 		if h >= 0 && h < len(loaded) {
 			loaded[h] = true
+			last[h] = pos
 		} else {
 			unknown[h] = true
 		}
 	}
 	r := Result{
-		Algo:           DecodeAlgo,
+		Algo:           algo,
 		Catalog:        c.Name,
 		Version:        c.Version,
 		ControlsLoaded: true,
@@ -123,6 +156,9 @@ func DecodeCutOff(c *Catalog, hits []int, cutOff bool) Result {
 				r.Unstable = append(r.Unstable, g)
 			}
 		}
+		if algo == DecodeAlgoV2 && len(r.Unstable) > 0 {
+			r.Settled = settle(c, r.Unstable, loaded, last, r.Values)
+		}
 	}
 	for h := range unknown {
 		r.UnknownBits = append(r.UnknownBits, h)
@@ -131,8 +167,32 @@ func DecodeCutOff(c *Catalog, hits []int, cutOff bool) Result {
 	return r
 }
 
+// settle maps each unstable measurement to the interval whose last load came last, which then reads
+// true in values and the measurement's other intervals false (version 2).
+func settle(c *Catalog, unstable []string, loaded []bool, last []int, values map[string]bool) map[string]string {
+	settled := map[string]string{}
+	for _, g := range unstable {
+		final := -1
+		for i, b := range c.Bits {
+			if b.Role == RoleProbe && b.Kind == KindContainer && b.Group == g && loaded[i] && (final < 0 || last[i] > last[final]) {
+				final = i
+			}
+		}
+		if final < 0 {
+			continue
+		}
+		settled[g] = c.Bits[final].ID
+		for i, b := range c.Bits {
+			if _, ok := values[b.ID]; ok && b.Role == RoleProbe && b.Kind == KindContainer && b.Group == g {
+				values[b.ID] = i == final
+			}
+		}
+	}
+	return settled
+}
+
 // HitsFromRecords returns the bits loaded for one catalog version, from network/css-probes.jsonl
-// lines of one session (whole store.Observation lines or bare records).
+// lines of one session (whole store.Observation lines or bare records), in the order of the lines.
 func HitsFromRecords(jsonl []byte, catalog string, version int) []int {
 	var hits []int
 	for _, line := range bytes.Split(jsonl, []byte("\n")) {

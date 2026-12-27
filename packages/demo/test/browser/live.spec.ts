@@ -559,8 +559,8 @@ test.describe('the probes of a plan', () => {
       const headers = { 'access-control-allow-origin': '*' }; // like the capture server
       if (!pathname.endsWith('/s.css'))
         return route.fulfill({ headers, contentType: 'image/gif', body: GIF });
-      // The page and the frame ask for it at the same time here. Over the network, Chromium has the
-      // frame wait for the page's answer.
+      // Where the stylesheet has the page's origin, the page and the frame ask for it at the same
+      // time. Over the network, Chromium has the frame wait for the page's answer.
       copies += 1;
       await new Promise((resolve) => setTimeout(resolve, copies * stylesheetMs));
       return route.fulfill({ headers, contentType: 'text/css', body: stylesheet });
@@ -580,10 +580,7 @@ test.describe('the probes of a plan', () => {
   /** Loaded in every browser: an image, a font, and one from the probe frame. */
   const CONTROLS = [0, 1, 206].map((bit) => `/${CSS}/h/${bit}`);
 
-  test('run before the payload goes out, as the policy allows them', async ({
-    page,
-    browserName,
-  }) => {
+  test('run before the payload goes out, as the policy allows them', async ({ page }) => {
     const problems = watch(page);
     const answered = await withProbes(page, {
       iceServers: [{ urls: ['stun:127.0.0.1:34781'] }],
@@ -596,14 +593,22 @@ test.describe('the probes of a plan', () => {
     expect(answered).toContain(`/${CSS}/s.css`);
     const hits = answered.filter((what) => /\/h\/\d+$/.test(what));
     expect(hits.length).toBeGreaterThan(20);
+    // Each image once: the copy of the rules that the SDK adopts asks for none again. (Firefox
+    // asks for a font of `local()` twice, with or without the copy: a font loads no measurement.)
+    const fonts = new Set(
+      generate(CATALOG_V1)
+        .bits.filter(({ kind }) => kind === 'font-local')
+        .map(({ bit }) => `/${CSS}/h/${bit}`),
+    );
+    const images = hits.filter((what) => !fonts.has(what));
+    expect(images).toHaveLength(new Set(images).size);
     expect(hits).toEqual(expect.arrayContaining(CONTROLS));
     expect(answered.indexOf('payload')).toBeGreaterThan(answered.lastIndexOf(hits.at(-1) ?? ''));
     expect(problems).toEqual([]);
     // Nothing of them stays in the page.
     await expect(page.locator('.ncp')).toHaveCount(0);
 
-    // The visitor sees that they ran, and what media.ice gathered. (Firefox lists only some of the
-    // loads here, where the stylesheet has another origin than the page.)
+    // The visitor sees that they ran, and what media.ice gathered.
     const webrtc = await page.evaluate(() => typeof RTCPeerConnection === 'function');
     await expect(page.locator('#sent summary').nth(1)).toHaveText(
       /^Test connections the server asked for \(your browser lists \d+\)$/,
@@ -615,17 +620,14 @@ test.describe('the probes of a plan', () => {
     const urls = (shown?.cssProbeUrls ?? []) as string[];
     const paths = urls.map((url) => new URL(url).pathname);
     expect(paths[0]).toBe(`/${CSS}/s.css`);
-    if (browserName === 'firefox') expect(hits).toEqual(expect.arrayContaining(paths.slice(1)));
-    else expect(new Set(paths.slice(1))).toEqual(new Set(hits));
+    expect(new Set(paths.slice(1))).toEqual(new Set(hits));
     expect(shown?.resolverProbeUrl).toBe(RESOLVER);
     expect(shown?.iceServers).toEqual(webrtc ? ['stun:127.0.0.1:34781'] : undefined);
     const ice = (await payloadOf(page)).signals.find(({ id }) => id === 'media.ice');
     if (webrtc) expect(ice?.raw).toMatchObject({ iceServers: ['stun:127.0.0.1:34781'] });
   });
 
-  test('all arrive when the stylesheet is slow, which the frame loads as well', async ({
-    page,
-  }) => {
+  test('all arrive when the stylesheet is slow', async ({ page }) => {
     const answered = await withProbes(
       page,
       { cssProbeStylesheetUrl: `${CSS}/s.css` },

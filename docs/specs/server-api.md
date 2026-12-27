@@ -105,8 +105,9 @@ error is a problem document ([Errors](#errors)).
     one to its [probe host](#probes). The 600 visits of a minute then still open no more than 2,400,
     but at one moment the connections bind first, at 384 visits of one prefix.
   - The captures of a prefix's connections take at most 256 MiB per clock hour by default. The
-    first flight of an HTTP/3 connection counts eight times its size, since the server keeps it in
-    memory: about 60 KB for one of a browser, so some 4,300 of them alone use up the hour's share.
+    first flight of an HTTP/3 connection and its SETTINGS count eight times their size, since the
+    server keeps them in memory: about 64 KB for one of a browser, so some 4,000 of them alone use
+    up the hour's share.
     Past it a connection, over HTTP/3 or TCP, is served as any other, but its captures are not
     stored: its `dropped` count in `network/connections.jsonl` says so.
 - **Probe evidence.** The sessions that one prefix started add at most 30,000 probe observations a
@@ -408,7 +409,35 @@ such request, in two cases:
 **Demo API**: the headers of [cross-origin use](demo-api.md#cross-origin-use-csrf-and-csp). `PUT`,
 `POST` and `DELETE` require an allowed `Origin` and `Content-Type: application/json`.
 
-**Admin listener**: answers no cross-origin requests.
+**Admin listener**: answers no cross-origin requests, with one exception. `-stats-origins` (a
+comma-separated list of exact origins, empty by default) lets the pages of those origins read
+`GET /v1/stats`, for a dashboard on another origin. The statistics are k-anonymous aggregates and
+name no session. Nothing else of the listener opens to those pages: `/v1/anomalies` lists sessions,
+and `/admin/v1/*` holds bundles.
+
+The page sends a bearer token in `Authorization` and no credentials (`fetch(…, { credentials:
+'omit' })`, or the default `same-origin`): with `include`, the browser drops the answer, since the
+server sends no `Access-Control-Allow-Credentials`. The token to give a page is the stats token
+(`-stats-token-file`, or `NUNCHI_STATS_TOKEN`; none by default), which reads `GET` and `HEAD
+/v1/stats` and nothing else on the listener: whoever takes it from the page exports no bundle and
+writes nothing. The admin token reads the statistics too, and everything else. So the server does
+not start with `-stats-origins` unless the listener has one of the two tokens: on a loopback
+listener without an admin token, a page of a listed origin still needs the stats token, while
+requests without `Origin` go on needing none. Nor does it start with `-stats-origins` and
+`-admin-client-ca`: a page sends no client certificate to another origin in this mode, and its
+preflight, which never carries one, would fail in the TLS handshake. Chrome asks the user before a
+page on a public address reads a loopback listener (Local Network Access): the dashboard's user
+has to allow it.
+
+| Answers to a listed origin, for `GET /v1/stats`             | Headers                                                                                                                                                                                                                                                          |
+| ----------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Every answer past the `Host` check                          | `Access-Control-Allow-Origin` with that origin (never `*`), `Vary: Origin`. No `Access-Control-Allow-Credentials`: the page sends no cookies.                                                                                                                    |
+| Preflights (`Access-Control-Request-Method: GET` or `HEAD`) | `204` with `Access-Control-Allow-Methods: GET, HEAD`, `Access-Control-Allow-Headers: Authorization`, `Access-Control-Max-Age: 600`, and `Access-Control-Allow-Private-Network: true` when the preflight asks for it (a public page reading a loopback listener). |
+| Other answers                                               | Also `Access-Control-Expose-Headers: Retry-After`.                                                                                                                                                                                                               |
+
+A listed origin stands in for nothing else: the request still needs a bearer token, and on a
+loopback listener a loopback `Host` (`421 not-loopback` comes before the CORS headers). A preflight
+carries no token, so the server answers it with the headers above and no data.
 
 ### Replay mode
 
@@ -476,6 +505,20 @@ else, says so in place of these values.
   which has all that `ja4Quic` is made of. The values of the transport parameters and of the key
   shares are not in it: a client with a QUIC stack of its own can have others recorded than it
   used, as it can use any. Request heads over HTTP/3 are not captured.
+- The client's HTTP/3 SETTINGS are captured too, `h3-settings`: the start of its control stream,
+  in wire order, with the settings that quic-go keeps in a map or drops (the order,
+  `SETTINGS_MAX_FIELD_SECTION_SIZE`, GREASE). The server opens the client's first 24 datagrams of
+  the connection, with the keys that its TLS library gives to its key log, on a copy, and keeps the
+  control stream's first frame and nothing else of them. It forgets the keys once it has the frame,
+  10 s after the connection was made, or when the connection ends. A server whose TLS
+  configuration has a key log of its own still writes every line to it. A client whose control
+  stream comes after those 24 datagrams, as when it sends a large request body and loses the
+  packet with its SETTINGS, has none captured, and nothing says so. The capture is stored apart
+  from the requests, so it can come once a session bound the connection: a session whose visitor
+  contributes counts it then among what its network keeps, and without room it is not stored and
+  counts in the connection's `dropped`. A capture that comes at the very moment its connection is
+  bound can go uncounted, about 4 KB at most: the binding counted the captures before it, and the
+  capture saw no session yet.
 
 ### Probes
 
@@ -483,12 +526,17 @@ The server runs the active probes that its operator turns on, and its plans carr
 ([deduplication](dedup.md#probe-parameters)). What they record is evidence of the session whose page
 nonce came with it ([Nonces](#nonces)).
 
-| Probe          | Service                             | What one prefix may ask of it by default                                                                                                                                     |
-| -------------- | ----------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| STUN/TURN      | UDP. TURN refuses every allocation. | 12,000 datagrams a minute; others are dropped.                                                                                                                               |
-| Resolver probe | Authoritative DNS, UDP and TCP      | 6,000 whole answers over UDP a minute; then truncated ones, which send a resolver to TCP: 16 connections at once and 24,000 queries a minute there, whatever comes over UDP. |
-| CSS probes     | `/cp/`                              | The rate of probe resources ([Collection API](#collection-api)).                                                                                                             |
+| Probe          | Service                                                         | What one prefix may ask of it by default                                                                                                                                     |
+| -------------- | --------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| STUN/TURN      | UDP; TCP and TLS when turned on. TURN refuses every allocation. | 12,000 datagrams or messages a minute; others are dropped. Over TCP or TLS, 64 connections at once.                                                                          |
+| Resolver probe | Authoritative DNS, UDP and TCP                                  | 6,000 whole answers over UDP a minute; then truncated ones, which send a resolver to TCP: 16 connections at once and 24,000 queries a minute there, whatever comes over UDP. |
+| CSS probes     | `/cp/`                                                          | The rate of probe resources ([Collection API](#collection-api)).                                                                                                             |
 
+- TURN over TCP and TLS takes 1,024 connections in all. Once its allocation is refused, a
+  connection ends: the probe closes its side at once, and the whole connection 2 s later at the
+  latest. Otherwise one is closed after 10 s without a message, after a minute, or at the first byte
+  that cannot start a STUN message (ChannelData, a TLS record on the TCP port, a plain request).
+  Its records count for no NAT mapping, which UDP alone tells.
 - The DNS server answers for its zone alone and asks no other. Over UDP an answer is at most three
   times as long as its query: the one for a probe name, the word that there is nothing with how long
   that holds, and up to four addresses of another name. What else is longer than its query is
@@ -516,8 +564,9 @@ The analysis worker and the operator use a separate listener, which is off by de
 
 - On a loopback address it answers only requests whose `Host` is `localhost` or a loopback address
   (`421 not-loopback` otherwise) and, when they carry `Origin`, from a loopback origin
-  (`403 cross-origin`). A web page that rebinds its own name to `127.0.0.1` sends that name, so DNS
-  rebinding cannot reach the listener. A bearer token is optional there. A single sign-on proxy in
+  (`403 cross-origin`), or from a `-stats-origins` origin reading `GET /v1/stats`
+  ([Cross-origin requests](#cross-origin-requests)). A web page that rebinds its own name to
+  `127.0.0.1` sends that name, so DNS rebinding cannot reach the listener. A bearer token is optional there. A single sign-on proxy in
   front of it must send a loopback `Host`.
 - On any other address the server refuses to start unless it has TLS and client authentication:
   mutual TLS, or a bearer token. The token is compared in constant time and comes from a file or

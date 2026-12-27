@@ -87,6 +87,9 @@ What Radar must not do is publish a false statement about who fingerprints. So:
   limits) are in `report.json` and `report.md`, so such a visit does not read as clean. A loss
   nobody counted does not show, such as the last calls of a frame that a page removes near the end
   of its call stack.
+- Code that ran where the observer cannot look shows too: `startedWorkers` counts the workers and
+  worklets a site's pages started. Service workers are blocked, so their registrations do not
+  count.
 
 The detectors pool all the calls of a page to tell whether it is fingerprinted. For each finding
 they return every event it rests on, and a party (the site, `firstPartyFingerprinting`; a vendor; a
@@ -243,19 +246,67 @@ pnpm --filter @nunchi/radar radar report radar/runs/<run>
 ```
 
 `crawl` options: `--top`, `--offset`, `--url-template` (default `https://{domain}/`), `--out`,
-`--concurrency` (4), `--timeout` (30000 ms), `--settle` (5000 ms), `--blocklist <file>`
-(repeatable, Adblock Plus syntax), `--vendors <file>` (extra vendor rules), `--allow-remote`,
-`--isolated` (this machine is a disposable container or VM), `--deny-address <ip or prefix>`
-(repeatable: the public addresses of the host and the router), `--nat64-prefix <prefix>`
-(repeatable: NAT64 prefixes of the network's own), `--host-unreachable` (a firewall keeps the
-host and the router out of reach), `--ignore-robots`, `--headful`, `--no-sandbox`. A crawl with
-public targets needs `--allow-remote`, `--isolated`, and `--deny-address` or `--host-unreachable`
-(Safety).
+`--concurrency` (4), `--timeout` (30000 ms), `--settle` (5000 ms), `--pages <n>` (1; see Linked
+pages), `--blocklist <file>` (repeatable, Adblock Plus syntax), `--vendors <file>` (extra vendor
+rules), `--allow-remote`, `--isolated` (this machine is a disposable container or VM),
+`--deny-address <ip or prefix>` (repeatable: the public addresses of the host and the router),
+`--nat64-prefix <prefix>` (repeatable: NAT64 prefixes of the network's own), `--host-unreachable` (a
+firewall keeps the host and the router out of reach), `--ignore-robots`, `--headful`,
+`--no-sandbox`. A crawl with public targets needs `--allow-remote`, `--isolated`, and
+`--deny-address` or `--host-unreachable` (Safety).
 
 Visit status in `site.json` and the report: `ok`, `http-error`, `timeout`, `error`,
 `skipped-robots` (robots.txt disallows the site, a redirect hop or a page the visit reached),
-`robots-unreachable`, `robots-tls-error` (the certificate of the robots.txt host does not verify)
-and `blocked-by-policy` (the site, a redirect hop or robots.txt leads to a local address).
+`robots-unreachable`, `robots-tls-error` (the certificate of the robots.txt host does not verify),
+`blocked-by-policy` (the site, a redirect hop or robots.txt leads to a local address) and, with
+`--pages`, `left-site` (a linked page redirects to another site, also to a local address; the page
+is not visited, or its evidence is discarded).
+
+### Linked pages
+
+`--pages <n>` (at most 10) visits, after a site's home page, up to n - 1 other pages of the same
+site: the first links of the home page, in the order the page lists them, to http(s) pages on the
+registrable domain the home page ended on, without user names, passwords, fragments or file paths
+such as PDFs and images, each page once (`/a`, `/a/index.html` and `/a?x=1` are one page, and the
+home page is not visited again). At the site's root the query names the page (`/?p=2`,
+`/index.php?page=about`), except for parameters that only say where a visitor came from or which
+session they are in (`utm_source`, `gclid`, `ref`, `sid`, `PHPSESSID`); elsewhere `/item?id=1` and
+`/item?id=2` are one page. The links are read in a script world of Radar's own, so the page's code
+cannot change how Radar reads them.
+
+Radar skips links it should not follow. No link is taken from a home page that asks robots not to
+follow its links (`nofollow` or `none`, apart by commas or spaces, in a `robots` or `nunchiradar`
+meta tag, or in an `X-Robots-Tag` header for all robots or for Radar; a robot's name applies up to
+the next name), from links marked `rel="nofollow"`, `ugc` or
+`sponsored`, or from links whose path or query names an account or shopping action (log in, log out,
+sign up, register, password, reset, delete, destroy, remove, unsubscribe, cart, checkout, basket,
+also in the plural and written with an underscore or run together, as in `/users/sign_out`,
+`/carts` or `/deleteAccount`): a
+visit loads a page as a link click would, and such a link can change state on the site. A
+directive's own value is not a robots directive (`max-image-preview: none` asks nothing of links).
+Nor are links taken from a home page that, once loaded, navigated by script to another site; a
+home page that a redirect took to another site gives that site's links.
+
+Each linked page is a visit of its own, one after the other and 1 s apart: a fresh context, its own
+robots.txt check, pre-flight, proxy and deadline, and its own directory (`sites/<rank>-<domain>-p2`,
+...); its `site.json` has `page` (2 for the first), and the home page's has the `links` it chose. A
+linked page must stay on its site: if its redirects lead to another site, before or during the
+visit, its status is `left-site`: a redirect found in the pre-flight stops the visit before the
+other site is requested, and one that only the browser follows has the visit's evidence discarded
+(and no robots.txt of the other site is requested), so a page of another site is never counted as
+the site's. If the page navigates to another site by script, that navigation is stopped
+and recorded in `offSiteNavigations`, and the visit goes on with the page of the site.
+
+The report lists each linked page under its site and counts each site once: visit statuses,
+`completed` and analysis errors are of the home pages, and a site counts for a technique, a vendor,
+fingerprinting or lost events when any of its visited pages does, but only if its home page was
+read; `summary.linkedPages` counts the linked visits. The default, one page, crawls as before and
+writes the same `run.json` options and report text.
+
+Each page costs about as much as a home page: its own robots.txt request, the pre-flight request,
+the browser's own request and the time to settle. So a crawl with `--pages n` takes about n times as
+long per site, and a site gets its pages' requests one visit after another. Radar does not read
+`Crawl-delay`; lower `--pages` or `--concurrency` for small sites.
 
 ### Self-test
 
@@ -297,10 +348,15 @@ options and hosts-file lines (`0.0.0.0 host`) are ignored and counted in the rep
 
 ## Limitations
 
-One visit per site, home page only, Chromium only, no consent interaction. Sites may behave
-differently for automated browsers. Workers are not observed. The observer's limits apply (see the
-extension README). Block-list evaluation covers network rules only; cosmetic rules and rules that
-need the response (`header=`) are not evaluated.
+One visit per page: the home page, and with `--pages` a few pages it links to (no search, no site
+map). Chromium only: Radar takes document origins and links from Chromium's DevTools protocol.
+No consent interaction: Radar does not click, by design (Safety), so what a site does after consent
+is not seen. Sites may behave differently for automated browsers. Code in workers and worklets is
+not observed (service workers are blocked): the report counts the ones a site's pages started
+(`startedWorkers`; events.jsonl names the script that started each), so a site where code ran out
+of view is marked. The observer's limits apply (see the extension README). Block-list evaluation
+covers network rules only; cosmetic rules (which hide page elements and never block a script) and
+rules that need the response (`header=`) are not evaluated.
 
 Code that a script writes into an `about:blank` frame of the page counts as the page's own, like
 code passed to `eval`: Radar cannot tell which script of a document made a frame. A `data:` frame

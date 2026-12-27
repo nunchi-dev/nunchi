@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -65,6 +66,67 @@ func (h *harness) networkDoc(sid string) map[string]any {
 		return doc
 	}
 	return nil
+}
+
+// A payload that says the SDK cut its CSS probes off marks the set as cut off, as the cut-off
+// URL does: the page may have gone before that request reached the probe server, or the SDK
+// cancelled it (issue #83).
+func TestPayloadMarksCSSProbesCutOff(t *testing.T) {
+	catalog := cssCatalog(t)
+	control := -1
+	for _, b := range catalog.Bits {
+		if b.ID == "control.background" {
+			control = b.Bit
+		}
+	}
+	visit := func(t *testing.T, probes map[string]any) map[string]any {
+		h := newHarness(t, func(c *Config) { c.Probes.CSSCatalogs = []*cssprobe.Catalog{catalog} })
+		h.openConn(0x0a0a)
+		sess := h.session()
+		if err := h.st.ObserveNonce(context.Background(), sess.Nonce, cssLoad("nunchi-css", 1, control)); err != nil {
+			t.Fatal(err)
+		}
+		if status, _, raw := h.collect(payload(sess.SID, sess.Nonce, payloadOpts{payloadID: uuid(1), probes: probes}), nil); status != http.StatusOK {
+			t.Fatalf("collect %d %s", status, raw)
+		}
+		return h.networkDoc(sess.SID)
+	}
+	t.Run("cut off", func(t *testing.T) {
+		doc := visit(t, map[string]any{"cssCutOff": 1})
+		if at(doc, "values", cssBitsKey, "cutOff") != true {
+			t.Errorf("cssBits %v", at(doc, "values", cssBitsKey))
+		}
+	})
+	t.Run("not cut off", func(t *testing.T) {
+		doc := visit(t, nil)
+		if v := at(doc, "values", cssBitsKey); v == nil || at(doc, "values", cssBitsKey, "cutOff") != nil {
+			t.Errorf("cssBits %v", v)
+		}
+	})
+	t.Run("a version the server does not serve", func(t *testing.T) {
+		doc := visit(t, map[string]any{"cssCutOff": 9})
+		if v := at(doc, "values", cssBitsKey); v == nil || at(doc, "values", cssBitsKey, "cutOff") != nil {
+			t.Errorf("cssBits %v", v)
+		}
+	})
+	// A payload that names another session's nonce is refused, and leaves no cut there.
+	t.Run("another session's nonce", func(t *testing.T) {
+		h := newHarness(t, func(c *Config) { c.Probes.CSSCatalogs = []*cssprobe.Catalog{catalog} })
+		h.openConn(0x0a0a)
+		mine, theirs := h.session(), h.session()
+		if status, _, _ := h.collect(payload(mine.SID, theirs.Nonce, payloadOpts{payloadID: uuid(1), probes: map[string]any{"cssCutOff": 1}}), nil); status == http.StatusOK {
+			t.Fatal("collect took another session's nonce")
+		}
+		obs, err := h.st.SessionObservations(context.Background(), theirs.SID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, o := range obs {
+			if strings.Contains(string(o.Data), `"cutoff"`) {
+				t.Errorf("the other session has %s", o.Data)
+			}
+		}
+	})
 }
 
 // The bundle decodes the session's CSS probe loads into cssBits in derived/network.json, the

@@ -29,19 +29,21 @@ from nunchi_analysis.adapters.evidence import RawEvidence, load_blobs
 from nunchi_analysis.adapters.registry import get_adapter
 from nunchi_analysis.adapters.report import ADAPTERS_FILE, adapters_document
 from nunchi_analysis.canonical import canonical_bytes
-from nunchi_analysis.derive import compute_derivation
+from nunchi_analysis.derive import Blobs, compute_derivation, reads_blobs
 from nunchi_analysis.evidence import (
     MAX_JSON_DEPTH,
     BundleFormatError,
+    BundleTooLargeError,
     Evidence,
+    MemoryBudget,
     load_bundle,
     merged,
-    read_bundle_file,
+    parse_cost,
     read_json,
 )
 from nunchi_analysis.layers import compute_layer, signal_hash
 from nunchi_analysis.normalize import NormalizedEvidence, normalize_evidence
-from nunchi_analysis.rules import SEVERITIES, VERDICTS, evaluate, rule_reference, verdicts
+from nunchi_analysis.rules import SEVERITIES, VERDICT_ALGOS, evaluate, rule_reference, verdicts
 from nunchi_analysis.versioning import Suite, UnknownAlgorithmError, get_suite
 
 __all__ = [
@@ -179,26 +181,39 @@ def _signal_entries(
     return entries
 
 
-def _derived_entries(evidence: Evidence, suite: Suite, used: dict[str, str]) -> dict[str, Any]:
+def _derived_entries(
+    evidence: Evidence, suite: Suite, used: dict[str, str], blobs: Blobs
+) -> dict[str, Any]:
+    """Registry-declared derivations of the primary record of each signal. A value is written in
+    digest form like any value built from a record; the values of derive-v1 to derive-v4 never
+    are, so their documents do not change."""
     out: dict[str, dict[str, Any]] = {}
     for slot, algo in suite.derivations.items():
         signal_id, _, name = slot.partition(":")
         record = evidence.primary(signal_id)
         if record is None or not record.ok:
             continue
+        value = compute_derivation(algo, record, blobs=blobs)
         out.setdefault(signal_id, {})[name] = {
             "algo": algo,
-            "value": compute_derivation(algo, record),
+            "value": embedded(value, level=_ENTRY_LEVEL),
         }
         used[slot] = algo
     return out
 
 
-def _fingerprints(evidence: Evidence, suite: Suite) -> dict[str, Any]:
+def _suite_reads_blobs(suite: Suite) -> bool:
+    """Whether a derivation of ``suite`` reads blobs (``sha256-v1``)."""
+    return any(
+        reads_blobs(algo, slot.partition(":")[0]) for slot, algo in suite.derivations.items()
+    )
+
+
+def _fingerprints(evidence: Evidence, suite: Suite, blobs: Blobs) -> dict[str, Any]:
     normalized = normalize_evidence(evidence, suite=suite.name)
     used: dict[str, str] = {"canonical": suite.canonical, **suite.merge_slot()}
     signals = _signal_entries(evidence, normalized, suite, used)
-    derived = _derived_entries(evidence, suite, used)
+    derived = _derived_entries(evidence, suite, used, blobs)
     layers: dict[str, Any] = {}
     for layer, algo in suite.layers.items():
         value = compute_layer(layer, algo, evidence, normalized, suite.signal_hash)
@@ -235,10 +250,10 @@ def _anomalies(evidence: Evidence, suite: Suite) -> dict[str, Any]:
             citation["value"] = embedded(citation["value"], level=_CITATION_LEVEL)
     document: dict[str, Any] = {}
     if suite.verdicts is not None:
-        if suite.verdicts != VERDICTS:
+        if suite.verdicts not in VERDICT_ALGOS:
             raise UnknownAlgorithmError(f"unknown verdict algorithm {suite.verdicts!r}")
         algorithms["verdicts"] = suite.verdicts
-        document["verdicts"] = verdicts(results, evidence)
+        document["verdicts"] = verdicts(results, evidence, suite.verdicts)
     return {
         **document,
         "algorithms": dict(sorted(algorithms.items())),
@@ -312,30 +327,42 @@ def recompute(
     *,
     suite: str | None = None,
     blobs: Mapping[str, bytes] | None = None,
+    memory_budget: int | MemoryBudget | None = None,
 ) -> Derived:
     """Recompute the derived documents of a bundle directory or an in-memory ``Evidence``.
 
     ``suite`` defaults to the latest suite. To check a stored bundle, pass the suite recorded in
     its ``derived/fingerprints.json`` (``verify`` does this).
 
-    ``blobs`` gives an ``Evidence`` its blob bytes by SHA-256, which only the adapters read; one
-    that is not given is a gap there (``blob-missing``). A bundle directory has its own, read
-    when the suite pins adapters.
+    ``blobs`` gives an ``Evidence`` its blob bytes by SHA-256, which the adapters and the
+    derivations that read blobs (``sha256-v1``) read; one that is not given is a gap there
+    (``blob-missing``, a ``null`` hash). A bundle directory has its own, read when the suite pins
+    adapters or such a derivation.
+
+    ``memory_budget`` bounds the memory that reading a bundle directory takes, as in
+    ``load_bundle``, the blobs the adapters and those derivations read included (``load_blobs``).
+    An ``Evidence`` has been read already: give the budget to ``load_bundle`` and ``load_blobs``
+    instead.
     """
+    budget = MemoryBudget.of(memory_budget)
     if isinstance(source, Evidence):
+        if budget.active:
+            raise ValueError("memory_budget is for a bundle directory; an Evidence is read already")
         loaded = source
     elif blobs is not None:
         raise ValueError("blobs are for an in-memory Evidence; a bundle directory has its own")
     else:
-        loaded = load_bundle(source)
+        loaded = load_bundle(source, memory_budget=budget)
     chosen = get_suite(suite)
+    if not isinstance(source, Evidence) and (chosen.adapters or _suite_reads_blobs(chosen)):
+        blobs = load_blobs(Path(source), loaded.manifest, memory_budget=budget)
     evidence = merged(loaded, chosen.merge)
-    documents: dict[str, Mapping[str, Any]] = {FINGERPRINTS_FILE: _fingerprints(evidence, chosen)}
+    documents: dict[str, Mapping[str, Any]] = {
+        FINGERPRINTS_FILE: _fingerprints(evidence, chosen, blobs or {})
+    }
     if chosen.rules is not None:
         documents[ANOMALIES_FILE] = _anomalies(evidence, chosen)
     if chosen.adapters:
-        if not isinstance(source, Evidence):
-            blobs = load_blobs(Path(source), loaded.manifest)
         documents[ADAPTERS_FILE] = _adapters(loaded, chosen, blobs or {})
     return Derived(suite=chosen.name, documents=documents)
 
@@ -372,7 +399,7 @@ def _diff(file: str, pointer: str, stored: Any, recomputed: Any, out: list[Misma
         for index, (left, right) in enumerate(zip(stored, recomputed, strict=True)):
             _diff(file, f"{pointer}/{index}", left, right, out)
         return
-    if _canonical_or_absent(stored) != _canonical_or_absent(recomputed):
+    if _differ(stored, recomputed):
         out.append(
             Mismatch(
                 file=file,
@@ -383,8 +410,22 @@ def _diff(file: str, pointer: str, stored: Any, recomputed: Any, out: list[Misma
         )
 
 
-def _canonical_or_absent(value: Any) -> bytes | None:
-    return None if value is _ABSENT else canonical_bytes(value)
+def _differ(stored: Any, recomputed: Any) -> bool:
+    """Whether two values that ``_diff`` does not descend into have different canonical forms.
+
+    Only two numbers, or two of ``true``, ``false`` and ``null``, are written out to compare
+    them, and those are short. Two strings are compared as they are, and values of different
+    kinds (or one absent) always differ, so a long string or a whole subtree is never written
+    out again: comparing takes no memory beyond the two parsed documents.
+    """
+    if stored is _ABSENT or recomputed is _ABSENT:
+        return stored is not recomputed
+    if isinstance(stored, str) or isinstance(recomputed, str):
+        return type(stored) is not type(recomputed) or stored != recomputed
+    containers = (Mapping, list)
+    if isinstance(stored, containers) or isinstance(recomputed, containers):
+        return True  # a container and a scalar, two kinds of container, or lists of two lengths
+    return canonical_bytes(stored) != canonical_bytes(recomputed)
 
 
 def diff_documents(
@@ -401,18 +442,26 @@ def diff_documents(
     return out
 
 
-def _recorded_suite(root: Path) -> str | None:
+def _recorded_suite(root: Path, budget: MemoryBudget) -> str | None:
     """The suite the stored files name, or ``None`` when no readable file names one."""
     sources = (
         (root / FINGERPRINTS_FILE, ("suite",)),
         (root / "manifest.json", ("algorithms", "suite")),
     )
     for path, keys in sources:
+        raw = None
         try:
-            raw = read_bundle_file(root, path)
+            raw = budget.read(root, path)
+            if raw is not None:
+                budget.parse(path, raw, keeps=False)
             value: Any = read_json(raw) if raw is not None else None
+        except BundleTooLargeError:
+            raise
         except (BundleFormatError, ValueError):
             continue
+        finally:
+            if raw is not None:
+                budget.release(len(raw))
         for key in keys:
             value = value.get(key) if isinstance(value, Mapping) else None
         if isinstance(value, str):
@@ -420,22 +469,38 @@ def _recorded_suite(root: Path) -> str | None:
     return None
 
 
-def verify(path: str | os.PathLike[str], *, suite: str | None = None) -> list[Mismatch]:
+def verify(
+    path: str | os.PathLike[str],
+    *,
+    suite: str | None = None,
+    memory_budget: int | MemoryBudget | None = None,
+) -> list[Mismatch]:
     """Recompute a stored bundle and compare it with its ``derived/`` files byte for byte.
 
     The suite defaults to the one recorded in the stored ``derived/fingerprints.json``, else in
     the manifest's ``algorithms.suite``, else the latest. Returns an empty list when every derived
     file is reproduced exactly; a missing stored file is reported as a mismatch at pointer ``""``,
     and a stored file that is not JSON as one with ``stored`` ``"<not JSON>"``.
+
+    ``memory_budget`` bounds the memory the whole check takes, as in ``load_bundle``: reading the
+    bundle, the recomputed documents, and comparing each stored file with its recomputed one
+    (parsing both; the stored values the mismatches carry stay held). Past it,
+    ``BundleTooLargeError`` is raised.
     """
     root = Path(path)
+    budget = MemoryBudget.of(memory_budget)
     if suite is None:
-        suite = _recorded_suite(root)
-    derived = recompute(root, suite=suite)
+        suite = _recorded_suite(root, budget)
+    derived = recompute(root, suite=suite, memory_budget=budget)
+    files = derived.files()
+    costs = {name: parse_cost(data) for name, data in files.items()} if budget.active else {}
+    budget.hold(root, sum(costs.values()))  # the documents, and their bytes
     mismatches: list[Mismatch] = []
-    for name, expected in derived.files().items():
+    for name, expected in files.items():
         try:
-            actual = read_bundle_file(root, root / name)
+            actual = budget.read(root, root / name)
+        except BundleTooLargeError:
+            raise
         except BundleFormatError:  # a FIFO, a device, a link out of the bundle, an oversized file
             mismatches.append(
                 Mismatch(file=name, pointer="", stored="<unreadable>", recomputed="<file>")
@@ -444,13 +509,24 @@ def verify(path: str | os.PathLike[str], *, suite: str | None = None) -> list[Mi
         if actual is None:
             mismatches.append(Mismatch(file=name, pointer="", stored=None, recomputed="<file>"))
             continue
-        if actual == expected:
-            continue
         try:
-            found = diff_documents(actual, expected, file=name)
-        except ValueError:  # the stored file is not (I-)JSON: report it, do not stop the run
-            found = [Mismatch(file=name, pointer="", stored="<not JSON>", recomputed="<file>")]
-        mismatches.extend(
-            found or [Mismatch(file=name, pointer="", stored="<bytes>", recomputed="<bytes>")]
-        )
+            if actual == expected:
+                continue
+            # Comparing parses the stored file, which is held, and the recomputed one again;
+            # it writes out nothing long (``_differ``). The stored values a mismatch carries stay
+            # held to the end: at most the parsed stored file.
+            kept = parse_cost(actual) - len(actual) if budget.active else 0
+            budget.take(root / name, kept + costs.get(name, 0))
+            try:
+                found = diff_documents(actual, expected, file=name)
+            except ValueError:  # the stored file is not (I-)JSON: report it, do not stop the run
+                found = [Mismatch(file=name, pointer="", stored="<not JSON>", recomputed="<file>")]
+            else:
+                if found:
+                    budget.hold(root / name, kept)
+            mismatches.extend(
+                found or [Mismatch(file=name, pointer="", stored="<bytes>", recomputed="<bytes>")]
+            )
+        finally:
+            budget.release(len(actual))
     return mismatches

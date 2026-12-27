@@ -8,6 +8,8 @@
   "scripts": {
     "dev": "vite",
     "build": "vite build && node scripts/check-dist.mjs",
+    "build:snapshot": "node scripts/build-snapshot.mjs",
+    "snapshot": "node scripts/snapshot.mjs",
     "preview": "vite preview",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run"

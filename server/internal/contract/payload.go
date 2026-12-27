@@ -24,6 +24,16 @@ type CollectPayload struct {
 	Signals            []SignalResult `json:"signals"`
 	Skipped            []Skipped      `json:"skipped,omitempty"`
 	Blobs              []Blob         `json:"blobs,omitempty"`
+	Probes             *PayloadProbes `json:"probes,omitempty"`
+}
+
+// PayloadProbes tells what became of the probes of the plan, when the payload has something to
+// tell about them.
+type PayloadProbes struct {
+	// CSSCutOff is the catalog version of the CSS probes whose loads the SDK cut off when its time
+	// limit took them off the page (issue #83); zero when it cut none. Ingest records it as a
+	// cutoff load of that version under the payload's nonce.
+	CSSCutOff int `json:"cssCutOff,omitempty"`
 }
 
 // Build identifies an SDK or server build.

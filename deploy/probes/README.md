@@ -23,7 +23,8 @@ with a directory-backed `store.Recorder` (`probe.DirRecorder`) in the shared vol
 of the evidence store. It joins observations to sessions by page nonce, as the store does:
 `sessions/<sid>/network/{stun,dns,css-probes}.jsonl` (one `store.Observation` per line), and HTTP/3
 connections with their `quic-initial` captures under `conns/<id>`, bound to the session. The CSS
-catalog comes from `packages/css-probes/generated/nunchi-css.v1.json`.
+catalog comes from `packages/css-probes/generated/nunchi-css.v1.json`. Version 2 is beside it;
+name it in `-css-catalog` only once an analysis suite reads it (packages/css-probes README).
 
 `nunchi-probes` is lab-only and refuses to start without `-lab`: `DirRecorder` keeps files with no
 retention or deletion, and only instances that share its directory join one session. In production

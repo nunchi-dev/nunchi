@@ -368,6 +368,38 @@ func (s *Service) AdmitConn(remote string) (done func(), ok bool) {
 	}, true
 }
 
+// KeepLateCapture is quiccap.Config.KeepLate: a capture that comes once its connection may be bound
+// counts among what the networks of the sessions that keep their evidence keep, as keepConn counts
+// those that were there when the connection was bound (review round 1 of #128). Without room it is
+// not stored, and counts among those that the connection dropped. n is what its record holds beside
+// the content.
+func (s *Service) KeepLateCapture(ctx context.Context, connID string, n int) bool {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+	defer cancel()
+	rec, ok, err := s.st.ConnRecord(ctx, connID)
+	if err != nil {
+		s.log.Warn("look up a connection for a late capture", "conn", connID, "err", err)
+		return true
+	}
+	if !ok {
+		return true // AddCapture tells
+	}
+	for _, sid := range rec.Sessions {
+		network, err := s.keepsFor(ctx, sid)
+		if err != nil {
+			s.log.Warn("look up what a session keeps", "sid", sid, "err", err)
+			continue
+		}
+		if network != "" && !s.reserveKept(ctx, network, captureBytes+int64(n)) {
+			if err := s.st.RefuseCapture(ctx, connID); err != nil {
+				s.log.Warn("count a capture that is not stored", "conn", connID, "err", err)
+			}
+			return false
+		}
+	}
+	return true
+}
+
 // AdmitCapture reports whether a capture of n bytes of a connection from a remote address is
 // stored, which it is while the captures of its network are within Rates.CapturedPerPrefix. One
 // that is not counts among what the connection dropped.

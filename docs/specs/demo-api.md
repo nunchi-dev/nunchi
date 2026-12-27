@@ -35,7 +35,9 @@ the [visitor report](visitor-report.md)) and
   compares with; it grants no access to the session that saved it.
 - Operator endpoints are not public. They require operator authentication that the deployment
   provides (for example a reverse proxy with single sign-on or mutual TLS), and they are not
-  reachable with a visitor's `nunchi_sid` cookie alone.
+  reachable with a visitor's `nunchi_sid` cookie alone. Pages of other origins reach them only
+  when the server lists those origins for `GET /v1/stats`
+  ([server-api.md](server-api.md#cross-origin-requests)); `GET /v1/anomalies` never.
 
 ## Retention
 

@@ -96,6 +96,11 @@ type Config struct {
 	// MaxPerNetwork is how many datagrams of one client network are read in a minute
 	// (DefaultMaxPerNetwork when zero). Others are dropped unread and unanswered.
 	MaxPerNetwork int
+	// Streams are listeners for TURN over TCP and TLS (stream.go), served with the sockets.
+	Streams []Stream
+	// StreamCounts, when set, counts the connections of Streams that open, close and are refused,
+	// by transport (TransportTCP, TransportTLS).
+	StreamCounts StreamCounter
 	// Logger receives operational errors; slog.Default() when nil.
 	Logger *slog.Logger
 	// Now returns the current time; time.Now when nil. For tests.
@@ -117,9 +122,11 @@ type Server struct {
 	// Secret, when nothing authenticates.
 	nonces *nonceBinder
 
+	streams streamSlots // the connections of the stream listeners
+
 	mu      sync.Mutex
 	attr    *attributor
-	labels  map[string]string // listener local address -> recorded probe address
+	labels  map[string]listenerLabel // by network and local address of a listener
 	dropped int
 
 	losses *probe.Losses // what was dropped for lack of a place
@@ -154,7 +161,7 @@ func New(cfg Config, rec store.Recorder) (*Server, error) {
 	if cfg.MaxPerNetwork <= 0 {
 		cfg.MaxPerNetwork = DefaultMaxPerNetwork
 	}
-	s := &Server{cfg: cfg, rec: rec, log: cfg.Logger, labels: map[string]string{}, queue: make(chan queuedRecord, recordQueue),
+	s := &Server{cfg: cfg, rec: rec, log: cfg.Logger, labels: map[string]listenerLabel{}, queue: make(chan queuedRecord, recordQueue),
 		share: probe.NewShare(recordShare), rate: probe.NewRate(cfg.Now), ended: make(chan error, 1)}
 	if s.log == nil {
 		s.log = slog.Default()
@@ -270,7 +277,7 @@ func (s *Server) Run(ctx context.Context) error {
 // requests still waiting for attribution. It returns nil after a clean shutdown, and an error when
 // one of conns can no longer be read: pion would stop serving it without a word.
 func (s *Server) Serve(ctx context.Context, conns ...net.PacketConn) error {
-	if len(conns) == 0 {
+	if len(conns) == 0 && len(s.cfg.Streams) == 0 {
 		return errors.New("stun: no sockets")
 	}
 	if len(s.cfg.Public) > 0 && len(s.cfg.Public) != len(conns) {
@@ -288,10 +295,27 @@ func (s *Server) Serve(ctx context.Context, conns ...net.PacketConn) error {
 		if len(s.cfg.Public) > 0 {
 			label = netip.AddrPortFrom(s.cfg.Public[i].Addr().Unmap(), s.cfg.Public[i].Port()).String()
 		}
-		s.labels[c.LocalAddr().String()] = label
+		s.labels[labelKey(c.LocalAddr())] = listenerLabel{label, TransportUDP}
 		pcs = append(pcs, turn.PacketConnConfig{
 			PacketConn:        &recordingConn{PacketConn: c, srv: s, label: label, buf: make([]byte, 1<<16)},
 			PermissionHandler: func(net.Addr, net.IP) bool { return false },
+		})
+	}
+	lcs := make([]turn.ListenerConfig, 0, len(s.cfg.Streams))
+	for _, st := range s.cfg.Streams {
+		label := s.probeAddr(st.Listener.Addr())
+		if st.Public.IsValid() {
+			label = netip.AddrPortFrom(st.Public.Addr().Unmap(), st.Public.Port()).String()
+		}
+		transport := TransportTCP
+		if st.TLS != nil {
+			transport = TransportTLS
+		}
+		s.labels[labelKey(st.Listener.Addr())] = listenerLabel{label, transport}
+		lcs = append(lcs, turn.ListenerConfig{
+			Listener:              &streamListener{Listener: st.Listener, srv: s, tls: st.TLS, label: label, transport: transport},
+			RelayAddressGenerator: noRelay{},
+			PermissionHandler:     func(net.Addr, net.IP) bool { return false },
 		})
 	}
 	s.mu.Unlock()
@@ -300,6 +324,7 @@ func (s *Server) Serve(ctx context.Context, conns ...net.PacketConn) error {
 	quiet.Writer = io.Discard
 	tcfg := turn.ServerConfig{
 		PacketConnConfigs: pcs,
+		ListenerConfigs:   lcs,
 		Realm:             s.cfg.Realm,
 		LoggerFactory:     quiet,
 		InboundMTU:        maxMessage,
@@ -315,6 +340,9 @@ func (s *Server) Serve(ctx context.Context, conns ...net.PacketConn) error {
 	if err != nil {
 		for _, c := range conns {
 			_ = c.Close()
+		}
+		for _, st := range s.cfg.Streams {
+			_ = st.Listener.Close()
 		}
 		return fmt.Errorf("stun: start server: %w", err)
 	}
@@ -337,6 +365,7 @@ func (s *Server) Serve(ctx context.Context, conns ...net.PacketConn) error {
 		}
 	}
 	err = ts.Close()
+	s.streams.end()
 	s.release(s.attr.drain())
 	close(stop)
 	<-written
@@ -368,14 +397,21 @@ func (s *Server) probeAddr(a net.Addr) string {
 	return netip.AddrPortFrom(ip, ap.Port()).String()
 }
 
-func (s *Server) label(local net.Addr) string {
+// listenerLabel is what a listener's records say of it: the probe address, and the transport.
+type listenerLabel struct{ label, transport string }
+
+// labelKey names a listener by its network and address: a UDP socket and a TCP listener may have
+// one address.
+func labelKey(a net.Addr) string { return a.Network() + "/" + a.String() }
+
+func (s *Server) label(local net.Addr) listenerLabel {
 	s.mu.Lock()
-	l, ok := s.labels[local.String()]
+	l, ok := s.labels[labelKey(local)]
 	s.mu.Unlock()
 	if ok {
 		return l
 	}
-	return s.probeAddr(local)
+	return listenerLabel{s.probeAddr(local), TransportUDP}
 }
 
 // authenticate implements turn.AuthHandler for REST credentials.
@@ -392,7 +428,8 @@ func (s *Server) authenticate(username, realm string, _ net.Addr) ([]byte, bool)
 
 func (s *Server) onAuth(src, dst net.Addr, protocol, username, realm, method string, verdict bool) {
 	now := s.cfg.Now()
-	server := s.label(dst)
+	l := s.label(dst)
+	server := l.label
 	_, nonce, err := ParseUsername(username)
 	if !verdict || err != nil {
 		s.drop(1)
@@ -403,7 +440,7 @@ func (s *Server) onAuth(src, dst net.Addr, protocol, username, realm, method str
 	s.record(nonce, group, now, Auth{
 		Type:      TypeTURNAuth,
 		Instance:  s.cfg.Instance,
-		Transport: transportName(protocol),
+		Transport: l.transport, // how the request came, as a message's
 		Server:    server,
 		Client:    src.String(),
 		Method:    method,
@@ -414,10 +451,16 @@ func (s *Server) onAuth(src, dst net.Addr, protocol, username, realm, method str
 }
 
 func (s *Server) received(label string, b []byte, src net.Addr) {
+	s.receivedVia(label, TransportUDP, b, src)
+}
+
+// receivedVia records a request that came over transport.
+func (s *Server) receivedVia(label, transport string, b []byte, src net.Addr) {
 	tx, ok := decodeTransaction(b, s.cfg.Instance, label, src.String())
 	if !ok {
 		return
 	}
+	tx.Transport = transport
 	group := probe.SourcePrefix(src)
 	s.emit(group, s.attr.packet(label+"|"+src.String(), group, tx, s.cfg.Now()))
 }
@@ -466,16 +509,6 @@ func (s *Server) record(nonce string, group netip.Prefix, at time.Time, data any
 		s.share.Release(group)
 		s.lose() // the store is behind
 	}
-}
-
-func transportName(protocol string) string {
-	switch protocol {
-	case "UDP", "udp":
-		return "udp"
-	case "TCP", "tcp":
-		return "tcp"
-	}
-	return protocol
 }
 
 // recordingConn sits between a socket and the TURN server. It records the STUN requests it

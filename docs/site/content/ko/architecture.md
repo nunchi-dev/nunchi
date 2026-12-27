@@ -37,6 +37,11 @@ ClientHello, HTTP/2 설정과 헤더 순서, TCP SYN, QUIC, DNS 리졸버, STUN)
 (`collectAfterConsent()`), T4는 연구 모드입니다. WebRTC 네트워크 주소 수집기는 기본 구성에 들어
 있지 않습니다.
 
+T3 신호마다 필요한 권한 이름이 정해져 있고, 어떤 이름이 어떤 신호를 여는지는
+[SDK README](/packages/sdk/README.md#registering-collectors)에 있습니다. 권한 이름은 사이트가
+받은 동의를 뜻하며 늘 브라우저 프롬프트가 뜨는 것은 아닙니다. `notifications`는 이미 있는 푸시
+구독을 읽게 할 뿐 프롬프트를 띄우지 않습니다.
+
 ## 신호 레지스트리
 
 모든 신호는 코드보다 먼저 [`registry/signals.yaml`](/registry/signals.yaml)에 정의합니다. id,
@@ -48,7 +53,7 @@ ClientHello, HTTP/2 설정과 헤더 순서, TCP SYN, QUIC, DNS 리졸버, STUN)
 | T0   | 패시브, 서버측, JavaScript 불필요 | 켜짐      |
 | T1   | 권한·부작용 없는 JavaScript       | 켜짐      |
 | T2   | 상호작용이나 시간이 필요          | 제스처 후 |
-| T3   | 권한 프롬프트가 필요              | 옵트인    |
+| T3   | 기능별 명시 동의가 필요           | 옵트인    |
 | T4   | 연구 전용: 비용이나 위험이 큼     | 연구 모드 |
 
 ## 증거 번들

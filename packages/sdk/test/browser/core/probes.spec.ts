@@ -193,10 +193,14 @@ test('a slow link to an API of another origin gets all of them through', async (
     await harness.openCollect({ autorun: '0', contexts: 'off' });
     await start(page, `http://127.0.0.1:${port}/nunchi`);
     await expect.poll(() => status(page), { timeout: 20_000 }).toBe('sent');
-    expect(new Set(asked.slice(0, asked.indexOf('payload')))).toEqual(new Set(['s.css', ...bits]));
-    // The page can tell its visitor, as far as the browser lists them: Firefox leaves out images of
-    // another origin, and WebKit at times the font, although it has the answer by then.
-    if (browserName === 'firefox') return;
+    const before = asked.slice(0, asked.indexOf('payload'));
+    expect(new Set(before)).toEqual(new Set(['s.css', ...bits]));
+    // Each load once: in Firefox, the copy of the rules that lists the images asks for none again.
+    const loads = before.filter((what) => what.startsWith('h/'));
+    expect(loads.filter((what, i) => loads.indexOf(what) !== i)).toEqual([]);
+    expect(asked).not.toContain('cutoff');
+    // The page can tell its visitor, as far as the browser lists them: WebKit at times leaves out
+    // the font, although it has the answer by then.
     const { cssProbeUrls } = await page.evaluate(
       () => (window as unknown as { probes: ProbeReport }).probes,
     );

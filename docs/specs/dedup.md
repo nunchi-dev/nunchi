@@ -141,7 +141,9 @@ takes the probes off the page and requests the version's cut-off URL
 (`<prefix><nonce>-<tag>/<version>/cutoff`, issue #83) before it sends the payload, waiting at most
 two round trips of the stylesheet (0.4 to 2 seconds) for its answer. The server records it, and the
 decoders then leave out the probes that did not load instead of reading them as false; analysis
-suite `derive-v4` hashes such a set as its catalog, version and that it was cut off. The loads are
+suite `derive-v4` hashes such a set as its catalog, version and that it was cut off, and suite
+`derive-v5` hashes a measurement that loaded two intervals (Firefox lays text out once before its
+fonts are ready, issue #50) as the one whose last load came last. The loads are
 over when Resource Timing lists every plain background image and a candidate of every `image-set()`
 that loads one in this browser, and no probe font is loading, both before the limit and at it. A set
 loads one when a candidate has no type (a set by resolution) or has a type that CSS takes. The SDK
@@ -151,10 +153,23 @@ beside an element that shows the PNG alone. Where it shows neither, as where the
 forbids `data:` images, the SDK decodes the sample instead (`createImageBitmap` of a `Blob`) and
 takes a type that decodes. A set of types that the browser does not take loads nothing and is left
 out. A set whose types it cannot tell (no sample, or neither way works) counts only when the last
-listed load came less than a round trip of the stylesheet before the limit. A cut-off request that
-is cancelled or comes after the payload is not recorded, and that set decodes as one that was not
-cut off. Firefox lists no image that a stylesheet of another origin loads, so its cut-off images are
-not detected and still read false.
+listed load came less than a round trip of the stylesheet before the limit. The payload tells the
+server too (`probes.cssCutOff`, the catalog version): the cut-off request can be cancelled, blocked
+by the page's policy or come after the payload, and ingest then records the cut itself, under the
+payload's nonce before the payload uses it up (`data.source: "payload"`). A payload sent by a
+beacon before the probes ended carries no such field. Firefox lists no image that a stylesheet of
+another origin loads, only those of a sheet that the page makes. So in Gecko (told by
+`CSS.supports('-moz-appearance', 'none')`, not by the user agent string), when the stylesheet has
+another origin, the SDK links it before the probe markup is on the page and, once it is in, turns
+it off, adds the markup and has the page adopt a copy of its rules (`adoptedStyleSheets`, URLs made
+absolute); the probe frame links no stylesheet and adopts a copy without the font rules once it has
+loaded. Every load comes from a copy, once. Chromium and WebKit, which list those loads, link the
+stylesheet with CORS and its markup at once: WebKit on a device whose CPU is short lost more loads
+to the limit with the copies, which come one step after the other. Not `media="not all"` either:
+WebKit holds back a stylesheet whose media does not match while the page has other loads under
+way. Where the rules cannot be copied, the stylesheet is turned on again
+(and the frame links it), as before, and Firefox's cut-off images are not detected and still read
+false.
 
 A page that sets a Content Security Policy has to allow the probes, or they fail as the policy's
 own console errors:

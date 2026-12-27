@@ -1,0 +1,57 @@
+{
+  "fixtureVersion": 1,
+  "signal": "env.navigator",
+  "ctx": "worker",
+  "sha256": "860e4751f211530dacb2b0bc95e9cdb0af6259b4093e07d7f7de717c61748207",
+  "record": {
+    "v": 2,
+    "ok": true,
+    "err": null,
+    "raw": {
+      "userAgent": "Mozilla/5.0 (X11; Linux x86_64; rv:159.0) Gecko/20100101 Firefox/159.0",
+      "appVersion": "5.0 (X11)",
+      "platform": "Linux x86_64",
+      "vendor": {
+        "$js": "undefined"
+      },
+      "vendorSub": {
+        "$js": "undefined"
+      },
+      "product": "Gecko",
+      "productSub": {
+        "$js": "undefined"
+      },
+      "javaEnabled": null,
+      "language": "en-US",
+      "languages": [
+        "en-US"
+      ],
+      "userLanguage": {
+        "$js": "undefined"
+      },
+      "browserLanguage": {
+        "$js": "undefined"
+      },
+      "systemLanguage": {
+        "$js": "undefined"
+      },
+      "oscpu": {
+        "$js": "undefined"
+      },
+      "cpuClass": {
+        "$js": "undefined"
+      },
+      "cookieEnabled": null,
+      "pdfViewerEnabled": null,
+      "doNotTrack": {
+        "$js": "undefined"
+      },
+      "globalPrivacyControl": false,
+      "webdriver": null,
+      "plugins": null,
+      "mimeTypes": null,
+      "onLine": true
+    },
+    "runs": 1
+  }
+}

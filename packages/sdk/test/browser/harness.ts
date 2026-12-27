@@ -45,6 +45,8 @@ export const PROMPT_APIS: ReadonlyArray<readonly [string, string]> = [
   ['DeviceMotionEvent', 'requestPermission'],
   ['DeviceOrientationEvent', 'requestPermission'],
   ['Navigator.prototype', 'requestMIDIAccess'],
+  // Can ask for notifications; storage.push-endpoint (S4) must only read existing subscriptions.
+  ['PushManager.prototype', 'subscribe'],
   // DRM prompts: Brave's Widevine opt-in, Firefox for Android's "allow DRM content" (M3, T3).
   ['Navigator.prototype', 'requestMediaKeySystemAccess'],
   ['Navigator.prototype', 'share'],

@@ -1,0 +1,15 @@
+{
+  "fixtureVersion": 1,
+  "signal": "audio.speech-voices",
+  "ctx": "window",
+  "sha256": "fde918fbeab83b2109340d5ad96b69d357e246f70e81242770480c006be4d78d",
+  "record": {
+    "v": 1,
+    "ok": true,
+    "err": null,
+    "raw": {
+      "voices": []
+    },
+    "runs": 1
+  }
+}

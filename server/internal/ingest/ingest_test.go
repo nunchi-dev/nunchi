@@ -226,6 +226,7 @@ type payloadOpts struct {
 	signals                            []string
 	blobs                              []map[string]any
 	skipped                            []map[string]string
+	probes                             map[string]any
 }
 
 func uuid(n int) string { return fmt.Sprintf("0192f4a1-7b3c-7e2d-9a10-%012x", n) }
@@ -271,6 +272,9 @@ func payload(sid, nonce string, o payloadOpts) []byte {
 	}
 	if o.skipped != nil {
 		p["skipped"] = o.skipped
+	}
+	if o.probes != nil {
+		p["probes"] = o.probes
 	}
 	data, _ := canonjson.Marshal(p) // like JSON.stringify: no HTML escaping
 	return data

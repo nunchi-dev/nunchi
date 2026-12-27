@@ -333,6 +333,7 @@ export const ko: Messages = {
       webdriver: 'WebDriver 자동화',
       'headless-chrome': '헤드리스 Chrome',
       datacenter: '데이터센터 주소',
+      'virtual-machine': '가상 머신',
       vpn: 'VPN',
       proxy: '프록시',
       tor: 'Tor',
@@ -550,7 +551,7 @@ export const ko: Messages = {
     'pq-key-share-missing': (p: P) =>
       `User-Agent는 Chrome ${p.uaVersion} 버전이라고 주장하지만, Chrome이 131 버전부터 기본으로 보내는 양자 내성 키 공유가 TLS 핸드셰이크에 없습니다.`,
     'h2-pseudo-header-order': (p: P) =>
-      `HTTP/2 가상 헤더 순서 ${p.observed}가 ${p.engine}와 맞지 않습니다(예상: ${p.expected}).`,
+      `HTTP/2 가상 헤더 순서(${p.observed})가 ${p.engine} 엔진의 순서와 맞지 않습니다(예상: ${p.expected}).`,
     'tcp-ttl-mismatch': (p: P) =>
       `TCP 핸드셰이크는 ${p.tcpOs}처럼 보이는데(초기 TTL ${p.initialTtl}, 도착 시 ${p.ttl}) User-Agent는 ${p.uaOs}라고 주장합니다.`,
     'tunnel-from-hosting': (p: P) =>
@@ -558,7 +559,7 @@ export const ko: Messages = {
     'timezone-mismatch': (p: P) =>
       `내 시간대(${p.timeZone})를 쓰는 나라는 ${p.timeZoneCountries}인데, IP 주소는 ${p.ipCountry}에 있습니다.`,
     'language-mismatch': (p: P) =>
-      `Accept-Language 헤더는 ${p.httpPrimary}를 우선하지만 자바스크립트는 ${p.jsPrimary}라고 보고합니다.`,
+      `Accept-Language 헤더가 우선하는 언어는 ${p.httpPrimary}이지만, 자바스크립트가 알려 주는 언어는 ${p.jsPrimary}입니다.`,
     'srflx-differs': (p: P) =>
       `WebRTC로 보이는 주소(${p.srflx})가 HTTP 주소(${p.httpIp})와 다릅니다. 프록시나 VPN이 트래픽 일부만 처리하고 있습니다.`,
     'dns-country-mismatch': (p: P) =>
@@ -579,11 +580,11 @@ export const ko: Messages = {
     'gpu-vendor-mismatch': (p: P) =>
       `WebGL은 ${p.webglVendor} GPU라고 보고하지만 WebGPU는 ${p.webgpuVendors}라고 보고합니다.`,
     'foreign-fonts': (p: P) =>
-      `폰트가 ${p.uaOs}와 맞지 않습니다. 없어야 할 폰트: ${p.unexpected ?? '-'}, 있어야 할 폰트 중 없는 것: ${p.missing ?? '-'}.`,
+      `폰트가 ${p.uaOs} 시스템과 맞지 않습니다. 없어야 할 폰트: ${p.unexpected ?? '-'}, 있어야 할 폰트 중 없는 것: ${p.missing ?? '-'}.`,
     'cpu-arch-mismatch': (p: P) =>
       `브라우저는 ${p.claimed} CPU라고 주장하지만 오디오·수학 연산 결과는 ${p.measured}에서 나온 것입니다.`,
     'math-engine-mismatch': (p: P) =>
-      `수학 함수 결과가 User-Agent가 주장하는 ${p.uaEngine}가 아니라 ${p.signatureEngines}와 일치합니다.`,
+      `수학 함수 결과가 User-Agent가 주장하는 ${p.uaEngine} 엔진이 아니라 ${p.signatureEngines} 엔진의 결과와 같습니다.`,
     'noise-detected': (p: P) =>
       p.scope === 'per-site'
         ? `캔버스나 오디오 출력에 이 사이트에서만 일정한 노이즈가 섞여 있습니다: ${p.indicators}.`
@@ -598,7 +599,7 @@ export const ko: Messages = {
     'windows-voices': (p: P) =>
       `음성 합성 목록에 Windows 음성(${p.voices})이 있는데 User-Agent는 ${p.uaOs}라고 주장합니다.`,
     'codec-impossible': (p: P) =>
-      `${p.uaOs}에서는 재생할 수 없는 ${p.impossible}를 지원한다고 보고합니다.`,
+      `${p.uaOs}에서는 재생할 수 없는 형식(${p.impossible})을 지원한다고 보고합니다.`,
     'automation-detected': (p: P) => `자동화 흔적이 있습니다: ${p.indicators}.`,
     'bot-behavior': (p: P) =>
       `입력이 자동화된 것으로 보입니다: ${p.indicators}${p.untrustedEvents ? ` (신뢰할 수 없는 이벤트 ${p.untrustedEvents}개)` : ''}.`,
@@ -609,6 +610,73 @@ export const ko: Messages = {
     'proxy-list': () => '주소가 공개 프록시 목록에 있습니다.',
     'getters-replaced': (p: P) =>
       `스크립트가 브라우저에 들어 있는 함수를 바꿨습니다(${p.tampered}). 프라이버시 확장 프로그램도 이렇게 합니다.`,
+    // rules-v2 (R26–R50, I04–I07).
+    'uach-on-non-chromium': (p: P) =>
+      `User-Agent는 ${p.engine}인데, Chromium에만 있는 User-Agent Client Hints가 있습니다.`,
+    'uach-version-mismatch': (p: P) =>
+      `User-Agent는 Chromium ${p.uaMajor}인데, 클라이언트 힌트는 버전 ${p.brandMajor}입니다.`,
+    'uach-mobile-mismatch': (p: P) =>
+      `User-Agent와 클라이언트 힌트가 모바일 기기인지를 다르게 알려 줍니다(User-Agent: ${p.uaMobile}, 클라이언트 힌트: ${p.uachMobile}).`,
+    'sec-ch-ua-mismatch': (p: P) =>
+      `Sec-CH-UA 헤더와 자바스크립트의 브랜드가 다릅니다(헤더에만: ${p.headerOnly ?? '없음'}, 자바스크립트에만: ${p.jsOnly ?? '없음'}).`,
+    'http-ua-differs': () => '서버에 온 User-Agent 헤더가 자바스크립트가 알려 주는 값과 다릅니다.',
+    'vendor-mismatch': (p: P) =>
+      `navigator.vendor가 “${p.observed}”인데, ${p.engine} 엔진의 값은 “${p.expected}”입니다.`,
+    'product-sub-mismatch': (p: P) =>
+      `navigator.productSub가 ${p.observed}인데, ${p.engine} 엔진의 값은 ${p.expected}입니다.`,
+    'oscpu-outside-gecko': (p: P) =>
+      `Firefox에만 있는 navigator.oscpu가 있는데, User-Agent는 ${p.engine}입니다.`,
+    'oscpu-os-mismatch': (p: P) =>
+      `navigator.oscpu는 ${p.oscpuOs}인데, User-Agent는 ${p.uaOs}입니다.`,
+    'chromium-only-api': (p: P) =>
+      `Chromium에만 있는 API(${p.apis})가 있는데, User-Agent는 ${p.engine}입니다.`,
+    'mobile-without-touch': (p: P) =>
+      `User-Agent는 휴대폰이나 태블릿(${p.uaOs})인데, 터치 지점이 ${p.maxTouchPoints}개입니다.`,
+    'mobile-with-fine-pointer': (p: P) =>
+      `User-Agent는 ${p.uaOs}인데, 주 포인터가 손가락이 아니라 마우스입니다.`,
+    'dpr-resolution-mismatch': (p: P) =>
+      `자바스크립트의 픽셀 비율은 ${p.devicePixelRatio}인데, CSS로 재면 ${p.resolutionDppx}입니다.`,
+    'color-depth-mismatch': (p: P) =>
+      `자바스크립트의 색 깊이는 ${p.colorDepth}비트인데, CSS로 재면 채널마다 ${p.colorBits}비트입니다.`,
+    'headless-brand': (p: P) => `클라이언트 힌트에 헤드리스 브라우저 이름이 있습니다: ${p.brands}.`,
+    'h2-window-mismatch': (p: P) =>
+      `HTTP/2 창 크기 갱신 값(${p.observed})이 ${p.engine} 엔진의 값과 다릅니다(예상 ${p.expected}).`,
+    'gecko-with-grease': () =>
+      'User-Agent는 Firefox인데, TLS 핸드셰이크에 Firefox가 보내지 않는 GREASE 값이 있습니다.',
+    'sec-fetch-missing': (p: P) =>
+      `${p.engine} 엔진은 모든 요청에 Sec-Fetch 헤더를 보내는데, 이 요청에는 없습니다.`,
+    'client-hints-missing': (p: P) =>
+      `User-Agent는 Chromium ${p.uaMajor}인데, 요청에 Sec-CH-UA 헤더가 없습니다.`,
+    'pdf-plugins-mismatch': (p: P) =>
+      `내장 PDF 뷰어 사용 여부(${p.pdfViewerEnabled})와 플러그인 수(${p.plugins}개)가 맞지 않습니다.`,
+    'chrome-object-missing': () =>
+      'User-Agent는 데스크톱 Chrome인데, 페이지에 window.chrome 객체가 없습니다.',
+    'touch-pointer-mismatch': (p: P) =>
+      `터치 지점 수(${p.maxTouchPoints}개)와 CSS의 터치 포인터 여부(${p.anyPointerCoarse})가 맞지 않습니다.`,
+    'orientation-mismatch': (p: P) =>
+      `화면은 ${p.width} × ${p.height}인데, 방향은 ${p.orientationType}입니다.`,
+    'model-outside-android': (p: P) =>
+      `Android만 알려 주는 기기 모델이 ${p.platform}에서 클라이언트 힌트에 있습니다.`,
+    'unreduced-user-agent': (p: P) =>
+      `Chrome ${p.uaMajor} 버전은 User-Agent 일부를 고정하는데, 고정되지 않은 부분이 있습니다: ${p.tokens}.`,
+    'tcp-timestamps-on-windows': () =>
+      'User-Agent는 Windows인데, TCP 핸드셰이크에 Windows가 보내지 않는 타임스탬프가 있습니다.',
+    'tcp-timestamps-missing': (p: P) =>
+      `${p.uaOs} 시스템이 늘 보내는 타임스탬프가 TCP 핸드셰이크에 없습니다.`,
+    'no-grease-brand': (p: P) =>
+      `클라이언트 힌트에 Chromium이 늘 넣는 가짜 브랜드가 없습니다: ${p.brands}.`,
+    'full-version-mismatch': (p: P) =>
+      `클라이언트 힌트의 전체 버전이 브랜드와 맞지 않습니다: ${p.brands}.`,
+    'rfp-standard-values': (p: P) =>
+      `Firefox resistFingerprinting의 고정값이 보입니다: ${p.indicators}.`,
+    'software-detected': (p: P) => `다른 프로그램과 함께 설치되는 폰트가 있습니다: ${p.fonts}.`,
+    'virtual-machine': (p: P) => `그래픽 어댑터가 가상 머신의 것입니다(${p.renderer}).`,
+    'remote-desktop': (p: P) =>
+      `그래픽 어댑터가 원격 데스크톱의 것입니다(${p.renderer}). 원격 연결로 이 브라우저를 쓰고 있을 수 있습니다.`,
+    emulator: (p: P) => `그래픽 렌더러가 휴대폰 에뮬레이터의 것입니다(${p.renderer}).`,
+    'layer-contradictions': (p: P) =>
+      `안티디텍트 브라우저가 바꾸는 여러 층이 서로 모순됩니다: ${p.rules}.`,
+    // 규칙 id로 찾는 I04 문구(자기 문구가 없는 결과용).
     'standardized-values': () => '폰트와 그래픽 렌더러가 지문 보호 기능의 표준값과 같습니다.',
   },
   indicators: {
@@ -627,6 +695,11 @@ export const ko: Messages = {
     'untrusted-events': '신뢰할 수 없는 이벤트',
     'clicks-without-movement': '포인터 이동 없는 클릭',
     'straight-movement': '완전히 직선인 포인터 이동',
+    'webgl-renderer-mozilla': '그래픽 렌더러가 “Mozilla”',
+    'screen-is-viewport': '화면이 창 크기와 같음',
+    'utc-timezone': '시간대가 UTC',
+    'standard-core-count': '표준 프로세서 수',
+    'no-speech-voices': '음성 목록이 비어 있음',
   },
 };
 

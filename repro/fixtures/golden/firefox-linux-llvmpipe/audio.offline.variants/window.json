@@ -1,0 +1,380 @@
+{
+  "fixtureVersion": 1,
+  "signal": "audio.offline.variants",
+  "ctx": "window",
+  "sha256": "5b478aa122aedc43112968e8e26792b318bee88819ce1c703605bbc3836fdfbd",
+  "record": {
+    "v": 2,
+    "ok": true,
+    "err": null,
+    "raw": {
+      "variants": [
+        {
+          "name": "osc-sawtooth",
+          "error": null,
+          "sampleRate": 44100,
+          "length": 5000,
+          "channels": [
+            {
+              "pcmSha256": "4ff6dcaa6d6447cf8c492abe760317882ecad41d7d0e19bb76f109c117955105",
+              "sumAbs": 2137.8835254027736,
+              "sum": 1.2114076300821068,
+              "uniqueSamples": 4997,
+              "nonFinite": 0
+            }
+          ],
+          "extra": null
+        },
+        {
+          "name": "osc-square",
+          "error": null,
+          "sampleRate": 44100,
+          "length": 5000,
+          "channels": [
+            {
+              "pcmSha256": "8af856e71de92c50a6f3ee833297c40807685f7f48687232ebe55e6dada28abb",
+              "sumAbs": 4138.758922626614,
+              "sum": 13.40446328127291,
+              "uniqueSamples": 4965,
+              "nonFinite": 0
+            }
+          ],
+          "extra": null
+        },
+        {
+          "name": "osc-custom",
+          "error": null,
+          "sampleRate": 44100,
+          "length": 5000,
+          "channels": [
+            {
+              "pcmSha256": "e548299c020a3292b9e38dad62a5aff8f10031439d845439008d2dd71ffa8b15",
+              "sumAbs": 1755.9591553623322,
+              "sum": -2.00080459844321,
+              "uniqueSamples": 4999,
+              "nonFinite": 0
+            }
+          ],
+          "extra": null
+        },
+        {
+          "name": "biquad-lowpass",
+          "error": null,
+          "sampleRate": 44100,
+          "length": 5000,
+          "channels": [
+            {
+              "pcmSha256": "789e1c2f7e13de91561b7cd1d2e2961b9c74342d6dcebe18e4c7e5110fe85de3",
+              "sumAbs": 51.03909778483711,
+              "sum": 0.573876853774383,
+              "uniqueSamples": 4991,
+              "nonFinite": 0
+            }
+          ],
+          "extra": null
+        },
+        {
+          "name": "biquad-peaking",
+          "error": null,
+          "sampleRate": 44100,
+          "length": 5000,
+          "channels": [
+            {
+              "pcmSha256": "d2bd69f0ec90f5703e96e9a9925523ab953db7932072b0a81e5d6dac9852972b",
+              "sumAbs": 2483.971575408439,
+              "sum": 0.3280307643217384,
+              "uniqueSamples": 5000,
+              "nonFinite": 0
+            }
+          ],
+          "extra": null
+        },
+        {
+          "name": "waveshaper-4x",
+          "error": null,
+          "sampleRate": 44100,
+          "length": 5000,
+          "channels": [
+            {
+              "pcmSha256": "d1af0427bf5daedc083e1e55c53e651f478b51c3d3effed7804bfa0d0d31008d",
+              "sumAbs": 4603.634053375149,
+              "sum": 7.306125003956566,
+              "uniqueSamples": 2663,
+              "nonFinite": 0
+            }
+          ],
+          "extra": null
+        },
+        {
+          "name": "convolver",
+          "error": null,
+          "sampleRate": 44100,
+          "length": 5000,
+          "channels": [
+            {
+              "pcmSha256": "4995b99d51822b035a7f9af00dcf5bfeae7048bbbc7e3440c64186a3440cb4d5",
+              "sumAbs": 142.1407334060641,
+              "sum": 0.15577056084293872,
+              "uniqueSamples": 4992,
+              "nonFinite": 0
+            }
+          ],
+          "extra": null
+        },
+        {
+          "name": "panner-equalpower",
+          "error": null,
+          "sampleRate": 44100,
+          "length": 5000,
+          "channels": [
+            {
+              "pcmSha256": "c33a47584143a16127c0523aec2be7e020d8560cb5e4f236f5453ec04a74dd75",
+              "sumAbs": 812.3502515721448,
+              "sum": 2.9935142602153064,
+              "uniqueSamples": 4996,
+              "nonFinite": 0
+            },
+            {
+              "pcmSha256": "6406a486d3715199901fc4561f95aac7e537ad8775231de03f52c7c1ae8a1528",
+              "sumAbs": 1961.1869704343499,
+              "sum": 7.226979216758991,
+              "uniqueSamples": 5000,
+              "nonFinite": 0
+            }
+          ],
+          "extra": null
+        },
+        {
+          "name": "iir",
+          "error": null,
+          "sampleRate": 44100,
+          "length": 5000,
+          "channels": [
+            {
+              "pcmSha256": "7ca7fddfdb161b5d094824636243963bb50f44ec52096ea31b1e19757801ce3b",
+              "sumAbs": 446.62105637091736,
+              "sum": 0.586735542412498,
+              "uniqueSamples": 4999,
+              "nonFinite": 0
+            }
+          ],
+          "extra": null
+        },
+        {
+          "name": "param-automation",
+          "error": null,
+          "sampleRate": 44100,
+          "length": 5000,
+          "channels": [
+            {
+              "pcmSha256": "ae71b2857db25b2a703302f3ccb7ce835d7bc3247b0dc85e2d7b355f6965c67d",
+              "sumAbs": 1019.3997761007577,
+              "sum": -2.9748454509226576,
+              "uniqueSamples": 5000,
+              "nonFinite": 0
+            }
+          ],
+          "extra": null
+        },
+        {
+          "name": "compressor-analyser",
+          "error": null,
+          "sampleRate": 44100,
+          "length": 5000,
+          "channels": [
+            {
+              "pcmSha256": "dea0ebd6064236abd66b8f8bf7a3abf2074db125ead84ed42fcfce9466c13be4",
+              "sumAbs": 344.70805364474654,
+              "sum": 0.03765607252717018,
+              "uniqueSamples": 4736,
+              "nonFinite": 0
+            }
+          ],
+          "extra": {
+            "readAt": "after-render",
+            "fftSize": 2048,
+            "frequencyBinCount": 1024,
+            "frequencySha256": "7138c4b2b2ef186652377d768e612ff50cf7a85c101d999075ac17214e30c77a",
+            "frequencyFiniteSum": -167699.85206985474,
+            "frequencyNonFinite": 0,
+            "timeDomainSha256": "5de5da950f528d069a03b1637eba01b46c99d4bbf05dc8b37058437d327b20e7",
+            "timeDomainSum": -0.15122510492801666,
+            "byteFrequencySum": 1029,
+            "compressorReduction": -31.502185821533203
+          }
+        },
+        {
+          "name": "thumbmark",
+          "error": null,
+          "sampleRate": 44100,
+          "length": 5000,
+          "sumAbs": 1019.0094796679914,
+          "pcmSha256": "59e1ef55c64e6b2c0ab270893b3eb7511e73b3cd37d91ccb8767485de66c79d3",
+          "destinationMaxChannelCount": 1,
+          "bufferSourceChannelCountMode": "max"
+        }
+      ],
+      "nodeDefaults": {
+        "analyser": {
+          "fftSize": 2048,
+          "frequencyBinCount": 1024,
+          "minDecibels": -100,
+          "maxDecibels": -30,
+          "smoothingTimeConstant": 0.8,
+          "channelCount": 2,
+          "channelCountMode": "max",
+          "channelInterpretation": "speakers"
+        },
+        "biquad": {
+          "type": "lowpass",
+          "frequency": [
+            350,
+            -22050,
+            22050
+          ],
+          "detune": [
+            0,
+            -3.4028234663852886e+38,
+            3.4028234663852886e+38
+          ],
+          "Q": [
+            1,
+            -3.4028234663852886e+38,
+            3.4028234663852886e+38
+          ],
+          "gain": [
+            0,
+            -3.4028234663852886e+38,
+            3.4028234663852886e+38
+          ]
+        },
+        "compressor": {
+          "threshold": [
+            -24,
+            -100,
+            0
+          ],
+          "knee": [
+            30,
+            0,
+            40
+          ],
+          "ratio": [
+            12,
+            1,
+            20
+          ],
+          "attack": [
+            0.003000000026077032,
+            0,
+            1
+          ],
+          "release": [
+            0.25,
+            0,
+            1
+          ],
+          "reduction": 0
+        },
+        "oscillator": {
+          "type": "sine",
+          "frequency": [
+            440,
+            -22050,
+            22050
+          ],
+          "detune": [
+            0,
+            -3.4028234663852886e+38,
+            3.4028234663852886e+38
+          ]
+        },
+        "gain": [
+          1,
+          -3.4028234663852886e+38,
+          3.4028234663852886e+38
+        ],
+        "delayTime": [
+          0,
+          0,
+          1
+        ],
+        "panner": {
+          "panningModel": "equalpower",
+          "distanceModel": "inverse",
+          "refDistance": 1,
+          "maxDistance": 10000,
+          "rolloffFactor": 1,
+          "coneInnerAngle": 360,
+          "coneOuterAngle": 360,
+          "coneOuterGain": 0
+        },
+        "destinationMaxChannelCount": 1
+      }
+    },
+    "runs": 2,
+    "stableAcrossRuns": true,
+    "blobs": [
+      {
+        "sha256": "4995b99d51822b035a7f9af00dcf5bfeae7048bbbc7e3440c64186a3440cb4d5",
+        "mediaType": "application/vnd.nunchi.pcm-f32le"
+      },
+      {
+        "sha256": "4ff6dcaa6d6447cf8c492abe760317882ecad41d7d0e19bb76f109c117955105",
+        "mediaType": "application/vnd.nunchi.pcm-f32le"
+      },
+      {
+        "sha256": "59e1ef55c64e6b2c0ab270893b3eb7511e73b3cd37d91ccb8767485de66c79d3",
+        "mediaType": "application/vnd.nunchi.pcm-f32le"
+      },
+      {
+        "sha256": "5de5da950f528d069a03b1637eba01b46c99d4bbf05dc8b37058437d327b20e7",
+        "mediaType": "application/vnd.nunchi.f32le"
+      },
+      {
+        "sha256": "6406a486d3715199901fc4561f95aac7e537ad8775231de03f52c7c1ae8a1528",
+        "mediaType": "application/vnd.nunchi.pcm-f32le"
+      },
+      {
+        "sha256": "7138c4b2b2ef186652377d768e612ff50cf7a85c101d999075ac17214e30c77a",
+        "mediaType": "application/vnd.nunchi.f32le"
+      },
+      {
+        "sha256": "789e1c2f7e13de91561b7cd1d2e2961b9c74342d6dcebe18e4c7e5110fe85de3",
+        "mediaType": "application/vnd.nunchi.pcm-f32le"
+      },
+      {
+        "sha256": "7ca7fddfdb161b5d094824636243963bb50f44ec52096ea31b1e19757801ce3b",
+        "mediaType": "application/vnd.nunchi.pcm-f32le"
+      },
+      {
+        "sha256": "8af856e71de92c50a6f3ee833297c40807685f7f48687232ebe55e6dada28abb",
+        "mediaType": "application/vnd.nunchi.pcm-f32le"
+      },
+      {
+        "sha256": "ae71b2857db25b2a703302f3ccb7ce835d7bc3247b0dc85e2d7b355f6965c67d",
+        "mediaType": "application/vnd.nunchi.pcm-f32le"
+      },
+      {
+        "sha256": "c33a47584143a16127c0523aec2be7e020d8560cb5e4f236f5453ec04a74dd75",
+        "mediaType": "application/vnd.nunchi.pcm-f32le"
+      },
+      {
+        "sha256": "d1af0427bf5daedc083e1e55c53e651f478b51c3d3effed7804bfa0d0d31008d",
+        "mediaType": "application/vnd.nunchi.pcm-f32le"
+      },
+      {
+        "sha256": "d2bd69f0ec90f5703e96e9a9925523ab953db7932072b0a81e5d6dac9852972b",
+        "mediaType": "application/vnd.nunchi.pcm-f32le"
+      },
+      {
+        "sha256": "dea0ebd6064236abd66b8f8bf7a3abf2074db125ead84ed42fcfce9466c13be4",
+        "mediaType": "application/vnd.nunchi.pcm-f32le"
+      },
+      {
+        "sha256": "e548299c020a3292b9e38dad62a5aff8f10031439d845439008d2dd71ffa8b15",
+        "mediaType": "application/vnd.nunchi.pcm-f32le"
+      }
+    ]
+  }
+}

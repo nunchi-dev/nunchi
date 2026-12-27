@@ -40,6 +40,7 @@ func TestDecodeMatchesTypeScriptVectors(t *testing.T) {
 			Name   string          `json:"name"`
 			Hits   []int           `json:"hits"`
 			CutOff bool            `json:"cutOff"`
+			Algo   string          `json:"algo"`
 			Result json.RawMessage `json:"result"`
 		} `json:"vectors"`
 	}
@@ -53,8 +54,14 @@ func TestDecodeMatchesTypeScriptVectors(t *testing.T) {
 	if file.CutOffPath != CutOffPath {
 		t.Errorf("the TypeScript package names the cut-off path %q, the handler answers %q", file.CutOffPath, CutOffPath)
 	}
+	algos := map[string]bool{}
 	for _, v := range file.Vectors {
-		got, err := json.Marshal(DecodeCutOff(c, v.Hits, v.CutOff))
+		algos[v.Algo] = true
+		r, err := DecodeVersion(v.Algo, c, v.Hits, v.CutOff)
+		if err != nil {
+			t.Fatalf("%s: %v", v.Name, err)
+		}
+		got, err := json.Marshal(r)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -62,8 +69,12 @@ func TestDecodeMatchesTypeScriptVectors(t *testing.T) {
 		_ = json.Unmarshal(got, &gotAny)
 		_ = json.Unmarshal(v.Result, &wantAny)
 		if !reflect.DeepEqual(gotAny, wantAny) {
-			t.Errorf("%s: Go decoded\n%s\nTypeScript expects\n%s", v.Name, got, v.Result)
+			t.Errorf("%s (%s): Go decoded\n%s\nTypeScript expects\n%s", v.Name, v.Algo, got, v.Result)
 		}
+	}
+	// Every version the server can recompute is pinned, the latest included.
+	if !algos[DecodeAlgoV1] || !algos[DecodeAlgoV2] || !algos[DecodeAlgo] {
+		t.Errorf("the vectors pin %v, want %s and %s", algos, DecodeAlgoV1, DecodeAlgoV2)
 	}
 }
 

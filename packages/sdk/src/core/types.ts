@@ -18,6 +18,13 @@ export interface CollectorRequirements {
   readonly crossOriginIsolated?: boolean;
   /** Permissions the visitor must have granted through the consent UI (T3 signals). */
   readonly permission?: readonly string[];
+  /**
+   * Runs only from `collectAfterConsent`, called in the visitor's consent click (checked with
+   * `navigator.userActivation.isActive` where the browser has it): never in `collect()` or its
+   * interaction phase, where any first key or pointer input would start it. Skipped there with
+   * reason `user-activation`, and not deferred to the interaction phase.
+   */
+  readonly consentCall?: boolean;
 }
 
 /** Everything a collector may read. Injected so that collectors are testable without a browser. */

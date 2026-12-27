@@ -131,6 +131,8 @@ export interface CollectPayload {
   readonly signals: readonly SignalResult[];
   readonly skipped?: readonly SkippedCollector[];
   readonly blobs?: readonly PayloadBlob[];
+  /** What became of the plan's probes, when the payload has something to tell about them. */
+  readonly probes?: { readonly cssCutOff?: number };
 }
 
 /** Ingest's answer to an accepted payload (docs/specs/collect-payload.md, "Answer"). */

@@ -234,7 +234,7 @@ export interface Verdict {
    * low hits. Privacy: `detected` on any hit. `unknown` when every rule of the verdict was skipped.
    */
   readonly outcome: VerdictOutcome;
-  /** null until calibrated confidence exists (verdicts-v2). */
+  /** null until calibrated confidence exists (after verdicts-v2). */
   readonly confidence: number | null;
   /** Tools or techniques named by the evidence, for example `brave-farbling` or `vpn`. */
   readonly labels: readonly string[];

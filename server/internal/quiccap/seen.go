@@ -3,6 +3,7 @@ package quiccap
 import (
 	"context"
 	"crypto/tls"
+	"io"
 	"slices"
 	"weak"
 )
@@ -23,21 +24,42 @@ func flightOf(ctx context.Context) *flow {
 }
 
 // watchHello returns conf, having it note in a connection's first flight what crypto/tls sees of
-// its ClientHello.
-func watchHello(conf *tls.Config) *tls.Config {
+// its ClientHello, and hand the client's application traffic secrets to the watches of the
+// control streams (settings.go). A key log that conf has gets every line still.
+func (s *Server) watchHello(conf *tls.Config) *tls.Config {
 	conf = conf.Clone()
+	var log io.Writer = keyLog{s}
+	if conf.KeyLogWriter != nil {
+		log = io.MultiWriter(conf.KeyLogWriter, log)
+	}
+	conf.KeyLogWriter = log
 	next := conf.GetConfigForClient
 	conf.GetConfigForClient = func(info *tls.ClientHelloInfo) (*tls.Config, error) {
 		if f := flightOf(info.Context()); f != nil {
 			seen := helloSeen(info)
 			f.mu.Lock()
 			f.seen = &seen
+			w, hello := f.h3, f.hello
 			f.mu.Unlock()
+			if w != nil && hello != nil {
+				w.hello(hello)
+			}
 		}
 		if next == nil {
 			return nil, nil
 		}
-		return next(info)
+		c, err := next(info)
+		if c != nil && err == nil {
+			// A key log that has the lines already writes them once more to the watches,
+			// which take the first.
+			c = c.Clone()
+			if c.KeyLogWriter == nil {
+				c.KeyLogWriter = log
+			} else {
+				c.KeyLogWriter = io.MultiWriter(c.KeyLogWriter, keyLog{s})
+			}
+		}
+		return c, err
 	}
 	return conf
 }

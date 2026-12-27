@@ -21,6 +21,7 @@ value can be recomputed, replayed or audited later. Manifest schema:
   network/h2-preface.bin        HTTP/2 client preface and initial frames
   network/h1-request.bin        raw HTTP/1.1 request head
   network/quic-initial.bin      ClientHello of a QUIC connection, from its Initial packets
+  network/h3-settings.bin       start of a QUIC connection's HTTP/3 control stream: its SETTINGS
   network/tls.jsonl             TLS handshake outcomes
   network/ip-intel.jsonl        IP intelligence lookups, one per accepted connection
   network/dns.jsonl             resolver probe observations
@@ -88,6 +89,11 @@ from lowercase identifiers (`<sha256>`, `<payloadId>`).
       for proof of its address first ([server API](server-api.md#http3)), and the flight is the one
       that brings it: the packets carry a token, and after a Retry their numbers need not begin at
       0. It holds the same ClientHello, which is the content of the capture;
+    - for `h3-settings`, `quiccap.H3Settings`: the client's HTTP/3 control stream, as the
+      registry entry `net.http3.quic` lists it. The content is the stream's type and its first
+      frame as they came, which is the SETTINGS frame of a client that keeps to RFC 9114. The
+      server reads them from the client's 1-RTT packets with the connection's keys, which it does
+      not keep, so the capture cannot be recomputed from the datagrams as the first flight can;
     - a packet's `{linkType, at}`.
   - `dropped` counts the captures and observations of the connection that its budgets refused
     (_Bounds_ below). It is absent when there are none.
@@ -95,7 +101,9 @@ from lowercase identifiers (`<sha256>`, `<payloadId>`).
   `{kind, signal, at, connId?, nonce?, data}`. A bundle has the file of every kind the session
   observed, and only those:
   - `tls`: handshake outcomes;
-  - `rtt`: `TCP_INFO` samples;
+  - `rtt`: the kernel's TCP statistics of the connection (`TCP_INFO` on Linux,
+    `TCP_CONNECTION_INFO` on macOS, `SIO_TCP_INFO` on Windows; `source` says which, `unavailable`
+    the members it lacks);
   - `ip-intel`: the IP intelligence lookup made when each connection was accepted, with the
     identity of the sources it used;
   - `dns`, `stun` and `css-probes`: the probes. A CSS probe observation is one request for a probe
@@ -243,14 +251,33 @@ Every file under `derived/` has exactly one writer:
   (Shown indented for reading; the stored file is canonical.) The analysis pipeline documents the
   structure of its files with the `nunchi_analysis` package.
 
-  A capture server that serves CSS probes also writes `cssBits` (`css-probe-bits-v1`): the
-  session's `network/css-probes.jsonl` loads, decoded with the catalog it serves as Go's
-  `cssprobe.DecodeCutOff` gives them (`bits`, `values`, `preload`, `cutOff` and the rest of the
-  decode result, an object where the other values are text). It decodes the catalog and version
+  A capture server that serves CSS probes also writes `cssBits` (`css-probe-bits-v2`): the
+  session's `network/css-probes.jsonl` loads, in the order of their lines, decoded with the
+  catalog it serves as Go's `cssprobe.DecodeCutOff` gives them (`bits`, `values`, `preload`,
+  `cutOff`, `unstable`, `settled` and the rest of the decode result, an object where the other
+  values are text). Version 2 reads a measurement that loaded more than one interval as the
+  interval whose last load came last (issue #50); bundles sealed before it hold
+  `css-probe-bits-v1`, which reads every loaded interval true, and `cssprobe.DecodeVersion`
+  recomputes either. It decodes the catalog and version
   of the session's first load, with the hits of every page nonce, and marks the set cut off when
   any page requested its `cutoff` URL. A session without loads, or whose loads name a catalog
   version the server does not serve, gets the algorithm and no value. A session with loads and no
   connection lists `cssBits` alone. Rule R25 reads it.
+
+  A capture server that runs its STUN/TURN probe also writes `natMapping` (`nat-mapping-v1`): the
+  session's `network/stun.jsonl` requests, classified as Go's
+  `stun.ClassifyMapping(stun.MappingsFromRecords(…))` gives them. STUN messages and TURN
+  authentications whose verdict is true count, from every page nonce of the session, over UDP alone:
+  over TCP or TLS (TURN for networks that block UDP) the client address is the TCP connection's,
+  which tells nothing of how the NAT maps UDP, so those requests are in the file and not in the
+  verdict. The value is a
+  list with one verdict per transport and address family (`algo`, `transport`, `family`, `behavior`,
+  `serverIps`, `servers`, `mappedAddresses`), where `behavior` is RFC 4787's `endpoint-independent`,
+  `address-dependent`, `address-and-port-dependent` or `endpoint-dependent`, or `unknown` when the
+  probe addresses reached are too few to tell. A session without such requests gets the algorithm
+  and no value: its page may have run no ICE gathering (`media.ice` is not in the SDK's default
+  collection list), or run it and reached no probe, which the bundle does not tell apart. A session
+  with requests and no connection lists the probe values alone. No rule reads it yet.
 
 - **JA4H.** `ja4h` holds JA4H's sections a to c, `a_b_c`, as `ja4h-abc-v1`. They come from the
   method, the version, the header names and their order, whether there are cookies and a referer,

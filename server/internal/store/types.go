@@ -21,6 +21,9 @@ const (
 	// be read from them (tlscap.Peek failed), at most MaxTLSRecords.
 	CaptureTLSRecords  = "tls-records"
 	CaptureQUICInitial = "quic-initial" // QUIC Initial CRYPTO data and transport parameters (W4)
+	// CaptureHTTP3Settings is the start of the client's HTTP/3 control stream: its stream type and
+	// its first frame, the SETTINGS frame.
+	CaptureHTTP3Settings = "h3-settings"
 )
 
 // MaxTLSRecords bounds a tls-records capture: a ClientHello body of 64 KiB with its record and

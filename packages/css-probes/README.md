@@ -38,6 +38,37 @@ fonts, `lh` (a client without `lh` keeps a 1px fallback width and loads `measure
 the widths of a `<button>` and an `<input type="file">`, the scrollbar width and the top safe-area
 inset.
 
+`CATALOG_V2` (`src/catalog-v2.ts`) is version 1, every bit under its number and id, and six bits
+after it (213 in all):
+
+- `measure.layout-unit`, the engine's layout unit. The markup lays 192 boxes of `calc(1px / 3)`
+  side by side before the container (`repeat` in a measurement), and each box is rounded to the
+  unit: 63px in all where it is 1/64 px (Chromium, WebKit, `lt-63.5`) and 64px where it is 1/60 px
+  (Gecko, `63.5-64.5`), at every device pixel ratio that the browser tests try. One such box alone
+  sits too close to any threshold (Chromium loaded both intervals against 0.33px), so version 1
+  left it out.
+- `measure.page-zoom`, whether the page zooms the probes (CSS `zoom` on an ancestor). A zoom rounds
+  the boxes in the zoomed layout and moves their sum across the bounds (Chromium reads 64px at
+  zooms 0.75, 1.5 and 3, Gecko 62px at 0.67 and 65px at 1.33). A fixed box as wide as the viewport
+  in the zoomed CSS pixels holds a container of `100vw - 100% + 100px`: 100px and any scrollbar
+  without a zoom, 5% of the viewport more or less at a zoom of 1.05 or 0.95. A transformed or
+  contained ancestor of the probes also reads another interval.
+
+The layout unit counts only where `measure.page-zoom` loaded `99.5-120.5` and no other interval,
+and `measure.layout-unit` loaded one interval. Chromium loads two intervals of the page zoom near
+a zoom of 1 (0.99, 1.01, and 1.05 on a 400px viewport), and `css-probe-bits-v2` settles such a
+measurement on one of them, so a page zoom listed as unstable drops the layout unit even when it
+settles on `99.5-120.5`. What the page zoom cannot see: a zoom within a scrollbar's width of 1
+(about 0.99 to 1.015 on a 1280px viewport, less on a wider one) reads as none, and Firefox at 1.01
+then reads 63px, Chromium's value. Such zooms are rare; the reading is a likely value there, not a
+sure one.
+
+The other bounds stay version 1's: the lab data so far, Linux containers and the reports in this
+README, contradicts none of them. The capture server serves version 2 when `-css-catalog` names its
+file, and its plans then carry it (the newest version). Analysis reads version 1's tables only so
+far: rule R25 and the settling of `norm-css.nojs-probes-v3` (issue #50) leave a version 2 set
+alone, so a deployment switches to version 2 only once an analysis suite reads it.
+
 Measurements are encoded one-hot (exactly one interval loads), so a page costs one request per
 measurement instead of one per threshold. A measured size that changes while the client lays out
 the page can load a second interval; `decode` lists such a measurement as unstable. Bit numbers
@@ -61,8 +92,14 @@ does not hold in Firefox: it resolves `lang=""` through the fonts of the OS loca
 late (issue #50). On the first page after Firefox 161 started on Korean Windows, `lang=""` loaded
 two intervals for `measure.serif-ch` and `measure.monospace-ch` in 9 of 9 runs; with a tag, only
 `measure.serif-ch` did, in 4 of 9 runs with `en` (none on English host pages), 5 with `zxx` and 6
-with `und`. Later pages loaded one interval each, and `decode` lists a measurement that loaded more
-than one as unstable.
+with `und`. Later pages loaded one interval each. CSS cannot hold the first layout's load back
+without a delay that a mail client would cut short, so the decoder settles such a measurement
+instead: `decode` lists it as unstable and, from `css-probe-bits-v2`, reads it as the interval
+whose last load came last, the final layout's. It cannot tell two cases apart from that one. A
+document asks for an image once, so a layout that goes back to an interval it left (A, B, A) reads
+as B. And the server reads the loads of a session's pages together, so a later page that closed
+before its final layout can win over an earlier page's final one. A settled measurement that is
+still listed as unstable is therefore a likely value, not a sure one.
 
 The scrollbar is measured in a frame, an `<iframe srcdoc>` in the markup with a document of its
 own. A host's global `::-webkit-scrollbar` rule reaches every scrollable element of the page and
@@ -103,12 +140,17 @@ everything but the scrollbar.
 `decode` returns the bit string, `controlsLoaded`, canary hits, `preload` (unconditional loading, a
 defence proposed by the paper and the behaviour of prefetching mail proxies), `values` (the
 condition values of the probes whose own control loaded) and `unstable`: the measurements that
-loaded more than one interval. Each of those intervals reads true in the values, but the measurement
-has no single value. `controlsLoaded` is true only when every control loaded, the frame's included,
+loaded more than one interval. The hits are given in the order they arrived (the server's record
+order). The default algorithm, `css-probe-bits-v2`, settles each unstable measurement on the
+interval whose last load came last, lists it in `settled` (measurement id to interval id), and
+reads only that interval true in the values. `css-probe-bits-v1` (`{ algo: DECODE_ALGO_V1 }`),
+which bundles sealed before it hold, reads every loaded interval true and has no `settled`; both
+stay computable, and the shared vectors pin each. `controlsLoaded` is true only when every control loaded, the frame's included,
 so a consumer checks the probes it uses through `values` rather than through `controlsLoaded`: when
 the frame does not load (its token left in place, or frames removed or blocked), `controlsLoaded` is
 false and only the scrollbar measurement is missing from `values`. The Go server
-(`server/internal/cssprobe`) implements the same algorithm (`css-probe-bits-v1`).
+(`server/internal/cssprobe`) implements both algorithms (`Decode`, `DecodeCutOff` and
+`DecodeVersion`).
 
 A page that cuts the loads off before they are over (the SDK stops waiting after its time limit,
 issue #83) then loads the version's cut-off URL, `<version>/cutoff` (`CUT_OFF_PATH`), and the
@@ -118,17 +160,21 @@ load has no value instead of reading false, so a slow link does not turn into a 
 The other fields are unchanged, and the result of a set that was not cut off has no `cutOff`
 field.
 
-What it does not catch: Firefox lists no image that a stylesheet of another origin loads, so the
-SDK cannot tell that image loads were cut off there, and those probes (most of them are background
-images) still read false on a slow link. A cut-off request that the SDK cancels after two round
-trips of the stylesheet, or that arrives after the payload, is not recorded either; such a set
-decodes as before.
+Firefox lists no image that a stylesheet of another origin loads, so the SDK loads such a stylesheet
+without applying it and adopts a copy of its rules in the page and in the probe frame, whose images
+Firefox lists, each still loaded once. What it does not catch: where that copy fails, the SDK
+cannot tell in Firefox that image loads were cut off, and those probes (most of them are background
+images) still read false on a slow link. The payload carries the cut too (`probes.cssCutOff`), so
+a cut-off request that the SDK cancels after two round trips of the stylesheet, that the page's
+policy blocks, or that arrives after the payload, still marks the set; only a payload that a beacon
+sent before the probes ended has no such field.
 
 ## Generated files
 
-`generated/nunchi-css.v1.json` is the catalog document the server loads (bit table, stylesheet,
-markup); `generated/nunchi-css.v1.vectors.json` pins decoder results that the TypeScript and Go
-tests both check. Regenerate after changing the generator:
+`generated/nunchi-css.v1.json` and `generated/nunchi-css.v2.json` are the catalog documents the
+server loads (bit table, stylesheet, markup); `generated/nunchi-css.v1.vectors.json` pins decoder
+results that the TypeScript and Go tests both check. The browser tests load version 2, which holds
+version 1. Regenerate after changing the generator:
 
 ```sh
 UPDATE_CATALOG=1 pnpm --filter @nunchi/css-probes test

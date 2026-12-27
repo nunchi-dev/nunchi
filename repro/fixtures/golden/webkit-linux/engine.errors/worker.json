@@ -1,0 +1,143 @@
+{
+  "fixtureVersion": 1,
+  "signal": "engine.errors",
+  "ctx": "worker",
+  "sha256": "04f4f3b6947b6cc0a4ab74519d19e29469d7925b020f98669173951daa74822a",
+  "record": {
+    "v": 1,
+    "ok": true,
+    "err": null,
+    "raw": {
+      "errors": [
+        {
+          "probe": "null-property",
+          "error": {
+            "name": "TypeError",
+            "message": "null is not an object (evaluating 'null.x')"
+          }
+        },
+        {
+          "probe": "undefined-call",
+          "error": {
+            "name": "TypeError",
+            "message": "undefined is not a function. (In 'undefined()', 'undefined' is undefined)"
+          }
+        },
+        {
+          "probe": "not-a-function",
+          "error": {
+            "name": "TypeError",
+            "message": "({}) is not a function. (In '({})()', '({})' is an instance of Object)"
+          }
+        },
+        {
+          "probe": "array-length",
+          "error": {
+            "name": "RangeError",
+            "message": "Array length must be a positive integer of safe magnitude."
+          }
+        },
+        {
+          "probe": "string-repeat",
+          "error": {
+            "name": "RangeError",
+            "message": "String.prototype.repeat argument must be greater than or equal to 0 and not be Infinity"
+          }
+        },
+        {
+          "probe": "json-parse",
+          "error": {
+            "name": "SyntaxError",
+            "message": "JSON Parse error: Expected '}'"
+          }
+        },
+        {
+          "probe": "bigint-fraction",
+          "error": {
+            "name": "RangeError",
+            "message": "Not an integer"
+          }
+        },
+        {
+          "probe": "symbol-to-string",
+          "error": {
+            "name": "TypeError",
+            "message": "Cannot convert a symbol to a string"
+          }
+        },
+        {
+          "probe": "uri-decode",
+          "error": {
+            "name": "URIError",
+            "message": "URI error"
+          }
+        },
+        {
+          "probe": "define-on-primitive",
+          "error": {
+            "name": "TypeError",
+            "message": "Properties can only be defined on Objects."
+          }
+        },
+        {
+          "probe": "frozen-assign",
+          "error": {
+            "name": "TypeError",
+            "message": "Attempted to assign to readonly property."
+          }
+        },
+        {
+          "probe": "in-primitive",
+          "error": {
+            "name": "TypeError",
+            "message": "1 is not an Object. (evaluating ''x' in 1')"
+          }
+        },
+        {
+          "probe": "new-arrow",
+          "error": {
+            "name": "TypeError",
+            "message": "function is not a constructor (evaluating 'new (() => undefined)()')"
+          }
+        },
+        {
+          "probe": "to-fixed-range",
+          "error": {
+            "name": "RangeError",
+            "message": "toFixed() argument must be between 0 and 100"
+          }
+        },
+        {
+          "probe": "invalid-date",
+          "error": {
+            "name": "RangeError",
+            "message": "Invalid Date"
+          }
+        },
+        {
+          "probe": "regexp-syntax",
+          "error": {
+            "name": "SyntaxError",
+            "message": "Invalid regular expression: missing )"
+          }
+        }
+      ],
+      "captureStackTrace": true,
+      "stackTraceLimit": 100,
+      "recursionError": {
+        "name": "RangeError",
+        "message": "Maximum call stack size exceeded."
+      },
+      "nativeFunctionString": "function max() {\n    [native code]\n}",
+      "evalToStringLength": 37,
+      "errorOwnProperties": [
+        "message",
+        "line",
+        "column",
+        "sourceURL",
+        "stack"
+      ]
+    },
+    "runs": 1
+  }
+}

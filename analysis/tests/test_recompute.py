@@ -169,6 +169,16 @@ def test_diff_documents_uses_json_pointers() -> None:
     assert pointers == ["/a/b~1c", "/a/d/1", "/x", "/y"]
 
 
+def test_diff_documents_compares_canonical_forms() -> None:
+    """Values differ when their canonical forms do, also where no long value is written out."""
+    left = {"n": 1, "b": True, "z": None, "s": "é", "l": [1], "m": {}, "k": "1", "e": []}
+    right = {"n": 1.0, "b": 1, "z": False, "s": "é", "l": [1, 2], "m": [], "k": 1, "e": {}}
+    pointers = [m.pointer for m in diff_documents(left, right)]
+    assert pointers == ["/b", "/e", "/k", "/l", "/m", "/z"]
+    found = diff_documents({"x": "a" * 10}, {})
+    assert [(m.pointer, m.stored, m.recomputed) for m in found] == [("/x", "a" * 10, None)]
+
+
 # Review round 5: a document that embeds raw values may place one at most 8 levels deeper than in
 # its payload, and must keep within 64 levels and 64 MiB (evidence-bundle.md, "Limits on bundle
 # files"); the capture server takes the derived documents of a session in one upload of 32 MiB.

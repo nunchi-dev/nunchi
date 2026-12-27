@@ -144,11 +144,11 @@ func TestClientsProveTheirAddress(t *testing.T) {
 	}
 	resp.Body.Close()
 	conns := r.rec.Conns()
-	if admitted.Load() != 1 || len(conns) != 1 || len(conns[0].Captures) != 1 {
+	if admitted.Load() != 1 || len(conns) != 1 || len(initials(conns[0])) != 1 {
 		t.Fatalf("%d admitted, connections %+v", admitted.Load(), conns)
 	}
 	var m Initial
-	if err := json.Unmarshal(conns[0].Captures[0].Meta, &m); err != nil {
+	if err := json.Unmarshal(initials(conns[0])[0].Meta, &m); err != nil {
 		t.Fatal(err)
 	}
 	if !m.Complete || len(m.Packets) == 0 || m.Packets[0].TokenLength == 0 || m.SNI != "localhost" {
@@ -184,12 +184,16 @@ func TestConnectionsThatAreNotAdmitted(t *testing.T) {
 }
 
 func TestCapturesThatAreNotAdmitted(t *testing.T) {
-	var asked atomic.Int64
+	var asked, settings atomic.Int64
 	r := run(t, Config{AdmitCapture: func(_ context.Context, id, remote string, n int) bool {
-		if !strings.HasPrefix(id, "c_") || !strings.HasPrefix(remote, "127.0.0.1:") || n < 1200 {
+		if !strings.HasPrefix(id, "c_") || !strings.HasPrefix(remote, "127.0.0.1:") {
 			t.Errorf("a capture of %d bytes of %q from %q", n, id, remote)
 		}
-		asked.Add(1)
+		if n < 1200 { // the settings, a few bytes and their meta
+			settings.Add(1)
+		} else {
+			asked.Add(1)
+		}
 		return false
 	}}, ok)
 	resp, err := r.client(t).Get("https://" + r.addr + "/")
@@ -197,6 +201,7 @@ func TestCapturesThatAreNotAdmitted(t *testing.T) {
 		t.Fatal(err)
 	}
 	resp.Body.Close()
+	eventually(t, "the settings are asked about", func() bool { return settings.Load() == 1 })
 	if conns := r.rec.Conns(); asked.Load() != 1 || len(conns) != 1 || len(conns[0].Captures) != 0 {
 		t.Fatalf("asked %d times: %+v", asked.Load(), conns)
 	}
@@ -668,4 +673,66 @@ func TestConnectionThatCannotBeRecorded(t *testing.T) {
 	if len(rec.Conns()) != 0 {
 		t.Errorf("recorded %+v", rec.Conns())
 	}
+}
+
+// OnAccept and OnClose pair up for every connection served, recorded or not: a gauge kept with
+// them returns to zero. OnOpen comes only with the connections that the store records.
+func TestAcceptAndClosePair(t *testing.T) {
+	for _, c := range []struct {
+		name       string
+		rec        store.Recorder
+		unrecorded func(string) bool
+		opened     int64
+	}{
+		{"recorded", probe.NewMemoryRecorder(), nil, 3},
+		{"unrecorded server name", probe.NewMemoryRecorder(), func(string) bool { return true }, 0},
+		{"store refuses", failingOpen{probe.NewMemoryRecorder()}, nil, 0},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			var accepted, opened, closed atomic.Int64
+			cert, pool := selfSigned(t)
+			s, err := New(Config{Unrecorded: c.unrecorded,
+				OnAccept: func(string) { accepted.Add(1) },
+				OnOpen:   func(context.Context, string, string) { opened.Add(1) },
+				OnClose:  func(string) { closed.Add(1) }}, c.rec, &tls.Config{Certificates: []tls.Certificate{cert}},
+				http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { io.WriteString(w, "ok") }))
+			if err != nil {
+				t.Fatal(err)
+			}
+			pc, err := net.ListenPacket("udp4", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithCancel(context.Background())
+			done := make(chan error, 1)
+			go func() { done <- s.Serve(ctx, pc) }()
+			for range 3 {
+				tr := &http3.Transport{TLSClientConfig: &tls.Config{RootCAs: pool, ServerName: "localhost"}}
+				resp, err := (&http.Client{Transport: tr, Timeout: 5 * time.Second}).Get("https://" + pc.LocalAddr().String() + "/")
+				if err != nil {
+					t.Fatal(err)
+				}
+				io.Copy(io.Discard, resp.Body)
+				resp.Body.Close()
+				tr.Close()
+			}
+			cancel()
+			<-done // Serve returns once every connection has ended
+			if accepted.Load() != 3 || closed.Load() != 3 || opened.Load() != c.opened {
+				t.Errorf("OnAccept %d, OnOpen %d, OnClose %d; want 3, %d, 3", accepted.Load(), opened.Load(), closed.Load(), c.opened)
+			}
+		})
+	}
+}
+
+// initials returns the store.CaptureQUICInitial captures of a connection: the first flight, which
+// these tests look at. The settings capture has tests of its own (settings_test.go).
+func initials(c probe.MemoryConn) []probe.MemoryCapture {
+	var out []probe.MemoryCapture
+	for _, capture := range c.Captures {
+		if capture.Kind == store.CaptureQUICInitial {
+			out = append(out, capture)
+		}
+	}
+	return out
 }

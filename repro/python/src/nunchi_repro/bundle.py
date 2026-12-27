@@ -1,7 +1,8 @@
 """Evidence bundles on disk: reading, integrity verification and deterministic writing.
 
-Implements the layout, file list and Merkle root of ``docs/specs/evidence-bundle.md``. Directory
-bundles are supported; ``.tar.zst`` archives are a follow-up (``docs/proposals/W6-contract.md``).
+Implements the layout, file list and Merkle root of ``docs/specs/evidence-bundle.md``. A bundle is
+a directory or a ``.tar`` / ``.tar.zst`` archive of one (:mod:`nunchi_repro.archive`): an archive is
+unpacked into a scratch directory that lives as long as the :class:`Bundle`.
 """
 
 from __future__ import annotations
@@ -12,6 +13,7 @@ import json
 import os
 import re
 import stat
+import tempfile
 from collections.abc import Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -23,6 +25,7 @@ from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from nunchi_analysis.contract import SIGNAL_IDS, BundleManifest, ContractError
 
+from nunchi_repro.archive import ArchiveError, archive_kind, extract, write_archive
 from nunchi_repro.canonical import canonical_bytes
 
 __all__ = [
@@ -646,22 +649,70 @@ def _signature_matches(public_key: bytes, root: str, signature: Mapping[str, str
 
 @dataclass(frozen=True)
 class Bundle:
-    """A directory bundle. ``manifest`` is the parsed ``manifest.json`` as written."""
+    """A bundle directory. ``manifest`` is the parsed ``manifest.json`` as written.
+
+    For a bundle opened from an archive, ``root`` is the scratch directory it was unpacked into
+    and ``source`` the archive; the scratch directory is removed by :meth:`close` or when the
+    bundle is garbage-collected.
+    """
 
     root: Path
     manifest: dict[str, Any]
+    source: Path | None = None
+    _scratch: tempfile.TemporaryDirectory[str] | None = field(
+        default=None, repr=False, compare=False
+    )
 
     @classmethod
-    def open(cls, path: str | Path) -> Bundle:
-        root = Path(path)
+    def open(cls, path: str | Path, *, max_bytes: int | None = None) -> Bundle:
+        """Opens a bundle directory, or a ``.tar`` / ``.tar.zst`` archive of one.
+
+        ``max_bytes`` bounds what an archive may unpack to (default 4 GiB).
+        """
+        source = Path(path)
+        if archive_kind(source) and not source.is_dir():
+            scratch = tempfile.TemporaryDirectory(prefix="nunchi-bundle-")
+            try:
+                limits = {"max_bytes": max_bytes} if max_bytes else {}
+                extract(source, scratch.name, **limits)
+                opened = cls._open_dir(Path(scratch.name), shown=source)
+            except (ArchiveError, BundleError, OSError) as error:
+                scratch.cleanup()
+                if isinstance(error, BundleError):
+                    raise
+                if isinstance(error, FileNotFoundError) and not source.exists():
+                    raise BundleError(f"{source}: no such archive") from None
+                raise BundleError(str(error)) from error
+            return cls(opened.root, opened.manifest, source=source, _scratch=scratch)
+        return cls._open_dir(source)
+
+    def close(self) -> None:
+        """Removes the scratch directory of an archive bundle; a no-op for directories."""
+        if self._scratch is not None:
+            self._scratch.cleanup()
+
+    def __enter__(self) -> Bundle:
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self.close()
+
+    @classmethod
+    def _open_dir(cls, root: Path, *, shown: Path | None = None) -> Bundle:
         manifest_path = root / MANIFEST
+        if shown is not None:
+            label = f"{shown}:{MANIFEST}"
+            if not manifest_path.is_file():
+                raise BundleError(f"{shown} holds no {MANIFEST}: not a bundle archive")
+        else:
+            label = str(manifest_path)
         try:
-            data = _read_document(manifest_path, str(manifest_path))
+            data = _read_document(manifest_path, label)
         except (FileNotFoundError, NotADirectoryError):
             raise BundleError(f"{root} is not a bundle directory (no {MANIFEST})") from None
-        manifest = parse_json(data, str(manifest_path))
+        manifest = parse_json(data, label)
         if not isinstance(manifest, dict):
-            raise BundleError(f"{manifest_path}: the manifest must be a JSON object")
+            raise BundleError(f"{label}: the manifest must be a JSON object")
         try:
             _check_manifest(manifest)
             BundleManifest.from_dict(manifest)
@@ -670,7 +721,7 @@ class Bundle:
                 raise BundleError("the manifest lists no files")
             _signature(manifest)
         except (ContractError, BundleError) as error:
-            raise BundleError(f"{manifest_path}: {error}") from error
+            raise BundleError(f"{label}: {error}") from error
         return cls(root=root, manifest=manifest)
 
     @property
@@ -1075,8 +1126,20 @@ class BundleWriter:
         return manifest
 
     def write(self, destination: str | Path) -> Bundle:
-        """Writes the bundle into ``destination``, which must not exist or be empty."""
+        """Writes the bundle into ``destination``: a directory, which must not exist or be empty,
+        or, for a name ending in ``.tar`` or ``.tar.zst``, a deterministic archive as the capture
+        server exports it (manifest first, then the files in path order, mtime 0, uid and gid 0,
+        mode 0644), which must not exist."""
         root = Path(destination)
+        if archive_kind(root):
+            manifest = self.manifest()
+            entries = [(MANIFEST, canonical_bytes(manifest) + b"\n")]
+            entries += [(path, self._files[path].data) for path in sorted(self._files)]
+            try:
+                write_archive(entries, root)
+            except ArchiveError as error:
+                raise BundleError(str(error)) from error
+            return Bundle.open(root)
         if root.exists() and any(root.iterdir()):
             raise BundleError(f"{root} is not empty")
         manifest = self.manifest()

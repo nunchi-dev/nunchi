@@ -9,7 +9,9 @@
   "properties": {
     "specVersion": { "const": 1 },
     "name": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]*$" },
-    "runner": { "enum": ["docker-playwright", "android-avd", "ios-sim", "real-device"] },
+    "runner": {
+      "enum": ["docker-playwright", "local-playwright", "android-avd", "ios-sim", "real-device"]
+    },
     "os": {
       "type": "object",
       "required": ["family", "version", "arch"],
@@ -115,10 +117,35 @@
     "extensions": { "type": "array", "uniqueItems": true, "items": { "type": "string" } },
     "network": {
       "type": "object",
+      "description": "Network scenario between the browser and the page's server. Runner docker-playwright shapes the container's own loopback; local-playwright refuses network scenarios (repro/README.md).",
       "additionalProperties": false,
       "properties": {
-        "latencyMs": { "type": "number", "minimum": 0 },
-        "proxy": { "type": "string" }
+        "latencyMs": {
+          "type": "number",
+          "minimum": 0,
+          "description": "Round-trip time added to every exchange."
+        },
+        "jitterMs": {
+          "type": "number",
+          "minimum": 0,
+          "description": "Largest variation of a round trip around latencyMs (uniform). Needs latencyMs and is at most latencyMs."
+        },
+        "lossPercent": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 50,
+          "description": "Share of packets dropped, in percent."
+        },
+        "mtu": {
+          "type": "integer",
+          "minimum": 576,
+          "maximum": 65536,
+          "description": "Link MTU in bytes, as a VPN tunnel's overhead lowers it (1420 for WireGuard over a 1500-byte link)."
+        },
+        "proxy": {
+          "enum": ["http"],
+          "description": "The browser reaches the server through a forward proxy close to the server: only the browser-proxy leg carries latencyMs, jitterMs and lossPercent."
+        }
       }
     },
     "notes": { "type": "string" }

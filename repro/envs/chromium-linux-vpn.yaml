@@ -1,0 +1,19 @@
+# Network scenario: the client reaches the site through a VPN tunnel. The server's TCP peer is the
+# client itself (the round trip is the whole path), but the tunnel's overhead lowers the MTU and
+# with it the TCP segment size the server sees, here as for WireGuard over a 1500-byte link.
+specVersion: 1
+name: chromium-linux-vpn
+runner: docker-playwright
+os: { family: linux, version: ubuntu-24.04, arch: x86_64 }
+browser: { name: chromium, version: pinned-by-image, channel: stable }
+locale: en-US
+timezone: UTC
+fontsProfile: linux-base-noto
+gpuBackend: swiftshader
+screen: { width: 1920, height: 1080, devicePixelRatio: 1, colorDepth: 24 }
+theme: { colorScheme: light }
+hardware: { cpus: 4 }
+network: { latencyMs: 80, mtu: 1420 }
+notes: >-
+  Same image and settings as chromium-linux-swiftshader. The runner sets the loopback MTU and
+  checks that the server's TCP segment size is at most mtu - 40.

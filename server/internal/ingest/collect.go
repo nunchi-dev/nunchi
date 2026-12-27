@@ -125,6 +125,9 @@ func (s *Service) handleCollect(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if !replay {
+		s.recordCSSCutOff(ctx, p, receivedAt)
+	}
 	claimIt := func() (store.Claim, error) {
 		if holder && s.originAllowed(r) {
 			return s.st.ClaimPayloadFromHolder(ctx, p.SID, p.PayloadID, p.Nonce)

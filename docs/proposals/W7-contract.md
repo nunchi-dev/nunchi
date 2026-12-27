@@ -168,6 +168,10 @@ Report statistics (**decided by W5**, which produces them):
   (`packages/report-ui/src/mock/metrics.ts`) that W5 can compare against.
 - An anomaly is `{sessionId, observedAt, os, browser, kind, ruleId, finding, severity, signals,
   params, summary}`; `kind` is the verdict it feeds and `sessionId` a pseudonym, never an address.
+- The capture server serves both on its operator listener only (loopback, optional bearer token, no
+  CORS). The dashboard reads them through its dev or preview server, or from a snapshot build
+  (`packages/report-ui/README.md`, "Server statistics"); a hosted live view would need the server
+  to answer another origin.
 
 ## 7. Deployment settings (no domain hard-coded)
 

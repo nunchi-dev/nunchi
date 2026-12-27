@@ -107,7 +107,20 @@
         }
       }
     },
-    "blobs": { "type": "array", "maxItems": 128, "items": { "$ref": "#/$defs/blob" } }
+    "blobs": { "type": "array", "maxItems": 128, "items": { "$ref": "#/$defs/blob" } },
+    "probes": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "What became of the probes of the plan (docs/specs/dedup.md, Probe parameters), when the payload has something to tell about them. Absent otherwise.",
+      "properties": {
+        "cssCutOff": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535,
+          "description": "The catalog version of the CSS probes whose loads the SDK cut off: its time limit took the probes off the page before their loads were over (issue #83). Ingest records it as a cutoff load of that version under the payload's nonce, as if the page had loaded the version's cut-off URL, and the decoders then leave out the probes that did not load instead of reading them as false."
+        }
+      }
+    }
   },
   "$defs": {
     "execContext": {

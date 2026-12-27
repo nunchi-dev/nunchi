@@ -91,6 +91,19 @@ deploy/docker-compose.yml down` stops all of it, and `down -v` deletes what it k
   | `NUNCHI_DNS_CNAME`                  | `NAME=TARGET`: a name of the zone that stands for another     | empty                           |
 
   `nunchi-server -h` lists every flag.
+- **Metrics and traces.** The server exports them to an OpenTelemetry collector when its
+  environment names one ([which variables](../server/README.md#telemetry)), and nothing otherwise.
+  An override file sets them, and puts the collector in the server's network, for example:
+
+  ```yaml
+  services:
+    server:
+      environment:
+        OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4318
+        OTEL_TRACES_SAMPLER: parentbased_traceidratio
+        OTEL_TRACES_SAMPLER_ARG: "0.01"
+  ```
+
 - **Redis's memory.** A visit with every probe takes about 100 KB of it for an hour, and one that its
   visitor contributes for 30 days. Give it what the busiest hour and the contributions of a month
   take together, and as much again. A public server takes several GB: one network (an IPv4 /24, an

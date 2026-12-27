@@ -16,6 +16,11 @@
 - [Demo API](specs/demo-api.md): the demo's endpoints, the operators' statistics and anomaly
   endpoints, errors, CORS, CSRF and CSP.
 
+## Operations
+
+- [Releasing](releasing.md): release tags, the dry run, SBOMs, signatures and provenance, how to
+  verify a release, and turning publishing on.
+
 ## Architecture decision records
 
 | ADR                                      | Title                                           | Status   |
@@ -27,6 +32,7 @@
 | [0005](adr/0005-dedup-layers.md)         | Layered duplicate-collection prevention         | Accepted |
 | [0006](adr/0006-development-workflow.md) | Development workflow                            | Accepted |
 | [0007](adr/0007-environment-emulator.md) | Environment emulator: offline, no serializers   | Accepted |
+| [0008](adr/0008-capability-values.md)    | Values that grant access leave the page hashed  | Accepted |
 
 ## Plan and research
 

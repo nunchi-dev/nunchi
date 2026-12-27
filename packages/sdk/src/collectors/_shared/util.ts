@@ -207,3 +207,16 @@ export async function settleAll<I, R>(
     error: outcome.status === 'rejected' ? errorOf(outcome.reason) : null,
   }));
 }
+
+/** `document.hidden` of the page (false where the scope has no document, as in a worker). */
+export function pageHidden(global: object): boolean {
+  return readProp(readProp(global, 'document'), 'hidden') === true;
+}
+
+/**
+ * The error of a research measurement that does not run, or stops, in a hidden page: a sound
+ * nobody notices, or GPU timings of a throttled tab, are worth nothing and may surprise.
+ */
+export function hiddenError(): Error {
+  return Object.assign(new Error('the page is hidden'), { name: 'InvalidStateError' });
+}

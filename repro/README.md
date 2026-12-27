@@ -26,6 +26,10 @@ uv run nunchi replay --bundle ../fixtures/bundles/lab-chromium-segments
 ```
 
 The first `golden` run builds the pinned image (a few minutes); later runs take about 25 seconds.
+The pinned images cover Chromium, Firefox and WebKit (`--env ../envs/firefox-linux-llvmpipe.yaml`,
+`--env ../envs/webkit-linux.yaml`). Evidence bundles can also be read and written as `.tar` or
+`.tar.zst` archives, and `envs/` holds network scenarios (proxy, VPN, lossy link) for
+`nunchi run`.
 
 ## Reproducibility classes
 
@@ -40,6 +44,7 @@ registry 0.3.0); signals without a collector yet are reported as pending.
 ## Scope
 
 Replay and emulation serve Nunchi's own pipeline and tests only. The runner's browser has no
-network and loads only its loopback test page; replayed payloads go to loopback ingest endpoints.
+network and loads only its loopback test page (network scenarios shape that loopback, and their
+proxy runs on it too); replayed payloads go to loopback ingest endpoints.
 Nothing here presents stored or fabricated fingerprints to third-party sites
 ([ADR 0004](../docs/adr/0004-scope-guard.md)).

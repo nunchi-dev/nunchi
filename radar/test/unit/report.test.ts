@@ -127,9 +127,10 @@ async function writeSite(
   scripts: ScriptRecord[],
   extra: Partial<SiteRecord> = {},
 ): Promise<void> {
-  const key = store.siteKey({ rank, domain });
+  const page = extra.page === undefined ? {} : { page: extra.page };
+  const key = store.siteKey({ rank, domain, ...page });
   const record: SiteRecord = {
-    ...emptyRecord({ rank, domain, url: `https://${domain}/` }, Date.parse('2026-12-02')),
+    ...emptyRecord({ rank, domain, url: `https://${domain}/`, ...page }, Date.parse('2026-12-02')),
     finalUrl: `https://${domain}/`,
     httpStatus: 200,
     durationMs: 1000,
@@ -266,6 +267,171 @@ describe('buildReport', () => {
       firstPartyFingerprintingSites: 1,
       vendors: [{ id: 'vendor', sites: 2, firstPartySites: 1, avoidsListByFirstPartySites: 1 }],
     });
+  });
+
+  it('counts each site once over the linked pages it visited (--pages)', async () => {
+    const sha = await store.putBlob(new TextEncoder().encode(VENDOR_CODE));
+    const vendorScript: ScriptRecord = {
+      url: VENDOR_URL,
+      type: 'script',
+      status: 200,
+      sha256: sha,
+      bytes: VENDOR_CODE.length,
+    };
+    // The home page is clean; the first linked page loads the vendor and starts a worker; the
+    // second failed.
+    await writeSite(1, 'one.example', [], [], { links: ['https://one.example/a'] });
+    await writeSite(
+      1,
+      'one.example',
+      [
+        canvas(1, VENDOR_URL, 'https://one.example/a'),
+        {
+          ...event(
+            2,
+            VENDOR_URL,
+            'worker.start',
+            { type: 'dedicated', scheme: 'blob' },
+            'https://one.example/a',
+          ),
+          api: 'Worker',
+        },
+      ],
+      [vendorScript],
+      {
+        page: 2,
+        url: 'https://one.example/a',
+        finalUrl: 'https://one.example/a',
+      },
+    );
+    await writeSite(1, 'one.example', [], [], {
+      page: 3,
+      url: 'https://one.example/b',
+      status: 'error',
+      error: 'net::ERR_CONNECTION_RESET',
+    });
+    await writeSite(
+      2,
+      'two.example',
+      [canvas(1, VENDOR_URL, 'https://two.example/')],
+      [vendorScript],
+    );
+    await writeRun(undefined);
+    const run = JSON.parse(await readFile(join(dir, 'run.json'), 'utf8')) as RunInfo;
+    run.options.pages = 3;
+    await store.writeJson('run.json', run);
+    const report = await buildReport(store);
+    expect(report.sites.map((s) => [s.domain, s.page, s.status])).toEqual([
+      ['one.example', undefined, 'ok'],
+      ['one.example', 2, 'ok'],
+      ['one.example', 3, 'error'],
+      ['two.example', undefined, 'ok'],
+    ]);
+    expect(report.sites[1]?.url).toBe('https://one.example/a');
+    expect(report.sites[1]?.techniques).toEqual(['canvas']);
+    expect(report.summary).toMatchObject({
+      sites: 2,
+      completed: 2,
+      statuses: { ok: 2 },
+      linkedPages: { visits: 2, completed: 1 },
+      sitesWithFingerprinting: 2,
+      // Once for the site, from its linked page.
+      sitesWithWorkers: 1,
+      vendors: [{ id: 'vendor', sites: 2 }],
+    });
+    expect(report.summary.techniques.canvas).toBe(2);
+    const markdown = await readFile(join(dir, 'report.md'), 'utf8');
+    expect(markdown).toContain('Visit status of the home pages: ok 2.');
+    expect(markdown).toContain(
+      'Radar also visited 2 linked page(s) of these sites, 1 of which loaded.',
+    );
+    expect(markdown).toContain(
+      '| 1 | one.example, page 2 (https://one.example/a) | ok (200), 1 worker | Canvas |',
+    );
+    expect(markdown).toContain('### 1. one.example, page 2 (https://one.example/a)');
+    expect(markdown).toContain('- 1. one.example, page 3 (https://one.example/b): error');
+    expect(markdown).toContain('at most 2 linked page(s) per site');
+  });
+
+  it('counts linked pages only when the home page was read, and explains a page that left', async () => {
+    const sha = await store.putBlob(new TextEncoder().encode(VENDOR_CODE));
+    const vendorScript: ScriptRecord = {
+      url: VENDOR_URL,
+      type: 'script',
+      status: 200,
+      sha256: sha,
+      bytes: VENDOR_CODE.length,
+    };
+    // The home page timed out, yet a linked page has calls (a run edited by hand, or an old bug).
+    await writeSite(1, 'one.example', [], [], { status: 'timeout', error: 'Timeout 30000ms' });
+    await writeSite(
+      1,
+      'one.example',
+      [canvas(1, VENDOR_URL, 'https://one.example/a')],
+      [vendorScript],
+      { page: 2, url: 'https://one.example/a', finalUrl: 'https://one.example/a' },
+    );
+    await writeSite(2, 'two.example', [], [], {
+      links: ['https://two.example/out', 'https://two.example/go'],
+    });
+    await writeSite(2, 'two.example', [], [], {
+      page: 2,
+      url: 'https://two.example/out',
+      finalUrl: 'https://other.example/',
+      status: 'left-site',
+      error: 'https://other.example/ is not of the site',
+      discarded: true,
+    });
+    // Stopped in the pre-flight: never visited, so nothing was discarded.
+    await writeSite(2, 'two.example', [], [], {
+      page: 3,
+      url: 'https://two.example/go',
+      status: 'left-site',
+      error: 'https://elsewhere.example/ is not of the site',
+    });
+    await writeRun(undefined);
+    const run = JSON.parse(await readFile(join(dir, 'run.json'), 'utf8')) as RunInfo;
+    run.options.pages = 2;
+    await store.writeJson('run.json', run);
+    const report = await buildReport(store);
+    expect(report.summary).toMatchObject({
+      sites: 2,
+      completed: 1,
+      statuses: { timeout: 1, ok: 1 },
+      linkedPages: { visits: 3, completed: 1 },
+      sitesWithFingerprinting: 0,
+      vendors: [],
+    });
+    const markdown = await readFile(join(dir, 'report.md'), 'utf8');
+    expect(markdown).toContain('`left-site` (a linked page redirected to another site');
+    expect(markdown).toContain(
+      '- 2. two.example, page 2 (https://two.example/out): left-site, https://other.example/ is not of the site; its evidence was discarded',
+    );
+    expect(markdown).toContain(
+      '- 2. two.example, page 3 (https://two.example/go): left-site, https://elsewhere.example/ is not of the site; the page was not visited',
+    );
+  });
+
+  it('writes the report of a run without --pages as before', async () => {
+    await seed();
+    await writeRun(undefined);
+    await buildReport(store);
+    const markdown = await readFile(join(dir, 'report.md'), 'utf8');
+    expect(markdown).toContain(
+      '- Known limits: one visit per site, home page only, no consent interaction, no logged-in state, workers are not observed.',
+    );
+    expect(markdown).toContain('robots.txt led to a local address).');
+    expect(markdown).not.toContain('left-site');
+    expect(markdown).not.toContain('linked page');
+  });
+
+  it('reads a page number only as a whole number of 2 or more', async () => {
+    await writeSite(1, 'one.example', [], [], { page: 1.5 as number });
+    await writeSite(2, 'two.example', [], [], { page: 'x' as unknown as number });
+    await writeRun(undefined);
+    const report = await buildReport(store);
+    expect(report.sites.map((s) => s.page)).toEqual([undefined, undefined]);
+    expect(report.summary.linkedPages).toBeUndefined();
   });
 
   it('leaves block-list facts out when no list was supplied', async () => {
@@ -1484,6 +1650,42 @@ describe('evidence a page shaped against the report (radar-r3-1)', () => {
     expect(prose).not.toMatch(/(?<!\\)<h3>|(?<!\\)\[rival/);
     expect(prose).toContain('\\<h3\\>9. rival.example');
     expect(prose).toContain('\\*\\*rival');
+  });
+
+  it('says which visits started workers it could not observe', async () => {
+    const page = 'https://busy.example/';
+    const start = (seq: number, api: string, data: Record<string, unknown>, at = page) => ({
+      ...event(seq, `${at}app.js`, 'worker.start', data, at),
+      api,
+    });
+    await writeSite(
+      1,
+      'busy.example',
+      [
+        start(1, 'Worker', { type: 'dedicated', scheme: 'blob' }),
+        start(2, 'Worklet.addModule', { type: 'worklet', scheme: 'https' }),
+        // Radar blocks service workers, so a registration ran no code.
+        start(3, 'ServiceWorkerContainer.register', { type: 'service', scheme: 'https' }),
+      ],
+      [],
+      { suppressed: { 'worker.start ServiceWorkerContainer.register': 5 } },
+    );
+    await writeSite(2, 'calm.example', [], []);
+    await writeSite(
+      3,
+      'one.example',
+      [start(1, 'Worker', { type: 'dedicated', scheme: 'blob' }, 'https://one.example/')],
+      [],
+    );
+    await writeRun(undefined);
+    const report = await buildReport(store);
+    expect(report.sites.map((s) => s.startedWorkers)).toEqual([2, 0, 1]);
+    expect(report.summary.sitesWithWorkers).toBe(2);
+    const markdown = await readFile(join(dir, 'report.md'), 'utf8');
+    expect(markdown).toContain('| 1 | busy.example | ok (200), 2 workers |');
+    expect(markdown).toContain('| 3 | one.example | ok (200), 1 worker |');
+    expect(markdown).toContain('On 2 site(s) pages started workers or worklets');
+    expect(markdown).toContain('| 2 | calm.example | ok (200) |');
   });
 
   // Review finding radar-r6-1: a visit that lost events read as clean.

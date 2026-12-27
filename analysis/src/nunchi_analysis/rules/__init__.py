@@ -1,8 +1,11 @@
 """Cross-signal consistency rules (plan §5.7). See analysis/docs/rules.md.
 
-``evaluate(evidence)`` runs rule set ``rules-v1`` (25 rules) with reference data
-``reference-v1`` and returns one ``RuleResult`` per rule, in plan order (``R01`` to ``R25``).
-Rules are identified by their stable kebab-case ``Rule.id`` (``ruleId`` in documents).
+``evaluate(evidence)`` runs rule set ``rules-v1`` (25 rules and 3 indicators) with reference
+data ``reference-v1`` and returns one ``RuleResult`` per rule, in plan order (``R01`` to ``R25``,
+then the indicators). ``rules-v2`` keeps those rules and adds ``R26`` to ``R50`` and the
+indicators ``I04`` to ``I07`` (``standardized-values``, ``software-hints``, ``vm-rdp-emulator``,
+``antidetect-signals``), with reference data ``reference-v2``. Rules are
+identified by their stable kebab-case ``Rule.id`` (``ruleId`` in documents).
 """
 
 from __future__ import annotations
@@ -13,6 +16,7 @@ from typing import Final
 
 from nunchi_analysis.evidence import EVIDENCE_MERGE_V2, Evidence, merged
 from nunchi_analysis.rules.catalog import RULES_V1
+from nunchi_analysis.rules.catalog_v2 import RULES_V2_ADDED
 from nunchi_analysis.rules.engine import (
     SEVERITIES,
     STATUSES,
@@ -24,9 +28,10 @@ from nunchi_analysis.rules.engine import (
     RuleResult,
     explain,
 )
-from nunchi_analysis.rules.reference import REFERENCE_V1, Reference
+from nunchi_analysis.rules.reference import REFERENCE_V1, REFERENCE_V2, Reference
 from nunchi_analysis.rules.verdicts import (
     LABELS,
+    VERDICT_ALGOS,
     VERDICT_NAMES,
     VERDICTS,
     evidence_item,
@@ -39,10 +44,12 @@ from nunchi_analysis.versioning import UnknownAlgorithmError
 __all__ = [
     "LABELS",
     "REFERENCE_V1",
+    "REFERENCE_V2",
     "RULE_SETS",
     "SEVERITIES",
     "STATUSES",
     "VERDICTS",
+    "VERDICT_ALGOS",
     "VERDICT_NAMES",
     "Citation",
     "Fact",
@@ -61,12 +68,24 @@ __all__ = [
     "verdicts",
 ]
 
+
+def _plan_order(rules: list[Rule]) -> tuple[Rule, ...]:
+    """Plan rules (``R01``, ``R02``…) first, then the indicators (``I01``…)."""
+    return tuple(sorted(rules, key=lambda r: (not r.ref.startswith("R"), r.ref)))
+
+
 RULE_SETS: Final[Mapping[str, tuple[Rule, ...]]] = MappingProxyType(
-    # Plan §5.7 rules (R01-R25) first, then the indicators (I01 to I03).
-    {"rules-v1": tuple(sorted(RULES_V1, key=lambda r: (not r.ref.startswith("R"), r.ref)))}
+    {
+        "rules-v1": _plan_order(RULES_V1),
+        "rules-v2": _plan_order([*RULES_V1, *RULES_V2_ADDED]),
+    }
 )
-_REFERENCES: Final[Mapping[str, Reference]] = MappingProxyType({"rules-v1": REFERENCE_V1})
-_MERGES: Final[Mapping[str, str]] = MappingProxyType({"rules-v1": EVIDENCE_MERGE_V2})
+_REFERENCES: Final[Mapping[str, Reference]] = MappingProxyType(
+    {"rules-v1": REFERENCE_V1, "rules-v2": REFERENCE_V2}
+)
+_MERGES: Final[Mapping[str, str]] = MappingProxyType(
+    {"rules-v1": EVIDENCE_MERGE_V2, "rules-v2": EVIDENCE_MERGE_V2}
+)
 
 
 def rule_reference(name: str) -> str:

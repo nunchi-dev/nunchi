@@ -1,0 +1,18 @@
+# Network scenario: a poor mobile link with a variable delay and packet loss. TCP retransmits the
+# lost segments, so timings spread and some fetches take a retransmission timeout longer.
+specVersion: 1
+name: chromium-linux-lossy
+runner: docker-playwright
+os: { family: linux, version: ubuntu-24.04, arch: x86_64 }
+browser: { name: chromium, version: pinned-by-image, channel: stable }
+locale: en-US
+timezone: UTC
+fontsProfile: linux-base-noto
+gpuBackend: swiftshader
+screen: { width: 1920, height: 1080, devicePixelRatio: 1, colorDepth: 24 }
+theme: { colorScheme: light }
+hardware: { cpus: 4 }
+network: { latencyMs: 100, jitterMs: 40, lossPercent: 2 }
+notes: >-
+  Same image and settings as chromium-linux-swiftshader. jitterMs varies each round trip by up to
+  that much (half per packet, uniformly); lossPercent drops that share of packets.

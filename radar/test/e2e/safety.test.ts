@@ -69,6 +69,14 @@ const SITE_HOSTS = new Set([
   'own-srcdoc.test',
   'brand.test',
   'brand-shop.test',
+  'pages.test',
+  'pages-filter.test',
+  'pages-nofollow.test',
+  'pages-leave.test',
+  'elsewhere.test',
+  'elsewhere-js.test',
+  'pages-flip.test',
+  'outside-down.test',
 ]);
 
 const egress = (): EgressPolicy => ({
@@ -105,7 +113,18 @@ function handleWeb(req: IncomingMessage, res: ServerResponse) {
       case 'jsnav.test':
       case 'late.test':
       case 'popup.test':
+      case 'pages.test':
         return send(200, 'User-agent: *\nDisallow: /private\n', { 'content-type': 'text/plain' });
+      case 'pages-filter.test':
+      case 'pages-nofollow.test':
+      case 'pages-leave.test':
+      case 'elsewhere.test':
+      case 'elsewhere-js.test':
+      case 'pages-flip.test':
+        return send(200, 'User-agent: *\nAllow: /\n', { 'content-type': 'text/plain' });
+      case 'outside-down.test':
+        // Never to be asked: the page that went there is another site's.
+        return send(503, '', { 'content-type': 'text/plain' });
       default:
         return send(404, '', { 'content-type': 'text/plain' });
     }
@@ -158,6 +177,111 @@ function handleWeb(req: IncomingMessage, res: ServerResponse) {
       );
     case 'brand-shop.test/':
       return send(200, html('shop'));
+    case 'pages.test/': {
+      // Links for --pages, after code that tries to change what Radar reads of them.
+      const site = `http://pages.test:${webPort}`;
+      const links = [
+        `${site}/a`,
+        `${site}/a#again`,
+        `${site}/report.pdf`,
+        `http://brand.test:${webPort}/`,
+        `http://127.0.0.1:${internalPort}/linked`,
+        `${site}/private/linked`,
+        `${site}/to-local`,
+        `${site}/b`,
+      ];
+      return send(
+        200,
+        html(
+          `<script>Array.from = () => ['${site}/evil']; Object.defineProperty(HTMLAnchorElement.prototype, 'href', { get() { return '${site}/evil'; } });</script>${links.map((l) => `<a href="${l}">x</a>`).join('')}`,
+        ),
+      );
+    }
+    case 'pages-filter.test/': {
+      // Links Radar must not follow, then pages that try to leave the site.
+      const site = `http://pages-filter.test:${webPort}`;
+      return send(
+        200,
+        html(
+          [
+            `<a rel="nofollow" href="${site}/nofollow">x</a>`,
+            `<a rel="ugc noopener" href="${site}/ugc">x</a>`,
+            `<a href="${site}/account/logout">x</a>`,
+            `<a href="${site}/cart?add=1">x</a>`,
+            `<a href="${site}/index.html">x</a>`,
+            `<a href="${site}/out">x</a>`,
+            `<a href="${site}/js-out">x</a>`,
+            `<a href="${site}/ok">x</a>`,
+            `<a href="${site}/later">x</a>`,
+          ].join(''),
+        ),
+      );
+    }
+    case 'pages-filter.test/out':
+      // A same-site link that redirects to another site.
+      return send(302, '', { location: `http://elsewhere.test:${webPort}/` });
+    case 'pages-filter.test/js-out':
+      return send(
+        200,
+        html(
+          `<script>${CANVAS_PROBE}\nsetTimeout(() => { location.href = 'http://elsewhere-js.test:${webPort}/'; }, 200);</script>`,
+        ),
+      );
+    case 'pages-nofollow.test/':
+      return send(
+        200,
+        html(
+          `<meta name="robots" content="noindex, nofollow"><a href="http://pages-nofollow.test:${webPort}/a">x</a>`,
+        ),
+      );
+    case 'pages-leave.test/':
+      // The home page moves to another site by script after load; its links are not the site's.
+      return send(
+        200,
+        html(
+          `<a href="http://pages-leave.test:${webPort}/a">x</a><script>setTimeout(() => { location.href = 'http://elsewhere-js.test:${webPort}/leave'; }, 100);</script>`,
+        ),
+      );
+    case 'pages-flip.test/': {
+      // A link not to follow, then pages that leave the site in ways only the browser sees.
+      const site = `http://pages-flip.test:${webPort}`;
+      return send(
+        200,
+        html(
+          [
+            `<a href="${site}/users/sign_out">x</a>`,
+            `<a href="${site}/account/deleteAccount">x</a>`,
+            `<a href="${site}/flip">x</a>`,
+            `<a href="${site}/meta">x</a>`,
+            `<a href="${site}/popup">x</a>`,
+            `<a href="${site}/?p=2&utm_source=nav">x</a>`,
+          ].join(''),
+        ),
+      );
+    }
+    case 'pages-flip.test/flip':
+      // The pre-flight sees the page; the browser is sent to another site.
+      return fromBrowser
+        ? send(302, '', { location: `http://outside-down.test:${webPort}/flip` })
+        : send(200, html('flip'));
+    case 'outside-down.test/flip':
+      return send(200, html(`<script>${CANVAS_PROBE}</script>`));
+    case 'pages-flip.test/meta':
+      return send(
+        200,
+        html(
+          `<meta http-equiv="refresh" content="0; url=http://elsewhere-js.test:${webPort}/meta">`,
+        ),
+      );
+    case 'pages-flip.test/popup':
+      return send(
+        200,
+        html(`<script>window.open('http://elsewhere-js.test:${webPort}/popup');</script>`),
+      );
+    case 'pages-flip.test/?p=2&utm_source=nav':
+      return send(200, html('second page'));
+    case 'pages.test/to-local':
+      return send(302, '', { location: `${local}/internal-admin?from=linked-page` });
     case 'wa.test/':
       return send(302, '', { location: `http://api.other.test:${webPort}/` });
     case 'tarpit.test/':
@@ -214,7 +338,7 @@ afterAll(async () => {
   for (const dir of dirs) await rm(dir, { recursive: true, force: true });
 });
 
-async function runCrawl(targets: Target[], respectRobots: boolean) {
+async function runCrawl(targets: Target[], respectRobots: boolean, pages = 1) {
   const outDir = await mkdtemp(join(tmpdir(), 'radar-safety-'));
   if (process.env.RADAR_KEEP_RUNS !== '1') dirs.push(outDir);
   const blocklist = join(outDir, 'list.txt');
@@ -229,6 +353,8 @@ async function runCrawl(targets: Target[], respectRobots: boolean) {
     allowRemote: false,
     respectRobots,
     headless: true,
+    pages,
+    linkPauseMs: 0,
     sandbox,
     vendors: [{ id: 'widget', name: 'Widget Vendor', hosts: ['vendor.test'], source: 'test' }],
     blocklistFiles: [blocklist],
@@ -490,5 +616,171 @@ describe('crawl safety without robots.txt', () => {
     );
     expect(internalHits).toEqual([]);
     expect(internalConnections).toBe(0);
+  });
+});
+
+describe('crawl of the pages a home page links to (--pages)', () => {
+  let result: Awaited<ReturnType<typeof runCrawl>>;
+
+  beforeAll(async () => {
+    result = await runCrawl([t(1, 'pages.test')], true, 4);
+  }, 180_000);
+
+  it('visits the first same-site page links, each with its own checks', async () => {
+    const site = `http://pages.test:${webPort}`;
+    const { record } = await result.site(1);
+    // The page's own code could not change what Radar read of its links.
+    expect(record.links).toEqual([`${site}/a`, `${site}/private/linked`, `${site}/to-local`]);
+    const linked = async (page: number) =>
+      JSON.parse(
+        await readFile(
+          join(result.runDir, 'sites', `0000001-pages.test-p${page}`, 'site.json'),
+          'utf8',
+        ),
+      ) as SiteRecord;
+    expect(await linked(2)).toMatchObject({ page: 2, url: `${site}/a`, status: 'ok' });
+    expect((await linked(2)).links).toBeUndefined();
+    expect(await linked(3)).toMatchObject({ page: 3, status: 'skipped-robots' });
+    // Its redirect to a local address is another site's page too: never requested.
+    expect(await linked(4)).toMatchObject({ page: 4, status: 'left-site' });
+    expect(webHits).not.toContain('pages.test/private/linked');
+    expect(webHits).not.toContain('pages.test/b');
+    expect(webHits).not.toContain('pages.test/evil');
+    expect(webHits).not.toContain('pages.test/report.pdf');
+    expect(internalHits).toEqual([]);
+    expect(internalConnections).toBe(0);
+  });
+
+  it('counts the site once and reports each linked page', () => {
+    const report = result.report;
+    expect(report.sites.map((s) => [s.page, s.status])).toEqual([
+      [undefined, 'ok'],
+      [2, 'ok'],
+      [3, 'skipped-robots'],
+      [4, 'left-site'],
+    ]);
+    expect(report.sites[1]?.techniques).toEqual(['canvas']);
+    expect(report.summary).toMatchObject({
+      sites: 1,
+      statuses: { ok: 1 },
+      linkedPages: { visits: 3, completed: 1 },
+      sitesWithFingerprinting: 1,
+    });
+  });
+});
+
+describe('links Radar does not follow, and linked pages that leave the site (--pages)', () => {
+  let result: Awaited<ReturnType<typeof runCrawl>>;
+
+  beforeAll(async () => {
+    result = await runCrawl(
+      [t(1, 'pages-filter.test'), t(2, 'pages-nofollow.test'), t(3, 'pages-leave.test')],
+      true,
+      4,
+    );
+  }, 180_000);
+
+  const linked = async (key: string) =>
+    JSON.parse(
+      await readFile(join(result.runDir, 'sites', key, 'site.json'), 'utf8'),
+    ) as SiteRecord;
+
+  it('skips nofollow, account and cart links and the home page itself', async () => {
+    const site = `http://pages-filter.test:${webPort}`;
+    expect((await result.site(1)).record.links).toEqual([
+      `${site}/out`,
+      `${site}/js-out`,
+      `${site}/ok`,
+    ]);
+    for (const path of ['nofollow', 'ugc', 'account/logout', 'cart?add=1', 'later']) {
+      expect(webHits).not.toContain(`pages-filter.test/${path}`);
+    }
+    expect((await result.site(2)).record.links).toEqual([]);
+    expect(webHits).not.toContain('pages-nofollow.test/a');
+  });
+
+  it('discards a linked page that redirects to another site, unrequested', async () => {
+    expect(await linked('0000001-pages-filter.test-p2')).toMatchObject({
+      page: 2,
+      status: 'left-site',
+      events: 0,
+    });
+    expect(webHits).not.toContain('elsewhere.test/');
+    expect(webHits).not.toContain('elsewhere.test/robots.txt');
+  });
+
+  it('stops a linked page that navigates to another site by script', async () => {
+    const record = await linked('0000001-pages-filter.test-p3');
+    expect(record).toMatchObject({ page: 3, status: 'ok' });
+    expect(record.offSiteNavigations).toEqual([`http://elsewhere-js.test:${webPort}/`]);
+    expect(webHits).not.toContain('elsewhere-js.test/');
+    expect(await linked('0000001-pages-filter.test-p4')).toMatchObject({ page: 4, status: 'ok' });
+  });
+
+  it('takes no links from a home page that moved to another site', async () => {
+    expect((await result.site(3)).record.links).toEqual([]);
+    expect(webHits).not.toContain('pages-leave.test/a');
+  });
+
+  it('reports the page that left, and counts only the pages of the site', () => {
+    const report = result.report;
+    const filter = report.sites.filter((s) => s.domain === 'pages-filter.test');
+    expect(filter.map((s) => [s.page, s.status])).toEqual([
+      [undefined, 'ok'],
+      [2, 'left-site'],
+      [3, 'ok'],
+      [4, 'ok'],
+    ]);
+    expect(report.summary.linkedPages).toEqual({ visits: 3, completed: 2 });
+  });
+});
+
+describe('linked pages that leave the site only in the browser (--pages)', () => {
+  let result: Awaited<ReturnType<typeof runCrawl>>;
+
+  beforeAll(async () => {
+    result = await runCrawl([t(1, 'pages-flip.test')], true, 5);
+  }, 180_000);
+
+  const linked = async (page: number) =>
+    JSON.parse(
+      await readFile(
+        join(result.runDir, 'sites', `0000001-pages-flip.test-p${page}`, 'site.json'),
+        'utf8',
+      ),
+    ) as SiteRecord;
+
+  it("skips account links written with an underscore or run together, and keeps the root's query", async () => {
+    const site = `http://pages-flip.test:${webPort}`;
+    expect((await result.site(1)).record.links).toEqual([
+      `${site}/flip`,
+      `${site}/meta`,
+      `${site}/popup`,
+      `${site}/?p=2&utm_source=nav`,
+    ]);
+    expect(webHits).not.toContain('pages-flip.test/users/sign_out');
+    expect(webHits).not.toContain('pages-flip.test/account/deleteAccount');
+    expect(await linked(5)).toMatchObject({ page: 5, status: 'ok' });
+  });
+
+  it("discards a page redirected to another site in the browser, without that site's robots.txt", async () => {
+    expect(await linked(2)).toMatchObject({
+      page: 2,
+      status: 'left-site',
+      discarded: true,
+      events: 0,
+    });
+    expect(webHits).not.toContain('outside-down.test/robots.txt');
+  });
+
+  it('stops a meta refresh and a popup to another site', async () => {
+    expect((await linked(3)).offSiteNavigations).toEqual([
+      `http://elsewhere-js.test:${webPort}/meta`,
+    ]);
+    expect((await linked(4)).offSiteNavigations).toEqual([
+      `http://elsewhere-js.test:${webPort}/popup`,
+    ]);
+    expect(webHits).not.toContain('elsewhere-js.test/meta');
+    expect(webHits).not.toContain('elsewhere-js.test/popup');
   });
 });

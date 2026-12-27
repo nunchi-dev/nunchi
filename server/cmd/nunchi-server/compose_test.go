@@ -103,7 +103,7 @@ func TestComposeFlags(t *testing.T) {
 			if _, err := adminSettings(*f); err != nil {
 				t.Error(err)
 			}
-			if origins, err := parseOrigins(f.allowedOrigins); err != nil || len(origins) != 1 {
+			if origins, err := parseOrigins("-allowed-origins", f.allowedOrigins); err != nil || len(origins) != 1 {
 				t.Errorf("the origins %q, %v", origins, err)
 			}
 			if resolver := s.flags.probeHostPattern() != ""; resolver != c.resolver || s.flags.dnsFetchPort != c.fetchPort {

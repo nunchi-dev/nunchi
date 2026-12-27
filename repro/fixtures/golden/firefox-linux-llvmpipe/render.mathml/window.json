@@ -1,0 +1,45 @@
+{
+  "fixtureVersion": 1,
+  "signal": "render.mathml",
+  "ctx": "window",
+  "sha256": "9e6544737563dc2d680472d222618c596452db77a8b471a53e3f2576e6161f79",
+  "record": {
+    "v": 1,
+    "ok": true,
+    "err": null,
+    "raw": {
+      "mathElementDefined": true,
+      "expressions": {
+        "fraction": [
+          2000,
+          43.5
+        ],
+        "radical": [
+          2000,
+          25.899993896484375
+        ],
+        "integral": [
+          2000,
+          68.80000305175781
+        ],
+        "sum": [
+          2000,
+          54.81666564941406
+        ],
+        "fences": [
+          2000,
+          40.80000305175781
+        ],
+        "matrix": [
+          2000,
+          53
+        ],
+        "alphanumerics": [
+          2000,
+          22
+        ]
+      }
+    },
+    "runs": 1
+  }
+}

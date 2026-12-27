@@ -17,6 +17,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -34,6 +35,7 @@ import (
 	"github.com/nunchi-dev/nunchi/server/internal/contract"
 	"github.com/nunchi-dev/nunchi/server/internal/ingest"
 	"github.com/nunchi-dev/nunchi/server/internal/store"
+	"github.com/nunchi-dev/nunchi/server/internal/stun"
 )
 
 const (
@@ -315,24 +317,31 @@ func (s *testServer) fetch(raw, host string, h2 bool) (*http.Response, error) {
 	return resp, err
 }
 
-// gather sends what a browser that gathers ICE candidates sends to each of a plan's servers.
+// gather sends what a browser that gathers ICE candidates sends to each of a plan's servers, from
+// a socket of its own for each. The sockets stay open until the last server is asked, so that no
+// two of them get the same port and each server sees another mapped address.
 func (s *testServer) gather(servers []contract.ICEServer) error {
+	var conns []*net.UDPConn
+	defer func() {
+		for _, conn := range conns {
+			conn.Close()
+		}
+	}()
 	for _, u := range servers[1].URLs {
 		addr := strings.TrimSuffix(strings.TrimPrefix(u, "turn:"), "?transport=udp")
 		conn, err := net.ListenUDP("udp4", &net.UDPAddr{IP: s.from})
 		if err != nil {
 			return err
 		}
+		conns = append(conns, conn)
 		quiet := logging.NewDefaultLoggerFactory()
 		quiet.Writer = io.Discard
 		c, err := turn.NewClient(&turn.ClientConfig{STUNServerAddr: addr, TURNServerAddr: addr, Conn: conn, LoggerFactory: quiet,
 			Username: servers[1].Username, Password: servers[1].Credential, Realm: "nunchi"})
 		if err != nil {
-			conn.Close()
 			return err
 		}
 		err = func() error {
-			defer conn.Close()
 			defer c.Close()
 			if err := c.Listen(); err != nil {
 				return err
@@ -450,17 +459,42 @@ func TestVisitWithProbes(t *testing.T) {
 		"network/dns.jsonl":         {`"type":"query"`, `"type":"fetch"`, `"seq":1`, testZone},
 		"network/stun.jsonl":        {`"type":"message"`, `"type":"turn-auth"`},
 		"network/css-probes.jsonl":  {`"type":"stylesheet"`, `"type":"hit"`, `"proto":"HTTP/3.0"`},
-		"network/connections.jsonl": {`"transport":"quic"`, `"transport":"tcp"`, `"quic-initial":"network/quic-initial.bin"`},
-		"network/signals.jsonl":     {`"id":"net.dns.resolver"`, `"id":"media.ice"`, `"id":"css.nojs-probes"`, `"id":"net.http3.quic"`},
+		"network/connections.jsonl": {`"transport":"quic"`, `"transport":"tcp"`, `"quic-initial":"network/quic-initial.bin"`, `"h3-settings":"network/h3-settings.bin"`},
+		"network/signals.jsonl": {`"id":"net.dns.resolver"`, `"id":"media.ice"`, `"id":"css.nojs-probes"`, `"id":"net.http3.quic"`,
+			`"settings":{"complete":true,"frameType":"0x4"`, `"name":"SETTINGS_MAX_FIELD_SECTION_SIZE"`},
 		// cssBits: the CSS probe loads decoded with the served catalog, the bits that rule R25 reads.
-		"derived/network.json":     {`"ja4Quic":"q13`, `"cssBits":"css-probe-bits-v1"`, `"cssBits":{"algo":"css-probe-bits-v1"`, `"bits":"11`, `"catalog":"nunchi-css"`},
+		// natMapping: the STUN and TURN requests classified, one verdict for UDP over IPv4.
+		"derived/network.json": {`"ja4Quic":"q13`, `"cssBits":"css-probe-bits-v2"`, `"cssBits":{"algo":"css-probe-bits-v2"`, `"bits":"11`, `"catalog":"nunchi-css"`,
+			`"natMapping":"nat-mapping-v1"`, `"natMapping":[{"algo":"nat-mapping-v1"`, `"family":"ipv4"`, `"transport":"udp"}]`},
 		"network/quic-initial.bin": {"\x01\x00"}, // a ClientHello
+		"network/h3-settings.bin":  {"\x00\x04"}, // the control stream's type and a SETTINGS frame
 	} {
 		for _, want := range wants {
 			if !strings.Contains(string(files[path]), want) {
 				t.Errorf("%s lacks %s:\n%.2000s", path, want, files[path])
 			}
 		}
+	}
+	// natMapping is the W4 formula over the bundle's own network/stun.jsonl, and its values are
+	// those of the visit: gather asks each of the two listeners of the one probe IP from a socket
+	// of its own, open at once, so each saw another mapped address, as a port-dependent NAT would
+	// map.
+	var derived struct {
+		Values struct {
+			NATMapping []stun.MappingVerdict `json:"natMapping"`
+		} `json:"values"`
+	}
+	if err := json.Unmarshal(files["derived/network.json"], &derived); err != nil {
+		t.Fatal(err)
+	}
+	natMapping := derived.Values.NATMapping
+	if recomputed := stun.ClassifyMapping(stun.MappingsFromRecords(files["network/stun.jsonl"])); !reflect.DeepEqual(natMapping, recomputed) {
+		t.Errorf("natMapping %+v, recomputed from network/stun.jsonl %+v", natMapping, recomputed)
+	}
+	wantMapping := []stun.MappingVerdict{{Algo: stun.MappingAlgo, Transport: "udp", Family: "ipv4", Behavior: stun.MappingAddressAndPortDependent,
+		ServerIPs: 1, Servers: len(s.probes.stunConns), MappedAddresses: len(s.probes.stunConns)}}
+	if !reflect.DeepEqual(natMapping, wantMapping) {
+		t.Errorf("natMapping %+v, want %+v", natMapping, wantMapping)
 	}
 	// Both listeners of the STUN probe were reached.
 	for _, c := range s.probes.stunConns {
@@ -716,9 +750,15 @@ func TestHTTP3GoesThroughTheGates(t *testing.T) {
 		s := startServer(t, &rates, allProbes()...)
 		b := s.browser()
 		sess := b.session(b.udp)
-		conns, err := s.store.SessionConns(context.Background(), sess.SID)
-		if err != nil || len(conns) != 1 || conns[0].Transport != "quic" || len(conns[0].Captures) != 0 || conns[0].Dropped != 1 {
-			t.Errorf("connections %+v, %v", conns, err)
+		// The first flight and the settings are refused alike; the settings come a little later.
+		var conns []store.ConnRecord
+		eventually(t, "both captures are refused", func() bool {
+			var err error
+			conns, err = s.store.SessionConns(context.Background(), sess.SID)
+			return err == nil && len(conns) == 1 && conns[0].Dropped == 2
+		})
+		if conns[0].Transport != "quic" || len(conns[0].Captures) != 0 {
+			t.Errorf("connections %+v", conns)
 		}
 	})
 	t.Run("addresses", func(t *testing.T) {
@@ -939,7 +979,14 @@ func TestProbeFlags(t *testing.T) {
 		env  string
 		want string
 	}{
-		"public without listen":     {args: []string{"-stun-public", "192.0.2.1:3478"}, want: "-stun-public needs -stun-listen"},
+		"public without listen":     {args: []string{"-stun-public", "192.0.2.1:3478"}, want: "need -stun-listen"},
+		"turn tcp without stun":     {args: []string{"-turn-tcp-listen", "127.0.0.1:0"}, want: "need -stun-listen"},
+		"turn tls without a host":   {args: []string{"-stun-listen", "127.0.0.1:0", "-turn-tls-listen", "127.0.0.1:0"}, want: "-turn-tls-public has 0 addresses"},
+		"turn tls host no port":     {args: []string{"-stun-listen", "127.0.0.1:0", "-turn-tls-listen", "127.0.0.1:0", "-turn-tls-public", "localhost"}, want: "-turn-tls-public"},
+		"turn tcp on every address": {args: []string{"-stun-listen", "127.0.0.1:0", "-turn-tcp-listen", ":0"}, want: "-turn-tcp-public"},
+		"turn tcp public mismatch":  {args: []string{"-stun-listen", "127.0.0.1:0", "-turn-tcp-listen", "127.0.0.1:0", "-turn-tcp-public", "192.0.2.1:1,192.0.2.1:2"}, want: "-turn-tcp-public has 2"},
+		"turn tcp bad public":       {args: []string{"-stun-listen", "127.0.0.1:0", "-turn-tcp-listen", "127.0.0.1:0", "-turn-tcp-public", "turn.example:3478"}, want: "-turn-tcp-public"},
+		"nine streams":              {args: []string{"-stun-listen", "127.0.0.1:0", "-turn-tcp-listen", strings.Repeat("127.0.0.1:0,", 9)}, want: "at most 8"},
 		"every address":             {args: []string{"-stun-listen", "127.0.0.1:0,:0"}, want: "-stun-public"},
 		"one public for two":        {args: []string{"-stun-listen", "127.0.0.1:0,127.0.0.1:0", "-stun-public", "192.0.2.1:3478"}, want: "-stun-public has 1 addresses, -stun-listen 2"},
 		"public without a port":     {args: []string{"-stun-listen", "127.0.0.1:0", "-stun-public", "192.0.2.1"}, want: "-stun-public"},
@@ -1046,4 +1093,28 @@ func writeCertificate(t *testing.T, dir, host string) (cert, key string) {
 		}
 	}
 	return filepath.Join(dir, "cert.pem"), filepath.Join(dir, "key.pem")
+}
+
+// With catalog versions 1 and 2 loaded, plans carry version 2, the newest, and a page that a
+// version 1 plan embedded still gets its stylesheet.
+func TestPlansCarryTheNewestCatalog(t *testing.T) {
+	v2 := filepath.Join(filepath.Dir(testCatalog), "nunchi-css.v2.json")
+	s := startServer(t, nil, "-css-catalog", testCatalog+","+v2)
+	b := s.browser()
+	plan := b.plan(b.tcp, b.session(b.tcp))
+	if plan.Probes == nil {
+		t.Fatal("the plan has no probes")
+	}
+	css := "/" + plan.Probes.CSSProbeStylesheetURL
+	if !strings.HasSuffix(css, "/2/s.css") {
+		t.Fatalf("the plan's stylesheet is %s", css)
+	}
+	// Bit 209 is the last of the layout unit, which version 1 does not have.
+	if a := b.call(b.tcp, http.MethodGet, css, nil); a.status != http.StatusOK || !strings.Contains(string(a.body), "h/209") {
+		t.Errorf("version 2: %d, layout unit in it %v", a.status, strings.Contains(string(a.body), "h/209"))
+	}
+	v1 := strings.TrimSuffix(css, "2/s.css") + "1/s.css"
+	if a := b.call(b.tcp, http.MethodGet, v1, nil); a.status != http.StatusOK || strings.Contains(string(a.body), "h/209") || !strings.Contains(string(a.body), "h/206") {
+		t.Errorf("version 1: %d, layout unit in it %v", a.status, strings.Contains(string(a.body), "h/209"))
+	}
 }

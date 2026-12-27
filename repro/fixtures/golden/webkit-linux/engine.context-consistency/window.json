@@ -1,0 +1,37 @@
+{
+  "fixtureVersion": 1,
+  "signal": "engine.context-consistency",
+  "ctx": "window",
+  "sha256": "b4e08de4d4e129fb1bc01e78d0648791778f0d4e9629b6318b48b3a5f0a42a0f",
+  "record": {
+    "v": 1,
+    "ok": true,
+    "err": null,
+    "raw": {
+      "globalScope": "[object Window]",
+      "userAgent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.2 Safari/605.1.15",
+      "appVersion": "5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.2 Safari/605.1.15",
+      "platform": "Linux x86_64",
+      "language": "en-US",
+      "languages": [
+        "en-US"
+      ],
+      "hardwareConcurrency": 4,
+      "webdriver": true,
+      "uaBrands": null,
+      "uaPlatform": null,
+      "uaMobile": null,
+      "timeZone": "UTC",
+      "locale": "en-US",
+      "timezoneOffset": 0,
+      "webgl": {
+        "vendor": "WebKit",
+        "renderer": "WebKit WebGL",
+        "unmaskedVendor": "Apple Inc.",
+        "unmaskedRenderer": "Apple GPU"
+      },
+      "webglError": null
+    },
+    "runs": 1
+  }
+}

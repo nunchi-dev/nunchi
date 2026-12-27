@@ -1,0 +1,30 @@
+{
+  "fixtureVersion": 1,
+  "signal": "env.auth-payment",
+  "ctx": "window",
+  "sha256": "4df9b9b80c4de7cb6fb6b369c8e6fd63db51198e0f00384c9da4df3407ffbb37",
+  "record": {
+    "v": 1,
+    "ok": true,
+    "err": null,
+    "raw": {
+      "applePay": {
+        "constructorIsFunction": false,
+        "canMakePaymentsIsFunction": false,
+        "canMakePayments": null,
+        "canMakePaymentsError": null,
+        "supportsVersionMax": null,
+        "supportsVersionError": null
+      },
+      "webauthn": {
+        "publicKeyCredential": true,
+        "uvpaa": false,
+        "clientCapabilities": {}
+      },
+      "conditionalMediation": false,
+      "paymentRequest": false,
+      "errors": {}
+    },
+    "runs": 1
+  }
+}

@@ -9,7 +9,10 @@ import {
 } from './data/model.js';
 import {
   LiveStatsSource,
+  NOT_SHARED,
+  RELAY_UNAUTHORIZED,
   SampleStatsSource,
+  SnapshotStatsSource,
   type StatsDataSource,
   StatsSourceError,
 } from './data/source.js';
@@ -27,7 +30,24 @@ import {
 } from './ui/views.js';
 
 export function createSource(config: DashboardConfig): StatsDataSource {
+  if (config.snapshotUrl) return new SnapshotStatsSource(config.snapshotUrl);
   return config.apiBase ? new LiveStatsSource(config.apiBase) : new SampleStatsSource();
+}
+
+/** What the page says about where its figures come from: nothing for a live API. */
+function sourceBanner(source: StatsDataSource, { t, f }: I18n): Child {
+  if (source.kind === 'sample') return h('p', { class: 'sample-banner' }, t.common.sampleBanner);
+  const snapshot = source instanceof SnapshotStatsSource ? source.snapshot : null;
+  if (!snapshot) return null;
+  const { anomalies } = snapshot;
+  const parts = [t.common.snapshotBanner(f.dateTime(snapshot.takenAt))];
+  if (anomalies === null) parts.push(t.common.snapshotNoAnomalies);
+  else {
+    parts.push(t.common.snapshotAnomaliesFrozen);
+    if (anomalies.truncated)
+      parts.push(t.common.snapshotTruncated(f.number(anomalies.items.length)));
+  }
+  return h('p', { class: 'sample-banner' }, parts.join(' '));
 }
 
 export interface DashboardEnv {
@@ -35,14 +55,24 @@ export interface DashboardEnv {
   readonly languages: readonly string[];
   readonly history?: Pick<History, 'replaceState'>;
   readonly createSource?: (config: DashboardConfig) => StatsDataSource;
+  /** Where a token the reader gives is kept for the tab (sessionStorage); none keeps it in memory. */
+  readonly storage?: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
 }
+
+/** The sessionStorage key of the statistics API token. */
+export const TOKEN_KEY = 'nunchi-report-token';
 
 interface State {
   readonly i18n: I18n;
   readonly os: OsFamily;
   readonly stats: ReportStats | null;
-  /** empty: no statistics have been computed yet (`404 no-stats`), which is no failure. */
-  readonly phase: 'loading' | 'ready' | 'empty' | 'error';
+  /**
+   * empty: no statistics have been computed yet (`404 no-stats`), which is no failure. auth: the
+   * server wants a token (401), which the reader can give.
+   */
+  readonly phase: 'loading' | 'ready' | 'empty' | 'error' | 'auth' | 'relayToken';
+  /** Whether the server refused the token the reader gave. */
+  readonly tokenRefused: boolean;
   readonly signal: SignalId;
   readonly anomalies: AnomalyState;
 }
@@ -61,6 +91,23 @@ export function startDashboard(
   const params = new URLSearchParams(env.location.search);
   const requestedOs = params.get('os');
   const source = (env.createSource ?? createSource)(config);
+  const live = source instanceof LiveStatsSource ? source : null;
+  const readToken = () => {
+    try {
+      return env.storage?.getItem(TOKEN_KEY) ?? null;
+    } catch {
+      return null; // storage that the browser blocks
+    }
+  };
+  live?.setToken(readToken());
+  const forgetToken = () => {
+    live?.setToken(null);
+    try {
+      env.storage?.removeItem(TOKEN_KEY);
+    } catch {
+      // nothing was kept
+    }
+  };
   const controller = new AbortController();
   let anomalyController = new AbortController();
   let state: State = {
@@ -68,6 +115,7 @@ export function startDashboard(
     os: isOsFamily(requestedOs) ? requestedOs : 'windows',
     stats: null,
     phase: 'loading',
+    tokenRefused: false,
     signal: 'render.fonts',
     anomalies: { os: '', kind: '', severity: '', items: [], next: null, phase: 'loading' },
   };
@@ -83,6 +131,8 @@ export function startDashboard(
   // The anomaly list does not wait for the statistics: it has no k-threshold of its own, and it
   // lists operating systems that have no cohort row.
   const loadAnomalies = async (append: boolean) => {
+    // Statistics that failed to load are tried again with the list, as the source allows.
+    if (state.phase === 'error') void loadStats();
     anomalyController.abort();
     anomalyController = new AbortController();
     const signal = anomalyController.signal;
@@ -113,8 +163,12 @@ export function startDashboard(
       // On a page that is not the last, the button gets its focus back (replaceChildren). The
       // last page takes the button away, and the list takes the focus it held, where it is.
       if (moreHadFocus && page.next === null) focusById('anomalies-table', { preventScroll: true });
-    } catch {
-      if (!signal.aborted) set({ anomalies: { ...state.anomalies, phase: 'error' } });
+    } catch (error) {
+      if (signal.aborted) return;
+      const code = error instanceof StatsSourceError ? error.code : null;
+      const phase =
+        code === NOT_SHARED ? 'unshared' : code === RELAY_UNAUTHORIZED ? 'relayToken' : 'error';
+      set({ anomalies: { ...state.anomalies, phase } });
     }
   };
 
@@ -129,9 +183,16 @@ export function startDashboard(
       if (controller.signal.aborted) return;
       // Only the contract's "no statistics computed yet" is an empty state; any other 404 (a
       // path or proxy that does not reach the API) is a failure.
-      const none =
-        error instanceof StatsSourceError && error.status === 404 && error.code === 'no-stats';
-      set({ phase: none ? 'empty' : 'error' });
+      const status = error instanceof StatsSourceError ? error.status : null;
+      const none = status === 404 && error instanceof StatsSourceError && error.code === 'no-stats';
+      if (status === 401 && live) {
+        // A refused token is not kept: a reload would only send it again.
+        const refused = live.hasToken;
+        if (refused) forgetToken();
+        set({ phase: 'auth', tokenRefused: refused });
+      } else if (error instanceof StatsSourceError && error.code === RELAY_UNAUTHORIZED)
+        set({ phase: 'relayToken' });
+      else set({ phase: none ? 'empty' : 'error' });
     }
   };
 
@@ -159,6 +220,22 @@ export function startDashboard(
       void loadAnomalies(false);
     },
     onMore: () => void loadAnomalies(true),
+    onToken: (token: string) => {
+      if (!live) return;
+      live.setToken(token);
+      try {
+        if (live.hasToken) env.storage?.setItem(TOKEN_KEY, token.trim());
+        else env.storage?.removeItem(TOKEN_KEY);
+      } catch {
+        // kept in memory only
+      }
+      set({ phase: 'loading', tokenRefused: false });
+      void loadStats();
+      if (live.anomaliesShared) {
+        set({ anomalies: { ...state.anomalies, items: [], next: null } });
+        void loadAnomalies(false);
+      }
+    },
   };
 
   interface Region {
@@ -187,16 +264,16 @@ export function startDashboard(
   );
   const panels: Region[] = [
     region(
-      (s) => [s.i18n, s.stats, s.os, s.phase],
+      (s) => [s.i18n, s.stats, s.os, s.phase, s.tokenRefused],
       (s) => {
         const { t } = s.i18n;
         return [
           h('h1', null, t.common.product),
-          source.kind === 'sample'
-            ? h('p', { class: 'sample-banner' }, t.common.sampleBanner)
-            : null,
+          sourceBanner(source, s.i18n),
           filtersBar(s.i18n, s.stats, s.os, actions.onOs),
           s.phase === 'error' ? h('p', { role: 'alert' }, t.common.error) : null,
+          s.phase === 'relayToken' ? h('p', { role: 'alert' }, t.common.relayToken) : null,
+          s.phase === 'auth' ? tokenForm(s.i18n, s.tokenRefused, actions.onToken) : null,
           h(
             'p',
             { class: 'loading', role: 'status' },
@@ -211,7 +288,11 @@ export function startDashboard(
         const { t, f } = s.i18n;
         // No statistics yet, or no operating system with enough browsers: say so instead of
         // showing nothing.
-        if (s.phase === 'empty') return overviewNotice(s.i18n, t.overview.noStats);
+        if (s.phase === 'empty')
+          return overviewNotice(
+            s.i18n,
+            source.kind === 'snapshot' ? t.overview.snapshotNoStats : t.overview.noStats,
+          );
         if (s.stats?.cohorts.length === 0)
           return overviewNotice(s.i18n, t.overview.noCohorts(f.number(s.stats.minCount)));
         return withCohort(s, (stats) => {
@@ -247,6 +328,32 @@ export function startDashboard(
   );
   replaceChildren(root, header.element, main, footer.element);
   const regions = [header, ...panels, footer];
+
+  function tokenForm({ t }: I18n, refused: boolean, onToken: (token: string) => void): HTMLElement {
+    const input = h('input', {
+      id: 'api-token',
+      type: 'password',
+      autocomplete: 'off',
+      spellcheck: 'false',
+      required: true,
+      'aria-describedby': 'api-token-help',
+    }) as HTMLInputElement;
+    return h(
+      'form',
+      {
+        class: 'token-form',
+        onsubmit: (event: Event) => {
+          event.preventDefault();
+          onToken(input.value);
+        },
+      },
+      h('p', { role: 'alert' }, refused ? t.token.refused : t.token.needed),
+      h('label', { for: 'api-token' }, t.token.label),
+      input,
+      h('p', { id: 'api-token-help', class: 'muted' }, t.token.help),
+      h('button', { type: 'submit' }, t.token.submit),
+    );
+  }
 
   function siteHeader({ t, locale }: I18n): HTMLElement {
     return h(

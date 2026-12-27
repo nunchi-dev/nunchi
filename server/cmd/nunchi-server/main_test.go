@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -154,31 +155,48 @@ func TestAdminSettings(t *testing.T) {
 	keyPEM := write("key.pem", pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: key}))
 	token := write("token", []byte(strings.Repeat("k", 40)+"\n"))
 	short := write("short", []byte("abc"))
+	stats := write("stats", []byte(strings.Repeat("s", 40)))
 
 	for name, c := range map[string]struct {
 		f  serveFlags
 		ok bool
 	}{
-		"off":                        {serveFlags{}, true},
-		"loopback, plain":            {serveFlags{adminListen: "127.0.0.1:0"}, true},
-		"loopback, token":            {serveFlags{adminListen: "[::1]:9000", adminTokenFile: token}, true},
-		"all interfaces, plain":      {serveFlags{adminListen: ":9000"}, false},
-		"public, token without TLS":  {serveFlags{adminListen: "0.0.0.0:9000", adminTokenFile: token}, false},
-		"public, TLS without client": {serveFlags{adminListen: "0.0.0.0:9000", adminTLSCert: certPEM, adminTLSKey: keyPEM}, false},
-		"public, TLS and token":      {serveFlags{adminListen: "0.0.0.0:9000", adminTLSCert: certPEM, adminTLSKey: keyPEM, adminTokenFile: token}, true},
-		"public, mutual TLS":         {serveFlags{adminListen: "0.0.0.0:9000", adminTLSCert: certPEM, adminTLSKey: keyPEM, adminClientCA: certPEM}, true},
-		"short token":                {serveFlags{adminListen: "127.0.0.1:0", adminTokenFile: short}, false},
-		"client CA without TLS":      {serveFlags{adminListen: "127.0.0.1:0", adminClientCA: certPEM}, false},
-		"certificate without key":    {serveFlags{adminListen: "127.0.0.1:0", adminTLSCert: certPEM}, false},
-		"admin flags without listen": {serveFlags{adminTokenFile: token}, false},
+		"off":                          {serveFlags{}, true},
+		"loopback, plain":              {serveFlags{adminListen: "127.0.0.1:0"}, true},
+		"loopback, token":              {serveFlags{adminListen: "[::1]:9000", adminTokenFile: token}, true},
+		"all interfaces, plain":        {serveFlags{adminListen: ":9000"}, false},
+		"public, token without TLS":    {serveFlags{adminListen: "0.0.0.0:9000", adminTokenFile: token}, false},
+		"public, TLS without client":   {serveFlags{adminListen: "0.0.0.0:9000", adminTLSCert: certPEM, adminTLSKey: keyPEM}, false},
+		"public, TLS and token":        {serveFlags{adminListen: "0.0.0.0:9000", adminTLSCert: certPEM, adminTLSKey: keyPEM, adminTokenFile: token}, true},
+		"public, mutual TLS":           {serveFlags{adminListen: "0.0.0.0:9000", adminTLSCert: certPEM, adminTLSKey: keyPEM, adminClientCA: certPEM}, true},
+		"short token":                  {serveFlags{adminListen: "127.0.0.1:0", adminTokenFile: short}, false},
+		"client CA without TLS":        {serveFlags{adminListen: "127.0.0.1:0", adminClientCA: certPEM}, false},
+		"certificate without key":      {serveFlags{adminListen: "127.0.0.1:0", adminTLSCert: certPEM}, false},
+		"admin flags without listen":   {serveFlags{adminTokenFile: token}, false},
+		"stats origins":                {serveFlags{adminListen: "127.0.0.1:0", statsOrigins: "https://dash.example,http://localhost:5173", statsTokenFile: stats}, true},
+		"stats origins, admin token":   {serveFlags{adminListen: "127.0.0.1:0", statsOrigins: "https://dash.example", adminTokenFile: token}, true},
+		"stats origins, no token":      {serveFlags{adminListen: "127.0.0.1:0", statsOrigins: "https://dash.example"}, false},
+		"stats origins, mutual TLS":    {serveFlags{adminListen: "0.0.0.0:9000", adminTLSCert: certPEM, adminTLSKey: keyPEM, adminClientCA: certPEM, statsOrigins: "https://dash.example", statsTokenFile: stats}, false},
+		"stats origin with a path":     {serveFlags{adminListen: "127.0.0.1:0", statsOrigins: "https://dash.example/", statsTokenFile: stats}, false},
+		"stats origin *":               {serveFlags{adminListen: "127.0.0.1:0", statsOrigins: "*", statsTokenFile: stats}, false},
+		"stats origins without listen": {serveFlags{statsOrigins: "https://dash.example"}, false},
+		"stats token without listen":   {serveFlags{statsTokenFile: stats}, false},
+		"stats token alone":            {serveFlags{adminListen: "127.0.0.1:0", statsTokenFile: stats}, true},
+		"stats token, short":           {serveFlags{adminListen: "127.0.0.1:0", statsTokenFile: short}, false},
+		"stats token, the admin token": {serveFlags{adminListen: "127.0.0.1:0", adminTokenFile: token, statsTokenFile: token}, false},
+		"stats token, no admin token":  {serveFlags{adminListen: "0.0.0.0:9000", adminTLSCert: certPEM, adminTLSKey: keyPEM, statsTokenFile: stats}, false},
 	} {
 		t.Setenv(adminTokenEnv, "")
+		t.Setenv(statsTokenEnv, "")
 		a, err := adminSettings(c.f)
 		if (err == nil) != c.ok {
 			t.Errorf("%s: err = %v", name, err)
 		}
 		if name == "public, mutual TLS" && (a == nil || a.tls.ClientAuth != tls.RequireAndVerifyClientCert) {
 			t.Errorf("%s: client certificates are not required", name)
+		}
+		if name == "stats origins" && (a == nil || !slices.Equal(a.statsOrigins, []string{"https://dash.example", "http://localhost:5173"}) || a.statsToken != strings.Repeat("s", 40)) {
+			t.Errorf("%s: %+v", name, a)
 		}
 		if name == "public, TLS and token" && (a == nil || a.token != strings.Repeat("k", 40)) {
 			t.Errorf("%s: token = %+v", name, a)
@@ -195,5 +213,17 @@ func TestAdminSettings(t *testing.T) {
 	t.Setenv(adminTokenEnv, "short")
 	if _, err := adminSettings(serveFlags{adminListen: "127.0.0.1:0"}); err == nil {
 		t.Error("a short token from the environment was accepted")
+	}
+	// So may the stats token.
+	t.Setenv(adminTokenEnv, "")
+	t.Setenv(statsTokenEnv, strings.Repeat("v", 40))
+	if a, err := adminSettings(serveFlags{adminListen: "127.0.0.1:0", statsOrigins: "https://dash.example"}); err != nil || a.statsToken != strings.Repeat("v", 40) {
+		t.Errorf("stats token from the environment: %+v, %v", a, err)
+	}
+	if _, err := adminSettings(serveFlags{adminListen: "127.0.0.1:0", statsTokenFile: stats}); err == nil {
+		t.Error("a stats token in both the file and the environment was accepted")
+	}
+	if _, err := adminSettings(serveFlags{}); err == nil {
+		t.Error("a stats token in the environment without -admin-listen was accepted")
 	}
 }

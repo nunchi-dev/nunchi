@@ -291,6 +291,24 @@ describe('extension in Chromium (English)', () => {
     await page.close();
   });
 
+  it('says in the popup that the page started workers it does not observe', async () => {
+    const page = await loaded.context.newPage();
+    await page.goto(pageUrl('workers'));
+    const tabId = await tabIdOf(loaded.worker, pageUrl('workers'));
+    const popup = await loaded.context.newPage();
+    await expect
+      .poll(
+        async () => {
+          await popup.goto(`chrome-extension://${loaded.id}/popup.html?tabId=${tabId}`);
+          return (await popup.locator('.workers').allTextContents()).join('');
+        },
+        { timeout: 10_000 },
+      )
+      .toBe('Workers and worklets this page started: 6. What their code does is not observed.');
+    await popup.close();
+    await page.close();
+  });
+
   // Issue #64: code in a frame without a URL of its own is whose origin the frame has.
   it('gives code in blank and srcdoc frames to the site of the frame that made them', async () => {
     const third = 'inline in a third-party frame';

@@ -45,6 +45,9 @@ type Probes struct {
 	// session's probe loads with them into cssBits in derived/network.json (cssbits.go); without
 	// them it has no cssBits.
 	CSSCatalogs []*cssprobe.Catalog
+	// Instance labels the probe records that ingest makes itself (the CSS cut-off a payload tells
+	// of); "ingest" when empty.
+	Instance string
 }
 
 // probing reports whether a nonce issued at a time can still take probe evidence.

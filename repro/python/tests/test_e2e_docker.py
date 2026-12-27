@@ -1,6 +1,8 @@
 """End-to-end: the pinned image regenerates the stored golden fixtures (needs Docker).
 
 Run with ``uv run pytest -m docker`` after building the SDK (``pnpm --filter @nunchi/sdk build``).
+The network scenarios shape the container's loopback with ``tc netem``; a kernel without the netem
+and prio qdiscs fails them.
 """
 
 import shutil
@@ -11,7 +13,8 @@ from conftest import REPO_ROOT
 
 from nunchi_repro.cli import main
 
-ENV = REPO_ROOT / "repro" / "envs" / "chromium-linux-swiftshader.yaml"
+ENVS = REPO_ROOT / "repro" / "envs"
+ENV = ENVS / "chromium-linux-swiftshader.yaml"
 SDK_DIST = REPO_ROOT / "packages" / "sdk" / "dist" / "index.js"
 
 
@@ -44,4 +47,21 @@ def test_network_latency_scenario(tmp_path) -> None:
     # `run` fails with status 2 when the measured loopback round trip misses the declared latency.
     args = ["run", "--env", str(slow), "--repo", str(REPO_ROOT), "--out", str(tmp_path / "out")]
     assert main(args) == 0
+    assert (tmp_path / "out" / "run-1" / "manifest.json").is_file()
+
+
+@pytest.mark.parametrize(
+    "scenario", ["chromium-linux-proxy", "chromium-linux-vpn", "chromium-linux-lossy"]
+)
+def test_network_scenarios(tmp_path, capsys, scenario: str) -> None:
+    # `run` fails with status 2 when a network property misses the spec: the page's round trip,
+    # the server's TCP segment size and the proxy's use as measured, jitter and loss in the qdisc.
+    env = ENVS / f"{scenario}.yaml"
+    args = ["run", "--env", str(env), "--repo", str(REPO_ROOT), "--out", str(tmp_path / "out")]
+    status = main(args)
+    output = capsys.readouterr()
+    with capsys.disabled():  # the measurements, so that CI's log shows the margins
+        print(f"\n{scenario}: {output.out.strip()} {output.err.strip()}")
+    assert status == 0
+    assert "network: fetch median" in output.out
     assert (tmp_path / "out" / "run-1" / "manifest.json").is_file()

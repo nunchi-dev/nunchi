@@ -429,10 +429,20 @@ func (s *Service) serverRecords(conns []connEvidence, byKind map[string][]store.
 			}
 			add("net.rtt", id, map[string]any{"tcpInfo": tcpInfo, "handshakeUs": handshake})
 		}
+		// One entry for each QUIC connection: the meta of its first flight and, once its control
+		// stream came, of its settings. A connection that a capture's budget refused has one of the
+		// two, or neither.
+		conn := map[string]any{"connId": id}
 		for _, cp := range c.rec.Captures {
-			if cp.Kind == store.CaptureQUICInitial {
-				quic = append(quic, map[string]any{"connId": id, "meta": asJSON(cp.Meta)})
+			switch cp.Kind {
+			case store.CaptureQUICInitial:
+				conn["meta"] = asJSON(cp.Meta)
+			case store.CaptureHTTP3Settings:
+				conn["settings"] = asJSON(cp.Meta)
 			}
+		}
+		if len(conn) > 1 {
+			quic = append(quic, conn)
 		}
 	}
 

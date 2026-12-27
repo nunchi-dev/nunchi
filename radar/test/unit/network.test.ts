@@ -244,6 +244,19 @@ describe('redirect pre-flight', () => {
     nothingReachedInternal();
   });
 
+  it('ends the chain where a caller stops it, without requesting that hop', async () => {
+    const before = siteHits.filter((h) => h.startsWith('other.test/')).length;
+    const result = await preflight(`http://site.test:${sitePort}/to-other`, {
+      ...options,
+      stopAt: (url) => new URL(url).hostname !== 'site.test',
+    });
+    expect(result).toEqual({
+      kind: 'ok',
+      chain: [`http://site.test:${sitePort}/to-other`, `http://other.test:${sitePort}/landing`],
+    });
+    expect(siteHits.filter((h) => h.startsWith('other.test/')).length).toBe(before);
+  });
+
   it('returns the chain of an allowed page', async () => {
     expect(await preflight(`http://site.test:${sitePort}/`, options)).toEqual({
       kind: 'ok',

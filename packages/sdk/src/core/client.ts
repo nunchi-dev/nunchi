@@ -454,22 +454,28 @@ async function ownerRun(
       ...(page ? { page } : {}),
     };
     const deferred = report?.deferred ?? [];
+    const payload: Omit<PendingBody, 'payloadId'> = {
+      ...base,
+      nonce,
+      signals: report?.results ?? [],
+      ...(report ? { skipped: skippedOf(report, deferred) } : {}),
+      ...(report && report.blobs.length > 0 ? { blobs: toPayloadBlobs(report.blobs) } : {}),
+    };
     const outgoing = isStopped(options)
       ? null
-      : startPayload(options, scope, fetchFn, 'main', {
-          ...base,
-          nonce,
-          signals: report?.results ?? [],
-          ...(report ? { skipped: skippedOf(report, deferred) } : {}),
-          ...(report && report.blobs.length > 0 ? { blobs: toPayloadBlobs(report.blobs) } : {}),
-        });
+      : startPayload(options, scope, fetchFn, 'main', payload);
     // The probes may take seconds more: a visitor who leaves meanwhile has the payload sent with a
     // beacon, or by a later page of the tab, if it is small enough. A full first run is over the
     // 64 KiB that Chromium and WebKit give a beacon, and over what the tab keeps: it is lost there.
-    const [probed] = await Promise.all([
+    const [{ cssCutOff, ...probed }] = await Promise.all([
       probing,
       plan?.probes ? outgoing?.sender.prepare() : undefined,
     ]);
+    // The cut URL may never reach the probe server: the payload tells it too, unless a beacon has
+    // already gone out with the body as it was.
+    if (outgoing && cssCutOff !== undefined && !isStopped(options)) {
+      await outgoing.sender.prepare({ ...payload, probes: { cssCutOff } });
+    }
     try {
       options.onProbes?.({ iceServers, ...probed });
     } catch {
@@ -896,9 +902,19 @@ function armInteraction(
     add.call(scope, type, onEvent, { capture: true, passive: true });
 }
 
+/** `navigator.userActivation.isActive`, or null where the browser does not have it. */
+function isActiveNow(scope: object): boolean | null {
+  const isActive = readProp(readProp(readProp(scope, 'navigator'), 'userActivation'), 'isActive');
+  return typeof isActive === 'boolean' ? isActive : null;
+}
+
 /**
  * Runs consent-gated (T3) collectors right after the visitor granted `permissions` in the
- * consent UI (call it from that click handler) and sends them as a `delta` payload. With `ids`
+ * consent UI (call it from that click handler) and sends them as a `delta` payload. With
+ * `consentTier: 'T4'` it also runs the research signals that start only from that click
+ * (`requires.consentCall`: audio.acoustic-response), if the browser still counts the click as an
+ * activation when this is called (`navigator.userActivation.isActive`, where it exists);
+ * `collect()` never runs them. With `ids`
  * it runs exactly those collectors, whatever their phase: a collector whose behaviour depends on a
  * grant given after the main run, such as `storage.persistence-audit` once the visitor opted in
  * to the research dataset (`grantedPermissions: ['research-contribution']`).
@@ -908,6 +924,9 @@ export async function collectAfterConsent(
 ): Promise<CollectOutcome> {
   try {
     const scope = options.scope ?? globalThis;
+    // Read before anything waits: the consent click's activation lasts only a few seconds (about
+    // one in Safari).
+    const transientActivation = isActiveNow(scope);
     if (isStopped(options)) return outcome({ status: 'stopped', mode: 'delta' });
     const fetchFn = fetchOf(options, scope);
     const consentTier = options.consentTier ?? 'T3';
@@ -918,8 +937,10 @@ export async function collectAfterConsent(
     const runContext = async (): Promise<MainRunContext> =>
       chain.mainRun ?? { envDigest: await envDigest(readEnvSummary(scope)) };
     const ids = options.ids;
+    // Without ids: the consent-gated reads (phase t5) and, in research mode, the signals that run
+    // only from the consent click (audio.acoustic-response).
     const collectors = (options.collectors ?? registeredCollectors).filter((c) =>
-      ids ? ids.includes(c.id) : phaseOf(c) === 't5',
+      ids ? ids.includes(c.id) : phaseOf(c) === 't5' || c.requires?.consentCall === true,
     );
     const phases = [...new Set(collectors.map(phaseOf))];
     const grantedPermissions = options.grantedPermissions ?? [];
@@ -934,6 +955,8 @@ export async function collectAfterConsent(
         consentTier,
         grantedPermissions,
         phases,
+        consentCall: true,
+        ...(transientActivation === null ? {} : { transientActivation }),
         ...(options.signal ? { stop: options.signal } : {}),
       });
       // Nothing was sent with the nonce: the page may use it when the visitor consents again.

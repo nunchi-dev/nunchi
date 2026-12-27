@@ -1,0 +1,164 @@
+{
+  "fixtureVersion": 1,
+  "signal": "render.canvas2d",
+  "ctx": "window",
+  "sha256": "4d34a5aea358bb204ba5269814277355fee1b08e6561b554b5bebb98ff054a76",
+  "record": {
+    "v": 2,
+    "ok": true,
+    "err": null,
+    "raw": {
+      "variants": [
+        {
+          "name": "fpjs-text",
+          "width": 240,
+          "height": 60,
+          "pngSha256": "b55d0b7199174ff82c2b44cc0236a06fd53603430f7ac39002f8192b563097a9",
+          "winding": true,
+          "reencodeStable": true,
+          "error": null
+        },
+        {
+          "name": "fpjs-geometry",
+          "width": 122,
+          "height": 110,
+          "pngSha256": "2b3246920360c5e1035a02a3357a232d73847bb091b3ebec4ecd6ced3a5812f9",
+          "winding": true,
+          "error": null
+        },
+        {
+          "name": "thumbmark",
+          "run": 0,
+          "width": 280,
+          "height": 20,
+          "rgbaSha256": "c34ebe7eeebb76bc19749c76e1b51f985ddcadeee0d1432740d212acbb30b30c",
+          "error": null
+        },
+        {
+          "name": "thumbmark",
+          "run": 1,
+          "width": 280,
+          "height": 20,
+          "rgbaSha256": "c34ebe7eeebb76bc19749c76e1b51f985ddcadeee0d1432740d212acbb30b30c",
+          "error": null
+        },
+        {
+          "name": "thumbmark",
+          "run": 2,
+          "width": 280,
+          "height": 20,
+          "rgbaSha256": "c34ebe7eeebb76bc19749c76e1b51f985ddcadeee0d1432740d212acbb30b30c",
+          "error": null
+        },
+        {
+          "name": "clientjs",
+          "width": 300,
+          "height": 150,
+          "pngSha256": "e6c289e5c062e79d87cab0cbf99713fb6d03183f8fb286056c3d94c2c74d8ddc",
+          "error": null
+        },
+        {
+          "name": "emoji",
+          "width": 320,
+          "height": 44,
+          "pngSha256": "7460a04f95abb33aaf5099871d3965979a9fe231456ceafccce14e9024c77866",
+          "rgbaSha256": "65337840b6deb5cb960ace12901b2c308ddf772c98f1a5ae86b2a4bfd3a29b02",
+          "error": null
+        },
+        {
+          "name": "hangul-cjk",
+          "width": 300,
+          "height": 100,
+          "pngSha256": "d93bda737ae8c09b0457d022a00085fa528a01840316ade9adacec1dd8310820",
+          "rgbaSha256": "89ae78e839b644edc0d275d371084aed6db57ba48cf22f6a862aca8b1338c7a2",
+          "error": null
+        },
+        {
+          "name": "complex-scripts",
+          "width": 360,
+          "height": 84,
+          "pngSha256": "736b5e6abf678e09652586b533b50af8da2c7fbb387e3b27b512085607d98aec",
+          "rgbaSha256": "fe3533f7504937c1fbdd5a6c84b63212a18031f9c6ad1b628d850ebf64dd85d7",
+          "error": null
+        },
+        {
+          "name": "gradients-blend",
+          "width": 200,
+          "height": 100,
+          "pngSha256": "c8f18f9cfde5162394da1424e48d368b6b624a2ac30e824a560d3aac1b57e67c",
+          "rgbaSha256": "2e6ca7b3bbd64b43475851e54b850e786793fa9d9316d51259dab63adc4ac736",
+          "error": null
+        },
+        {
+          "name": "known-answer",
+          "width": 40,
+          "height": 20,
+          "pngSha256": "ce0951d66e78bf31fe8b953efecb558380228e70bfa8cbe236df440820726e77",
+          "rgbaSha256": "78be7a619aa231231be5366eb805c82baf046ca212bc794dbfac78e33e7e4995",
+          "error": null
+        }
+      ],
+      "knownAnswerDeviation": 0
+    },
+    "runs": 2,
+    "stableAcrossRuns": true,
+    "blobs": [
+      {
+        "sha256": "2b3246920360c5e1035a02a3357a232d73847bb091b3ebec4ecd6ced3a5812f9",
+        "mediaType": "image/png"
+      },
+      {
+        "sha256": "2e6ca7b3bbd64b43475851e54b850e786793fa9d9316d51259dab63adc4ac736",
+        "mediaType": "application/vnd.nunchi.rgba8"
+      },
+      {
+        "sha256": "65337840b6deb5cb960ace12901b2c308ddf772c98f1a5ae86b2a4bfd3a29b02",
+        "mediaType": "application/vnd.nunchi.rgba8"
+      },
+      {
+        "sha256": "736b5e6abf678e09652586b533b50af8da2c7fbb387e3b27b512085607d98aec",
+        "mediaType": "image/png"
+      },
+      {
+        "sha256": "7460a04f95abb33aaf5099871d3965979a9fe231456ceafccce14e9024c77866",
+        "mediaType": "image/png"
+      },
+      {
+        "sha256": "78be7a619aa231231be5366eb805c82baf046ca212bc794dbfac78e33e7e4995",
+        "mediaType": "application/vnd.nunchi.rgba8"
+      },
+      {
+        "sha256": "89ae78e839b644edc0d275d371084aed6db57ba48cf22f6a862aca8b1338c7a2",
+        "mediaType": "application/vnd.nunchi.rgba8"
+      },
+      {
+        "sha256": "b55d0b7199174ff82c2b44cc0236a06fd53603430f7ac39002f8192b563097a9",
+        "mediaType": "image/png"
+      },
+      {
+        "sha256": "c34ebe7eeebb76bc19749c76e1b51f985ddcadeee0d1432740d212acbb30b30c",
+        "mediaType": "application/vnd.nunchi.rgba8"
+      },
+      {
+        "sha256": "c8f18f9cfde5162394da1424e48d368b6b624a2ac30e824a560d3aac1b57e67c",
+        "mediaType": "image/png"
+      },
+      {
+        "sha256": "ce0951d66e78bf31fe8b953efecb558380228e70bfa8cbe236df440820726e77",
+        "mediaType": "image/png"
+      },
+      {
+        "sha256": "d93bda737ae8c09b0457d022a00085fa528a01840316ade9adacec1dd8310820",
+        "mediaType": "image/png"
+      },
+      {
+        "sha256": "e6c289e5c062e79d87cab0cbf99713fb6d03183f8fb286056c3d94c2c74d8ddc",
+        "mediaType": "image/png"
+      },
+      {
+        "sha256": "fe3533f7504937c1fbdd5a6c84b63212a18031f9c6ad1b628d850ebf64dd85d7",
+        "mediaType": "application/vnd.nunchi.rgba8"
+      }
+    ]
+  }
+}

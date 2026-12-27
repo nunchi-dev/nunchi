@@ -1,0 +1,89 @@
+{
+  "fixtureVersion": 1,
+  "signal": "ext.adblock",
+  "ctx": "window",
+  "sha256": "7d06ec4fbfeb94bf7e15b1e687e29ec4598f4db02d2bde989b00bc6333516b70",
+  "record": {
+    "v": 1,
+    "ok": true,
+    "err": null,
+    "raw": {
+      "probeSet": "fpjs-5.3.0-filters",
+      "blockedSelectors": [],
+      "baits": [
+        {
+          "list": "easylist",
+          "selector": "#ad_banner",
+          "hidden": false
+        },
+        {
+          "list": "easylist",
+          "selector": ".adsbygoogle",
+          "hidden": false
+        },
+        {
+          "list": "easylist",
+          "selector": ".ad-banner",
+          "hidden": false
+        },
+        {
+          "list": "easylist",
+          "selector": ".banner_ad",
+          "hidden": false
+        },
+        {
+          "list": "easylist",
+          "selector": ".textads",
+          "hidden": false
+        },
+        {
+          "list": "easylist",
+          "selector": ".pub_300x250",
+          "hidden": false
+        },
+        {
+          "list": "easylist",
+          "selector": ".ad-placement",
+          "hidden": false
+        },
+        {
+          "list": "easylist",
+          "selector": "#carbonads",
+          "hidden": false
+        },
+        {
+          "list": "easyprivacy",
+          "selector": ".cookie-banner",
+          "hidden": false
+        },
+        {
+          "list": "fanboy-annoyance",
+          "selector": ".newsletter-popup",
+          "hidden": false
+        },
+        {
+          "list": "ublock",
+          "selector": "#sponsored-content",
+          "hidden": false
+        },
+        {
+          "list": "adguard",
+          "selector": ".adfox-banner",
+          "hidden": false
+        },
+        {
+          "list": "korean",
+          "selector": ".naver_ad",
+          "hidden": false
+        },
+        {
+          "list": "korean",
+          "selector": "#daum_ad",
+          "hidden": false
+        }
+      ],
+      "hiddenCount": 0
+    },
+    "runs": 1
+  }
+}
