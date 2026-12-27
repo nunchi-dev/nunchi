@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import os
 import threading
+import time
 import urllib.parse
 import urllib.request
 from collections.abc import Iterator, Mapping, Sequence
@@ -101,7 +102,8 @@ def test_a_measured_session_is_put_in_every_database(dataset: Dataset) -> None:
         (message,) = dataset.outbox(store)
         assert (message.sid, message.op) == ("s_1", "put")
         payload = message.payload or {}
-        assert payload["values"] == {SIGNAL: VALUE}
+        assert payload.get("values") == ({SIGNAL: VALUE} if store == "clickhouse" else None)
+        assert payload["again"] is False  # the databases hold nothing of it
         assert payload["manifest"] == "m1" and payload["os"] == "windows"
         assert payload["signals"] == dict(record("s_1").signals)
         assert [a["sessionId"] for a in payload["anomalies"]] == ["s_1"]  # nobody else's
@@ -129,7 +131,8 @@ def test_a_put_again_takes_the_place_of_the_first(dataset: Dataset) -> None:
     dataset.apply([item("s_1", manifest="m2")], "c2")
     dataset.measured("s_1", ["m2"], "i2", record("s_1", observed_at=NOW.isoformat()))
     assert told(dataset) == [("s_1", "put")]
-    assert (dataset.outbox("clickhouse")[0].payload or {})["manifest"] == "m2"
+    payload = dataset.outbox("clickhouse")[0].payload or {}
+    assert payload["manifest"] == "m2" and payload["again"] is True
 
 
 def test_a_deletion_is_told_after_a_put_that_is_being_sent(dataset: Dataset) -> None:
@@ -210,6 +213,7 @@ class FakeStore:
         self.calls: list[tuple[str, Any]] = []
         self.fail = False
         self.prepared = 0
+        self.settled = 0
 
     def _call(self, name: str, what: Any) -> None:
         if self.fail:
@@ -240,6 +244,9 @@ class FakeStore:
         self._call("sids", None)
         return set(self.held)
 
+    def settle(self) -> None:
+        self.settled += 1
+
     def close(self) -> None:
         pass
 
@@ -252,6 +259,7 @@ def test_the_outbox_is_sent_in_order(dataset: Dataset) -> None:
     dataset.forget("s_1")
     assert mirror.step() is True
     assert store.calls == [("prepare", None), ("put", ["s_2"]), ("drop", ["s_1"])]
+    assert store.settled == 1  # what is left of the deletion, while more may come
     assert dataset.outbox("clickhouse") == [] and set(store.held) == {"s_2"}
 
 
@@ -432,9 +440,16 @@ def test_clickhouse_holds_the_sessions_and_their_values(clickhouse: ClickHouse) 
         CLICKHOUSE, "SELECT signal, hash, value FROM nunchi_signals WHERE sid = 's_1'"
     )
     assert rows == [{"signal": SIGNAL, "hash": "e" * 32, "value": None}]
-    clickhouse.retain({"s_1": None})
-    (row,) = clickhouse_rows(CLICKHOUSE, "SELECT expires FROM nunchi_sessions WHERE sid = 's_1'")
-    assert row["expires"] == "2106-01-01 00:00:00"
+    clickhouse.retain({"s_1": None, "s_2": "2027-02-01T00:00:00Z", "s_gone": None})
+    rows = clickhouse_rows(CLICKHOUSE, "SELECT sid, expires FROM nunchi_sessions ORDER BY sid")
+    assert rows == [
+        {"sid": "s_1", "expires": "2106-01-01 00:00:00"},
+        {"sid": "s_2", "expires": "2027-02-02 00:00:00"},
+    ]
+    rows = clickhouse_rows(
+        CLICKHOUSE, "SELECT DISTINCT expires FROM nunchi_signals WHERE sid = 's_2'"
+    )
+    assert rows == [{"expires": "2027-02-02 00:00:00"}]
 
 
 @pytest.mark.skipif(not CLICKHOUSE, reason="NUNCHI_TEST_CLICKHOUSE_URL names no ClickHouse")
@@ -450,6 +465,32 @@ def test_clickhouse_forgets_for_good(clickhouse: ClickHouse) -> None:
         "SETTINGS apply_deleted_mask = 0",
     )
     assert left == [{"n": "0"}] or left == [{"n": 0}]
+    # No query names the sessions: neither the query log nor the mutations hold their ids.
+    clickhouse._query("SYSTEM FLUSH LOGS")
+    logged = clickhouse_rows(
+        CLICKHOUSE,
+        "SELECT count() AS n FROM system.query_log WHERE event_time >= now() - 60 "
+        "AND (query LIKE 'ALTER TABLE nunchi\\_%' OR query LIKE 'DELETE FROM nunchi\\_%')",
+    )
+    assert logged in ([{"n": 0}], [{"n": "0"}])
+    commands = clickhouse_rows(
+        CLICKHOUSE,
+        "SELECT command FROM system.mutations WHERE table LIKE 'nunchi\\_%' "
+        "AND database = currentDatabase()",
+    )
+    assert commands and not [c for c in commands if "s_1" in c["command"]]
+    # The parts that held them go within seconds.
+    deadline = time.monotonic() + 40
+    while True:
+        old = clickhouse_rows(
+            CLICKHOUSE,
+            "SELECT count() AS n FROM system.parts WHERE database = currentDatabase() "
+            "AND table LIKE 'nunchi\\_s%' AND NOT active",
+        )
+        if old in ([{"n": 0}], [{"n": "0"}]) or time.monotonic() > deadline:
+            break
+        time.sleep(1)
+    assert old in ([{"n": 0}], [{"n": "0"}])
     clickhouse.clear()
     assert clickhouse.sids() == set()
 
@@ -495,10 +536,25 @@ def test_postgres_holds_sessions_visitors_and_anomalies(postgres: Postgres) -> N
             )
         }
         assert "value" not in columns  # no signal value goes to PostgreSQL
+    files = "SELECT relfilenode FROM pg_class WHERE relname = 'nunchi_session'"
+    with psycopg.connect(POSTGRES) as db:
+        (before,) = db.execute(files).fetchone() or (None,)
     postgres.drop(["s_1"])
     assert postgres.sids() == {"s_2"}
     with psycopg.connect(POSTGRES) as db:
         assert db.execute("SELECT count(*) FROM nunchi_visitor").fetchone() == (0,)
+        (after,) = db.execute(files).fetchone() or (None,)
+    assert after != before  # written anew: the deleted rows are not in the new file
+    postgres.drop(["s_2"])  # within the minute: later
+    with psycopg.connect(POSTGRES) as db:
+        assert db.execute(files).fetchone() == (after,)
+    postgres.settle()
+    with psycopg.connect(POSTGRES) as db:
+        assert db.execute(files).fetchone() == (after,)
+    postgres._compacted -= 60
+    postgres.settle()
+    with psycopg.connect(POSTGRES) as db:
+        assert db.execute(files).fetchone() != (after,)
 
 
 @pytest.mark.skipif(
@@ -529,3 +585,29 @@ def test_messages_are_plain(dataset: Dataset) -> None:
     measured(dataset, "s_1")
     (message,) = dataset.outbox("postgres")
     assert isinstance(message, Message) and json.loads(json.dumps(message.payload))
+
+
+def test_the_image_installs_the_locked_psycopg() -> None:
+    """docker/postgres.txt pins what uv.lock pins, by hashes that uv.lock has."""
+    import tomllib
+
+    root = Path(__file__).resolve().parents[1]
+    locked = tomllib.loads((root / "uv.lock").read_text(encoding="utf-8"))
+    known = {
+        package["name"]: (
+            package["version"],
+            {wheel["hash"] for wheel in package.get("wheels", ())},
+        )
+        for package in locked["package"]
+    }
+    text = (root / "docker" / "postgres.txt").read_text(encoding="utf-8")
+    pinned: dict[str, tuple[str, set[str]]] = {}
+    for block in text.replace("\\\n", " ").splitlines():
+        if not block.strip() or block.startswith("#"):
+            continue
+        requirement, *hashes = block.split()
+        name, _, version = requirement.partition("==")
+        pinned[name] = (version, {h.removeprefix("--hash=") for h in hashes})
+    assert set(pinned) == {"psycopg", "psycopg-binary"}
+    for name, (version, hashes) in pinned.items():
+        assert version == known[name][0] and hashes and hashes <= known[name][1]

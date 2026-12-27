@@ -10,8 +10,9 @@ a visit or a visitor instead of a browser: those the registry calls volatile (ad
 trips, behaviour), those of storage, and those in ``PER_VISIT``.
 
 An analysis also gives the values behind the record's signal digests (``Analysis.values``): the
-normalized fields of each recorded signal that its L1 hash covers. Only a mirror in ClickHouse
-keeps them (``nunchi_analysis.worker.mirror``); the index never does.
+normalized fields of each recorded signal that its L1 hash covers. Only a copy in ClickHouse
+keeps them (``nunchi_analysis.worker.mirror``); the index holds them only until ClickHouse took
+them (its ``outbox``), and its row of the session never does.
 """
 
 from __future__ import annotations

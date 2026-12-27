@@ -124,6 +124,7 @@ jobs:
               - 'analysis/src/**'
               - 'analysis/Dockerfile'
               - 'analysis/.dockerignore'
+              - 'analysis/docker/**'
               - 'server/**'
               - 'packages/**'
               - 'package.json'

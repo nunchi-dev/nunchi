@@ -22,7 +22,9 @@ contributed bundle again. Without one it lives in memory.
 The index can be copied to databases (``nunchi_analysis.worker.mirror``). What each of them is to
 be told, that a session is in, that it is out, that its retention changed or that everything is
 gone, waits in the ``outbox`` table, written in the same transaction as the change of the index,
-until the database took it: a database that is away is told later, after a restart, too.
+until the database took it: a database that is away is told later, after a restart, too. A
+session that is to be put into ClickHouse is there with the values of its signals meanwhile; what
+the index forgets of it is overwritten there as well.
 """
 
 from __future__ import annotations
@@ -95,6 +97,8 @@ CREATE TABLE IF NOT EXISTS outbox (
 );
 CREATE INDEX IF NOT EXISTS outbox_of ON outbox (store, sid);
 """
+KEEPS_VALUES: Final = frozenset({"clickhouse"})
+"""The databases that are given the values of a session's signals; the others are given none."""
 MAX_OUTBOX: Final = 20_000
 """Sessions that may wait to be put into one database. Beyond them a new one waits for nothing:
 the database lacks it until it is measured again. What is to be taken out always waits."""
@@ -102,10 +106,13 @@ the database lacks it until it is measured again. What is to be taken out always
 
 @dataclass(frozen=True, slots=True)
 class Message:
-    """What a database is to be told (``Dataset.outbox``): ``op`` is ``put`` (``payload`` is the
-    session, ``Dataset.measured``), ``drop``, ``retain`` (``payload`` is ``{"retainUntil": ...}``)
-    or ``clear`` (everything is gone, ``sid`` is empty). A message is not changed once it waits:
-    one that is being sent is taken out after it, whatever came meanwhile."""
+    """What a database is to be told (``Dataset.outbox``).
+
+    ``op`` is ``put`` (``payload`` is the session, ``Dataset.measured``; ``again`` says whether the
+    database may hold it already, and only those in ``KEEPS_VALUES`` get its ``values``), ``drop``,
+    ``retain`` (``payload`` is ``{"retainUntil": ...}``) or ``clear`` (everything is gone, ``sid``
+    is empty). A message is not changed once it waits: one that is being sent is taken out after
+    it, whatever came meanwhile."""
 
     seq: int
     sid: str
@@ -650,6 +657,7 @@ class Dataset:
             if not newest and session.row is not None:
                 return
             put = self._payload(sid, record, values or {}, anomalies or ())
+            put["again"] = session.row is not None  # else the databases hold nothing of it
             values_of_row, rules = packed(record)
             observed = parse_time(record.observed_at)
             session.inputs = inputs
@@ -789,6 +797,8 @@ class Dataset:
                 self._outbox_full.add(store)
                 return
             self._outbox_full.discard(store)
+        if op == "put" and payload is not None and store not in KEEPS_VALUES:
+            payload = {name: item for name, item in payload.items() if name != "values"}
         text = None if payload is None else json.dumps(payload, separators=(",", ":"))
         self._db.execute(
             "INSERT INTO outbox (store, sid, op, payload) VALUES (?, ?, ?, ?)",

@@ -1,4 +1,5 @@
 # The image holds the package's source and nothing else (Dockerfile).
 *
 !src/nunchi_analysis/
+!docker/postgres.txt
 **/__pycache__/

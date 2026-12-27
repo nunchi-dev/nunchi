@@ -10,11 +10,17 @@ cursor expired, the databases are told to forget, too, before anything else they
   its HTTP interface, so that nothing need be installed for it.
 - PostgreSQL has the sessions (``nunchi_session``), their visitors by the index's keyed digest of
   their first-party ids (``nunchi_visitor``) and their anomaly items (``nunchi_anomaly``), and no
-  signal value. It needs ``psycopg`` (the ``postgres`` extra).
+  signal value. It needs ``psycopg`` (the ``postgres`` extra, LGPL-3.0, with libpq).
 
-A deletion is made to last at once: in ClickHouse as a mutation that rewrites the parts
-(``mutations_sync = 2``), in PostgreSQL with a ``VACUUM`` after it. What the WAL, a replica or a
-backup of either holds is the operator's to bound.
+What a deletion leaves on the database's disk, and for how long:
+
+- ClickHouse writes the parts that held a session anew before the deletion counts as done
+  (``mutations_sync = 2``) and removes the parts they replace ten seconds later. No session id is in
+  the text of a query, so none is in its query log, text log or record of mutations.
+- PostgreSQL writes the tables anew (``VACUUM FULL``) at once after a deletion, or within a minute
+  of it when it wrote them less than a minute before.
+- What the file system does with the files that were removed, and what the WAL, a replica or a
+  backup holds, is the operator's to bound.
 
 Every database has an ``outbox`` in the index (``Dataset.outbox``); ``Mirror`` sends it there and,
 while nothing waits, takes out what the database holds of sessions that the index does not (after
@@ -81,6 +87,9 @@ class Store(Protocol):
     def sids(self) -> set[str]:
         """The sessions that it holds."""
 
+    def settle(self) -> None:
+        """Does what is left of earlier deletions, when it is due."""
+
     def close(self) -> None: ...
 
 
@@ -106,17 +115,18 @@ def _expires(retain_until: str | None) -> str:
     return at.strftime("%Y-%m-%d %H:%M:%S")
 
 
-def _array(values: Iterable[str]) -> str:
-    """A ClickHouse query parameter of type ``Array(String)``."""
-    quoted = (v.replace("\\", "\\\\").replace("'", "\\'") for v in values)
-    return "[" + ",".join(f"'{v}'" for v in quoted) + "]"
-
-
 class ClickHouse:
-    """ClickHouse over HTTP(S): ``http(s)://user:password@host:8123/database``."""
+    """ClickHouse over HTTP(S): ``http(s)://user:password@host:8123/database``.
+
+    No session id is written into the text of a query, which ClickHouse keeps in its query log, its
+    text log and the record of a mutation: the sessions that a query is about are put into a table
+    first (``nunchi_marked``, and ``nunchi_retained`` with their new retention), and the query names
+    that table. Queries are not logged either (``log_queries = 0``). A part that a mutation replaced
+    is removed ten seconds later (``old_parts_lifetime``), not eight minutes."""
 
     name = "clickhouse"
     _TABLES: Final = ("nunchi_sessions", "nunchi_signals")
+    _PARTS: Final = "old_parts_lifetime = 10, cleanup_delay_period = 5"
 
     def __init__(self, url: str) -> None:
         parts = urllib.parse.urlsplit(url)
@@ -129,6 +139,7 @@ class ClickHouse:
         database = parts.path.strip("/") or "default"
         if "/" in database or not database.replace("_", "").isalnum():
             raise ConfigError("the ClickHouse database name must be letters, digits and _")
+        self._database = database
         netloc = parts.hostname if ":" not in parts.hostname else f"[{parts.hostname}]"
         if parts.port is not None:
             netloc += f":{parts.port}"
@@ -141,7 +152,7 @@ class ClickHouse:
             self._headers["Authorization"] = f"Basic {token}"
 
     def _query(self, query: str, body: bytes | None = None, **params: str | int) -> str:
-        arguments = {"query": query, **{k: str(v) for k, v in params.items()}}
+        arguments = {"query": query, "log_queries": "0", **{k: str(v) for k, v in params.items()}}
         request = urllib.request.Request(
             self._base + "?" + urllib.parse.urlencode(arguments),
             data=body if body is not None else b"",
@@ -162,36 +173,48 @@ class ClickHouse:
             "full Bool, automation Bool, fingerprints Map(LowCardinality(String), String), "
             "rules Map(LowCardinality(String), LowCardinality(String)), "
             "expires DateTime('UTC')"
-            ") ENGINE = MergeTree ORDER BY sid TTL expires DELETE"
+            f") ENGINE = MergeTree ORDER BY sid TTL expires DELETE SETTINGS {self._PARTS}"
         )
         self._query(
             "CREATE TABLE IF NOT EXISTS nunchi_signals ("
             "sid String, observed DateTime64(3, 'UTC'), day Date, os LowCardinality(String), "
             "signal LowCardinality(String), hash Nullable(FixedString(32)), "
             "value Nullable(String), expires DateTime('UTC')"
-            ") ENGINE = MergeTree ORDER BY (signal, sid) TTL expires DELETE"
+            f") ENGINE = MergeTree ORDER BY (signal, sid) TTL expires DELETE SETTINGS {self._PARTS}"
+        )
+        for table in self._TABLES:  # tables that an earlier version made
+            self._query(f"ALTER TABLE {table} MODIFY SETTING {self._PARTS}")
+            # It marked rows deleted that a mutation leaves on disk: they are written out.
+            self._query(f"ALTER TABLE {table} APPLY DELETED MASK SETTINGS mutations_sync = 2")
+        self._query("CREATE TABLE IF NOT EXISTS nunchi_marked (sid String) ENGINE = Set")
+        self._query(
+            "CREATE TABLE IF NOT EXISTS nunchi_retained (sid String, expires DateTime('UTC')) "
+            "ENGINE = Join(ANY, LEFT, sid)"
         )
 
-    def _delete(self, sids: Sequence[str], *, lasting: bool) -> None:
-        """Takes the sessions' rows out. Lasting: the parts that held them are rewritten before
-        this returns; else they are marked deleted, as rows that are put in again at once."""
+    def _mark(self, sids: Iterable[str]) -> None:
+        """Puts these sessions, and no other, into ``nunchi_marked``."""
+        self._query("TRUNCATE TABLE nunchi_marked")
+        body = "".join(json.dumps({"sid": sid}) + "\n" for sid in sids).encode()
+        self._query("INSERT INTO nunchi_marked FORMAT JSONEachRow", body)
+
+    def _mutate(self, statement: str) -> None:
+        """Runs an ``ALTER TABLE`` on both tables, and waits until its parts are written."""
         for table in self._TABLES:
-            if lasting:
-                self._query(
-                    f"ALTER TABLE {table} DELETE WHERE has({{sids:Array(String)}}, sid) "
-                    "SETTINGS mutations_sync = 2",
-                    param_sids=_array(sids),
-                )
-            else:
-                self._query(
-                    f"DELETE FROM {table} WHERE has({{sids:Array(String)}}, sid)",
-                    param_sids=_array(sids),
-                )
+            self._query(
+                f"ALTER TABLE {table} {statement} "
+                "SETTINGS mutations_sync = 2, allow_nondeterministic_mutations = 1"
+            )
 
     def put(self, sessions: Mapping[str, Mapping[str, Any]]) -> None:
         if not sessions:
             return
-        self._delete(list(sessions), lasting=False)
+        again = [sid for sid, session in sessions.items() if session.get("again", True)]
+        if again:  # what it held of them before goes; a session put in the first time has none
+            # Not with a lightweight DELETE, whose rows a later mutation would leave on disk.
+            self._mark(again)
+            self._mutate(f"DELETE WHERE sid IN {self._database}.nunchi_marked")
+            self._query("TRUNCATE TABLE nunchi_marked")
         rows: list[str] = []
         signals: list[str] = []
         for sid, session in sessions.items():
@@ -224,21 +247,32 @@ class ClickHouse:
             self._query("INSERT INTO nunchi_signals FORMAT JSONEachRow", body)
 
     def drop(self, sids: Sequence[str]) -> None:
-        if sids:
-            self._delete(sids, lasting=True)
+        if not sids:
+            return
+        self._mark(sids)
+        # The parts that held them are written anew before this returns.
+        self._mutate(f"DELETE WHERE sid IN {self._database}.nunchi_marked")
+        self._query("TRUNCATE TABLE nunchi_marked")
 
     def retain(self, until: Mapping[str, str | None]) -> None:
-        for sid, retain_until in until.items():
-            for table in self._TABLES:
-                self._query(
-                    f"ALTER TABLE {table} UPDATE expires = {{at:DateTime('UTC')}} "
-                    "WHERE sid = {sid:String} SETTINGS mutations_sync = 2",
-                    param_at=_expires(retain_until),
-                    param_sid=sid,
-                )
+        if not until:
+            return
+        self._mark(until)
+        self._query("TRUNCATE TABLE nunchi_retained")
+        body = "".join(
+            json.dumps({"sid": sid, "expires": _expires(at)}) + "\n" for sid, at in until.items()
+        ).encode()
+        self._query("INSERT INTO nunchi_retained FORMAT JSONEachRow", body)
+        db = self._database
+        self._mutate(
+            f"UPDATE expires = joinGet('{db}.nunchi_retained', 'expires', sid) "
+            f"WHERE sid IN {db}.nunchi_marked"
+        )
+        self._query("TRUNCATE TABLE nunchi_marked")
+        self._query("TRUNCATE TABLE nunchi_retained")
 
     def clear(self) -> None:
-        for table in self._TABLES:
+        for table in (*self._TABLES, "nunchi_marked", "nunchi_retained"):
             self._query(f"TRUNCATE TABLE IF EXISTS {table}")
 
     def sids(self) -> set[str]:
@@ -248,15 +282,27 @@ class ClickHouse:
         )
         return {line for line in text.splitlines() if line}
 
+    def settle(self) -> None:
+        pass
+
     def close(self) -> None:
         pass
 
 
 class Postgres:
-    """PostgreSQL by a libpq URL: ``postgresql://user:password@host:5432/database?sslmode=...``."""
+    """PostgreSQL by a libpq URL: ``postgresql://user:password@host:5432/database?sslmode=...``.
+
+    A ``DELETE`` leaves the rows in the table files until their room is used again, and ``VACUUM``
+    does not overwrite them either. So the tables are written anew after deletions
+    (``VACUUM FULL``), which locks them while it runs: some 0.7 seconds for 100 000 sessions. That
+    happens at once after a deletion when the last one was ``_COMPACT`` seconds ago or more, else
+    when they have passed; a query of the operator's that holds a table longer than ``_LOCK_WAIT``
+    puts it off, and it is tried again."""
 
     name = "postgres"
     _TABLES: Final = ("nunchi_anomaly", "nunchi_visitor", "nunchi_session")
+    _COMPACT: Final = 60.0
+    _LOCK_WAIT: Final = "5s"
 
     def __init__(self, url: str) -> None:
         try:
@@ -275,6 +321,8 @@ class Postgres:
         self._psycopg = psycopg
         self._url = url
         self._db: Any = None
+        self._pending = True  # a deletion before a restart may not have been compacted
+        self._compacted = float("-inf")
 
     def _connection(self) -> Any:
         if self._db is None or self._db.closed:
@@ -382,10 +430,25 @@ class Postgres:
         def delete(db: Any) -> None:
             with db.transaction():
                 db.execute("DELETE FROM nunchi_session WHERE sid = ANY(%s)", (list(sids),))
-            for table in self._TABLES:  # what was deleted is gone from the table files, too
-                db.execute(f"VACUUM {table}")
 
         self._run(delete)
+        self._pending = True
+        self.settle()
+
+    def settle(self) -> None:
+        if not self._pending or time.monotonic() - self._compacted < self._COMPACT:
+            return
+
+        def compact(db: Any) -> None:
+            db.execute(f"SET lock_timeout = '{self._LOCK_WAIT}'")
+            try:
+                for table in self._TABLES:
+                    db.execute(f"VACUUM FULL {table}")
+            finally:
+                db.execute("RESET lock_timeout")
+
+        self._run(compact)
+        self._pending, self._compacted = False, time.monotonic()
 
     def retain(self, until: Mapping[str, str | None]) -> None:
         def update(db: Any) -> None:
@@ -464,10 +527,11 @@ class Mirror:
             self._store.prepare()
             self._prepared = True
         messages = self._dataset.outbox(self._store.name, _BATCH)
+        for run in _runs(messages):
+            self._send(run)
+            self._dataset.told(self._store.name, run)
+        self._store.settle()  # also while sessions keep coming
         if messages:
-            for run in _runs(messages):
-                self._send(run)
-                self._dataset.told(self._store.name, run)
             return True
         self._reconcile()
         return False

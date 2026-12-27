@@ -53,7 +53,8 @@ of values can run in SQL. What it keeps, and for how long:
   normalized fields that its L1 hash covers, as canonical JSON: the value whose digest the index
   already holds. Not the raw record, whose other fields (timings, sample buffers, nonces) say more of
   the visit than of the browser. A value of more than 64 KiB is kept as its digest form.
-- **Where.** In ClickHouse only (`nunchi_signals.value`). PostgreSQL gets what option 1 gives it.
+- **Where.** In ClickHouse only (`nunchi_signals.value`), and in the index's outbox until ClickHouse
+  took it. PostgreSQL gets what option 1 gives it, with no signal value.
 - **For how long.** As long as the index keeps the session: until it is withdrawn or deleted, or its
   retention ends (30 days for a visitor). ClickHouse also drops a row by itself a day after its
   retention ended (`TTL`).
@@ -64,13 +65,18 @@ of values can run in SQL. What it keeps, and for how long:
   Nunchi, and the statistics stay computed by the worker.
 - A second place holds visitors' values for up to 30 days. Operators who name ClickHouse take on its
   deletion: a withdrawal reaches it when the worker reads its feed item, normally within seconds, as
-  a mutation that rewrites the parts (`mutations_sync = 2`); PostgreSQL vacuums after each deletion.
-  What the WAL, replicas and backups hold is the operator's to bound, as with Redis's append-only
-  file.
+  a mutation that writes the parts anew (`mutations_sync = 2`), and the replaced parts go ten
+  seconds later. No session id is in the text of the worker's queries, so the query log, text log
+  and mutation records name none. PostgreSQL's tables are written anew (`VACUUM FULL`, under a
+  second for 100 000 sessions) at most a minute after a deletion, since `VACUUM` overwrites nothing.
+  What the file system, the WAL, replicas and backups hold is the operator's to bound, as with
+  Redis's append-only file. PostgreSQL has no `TTL`: while the worker is stopped, it keeps what
+  expired.
 - What a database is to be told waits in the index file, written with the change of the index
   itself: a database that is down is told later, deletions first, and a restart loses nothing. While
   nothing waits, the worker takes out what a database holds of sessions that the index does not.
 - ClickHouse is written over its HTTP interface, with no new dependency; PostgreSQL needs `psycopg`,
-  an optional extra, and the worker image installs it only with `--build-arg POSTGRES=1`.
+  an optional extra (LGPL-3.0, with libpq and OpenSSL in its binary wheels), and the worker image
+  installs it only with `--build-arg POSTGRES=1`, by hashes.
 - Tests: unit tests with a fake database, and tests against real ClickHouse and PostgreSQL that run
   where `NUNCHI_TEST_CLICKHOUSE_URL` and `NUNCHI_TEST_POSTGRES_URL` name them, as CI does.
