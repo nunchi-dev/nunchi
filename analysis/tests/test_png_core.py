@@ -102,6 +102,7 @@ def test_the_webgl_scene_hashes_its_core() -> None:
     assert norm.get("pngSha256") == {"blend-triangles": "a" * 64}
     # Version 1, without cores, is hashed as it is.
     v1 = {k: v for k, v in a.items() if k != "pngCore"}
-    assert normalize_raw("render.webgl-image", v1, v=1).hashed == normalize_raw(
-        "render.webgl-image", v1, v=1, algo="norm-generic-v1"
-    ).hashed
+    assert (
+        normalize_raw("render.webgl-image", v1, v=1).hashed
+        == normalize_raw("render.webgl-image", v1, v=1, algo="norm-generic-v1").hashed
+    )
