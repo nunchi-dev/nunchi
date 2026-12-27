@@ -133,3 +133,22 @@ def test_brave_blocked_parameters_match_the_source() -> None:
 def test_fp_id_of_undefined_hashes_the_word() -> None:
     # `${JSON.stringify(undefined)}` is "undefined"
     assert fp_id(UNDEFINED) == "eb045d78d273107348b0300c01d29b7552d622abbc6faf81b3ec55359aa9950c"
+
+
+def test_firefox_noise_changes_the_fp_id_and_no_verdict() -> None:
+    """Firefox as a visitor has it, with its fingerprinting protection on, randomizes canvas
+    output per session: the FP ID changes from run to run, and CreepJS decides as it does with
+    the protection off (no lie, no lowered surface; review of #137, L1)."""
+    observed = json.loads((FIXTURES / "firefox-defaults.json").read_text("utf-8"))
+    assert observed["browserPrefs"] == {}
+    assert not observed["sameFpId"]
+    reference = _read("firefox", "fingerprint.json")
+    flags = _read("firefox", "state.json")["lowerEntropy"]
+    for run in observed["runs"]:
+        assert run["lowerEntropy"] == flags
+        for name, verdicts in run["sections"].items():
+            section = reference.get(name)
+            expected = (
+                {key: section.get(key) for key in verdicts} if isinstance(section, dict) else None
+            )
+            assert verdicts == expected, name

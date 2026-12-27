@@ -181,8 +181,9 @@ mismatch can only come from the raw fields or the verdicts, never from the assem
   `canvasWebgl` is `undefined` there; real Firefox values come from the PC checks the project runs
   later. A browser with no shared or service worker in the container takes the dedicated scope.
 - **Session noise.** Firefox seeds canvas noise per session; CreepJS and the SDK run in the same
-  page in stage 7, so they see the same seed. Whether CreepJS's own noise checks (`lied` on the 2D
-  canvas, audio sample noise) fire on such noise is part of what stage 2 records.
+  page in stage 7, so they see the same seed. Stage 2 recorded two runs of Firefox with that noise
+  on (`firefox-defaults.json`): the FP ID changed between them, and CreepJS's own checks (`lied`
+  on the 2D canvas, audio sample noise, the `LowerEntropy` flags) decided as with the noise off.
 - **Two runs in one page.** In stage 7 the SDK collector and CreepJS each build a hidden iframe and
   run the same checks; the generator loads them in a fixed order and records it, and a check whose
   answer depends on the other's presence is a finding to report, not to hide.

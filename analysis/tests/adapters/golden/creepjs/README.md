@@ -14,6 +14,7 @@ against it bit for bit. Everything comes from CreepJS at commit
 | `../../fixtures/golden-creepjs/<engine>/state.json`       | what `creep` depends on beyond `fp` (the `LowerEntropy` flags, Brave detection, privacy resistance) and the FP ID the page showed |
 | `../../fixtures/golden-creepjs/<engine>/meta.json`        | the pinned files and hashes, browser version and preferences, image, launch and context options                                   |
 | `../../fixtures/golden-creepjs/variants.json`             | for each variant of a reference `fp` and its verdicts, the members `creep` keeps and its FP ID                                    |
+| `../../fixtures/golden-creepjs/firefox-defaults.json`     | what CreepJS decided in two runs of Firefox with its fingerprinting protection on                                                 |
 
 The tests ([`test_creepjs_assemble.py`](../../test_creepjs_assemble.py)) require the Python
 assembly to give `creep.json` and the FP ID from `fingerprint.json` and `state.json`, and the
@@ -40,7 +41,18 @@ Firefox `meta.json`); Chromium and WebKit run with none.
 | Firefox  | 159.0        | `287218c28de5025d725e41447d68154b07fb2f540009dd3f868439cd05f32e70` |
 | WebKit   | 27.2         | `c09657da48e38fdd330b0ea7db1363e5a3acb7464ef2285a79b21acacf5b65d7` |
 
-Two full runs gave the same three FP IDs.
+Two full runs gave the same three FP IDs, and a run on 2026-12-27 from a checkout of the pinned
+commit wrote all nine files byte for byte as they are here.
+
+### Firefox as a visitor has it
+
+`generate.py --firefox-defaults` runs Firefox twice more with its preferences as shipped, and
+writes what CreepJS decided each time to `firefox-defaults.json`: the FP ID, the `LowerEntropy`
+flags, and the verdicts of the 2D canvas, WebGL, audio and fonts sections. In the run of
+2026-12-27 the two FP IDs differ, because Firefox seeds its canvas noise per session, but CreepJS
+took the same decisions as with the protection off: no section lied, the audio noise read 0, and
+the flags were the same (`SCREEN` and `IFRAME_SCREEN`). So the noise reaches the FP ID only through
+the canvas values, not through a verdict. The test checks that the file still says so.
 
 ## Variants
 
@@ -65,6 +77,9 @@ docker run --rm --ipc=host --cpuset-cpus=0-3 -v "$PWD:/work" -v "$CREEP:/creep:r
   bash -c 'pip install -q --break-system-packages playwright==1.65.3 && python analysis/tests/adapters/golden/creepjs/generate.py --source /creep'
 python analysis/tests/adapters/golden/creepjs/variants.py --source "$CREEP"
 ```
+
+Run `generate.py` once more with `--firefox-defaults` to rewrite
+`firefox-defaults.json`.
 
 `variants.py` needs Node 18 or later. Add `--engines chromium` to `generate.py` to regenerate one
 engine. Bumping the pinned commit or a browser changes the outputs: regenerate both, rerun the

@@ -117,10 +117,17 @@ def fp_id(page) -> str:
     return match.group(1)
 
 
-def run(playwright, engine: str, files: dict[str, bytes], expose: bool) -> dict[str, Any]:
+def run(
+    playwright,
+    engine: str,
+    files: dict[str, bytes],
+    expose: bool,
+    prefs: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     options: dict[str, Any] = {"headless": True, "args": LAUNCH_ARGS[engine]}
-    if PREFS[engine]:
-        options["firefox_user_prefs"] = PREFS[engine]
+    prefs = PREFS[engine] if prefs is None else prefs
+    if prefs:
+        options["firefox_user_prefs"] = prefs
     browser = getattr(playwright, engine).launch(**options)
     try:
         context = browser.new_context(**CONTEXT_OPTIONS)
@@ -149,15 +156,66 @@ def write(target: Path, name: str, document: Any, *, sort_keys: bool = False) ->
     (target / name).write_text(text + "\n", encoding="utf-8", newline="\n")
 
 
+# The sections whose verdicts a browser's own noise could set, and where each keeps them in fp.
+NOISE_VERDICTS = {
+    "canvas2d": ("lied", "liedTextMetrics"),
+    "canvasWebgl": ("lied",),
+    "offlineAudioContext": ("lied", "noise"),
+    "fonts": ("lied",),
+}
+
+
+def verdicts_under_noise(recorded: dict[str, Any]) -> dict[str, Any]:
+    """What CreepJS decided in one run: its ``LowerEntropy`` flags, and the verdicts of the
+    sections a browser's noise could reach (a section that failed reads ``null``)."""
+    fp = recorded["fingerprint"]
+    sections = {}
+    for name, keys in NOISE_VERDICTS.items():
+        section = fp.get(name)
+        sections[name] = (
+            {key: section.get(key) for key in keys} if isinstance(section, dict) else None
+        )
+    return {
+        "fpId": recorded["fpId"],
+        "lowerEntropy": recorded["state"]["lowerEntropy"],
+        "sections": sections,
+    }
+
+
+def firefox_defaults(playwright, files: dict[str, bytes], out: Path) -> None:
+    """Run Firefox twice as a visitor has it, its fingerprinting protection on, and record what
+    CreepJS decided each time (``firefox-defaults.json``). Firefox seeds its canvas noise per
+    session, so the FP IDs of the two runs may differ; that is recorded, not checked."""
+    runs = [verdicts_under_noise(run(playwright, "firefox", files, True, {})) for _ in range(2)]
+    document = {
+        "generator": "analysis/tests/adapters/golden/creepjs/generate.py --firefox-defaults",
+        "browserPrefs": {},
+        "runs": runs,
+        "sameFpId": runs[0]["fpId"] == runs[1]["fpId"],
+        "origin": "lab",
+    }
+    write(out, "firefox-defaults.json", document)
+    print(f"firefox defaults: FP IDs {runs[0]['fpId']} / {runs[1]['fpId']}")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--engines", nargs="+", default=["chromium", "firefox", "webkit"])
     parser.add_argument("--out", type=Path, default=FIXTURES)
     parser.add_argument("--source", type=Path, help="docs/ of a checkout of the pinned commit")
+    parser.add_argument(
+        "--firefox-defaults",
+        action="store_true",
+        help="only record CreepJS's verdicts in Firefox with its fingerprinting protection on",
+    )
     args = parser.parse_args()
 
     files = load(args.source)
     with sync_playwright() as playwright:
+        if args.firefox_defaults:
+            args.out.mkdir(parents=True, exist_ok=True)
+            firefox_defaults(playwright, files, args.out)
+            return
         for engine in args.engines:
             published = run(playwright, engine, files, expose=False)
             recorded = run(playwright, engine, files, expose=True)
