@@ -22,6 +22,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   normalizers stay as they are, hash records of the new versions with `norm-generic-v1`. Stored
   visits from an older SDK therefore differ from new ones in those two signals once.
 
+- CreepJS port, stage 2 of 7 (`docs/adapters/creepjs.md`): `nunchi_analysis.adapters.creepjs`
+  builds CreepJS's stable fingerprint `creep` from its loose one and hashes it to the FP ID as
+  CreepJS 10aa672 does, checked against CreepJS's own page in Chromium, Firefox and WebKit and
+  against 111 variants run through its own code in Node. Not an adapter yet: nothing registers or
+  runs it.
+
 - Round-trip times off Linux: `net.rtt` version 2 reads the kernel's TCP statistics on macOS
   (`TCP_CONNECTION_INFO`, whole milliseconds) and Windows 10 1703 and later (`SIO_TCP_INFO`), with
   `source` naming which and `unavailable` the members it lacks. Before, a capture server off Linux

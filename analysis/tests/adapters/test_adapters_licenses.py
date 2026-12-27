@@ -13,7 +13,14 @@ from pathlib import Path
 import nunchi_analysis.adapters as adapters
 
 DOCS = Path(__file__).parents[3] / "docs" / "adapters" / "THIRD_PARTY_LICENSES.md"
-PORTED = ("fingerprintjs.py", "fpjs_engine.py", "thumbmark.py", "clientjs.py", "hashing.py")
+PORTED = (
+    "fingerprintjs.py",
+    "fpjs_engine.py",
+    "thumbmark.py",
+    "clientjs.py",
+    "hashing.py",
+    "creepjs/assemble.py",
+)
 
 
 def _shipped() -> str:
@@ -22,7 +29,7 @@ def _shipped() -> str:
 
 def test_the_package_carries_the_upstream_license_texts_verbatim() -> None:
     blocks = re.findall(r"```text\n(.*?)\n```", DOCS.read_text(encoding="utf-8"), flags=re.S)
-    assert len(blocks) == 4
+    assert len(blocks) == 5
     shipped = _shipped()
     for block in blocks:
         assert block in shipped
@@ -31,6 +38,7 @@ def test_the_package_carries_the_upstream_license_texts_verbatim() -> None:
         "2024 Ilkka",
         "2011 Gary Court",
         "2012-2021 Faisal Salman",
+        "2021 abrahamjuliot",
     ):
         assert f"Copyright (c) {holder}" in shipped
 
