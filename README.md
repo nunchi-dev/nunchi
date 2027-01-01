@@ -60,7 +60,7 @@ Each feature is at one of three stages:
 | Detector extension (Chrome, Edge, Firefox)                    | Works   | Load it unpacked                                                                            |
 | Radar crawler                                                 | Works   | Verified on a synthetic web of 100 sites; public crawls need the maintainers' agreement     |
 | Releases: npm, extension stores, versions                     | Not yet |                                                                                             |
-| ClickHouse and PostgreSQL storage                             | Not yet | The server keeps evidence in files, and sessions in Redis or in memory                      |
+| ClickHouse and PostgreSQL storage                             | Works   | Optional copies of the analysis worker's dataset index, signal values in ClickHouse         |
 
 ## Repository map
 

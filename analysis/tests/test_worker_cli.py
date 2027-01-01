@@ -78,6 +78,8 @@ def test_every_option_has_its_effect(tmp_path: Path, monkeypatch: pytest.MonkeyP
 
     monkeypatch.setattr(cli.Server, "at", at)
     (tmp_path / "token").write_text(TOKEN)
+    (tmp_path / "clickhouse").write_text("http://u:p@127.0.0.1:8123/nunchi\n")
+    (tmp_path / "postgres").write_text("postgresql://u:p@127.0.0.1/nunchi")
     given = {
         "--admin-url": "https://capture.example:9443",
         "--token-file": str(tmp_path / "token"),
@@ -93,6 +95,8 @@ def test_every_option_has_its_effect(tmp_path: Path, monkeypatch: pytest.MonkeyP
         "--max-bundle-mib": "9",
         "--dataset-label": "A dataset",
         "--dataset-origin": "lab",
+        "--clickhouse-url-file": str(tmp_path / "clickhouse"),
+        "--postgres-url-file": str(tmp_path / "postgres"),
         "--log-level": "debug",
     }
     options = {option for action in cli._parser()._actions for option in action.option_strings}
@@ -110,6 +114,10 @@ def test_every_option_has_its_effect(tmp_path: Path, monkeypatch: pytest.MonkeyP
         label="A dataset",
         origin="lab",
         give_up=90.0,
+        databases={
+            "clickhouse": "http://u:p@127.0.0.1:8123/nunchi",
+            "postgres": "postgresql://u:p@127.0.0.1/nunchi",
+        },
     )
     assert servers == [
         {
@@ -123,6 +131,23 @@ def test_every_option_has_its_effect(tmp_path: Path, monkeypatch: pytest.MonkeyP
     # And what is not given is as Settings has it.
     assert settings("--admin-url", URL) == Settings(server="the server")
     assert settings("--admin-url", URL, "--timeout", "90").fast_timeout == FAST_TIMEOUT == 6
+
+
+def test_a_database_url_comes_from_the_environment_and_leaves_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(cli.Server, "at", lambda url, **options: "the server")
+    monkeypatch.setenv("NUNCHI_CLICKHOUSE_URL", "http://u:p@127.0.0.1:8123/db")
+    found = settings("--admin-url", URL)
+    assert found.databases == {"clickhouse": "http://u:p@127.0.0.1:8123/db"}
+    assert "NUNCHI_CLICKHOUSE_URL" not in os.environ
+    monkeypatch.setenv("NUNCHI_POSTGRES_URL", "postgresql://x")
+    (tmp_path / "postgres").write_text("postgresql://y")
+    with pytest.raises(ConfigError, match="not both"):
+        settings("--admin-url", URL, "--postgres-url-file", str(tmp_path / "postgres"))
+    (tmp_path / "empty").write_text("\n")
+    with pytest.raises(ConfigError, match="empty"):
+        settings("--admin-url", URL, "--clickhouse-url-file", str(tmp_path / "empty"))
 
 
 @pytest.mark.parametrize(

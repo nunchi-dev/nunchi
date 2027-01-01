@@ -8,10 +8,16 @@ A ``Record`` is all that the dataset keeps of a contributed session, and the vis
 uniqueness compares with it: digests, never a raw value. It leaves out the signals that identify
 a visit or a visitor instead of a browser: those the registry calls volatile (addresses, round
 trips, behaviour), those of storage, and those in ``PER_VISIT``.
+
+An analysis also gives the values behind the record's signal digests (``Analysis.values``): the
+normalized fields of each recorded signal that its L1 hash covers. Only a copy in ClickHouse
+keeps them (``nunchi_analysis.worker.mirror``); the index holds them only until ClickHouse took
+them (its ``outbox``), and its row of the session never does.
 """
 
 from __future__ import annotations
 
+import hashlib
 import ipaddress
 from collections.abc import Mapping
 from dataclasses import asdict, dataclass, field
@@ -24,7 +30,7 @@ from nunchi_analysis.canonical import canonical_bytes, digest
 from nunchi_analysis.contract import SIGNALS, BundleManifest
 from nunchi_analysis.evidence import Evidence, load_bundle, merged
 from nunchi_analysis.metrics import os_family, stored_ids_from_audit
-from nunchi_analysis.normalize import UA_PARSE_V2, UserAgent, parse_user_agent
+from nunchi_analysis.normalize import UA_PARSE_V2, UserAgent, normalize_evidence, parse_user_agent
 from nunchi_analysis.recompute import Derived, recompute
 from nunchi_analysis.rules import VERDICT_NAMES, RuleContext
 from nunchi_analysis.versioning import get_suite
@@ -32,6 +38,7 @@ from nunchi_analysis.versioning import get_suite
 __all__ = [
     "ANOMALIES_PART",
     "FINGERPRINTS",
+    "MAX_VALUE_BYTES",
     "PARTS_OF",
     "PER_VISIT",
     "RECORDED_SIGNALS",
@@ -47,6 +54,10 @@ ANOMALIES_PART: Final = "index/anomalies.json"
 UNIQUENESS_PART: Final = "index/uniqueness.json"
 
 FINGERPRINTS: Final = ("browserFP", "deviceFP", "networkFP")
+
+MAX_VALUE_BYTES: Final = 64 * 1024
+"""The largest value (``Analysis.values``) that is given as it is: a larger one is given in its
+digest form, ``{"$digest": SHA-256 of its canonical JSON, "bytes": its length}``."""
 
 PER_VISIT: Final[Mapping[str, str]] = {
     "audio.live.fft": "a sample of a tone when it was first heard, and whether it came in time",
@@ -155,11 +166,13 @@ class Record:
 
 @dataclass(frozen=True, slots=True)
 class Analysis:
-    """The analysis of one bundle: the parts of the upload by name, and the session's record."""
+    """The analysis of one bundle: the parts of the upload by name, the session's record, and the
+    canonical JSON of the value behind each of its signal digests (``_values``)."""
 
     suite: str
     parts: Mapping[str, bytes]
     record: Record
+    values: Mapping[str, str] = field(default_factory=dict)
 
 
 def parse_time(text: str) -> datetime:
@@ -181,7 +194,8 @@ def analyse(bundle: Path) -> Analysis:
     record = _record(evidence, derived, manifest, agent)
     anomalies = _anomalies(derived, evidence.session_id, record, agent)
     parts = {**derived.files(), ANOMALIES_PART: canonical_bytes(anomalies) + b"\n"}
-    return Analysis(suite=derived.suite, parts=parts, record=record)
+    values = _values(evidence, derived.suite, record)
+    return Analysis(suite=derived.suite, parts=parts, record=record, values=values)
 
 
 def _observed_at(manifest: BundleManifest) -> str:
@@ -199,6 +213,28 @@ def _signals(evidence: Evidence, derived: Derived) -> dict[str, str | None]:
             by_context = entries.get(signal_id, {})
             hashes = (by_context.get(ctx, {}).get("hash") for ctx in contexts)
             out[signal_id] = next((value for value in hashes if value is not None), None)
+    return out
+
+
+def _values(evidence: Evidence, suite: str, record: Record) -> dict[str, str]:
+    """For each signal that the record has a digest of, the normalized fields that the digest
+    covers, of the same record (the first context that has one), as canonical JSON."""
+    normalized = normalize_evidence(evidence, suite=suite)
+    out: dict[str, str] = {}
+    for signal_id, hashed in record.signals.items():
+        if hashed is None:
+            continue
+        by_context = normalized.records(signal_id)
+        for ctx in evidence.records(signal_id):
+            norm = by_context.get(ctx)
+            if norm is not None:
+                data = canonical_bytes(norm.hashed)
+                if len(data) > MAX_VALUE_BYTES:
+                    data = canonical_bytes(
+                        {"$digest": hashlib.sha256(data).hexdigest(), "bytes": len(data)}
+                    )
+                out[signal_id] = data.decode("utf-8")
+                break
     return out
 
 

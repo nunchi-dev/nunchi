@@ -6,7 +6,9 @@ with the latest suite and uploads the result, so that `GET /v1/report` gets its 
 `adapters` and `uniqueness`. It also keeps the index of contributed sessions that uniqueness is
 counted over, and uploads the operators' statistics once a day.
 
-It uses the standard library only, and needs no configuration but the address of the server.
+It uses the standard library only, and needs no configuration but the address of the server. A
+[copy of the dataset in PostgreSQL](#copies-in-clickhouse-and-postgresql) needs `psycopg` (the
+`postgres` extra).
 
 ## Running it
 
@@ -60,6 +62,8 @@ waits for its store, so a worker that started before it does not end.
 | `--memory-mib N`                 | The most memory (address space) for one bundle, on Linux. Default 2048; 0 for no limit.                                                    |
 | `--max-bundle-mib N`             | The largest bundle that is analysed. Default 128.                                                                                          |
 | `--dataset-label`, `--dataset-origin` | What reports call the dataset, and its origin: `opt-in` for a server with `-origin visitor`, else `lab` or `synthetic`.               |
+| `--clickhouse-url-file FILE`     | Holds `http(s)://user:password@host:8123/database`: [a copy](#copies-in-clickhouse-and-postgresql) with signal values. Or `NUNCHI_CLICKHOUSE_URL`. |
+| `--postgres-url-file FILE`       | Holds `postgresql://user:password@host/database?sslmode=verify-full`: a copy with visitors and anomalies. Or `NUNCHI_POSTGRES_URL`.       |
 | `--log-level`                    | `debug`, `info` (default), `warning` or `error`.                                                                                           |
 
 One worker serves one server. A second one for the same server would do the same work twice, and one
@@ -184,6 +188,60 @@ no statistics are uploaded, before it is whole:
 
 With `--state-dir`, that takes seconds. Without it, or after an update that changes what is kept of a
 session, each contributed bundle is analysed again: several in a second, with two jobs.
+
+### Copies in ClickHouse and PostgreSQL
+
+With `--clickhouse-url-file` or `--postgres-url-file` (or their environment variables, which the worker
+takes out of its environment like the token) the worker copies the index to those databases, for SQL
+over the dataset ([ADR 0009](../../docs/adr/0009-analytical-storage.md)). Neither is needed to run
+Nunchi, and the statistics and uniqueness are still computed from the index.
+
+| Database   | Tables            | One row per                         | Holds                                                                                          |
+| ---------- | ----------------- | ----------------------------------- | ---------------------------------------------------------------------------------------------- |
+| ClickHouse | `nunchi_sessions` | contributed session                 | when it was observed, the day, OS family, whole browser, automation, the identifier layers, rule statuses |
+| ClickHouse | `nunchi_signals`  | contributed session and signal      | the L1 hash (`NULL` when the collector failed) and `value`: the normalized fields that the hash covers, as canonical JSON |
+| PostgreSQL | `nunchi_session`  | contributed session                 | its manifest digest, when it was observed, OS family, whole browser, automation, layers, rule statuses, retention |
+| PostgreSQL | `nunchi_visitor`  | session and first-party id          | the index's keyed digest of the id: two sessions of one browser, and nothing more              |
+| PostgreSQL | `nunchi_anomaly`  | anomaly item                        | what `GET /v1/anomalies` lists of the session                                                  |
+
+`value` is what lets SQL count the values of a signal, not only its digests. It is the visitor's own
+data: the languages, the fonts, the GPU, the headers their browser sent. It is kept only of the signals
+that [the index records](#signals-that-are-left-out), never of those of a visit or a visitor
+(addresses, round trips, behaviour, storage), and a value of more than 64 KiB is kept as its digest
+(`{"$digest": …, "bytes": …}`). PostgreSQL gets no signal value: what its anomaly items hold of the
+session is what `GET /v1/anomalies` shows, with addresses as their /24 or /48.
+
+The databases hold what the index holds, no more. What the index forgets, they are told to forget
+before anything else they are told: a withdrawal or a deletion as soon as the worker reads its feed
+item, normally within seconds, a session whose retention ended a few minutes later, everything when the
+feed's cursor expired. While the worker is stopped, nothing is deleted: ClickHouse drops a row by
+itself a day after its retention ended (`TTL`), and PostgreSQL keeps it until the worker runs again.
+
+What a deletion leaves on a database's disk:
+
+| Database   | After the deletion                                                                                     |
+| ---------- | ------------------------------------------------------------------------------------------------------ |
+| ClickHouse | The parts that held the session are written anew before the deletion counts as done (`ALTER TABLE … DELETE`, `mutations_sync = 2`), and the parts they replace are removed ten seconds later (`old_parts_lifetime = 10`, instead of eight minutes). A session that ClickHouse holds already when it is put in, because it was measured again, put in half way before, or contributed again before its withdrawal reached ClickHouse, is replaced the same way, never by a lightweight `DELETE`, whose rows a later mutation would leave in place. |
+| ClickHouse | No session id is in the text of a query: the worker puts the sessions into a table first (`nunchi_marked`, `nunchi_retained`) and the query names it, and its queries are not logged (`log_queries = 0`). So the query log, the text log and the record of mutations name no session. Queries of your own that name one are logged as usual. |
+| PostgreSQL | `DELETE` leaves the rows in the table files, and `VACUUM` does not overwrite them. The worker writes the three tables anew (`VACUUM FULL`) after a deletion: at once, or within a minute when it did less than a minute before, or, should it stop meanwhile, as soon as it starts again. That locks them while it runs, some 0.7 seconds for 100 000 sessions; a query of yours that holds a table for more than five seconds puts it off by 30 seconds, with a warning in the log. |
+| Both       | Files that were removed stay on the disk until the file system uses their room. The WAL, replicas and backups are yours to bound, as Redis's append-only file is. |
+
+We checked this with ClickHouse 25.8 and PostgreSQL 18: half a minute after a deletion, no file of
+ClickHouse held the session's id or value, and no table file of PostgreSQL held it; the WAL did.
+
+What a database is to be told waits in the index file, written with the change of the index itself, so
+a database that is away, or a restart, loses nothing; up to 20 000 sessions wait to be put in (a later
+one is put in when it is measured again), and every deletion waits. A session that waits to be put into
+ClickHouse is there with its values; what the index forgets of it is overwritten there, too. While nothing waits, the worker
+compares what each database holds with the index once the index is whole, and then hourly, and takes
+out what the index does not hold: after a restart with another `--state-dir`, say. A database that is
+no longer named is told nothing more.
+
+Plain HTTP to ClickHouse, and a PostgreSQL URL without `sslmode`, are warned of: the values go
+unencrypted. The image holds no `psycopg`: build it with `--build-arg POSTGRES=1` for PostgreSQL, which
+installs the wheels that `analysis/docker/postgres.txt` names by their hashes. `psycopg` is LGPL-3.0
+and comes with its own libpq (PostgreSQL License) and OpenSSL (Apache-2.0); an image built so carries
+them, and whoever passes it on passes on their licenses.
 
 ### Signals that are left out
 

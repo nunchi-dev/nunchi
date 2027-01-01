@@ -2,12 +2,20 @@
 #
 #   docker build -t nunchi-analysis-worker analysis
 #
-# The package has no dependencies, so the image is Python and its source: nothing is installed.
+# The package has no dependencies, so the image is Python and its source: nothing is installed. A copy
+# of the dataset in PostgreSQL needs psycopg (LGPL-3.0), the one thing installed with
+# --build-arg POSTGRES=1, by the hashes in docker/postgres.txt.
 FROM python:3.14-alpine
+ARG POSTGRES=
 
 # Compiled at build time, since the user below cannot write to it.
 COPY src/nunchi_analysis /opt/nunchi/nunchi_analysis
-RUN python -m compileall -q /opt/nunchi/nunchi_analysis \
+COPY docker/postgres.txt /tmp/postgres.txt
+RUN if [ -n "$POSTGRES" ]; then \
+        pip install --no-cache-dir --require-hashes --only-binary=:all: -r /tmp/postgres.txt; \
+    fi \
+    && rm /tmp/postgres.txt \
+    && python -m compileall -q /opt/nunchi/nunchi_analysis \
     && addgroup -S -g 65532 nunchi \
     && adduser -S -D -H -u 65532 -G nunchi -s /sbin/nologin nunchi \
     && install -d -o nunchi -g nunchi -m 0700 /var/lib/nunchi-analysis

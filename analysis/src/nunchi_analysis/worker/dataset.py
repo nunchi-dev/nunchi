@@ -18,6 +18,13 @@ part of the dataset. The same holds when the feed can be read again after it cou
 
 With a state directory the index is an SQLite file, so that a restart does not analyse every
 contributed bundle again. Without one it lives in memory.
+
+The index can be copied to databases (``nunchi_analysis.worker.mirror``). What each of them is to
+be told, that a session is in, that it is out, that its retention changed or that everything is
+gone, waits in the ``outbox`` table, written in the same transaction as the change of the index,
+until the database took it: a database that is away is told later, after a restart, too. A
+session that is to be put into ClickHouse is there with the values of its signals meanwhile; what
+the index forgets of it is overwritten there as well.
 """
 
 from __future__ import annotations
@@ -34,7 +41,7 @@ import secrets
 import sqlite3
 import threading
 import time
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime
 from pathlib import Path
@@ -47,7 +54,7 @@ from nunchi_analysis.worker.population import LAYOUT, Population, Row, packed
 from nunchi_analysis.worker.result import Record, parse_time
 from nunchi_analysis.worker.sandbox import Terms
 
-__all__ = ["ORIGINS", "Dataset"]
+__all__ = ["MAX_OUTBOX", "ORIGINS", "Dataset", "Message"]
 
 log = logging.getLogger(__name__)
 
@@ -85,7 +92,32 @@ CREATE TABLE IF NOT EXISTS session (
   sid TEXT PRIMARY KEY, manifest TEXT NOT NULL, inputs TEXT, stale INTEGER NOT NULL, retain REAL,
   observed TEXT, os TEXT, whole INTEGER, automation INTEGER, ids TEXT, vals BLOB, rules BLOB
 ) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS outbox (
+  seq INTEGER PRIMARY KEY, store TEXT NOT NULL, sid TEXT NOT NULL, op TEXT NOT NULL, payload TEXT
+);
+CREATE INDEX IF NOT EXISTS outbox_of ON outbox (store, sid);
 """
+KEEPS_VALUES: Final = frozenset({"clickhouse"})
+"""The databases that are given the values of a session's signals; the others are given none."""
+MAX_OUTBOX: Final = 20_000
+"""Sessions that may wait to be put into one database. Beyond them a new one waits for nothing:
+the database lacks it until it is measured again. What is to be taken out always waits."""
+
+
+@dataclass(frozen=True, slots=True)
+class Message:
+    """What a database is to be told (``Dataset.outbox``).
+
+    ``op`` is ``put`` (``payload`` is the session, ``Dataset.measured``; only the databases in
+    ``KEEPS_VALUES`` get its ``values``), ``drop``,
+    ``retain`` (``payload`` is ``{"retainUntil": ...}``) or ``clear`` (everything is gone, ``sid``
+    is empty). A message is not changed once it waits: one that is being sent is taken out after
+    it, whatever came meanwhile."""
+
+    seq: int
+    sid: str
+    op: str
+    payload: dict[str, Any] | None
 
 
 @dataclass(slots=True)
@@ -136,6 +168,7 @@ class Dataset:
         origin: str = "opt-in",
         label: str = "Nunchi research dataset",
         max_sessions: int = 100_000,
+        mirrors: Sequence[str] = (),
     ) -> None:
         if origin not in ORIGINS:
             raise ConfigError(f"the dataset origin must be one of {', '.join(ORIGINS)}")
@@ -167,6 +200,8 @@ class Dataset:
         self._arrived: set[date] = set()
         self._written = float("-inf")  # when the cursor was
         self._full = False
+        self._mirrors = tuple(mirrors)
+        self._outbox_full: set[str] = set()
         self._db = self._open(directory)
         self._load()
 
@@ -231,6 +266,9 @@ class Dataset:
             self._start(about)
             return
         self._cursor, self._key = meta.get("cursor", ""), bytes.fromhex(meta["key"])
+        marks = ", ".join("?" * len(self._mirrors))
+        with self._transaction():  # a database that is no longer named is told nothing more
+            self._db.execute(f"DELETE FROM outbox WHERE store NOT IN ({marks})", self._mirrors)
         now = time.monotonic()
         for sid, manifest, inputs, stale, retain, observed, *rest in self._db.execute(
             "SELECT * FROM session"
@@ -254,6 +292,9 @@ class Dataset:
             self._db.executemany(
                 "INSERT INTO meta VALUES (?, ?)", [("about", about), ("key", self._key.hex())]
             )
+            self._db.execute("DELETE FROM outbox")
+            for store in self._mirrors:
+                self._post(store, "", "clear", None)
         self._cursor = ""
         self._sessions.clear()
         self._due.clear()
@@ -370,6 +411,7 @@ class Dataset:
         self._db.execute("DELETE FROM session WHERE sid = ?", (sid,))
         if session is None:
             return
+        self._tell(sid, "drop", None)
         self._full = False
         if session.row is not None:
             if session.retain is None or time.time() < session.retain:
@@ -582,7 +624,11 @@ class Dataset:
                 return
             self._await_no_more(sid)
             if self._newest(session, [manifest], since):
+                retain = session.retain
                 self._take(sid, session, [manifest], terms.origin, terms.retain_until)
+                if session.row is not None and session.retain != retain:
+                    with self._transaction():
+                        self._tell(sid, "retain", {"retainUntil": terms.retain_until})
 
     def measured(
         self,
@@ -592,10 +638,15 @@ class Dataset:
         record: Record,
         *,
         since: float | None = None,
+        values: Mapping[str, str] | None = None,
+        anomalies: Sequence[Mapping[str, Any]] | None = None,
     ) -> None:
         """The session's record, of the evidence with the digest ``inputs``, which the bundles
         with ``manifests`` hold, the latest last. Their export began at the time ``since``. The
-        record is kept if the session contributes, unless there is one of a newer bundle."""
+        record is kept if the session contributes, unless there is one of a newer bundle.
+
+        The databases are given the record, ``values`` (``result.Analysis.values``) and the
+        session's ``anomalies`` (the items of ``result.ANOMALIES_PART``)."""
         with self._lock:
             session = self._sessions.get(sid)
             if session is None:
@@ -605,7 +656,8 @@ class Dataset:
             newest = self._newest(session, manifests, since)
             if not newest and session.row is not None:
                 return
-            values, rules = packed(record)
+            put = self._payload(sid, record, values or {}, anomalies or ())
+            values_of_row, rules = packed(record)
             observed = parse_time(record.observed_at)
             session.inputs = inputs
             ids = [self._blinded(stored_id) for stored_id in record.stored_ids]
@@ -616,12 +668,17 @@ class Dataset:
                 record.full,
                 record.automation,
                 json.dumps(ids),
-                values,
+                values_of_row,
                 rules,
             )
             self._version += 1
             self._take(
-                sid, session, manifests if newest else [], record.origin, record.retain_until
+                sid,
+                session,
+                manifests if newest else [],
+                record.origin,
+                record.retain_until,
+                put=put,
             )
             if session.row is not None:
                 self._arrived.add(observed.date())
@@ -642,22 +699,33 @@ class Dataset:
         manifests: Sequence[str],
         origin: str | None,
         retain_until: str | None,
+        *,
+        put: dict[str, Any] | None = None,
     ) -> None:
         """The session's row is of the evidence that the bundles with these manifests hold, which
-        are the newest; with none, there is a newer one, and the session stays due."""
+        are the newest; with none, there is a newer one, and the session stays due. The databases
+        are told to ``put`` the session in, or to drop it when it is no part of the dataset."""
         session.retain = parse_time(retain_until).timestamp() if retain_until else None
         if manifests:
             session.manifest, session.same = manifests[-1], frozenset(manifests)
             session.known = time.monotonic()
             self._due.pop(sid, None)
             self._crowded.discard(sid)
+        dropped = False
         if ORIGINS[self.about["origin"]] != origin:  # it is no part of this dataset
+            dropped = session.row is not None or put is not None
             session.row = None
             self._due.pop(sid, None)
             self._crowded.discard(sid)
             self._forgot()
         with self._transaction():
             self._save(sid, session)
+            if dropped:
+                self._tell(sid, "drop", None)
+            elif put is not None:
+                self._tell(
+                    sid, "put", {**put, "manifest": session.manifest, "retainUntil": retain_until}
+                )
 
     def _save(self, sid: str, session: _Session) -> None:
         due = self._due.get(sid)
@@ -679,6 +747,85 @@ class Dataset:
 
     def _blinded(self, stored_id: str) -> str:
         return hmac.new(self._key, stored_id.encode("utf-8"), hashlib.sha256).hexdigest()[:32]
+
+    # ── The databases ───────────────────────────────────────────────────────────────────────────
+
+    def _payload(
+        self,
+        sid: str,
+        record: Record,
+        values: Mapping[str, str],
+        anomalies: Sequence[Mapping[str, Any]],
+    ) -> dict[str, Any]:
+        """What a database is given of a measured session."""
+        return {
+            "observedAt": record.observed_at,
+            "os": record.os,
+            "full": record.full,
+            "automation": record.automation,
+            "visitors": [self._blinded(stored_id) for stored_id in record.stored_ids],
+            "fingerprints": dict(record.fingerprints),
+            "signals": dict(record.signals),
+            "values": {signal: values[signal] for signal in record.signals if signal in values},
+            "rules": dict(record.rules),
+            "anomalies": [dict(item) for item in anomalies if item.get("sessionId") == sid],
+        }
+
+    def _tell(self, sid: str, op: str, payload: dict[str, Any] | None) -> None:
+        """Every database is to be told this of the session, after what it was told before. Within
+        a transaction."""
+        for store in self._mirrors:
+            self._post(store, sid, op, payload)
+
+    def _post(self, store: str, sid: str, op: str, payload: dict[str, Any] | None) -> None:
+        # A put takes the place of all that the database has of the session, a drop takes it
+        # out: what waits to be said before either of them need not be said.
+        if op in ("put", "drop"):
+            self._db.execute("DELETE FROM outbox WHERE store = ? AND sid = ?", (store, sid))
+        else:
+            self._db.execute(
+                "DELETE FROM outbox WHERE store = ? AND sid = ? AND op = ?", (store, sid, op)
+            )
+        if op == "put":
+            (waiting,) = self._db.execute(
+                "SELECT count(*) FROM outbox WHERE store = ? AND op = 'put'", (store,)
+            ).fetchone()
+            if waiting >= MAX_OUTBOX:
+                if store not in self._outbox_full:
+                    log.error("%s takes nothing: new sessions are left out of it", store)
+                self._outbox_full.add(store)
+                return
+            self._outbox_full.discard(store)
+        if op == "put" and payload is not None and store not in KEEPS_VALUES:
+            payload = {name: item for name, item in payload.items() if name != "values"}
+        text = None if payload is None else json.dumps(payload, separators=(",", ":"))
+        self._db.execute(
+            "INSERT INTO outbox (store, sid, op, payload) VALUES (?, ?, ?, ?)",
+            (store, sid, op, text),
+        )
+
+    def outbox(self, store: str, limit: int = 100) -> list[Message]:
+        """What the database ``store`` is to be told first, in order."""
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT seq, sid, op, payload FROM outbox WHERE store = ? ORDER BY seq LIMIT ?",
+                (store, limit),
+            ).fetchall()
+        return [
+            Message(seq, sid, op, None if payload is None else json.loads(payload))
+            for seq, sid, op, payload in rows
+        ]
+
+    def told(self, store: str, messages: Iterable[Message]) -> None:
+        """The database ``store`` took these messages."""
+        seqs = [(store, message.seq) for message in messages]
+        with self._lock, self._transaction():
+            self._db.executemany("DELETE FROM outbox WHERE store = ? AND seq = ?", seqs)
+
+    def mirrored(self) -> set[str]:
+        """The sessions that the databases may hold: those that were measured."""
+        with self._lock:
+            return {sid for sid, session in self._sessions.items() if session.row is not None}
 
     # ── Counting ────────────────────────────────────────────────────────────────────────────────
 

@@ -124,6 +124,7 @@ jobs:
               - 'analysis/src/**'
               - 'analysis/Dockerfile'
               - 'analysis/.dockerignore'
+              - 'analysis/docker/**'
               - 'server/**'
               - 'packages/**'
               - 'package.json'
@@ -294,8 +295,33 @@ jobs:
         # From the minimum supported release (pyproject.toml): a document must come out the same on
         # every one of them, and float sums and Unicode tables differ between them.
         python: ["3.11", "3.12", "3.13", "3.14"]
+    # The worker's copies of the dataset (docs/adr/0009-analytical-storage.md) are tested against the
+    # real databases: tests/test_worker_mirror.py skips those tests where these URLs are not set.
+    services:
+      clickhouse:
+        image: clickhouse/clickhouse-server:25.8@sha256:0152dd511befe6a2c2ef53e930726179669b08116da78500b37c51c96ff5ee77
+        env:
+          CLICKHOUSE_USER: nunchi
+          CLICKHOUSE_PASSWORD: nunchi
+          CLICKHOUSE_DB: nunchi
+        ports: ["8123:8123"]
+        options: >-
+          --health-cmd "clickhouse-client --user nunchi --password nunchi --query 'SELECT 1'"
+          --health-interval 2s --health-timeout 5s --health-retries 30
+      postgres:
+        image: postgres:18@sha256:6ffe8a1f493d046f17c6ba72238347d9b9c63bf90d1dd385ecee394942eaf8bc
+        env:
+          POSTGRES_USER: nunchi
+          POSTGRES_PASSWORD: nunchi
+          POSTGRES_DB: nunchi
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U nunchi" --health-interval 2s --health-timeout 5s
+          --health-retries 30
     env:
       UV_PYTHON: ${{ matrix.python }}
+      NUNCHI_TEST_CLICKHOUSE_URL: http://nunchi:nunchi@127.0.0.1:8123/nunchi
+      NUNCHI_TEST_POSTGRES_URL: postgresql://nunchi:nunchi@127.0.0.1:5432/nunchi
     defaults:
       run:
         working-directory: analysis

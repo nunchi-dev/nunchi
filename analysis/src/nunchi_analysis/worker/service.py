@@ -18,6 +18,7 @@ type and place, since its message may hold any of them.
 from __future__ import annotations
 
 import contextlib
+import json
 import logging
 import os
 import sqlite3
@@ -25,7 +26,7 @@ import threading
 import time
 import traceback
 from collections.abc import Callable, Iterator, Mapping
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any, Final
@@ -46,9 +47,10 @@ from nunchi_analysis.worker.client import (
     Unwritable,
 )
 from nunchi_analysis.worker.dataset import Dataset
+from nunchi_analysis.worker.mirror import Mirror, Store, open_store
 from nunchi_analysis.worker.population import WINDOW_DAYS, Population
-from nunchi_analysis.worker.result import FINGERPRINTS, UNIQUENESS_PART, Record
-from nunchi_analysis.worker.sandbox import DISK, Early, Failed, Sandbox, Stopped
+from nunchi_analysis.worker.result import ANOMALIES_PART, FINGERPRINTS, UNIQUENESS_PART, Record
+from nunchi_analysis.worker.sandbox import DISK, Early, Failed, Outcome, Sandbox, Stopped
 from nunchi_analysis.worker.stats import report_statistics
 from nunchi_analysis.worker.workdir import WorkDir
 
@@ -116,6 +118,9 @@ class Settings:
     """Seconds between two requests for the feed: nobody waits for it."""
     give_up: float = float("inf")
     """Seconds for which the server may be away (``_Gate.silence``) before the worker ends."""
+    databases: Mapping[str, str] = field(default_factory=dict)
+    """The databases that hold a copy of the index, ``clickhouse`` or ``postgres``, by their URLs
+    (``mirror.open_store``)."""
 
 
 def described(error: BaseException) -> str:
@@ -336,7 +341,20 @@ class Worker:
         self._gate = _Gate(self._stop)
         self._exports = _Exports(self._stop)
         self._backlog = Backlog()
-        self._dataset = Dataset(settings.state_dir, origin=settings.origin, label=settings.label)
+        self._stores: list[Store] = []
+        try:
+            for name, url in settings.databases.items():
+                self._stores.append(open_store(name, url))
+            self._dataset = Dataset(
+                settings.state_dir,
+                origin=settings.origin,
+                label=settings.label,
+                mirrors=[store.name for store in self._stores],
+            )
+        except BaseException:
+            for store in self._stores:
+                store.close()
+            raise
         try:
             self._work = WorkDir(settings.work_dir)
         except BaseException:
@@ -368,6 +386,11 @@ class Worker:
         for number in range(1, self._settings.jobs + 1):
             self._thread(f"job {number}", self._job, Lane.FAST)
         self._thread("slow job", self._job, Lane.SLOW)
+        for store in self._stores:
+            mirror = Mirror(self._dataset, store, self._stop)
+            thread = threading.Thread(target=mirror.run, name=store.name, daemon=True)
+            self._threads.append(thread)
+            thread.start()
         log.info("analysing the bundles of the capture server")
         summary = touched = time.monotonic()
         try:
@@ -424,6 +447,9 @@ class Worker:
             # A request that cannot be interrupted (Windows) ends with the process.
             patience = 1.0 if thread.name in ("ask", "poll", "feed") else _STOP_TIME
             thread.join(max(0.0, min(deadline - time.monotonic(), patience)))
+        for store in self._stores:
+            with contextlib.suppress(Exception):
+                store.close()
         self._dataset.close()
         self._work.close()
         self._summary()
@@ -731,6 +757,8 @@ class Worker:
             limit = min(limit, self._settings.fast_bundle)
             timeout = self._settings.fast_timeout
         inputs, parts, record = "", {}, None
+        values: Mapping[str, str] = {}
+        anomalies: list[dict[str, Any]] = []
         for attempt in range(_CONFLICTS):
             if attempt and not self._gate.wait():  # it may have closed while one was analysed
                 raise Stopped
@@ -758,10 +786,12 @@ class Worker:
                     record = replace(record, retain_until=terms.retain_until, origin=terms.origin)
                 else:
                     outcome = sandbox.analyse(archive, folder, **what, early=early)
-                    inputs, record = export.inputs, outcome.record
+                    inputs, record, values = export.inputs, outcome.record, outcome.values
                     parts = outcome.read() if upload else {}
+                    anomalies = self._anomalies(outcome)
+            measured = {"since": since, "values": values, "anomalies": anomalies}
             if not upload:
-                self._dataset.measured(sid, [export.manifest], inputs, record, since=since)
+                self._dataset.measured(sid, [export.manifest], inputs, record, **measured)
                 return inputs
             if not self._gate.wait():  # the server failed while the bundle was analysed
                 raise Stopped
@@ -773,9 +803,17 @@ class Worker:
                     continue
                 raise
             self._gate.worked(count)
-            self._dataset.measured(sid, [export.manifest, sealed], inputs, record, since=since)
+            self._dataset.measured(sid, [export.manifest, sealed], inputs, record, **measured)
             return inputs
         raise Refused(409, "bundle-changed")
+
+    def _anomalies(self, outcome: Outcome) -> list[dict[str, Any]]:
+        """The session's anomaly items, for a database that keeps them."""
+        path = outcome.parts.get(ANOMALIES_PART)
+        if not self._stores or path is None:
+            return []
+        items = json.loads(path.read_bytes())
+        return items if isinstance(items, list) else []
 
     @contextlib.contextmanager
     def _room(self) -> Iterator[Path]:

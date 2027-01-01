@@ -9,6 +9,18 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Copies of the dataset in ClickHouse and PostgreSQL ([ADR 0009](docs/adr/0009-analytical-storage.md)):
+  with `--clickhouse-url-file` or `--postgres-url-file` (or `NUNCHI_CLICKHOUSE_URL`,
+  `NUNCHI_POSTGRES_URL`) the analysis worker copies its index of contributed sessions there.
+  ClickHouse gets a row per session and per session and signal, with the signal's L1 hash and its
+  `value`, the normalized fields that the hash covers (a value over 64 KiB as its digest), of the
+  signals that the index records only. PostgreSQL gets the sessions, their visitors by the index's
+  keyed digest and their anomaly items, and no signal value; it needs `nunchi-analysis[postgres]`
+  (psycopg, LGPL-3.0), or the image built with `--build-arg POSTGRES=1`. What the index forgets, the
+  databases are told first: ClickHouse writes the parts anew and drops the old ones ten seconds
+  later, with no session id in any query's text, and PostgreSQL writes its tables anew
+  (`VACUUM FULL`) within a minute. What they are to be told waits in the index file, so a database
+  that is away loses nothing.
 - PNG cores for Firefox's canvas randomization. Firefox adds a `deBG` chunk to every canvas PNG
   whose value changes with the session and the site while the pixels stay the same, so
   `pngSha256` changed at every session of one Firefox. `render.canvas2d` version 3 and

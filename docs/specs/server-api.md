@@ -721,7 +721,10 @@ three for every visit. An opt-in after an opt-out counts the four items that the
   Redis's append-only file, where it has one, still holds what was deleted until Redis writes the
   file anew. The server has it do so every ten minutes, so what is deleted is gone from there within
   about a quarter of an hour. The raw files of the evidence go with the next blob collection (below),
-  within about 70 minutes.
+  within about 70 minutes. An analysis worker that copies its dataset index to ClickHouse or
+  PostgreSQL deletes the session there when it reads the feed item, normally within seconds, and
+  what that leaves on their disks is said in the
+  [worker's documentation](../../analysis/docs/worker.md#copies-in-clickhouse-and-postgresql).
 
   Evidence that no bundle holds yet, such as the observations of a nonce still in its probe
   window, goes with the session.

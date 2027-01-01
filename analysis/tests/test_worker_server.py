@@ -154,3 +154,45 @@ def test_a_server_that_wants_a_token_gets_it(
             analysed(arrive(server))
         with working(server.admin_url, tmp_path):
             eventually(lambda: "check the token" in caplog.text)
+
+
+CLICKHOUSE = os.environ.get("NUNCHI_TEST_CLICKHOUSE_URL")
+POSTGRES = os.environ.get("NUNCHI_TEST_POSTGRES_URL")
+
+
+@pytest.mark.skipif(
+    not (CLICKHOUSE and POSTGRES), reason="the databases are named by NUNCHI_TEST_*_URL"
+)
+def test_the_databases_hold_the_contributors_and_lose_who_leaves(
+    server: CaptureServer, tmp_path: Path
+) -> None:
+    """With the real server: the values of the contributors in ClickHouse, their sessions in
+    PostgreSQL, and neither after a withdrawal or a deletion."""
+    from nunchi_analysis.worker.mirror import ClickHouse, Postgres
+
+    assert CLICKHOUSE is not None and POSTGRES is not None
+    clickhouse, postgres = ClickHouse(CLICKHOUSE), Postgres(POSTGRES)
+    for store in (clickhouse, postgres):
+        store.prepare()
+    databases = {"clickhouse": CLICKHOUSE, "postgres": POSTGRES}
+    with working(server.admin_url, tmp_path, state_dir=tmp_path / "state", databases=databases):
+        stay = arrive(server, True, hardwareConcurrency=6)
+        leave = arrive(server, True, hardwareConcurrency=3)
+        gone = arrive(server, True, hardwareConcurrency=5)
+        arrive(server)  # who does not contribute is in neither
+        sids = {stay.sid, leave.sid, gone.sid}
+        eventually(lambda: clickhouse.sids() == sids and postgres.sids() == sids, 60, every=0.5)
+        text = clickhouse._query(
+            "SELECT value FROM nunchi_signals WHERE sid = {sid:String} AND signal = 'env.hardware' "
+            "FORMAT TabSeparatedRaw",
+            param_sid=stay.sid,
+        )
+        assert '"hardwareConcurrency":6' in text
+        leave.contribute(False)
+        gone.delete()
+        eventually(
+            lambda: clickhouse.sids() == {stay.sid} and postgres.sids() == {stay.sid}, 60, every=0.5
+        )
+    clickhouse.clear()
+    postgres.clear()
+    postgres.close()
